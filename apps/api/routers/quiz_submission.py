@@ -230,6 +230,7 @@ async def submit_answer(
             db, user.id, problem.course_id, problem.content_node_id,
             is_correct=is_correct,
             error_category=error_category,
+            problem_id=problem.id,
         )
     except (SQLAlchemyError, ValueError, TypeError):
         logger.exception("Progress update failed (best-effort)")
