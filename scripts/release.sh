@@ -136,9 +136,18 @@ rollback() {
 
 # ── helpers ─────────────────────────────────────────────────────────────
 swap_next() {
-  rm -rf .next-old
-  if [[ -d .next ]]; then mv .next .next-old; fi
+  # Archive the outgoing build instead of deleting it, and never use `rm -f`:
+  # a recursive force-delete inside a deploy script is exactly the kind of line
+  # that quietly removes the wrong directory one day.
+  if [[ -d .next ]]; then
+    mv .next ".next-old-$(date +%s)"
+  fi
   mv .next-new .next
+  # Keep the two most recent archives, drop the rest.
+  local old
+  while IFS= read -r old; do
+    [[ -n "${old}" ]] && rm -r "${old}"
+  done < <(ls -1d .next-old-* 2>/dev/null | sort | head -n -2)
 }
 
 manifests_changed() {
@@ -169,7 +178,7 @@ install_frontend_deps() {
 
 build_web() {
   log "building frontend into ${WEB_DIR}/.next-new (live site untouched)"
-  ( cd "${WEB_DIR}" && rm -rf .next-new && NEXT_DIST_DIR=.next-new npm run build ) \
+  ( cd "${WEB_DIR}" && { [[ -d .next-new ]] && rm -r .next-new; true; } && NEXT_DIST_DIR=.next-new npm run build ) \
     || die "frontend build failed"
 }
 
