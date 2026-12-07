@@ -31,6 +31,7 @@ function QueueItemRow({
   onOpen: (item: TodayQueueItem) => void;
 }) {
   const t = useT();
+  const isCard = item.kind === "card";
   const stateKey = STATE_LABEL[item.fsrs_state] ?? "today.state.review";
 
   return (
@@ -49,15 +50,29 @@ function QueueItemRow({
             {item.question}
           </span>
           <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            {isCard && (
+              <span className="rounded-full bg-info-muted px-1.5 py-0.5 text-[10px] font-medium text-info">
+                {t("today.kind.card")}
+              </span>
+            )}
             <span className="truncate">{item.course_name}</span>
             <span aria-hidden="true">·</span>
-            <span>{t(stateKey)}</span>
-            <span aria-hidden="true">·</span>
             <span>
-              {item.accuracy == null
-                ? t("today.noEvidence")
-                : t("today.accuracy").replace("{percent}", String(Math.round(item.accuracy * 100)))}
+              {isCard && item.new ? t("today.newCard") : t(stateKey)}
             </span>
+            {!isCard && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {item.accuracy == null
+                    ? t("today.noEvidence")
+                    : t("today.accuracy").replace(
+                        "{percent}",
+                        String(Math.round(item.accuracy * 100)),
+                      )}
+                </span>
+              </>
+            )}
           </span>
         </span>
 
@@ -66,7 +81,7 @@ function QueueItemRow({
             {t("today.late").replace("{time}", formatOverdue(item.overdue_days, t))}
           </span>
         ) : (
-          <span className="shrink-0 rounded-full bg-success-muted px-2 py-1 text-[11px] font-medium text-success-foreground">
+          <span className="shrink-0 rounded-full bg-success-muted px-2 py-1 text-[11px] font-medium text-success">
             {t("today.onTime")}
           </span>
         )}
@@ -108,9 +123,11 @@ export function TodayQueueSection() {
   const visible = showAll ? allItems : allItems.slice(0, PREVIEW_COUNT);
   const startCourseId = queue?.due[0]?.course_id ?? queue?.by_course[0]?.course_id ?? null;
 
-  const openProblem = useCallback(
+  // Cards are reviewed in the flashcards tab, problems in the quiz tab.
+  const openItem = useCallback(
     (item: TodayQueueItem) => {
-      router.push(`/course/${item.course_id}/practice?tab=quiz`);
+      const tab = item.kind === "card" ? "flashcards" : "quiz";
+      router.push(`/course/${item.course_id}/practice?tab=${tab}`);
     },
     [router],
   );
@@ -119,6 +136,20 @@ export function TodayQueueSection() {
     if (startCourseId) router.push(`/course/${startCourseId}/practice?tab=quiz`);
   }, [router, startCourseId]);
 
+  const summary = (() => {
+    if (loading) return t("today.loading");
+    if (!counts) return t("today.subtitle");
+    if (counts.cards_due > 0) {
+      return t("today.summaryWithCards")
+        .replace("{problems}", String(counts.due))
+        .replace("{cards}", String(counts.cards_due))
+        .replace("{minutes}", String(queue?.est_minutes ?? 0));
+    }
+    return t("today.summary")
+      .replace("{due}", String(counts.due))
+      .replace("{minutes}", String(queue?.est_minutes ?? 0));
+  })();
+
   return (
     <section className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-5 card-shadow sm:p-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -126,15 +157,7 @@ export function TodayQueueSection() {
           <h2 className="text-lg font-semibold tracking-tight text-foreground">
             {t("today.title")}
           </h2>
-          <p className="text-sm text-muted-foreground">
-            {loading
-              ? t("today.loading")
-              : counts
-                ? t("today.summary")
-                    .replace("{due}", String(counts.due))
-                    .replace("{minutes}", String(queue?.est_minutes ?? 0))
-                : t("today.subtitle")}
-          </p>
+          <p className="text-sm text-muted-foreground">{summary}</p>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -182,10 +205,10 @@ export function TodayQueueSection() {
         <ul className="flex flex-col gap-2">
           {visible.map((item, index) => (
             <QueueItemRow
-              key={item.problem_id}
+              key={item.kind === "card" ? item.card_key : item.problem_id}
               item={item}
               index={index}
-              onOpen={openProblem}
+              onOpen={openItem}
             />
           ))}
         </ul>
@@ -203,8 +226,10 @@ export function TodayQueueSection() {
         </button>
       )}
 
-      {queue && !queue.cards_implemented && (
-        <p className="text-xs text-muted-foreground">{t("today.cardsPending")}</p>
+      {counts != null && counts.cards_held_back > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {t("today.cardsHeldBack").replace("{count}", String(counts.cards_held_back))}
+        </p>
       )}
     </section>
   );

@@ -246,6 +246,10 @@ export { getTodayQueue } from "./today";
 export type {
   TodayQueue,
   TodayQueueItem,
+  TodayQueueProblem,
+  TodayQueueCardItem,
+  TodayQueueKind,
+  TodayQueueCounts,
   TodayCourseBreakdown,
   TodayQueueParams,
 } from "./today";

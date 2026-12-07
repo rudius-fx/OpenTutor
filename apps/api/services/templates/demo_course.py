@@ -267,7 +267,11 @@ async def seed_demo_course(db: AsyncSession) -> bool:
     flashcard_asset = GeneratedAsset(
         user_id=user.id,
         course_id=course.id,
-        asset_type="flashcard",
+        # Must be "flashcards" (plural): every reader — routers/flashcards.py,
+        # the anki exporter, the flashcard agent tool — filters on that exact
+        # string. Seeded as "flashcard" the demo cards were invisible to all of
+        # them, which made the whole flashcard path look broken on a demo course.
+        asset_type="flashcards",
         title="Python Basics Flashcards",
         content={"cards": _FLASHCARDS},
         metadata_={"is_demo": True, "card_count": len(_FLASHCARDS)},

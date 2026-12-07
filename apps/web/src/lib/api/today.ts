@@ -1,35 +1,55 @@
 /**
- * Today queue API — the read side of per-problem FSRS (`problem_srs`).
+ * Today queue API — the read side of both FSRS tracks: `problem_srs` (a real
+ * table) and the card state embedded in `generated_assets.content` JSON.
  *
  * Mirrors `apps/api/routers/today.py`; keep the two in sync.
  */
 
 import { type NullableDateTime, request } from "./client";
 
-export interface TodayQueueItem {
-  problem_id: string;
+export type TodayQueueKind = "problem" | "card";
+
+interface TodayQueueItemBase {
   course_id: string;
   course_name: string;
-  content_node_id: string | null;
   question_type: string;
+  /** For a card this is the front of the card. */
   question: string;
   knowledge_points: string[];
   fsrs_state: string;
   fsrs_stability: number;
   fsrs_difficulty: number;
-  fsrs_reps: number;
-  fsrs_lapses: number;
-  next_review_at: NullableDateTime;
-  last_reviewed_at: NullableDateTime;
+  due_at: NullableDateTime;
   /** Waiting more than the 24h threshold past its scheduled review. */
   overdue: boolean;
   overdue_days: number;
-  total_reviews: number;
-  total_correct: number;
-  /** null when there is no evidence yet (never 0). */
+  /** null when there is no evidence yet (never 0). Cards always null. */
   accuracy: number | null;
   est_seconds: number;
 }
+
+export interface TodayQueueProblem extends TodayQueueItemBase {
+  kind: "problem";
+  problem_id: string;
+  content_node_id: string | null;
+  fsrs_reps: number;
+  fsrs_lapses: number;
+  last_reviewed_at: NullableDateTime;
+  total_reviews: number;
+  total_correct: number;
+}
+
+export interface TodayQueueCardItem extends TodayQueueItemBase {
+  kind: "card";
+  /** Stable identity: `${batch_id}:${card_index}`. */
+  card_key: string;
+  batch_id: string;
+  card_index: number;
+  /** Never reviewed, so it has no schedule at all. */
+  new: boolean;
+}
+
+export type TodayQueueItem = TodayQueueProblem | TodayQueueCardItem;
 
 export interface TodayCourseBreakdown {
   course_id: string;
@@ -37,16 +57,30 @@ export interface TodayCourseBreakdown {
   due: number;
   overdue: number;
   upcoming: number;
+  cards_due: number;
+}
+
+export interface TodayQueueCounts {
+  /** Problems only. */
+  due: number;
+  overdue: number;
+  upcoming: number;
+  cards_due: number;
+  cards_new: number;
+  /** Never-reviewed cards left out because of the `new_cards` cap. */
+  cards_held_back: number;
+  /** Problems + cards in the `due` list. */
+  total_due: number;
 }
 
 export interface TodayQueue {
   generated_at: string;
-  counts: { due: number; overdue: number; upcoming: number };
+  counts: TodayQueueCounts;
   est_minutes: number;
   due: TodayQueueItem[];
   upcoming: TodayQueueItem[];
+  /** Raw card objects plus batch_id/card_index, ready for POST /flashcards/review. */
   cards: unknown[];
-  /** False while the flashcard FSRS track (stored in JSON) is not merged in. */
   cards_implemented: boolean;
   by_course: TodayCourseBreakdown[];
 }
@@ -55,6 +89,7 @@ export interface TodayQueueParams {
   limit?: number;
   courseId?: string;
   aheadHours?: number;
+  newCards?: number;
 }
 
 export function getTodayQueue(params: TodayQueueParams = {}): Promise<TodayQueue> {
@@ -62,6 +97,7 @@ export function getTodayQueue(params: TodayQueueParams = {}): Promise<TodayQueue
   if (params.limit != null) search.set("limit", String(params.limit));
   if (params.courseId) search.set("course_id", params.courseId);
   if (params.aheadHours != null) search.set("ahead_hours", String(params.aheadHours));
+  if (params.newCards != null) search.set("new_cards", String(params.newCards));
 
   const query = search.toString();
   return request<TodayQueue>(`/today${query ? `?${query}` : ""}`);

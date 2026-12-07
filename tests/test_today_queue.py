@@ -13,6 +13,7 @@ import pytest
 import pytest_asyncio
 from database import Base
 from models.course import Course
+from models.generated_asset import GeneratedAsset
 from models.practice import PracticeProblem
 from models.problem_srs import ProblemSRS
 from models.user import User
@@ -104,14 +105,21 @@ async def _make_due(
     return problem
 
 
-async def _queue(db, user, *, limit=200, course_id=None, ahead_hours=0):
+async def _queue(db, user, *, limit=200, course_id=None, ahead_hours=0, new_cards=20):
     return await get_today_queue(
         limit=limit,
         course_id=course_id,
         ahead_hours=ahead_hours,
+        new_cards=new_cards,
         user=user,
         db=db,
     )
+
+
+def _problem_counts(result):
+    """The problem-only counters, so assertions do not break when new keys land."""
+    counts = result["counts"]
+    return {key: counts[key] for key in ("due", "overdue", "upcoming")}
 
 
 # ── Empty state ──
@@ -121,14 +129,16 @@ async def _queue(db, user, *, limit=200, course_id=None, ahead_hours=0):
 async def test_empty_queue_has_zero_counts(db, user):
     result = await _queue(db, user)
 
-    assert result["counts"] == {"due": 0, "overdue": 0, "upcoming": 0}
+    assert _problem_counts(result) == {"due": 0, "overdue": 0, "upcoming": 0}
+    assert result["counts"]["cards_due"] == 0
+    assert result["counts"]["total_due"] == 0
     assert result["due"] == []
     assert result["upcoming"] == []
     assert result["est_minutes"] == 0
     assert result["by_course"] == []
-    # Second FSRS track is explicitly reported as unimplemented, not omitted.
+    # Both scheduling tracks are wired up now.
     assert result["cards"] == []
-    assert result["cards_implemented"] is False
+    assert result["cards_implemented"] is True
 
 
 # ── Buckets ──
@@ -151,8 +161,8 @@ async def test_problem_due_in_the_next_hour_appears_with_lookahead(db, user, cou
     without = await _queue(db, user)
     with_lookahead = await _queue(db, user, ahead_hours=2)
 
-    assert without["counts"] == {"due": 0, "overdue": 0, "upcoming": 0}
-    assert with_lookahead["counts"] == {"due": 0, "overdue": 0, "upcoming": 1}
+    assert _problem_counts(without) == {"due": 0, "overdue": 0, "upcoming": 0}
+    assert _problem_counts(with_lookahead) == {"due": 0, "overdue": 0, "upcoming": 1}
     assert with_lookahead["upcoming"][0]["overdue"] is False
 
 
@@ -162,7 +172,7 @@ async def test_barely_due_is_due_but_not_overdue(db, user, course):
 
     result = await _queue(db, user)
 
-    assert result["counts"] == {"due": 1, "overdue": 0, "upcoming": 0}
+    assert _problem_counts(result) == {"due": 1, "overdue": 0, "upcoming": 0}
     assert result["due"][0]["overdue"] is False
 
 
@@ -173,7 +183,7 @@ async def test_past_threshold_is_overdue(db, user, course):
 
     result = await _queue(db, user)
 
-    assert result["counts"] == {"due": 1, "overdue": 1, "upcoming": 0}
+    assert _problem_counts(result) == {"due": 1, "overdue": 1, "upcoming": 0}
     item = result["due"][0]
     assert item["overdue"] is True
     assert item["overdue_days"] > 1.0
@@ -301,3 +311,162 @@ async def test_other_users_rows_are_invisible(db, user, course):
 
     assert (await _queue(db, user))["due"] == []
     assert (await _queue(db, stranger))["counts"]["due"] == 1
+
+
+# ── Flashcard track (FSRS state inside generated_assets JSON) ──
+
+
+def _due_card(offset: timedelta, *, front="Q", state="review", stability=1.0):
+    return {
+        "front": front,
+        "back": "A",
+        "fsrs": {
+            "due": (_now() + offset).isoformat(),
+            "state": state,
+            "stability": stability,
+            "difficulty": 5.0,
+        },
+    }
+
+
+async def _make_card_asset(db, user, course, cards, *, asset_type="flashcards", archived=False):
+    asset = GeneratedAsset(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        course_id=course.id,
+        asset_type=asset_type,
+        title="Deck",
+        content={"cards": cards},
+        batch_id=uuid.uuid4(),
+        is_archived=archived,
+    )
+    db.add(asset)
+    await db.commit()
+    return asset
+
+
+@pytest.mark.asyncio
+async def test_due_card_is_merged_into_the_queue(db, user, course):
+    await _make_card_asset(db, user, course, [_due_card(timedelta(hours=-2), front="card q")])
+
+    result = await _queue(db, user)
+
+    assert result["counts"]["cards_due"] == 1
+    assert result["counts"]["due"] == 0  # problem counter stays problem-only
+    assert result["counts"]["total_due"] == 1
+    assert len(result["due"]) == 1
+
+    item = result["due"][0]
+    assert item["kind"] == "card"
+    assert item["question"] == "card q"
+    assert item["card_index"] == 0
+    assert item["new"] is False
+    assert item["overdue"] is False
+    assert item["accuracy"] is None
+
+
+@pytest.mark.asyncio
+async def test_future_card_is_not_due(db, user, course):
+    await _make_card_asset(db, user, course, [_due_card(timedelta(days=3))])
+
+    result = await _queue(db, user)
+
+    assert result["counts"]["cards_due"] == 0
+    assert result["due"] == []
+
+
+@pytest.mark.asyncio
+async def test_card_payload_can_be_posted_back_for_review(db, user, course):
+    asset = await _make_card_asset(
+        db, user, course, [{"front": "a", "back": "b"}, _due_card(timedelta(hours=-1))]
+    )
+
+    # new_cards=0 so only the scheduled card shows up and the payload shape is
+    # unambiguous.
+    result = await _queue(db, user, new_cards=0)
+
+    assert len(result["cards"]) == 1
+    payload = result["cards"][0]
+    assert payload["front"] == "Q"
+    assert payload["batch_id"] == str(asset.batch_id)
+    assert payload["card_index"] == 1
+
+
+@pytest.mark.asyncio
+async def test_new_cards_are_capped_and_the_overflow_is_reported(db, user, course):
+    cards = [{"front": f"new {i}", "back": "A"} for i in range(5)]
+    await _make_card_asset(db, user, course, cards)
+
+    result = await _queue(db, user, new_cards=2)
+
+    assert result["counts"]["cards_due"] == 2
+    assert result["counts"]["cards_new"] == 2
+    assert result["counts"]["cards_held_back"] == 3
+    assert all(item["new"] is True for item in result["due"])
+
+
+@pytest.mark.asyncio
+async def test_new_cards_can_be_disabled(db, user, course):
+    await _make_card_asset(db, user, course, [{"front": "a", "back": "b"}])
+
+    result = await _queue(db, user, new_cards=0)
+
+    assert result["counts"]["cards_due"] == 0
+    assert result["counts"]["cards_held_back"] == 1
+    assert result["due"] == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_singular_asset_type_is_still_read(db, user, course):
+    # Rows seeded before the demo_course fix use "flashcard" (singular).
+    await _make_card_asset(db, user, course, [_due_card(timedelta(hours=-1))], asset_type="flashcard")
+
+    result = await _queue(db, user)
+
+    assert result["counts"]["cards_due"] == 1
+
+
+@pytest.mark.asyncio
+async def test_archived_card_asset_is_excluded(db, user, course):
+    await _make_card_asset(db, user, course, [_due_card(timedelta(hours=-1))], archived=True)
+
+    result = await _queue(db, user)
+
+    assert result["counts"]["cards_due"] == 0
+
+
+@pytest.mark.asyncio
+async def test_cards_respect_the_course_filter(db, user, course):
+    other = Course(id=uuid.uuid4(), user_id=user.id, name="History 201")
+    db.add(other)
+    await db.flush()
+
+    await _make_card_asset(db, user, course, [_due_card(timedelta(hours=-1))])
+    await _make_card_asset(db, user, other, [_due_card(timedelta(hours=-1))])
+
+    assert (await _queue(db, user))["counts"]["cards_due"] == 2
+    assert (await _queue(db, user, course_id=other.id))["counts"]["cards_due"] == 1
+
+
+@pytest.mark.asyncio
+async def test_problems_and_cards_are_ordered_together(db, user, course):
+    await _make_due(db, user, course, due_in=timedelta(days=-3), question="old problem")
+    await _make_card_asset(db, user, course, [_due_card(timedelta(days=-1), front="newer card")])
+
+    result = await _queue(db, user)
+
+    assert [item["kind"] for item in result["due"]] == ["problem", "card"]
+    assert [item["question"] for item in result["due"]] == ["old problem", "newer card"]
+
+
+@pytest.mark.asyncio
+async def test_cards_count_toward_the_time_estimate(db, user, course):
+    await _make_card_asset(db, user, course, [_due_card(timedelta(hours=-1))])
+
+    result = await _queue(db, user)
+
+    # 25s for one card rounds up to a minute.
+    assert result["due"][0]["est_seconds"] == 25
+    assert result["est_minutes"] == 1
+    assert result["by_course"][0]["cards_due"] == 1
+
