@@ -19,6 +19,7 @@ import {
   MasteryOverviewSection,
 } from "./_components/dashboard-sections";
 import { CourseSpacesSection, DashboardEmptyState } from "./_components/dashboard-spaces";
+import { TodayQueueSection } from "@/components/sections/today-queue-section";
 
 export default function DashboardPage() {
   const { locale } = useLocale();
@@ -57,8 +58,8 @@ export default function DashboardPage() {
             {/* Title + New Space */}
             <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
               <div className="flex flex-col gap-1.5">
-                <h1 className="text-2xl font-bold tracking-tight text-foreground">{t("dashboard.title")}</h1>
-                <p className="text-sm text-muted-foreground">{t("dashboard.subtitle")}</p>
+                <h1 className="text-2xl font-bold tracking-tight text-foreground">{t("today.pageTitle")}</h1>
+                <p className="text-sm text-muted-foreground">{t("today.pageSubtitle")}</p>
               </div>
               <button
                 type="button"
@@ -68,6 +69,9 @@ export default function DashboardPage() {
                 + {t("dashboard.create")}
               </button>
             </div>
+
+            {/* Landing surface (D6): what is due right now, before any dashboard data. */}
+            <TodayQueueSection />
 
             {courses.length > 0 && (
               <OverviewStats

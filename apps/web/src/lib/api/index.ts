@@ -241,3 +241,11 @@ export type {
   SpaceLayoutResponse,
   DemoCourseResponse,
 } from "./onboarding";
+
+export { getTodayQueue } from "./today";
+export type {
+  TodayQueue,
+  TodayQueueItem,
+  TodayCourseBreakdown,
+  TodayQueueParams,
+} from "./today";
