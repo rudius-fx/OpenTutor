@@ -24,6 +24,10 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  // Build into a staging directory so a release can be prepared without
+  // disturbing the .next that the running server is still serving from.
+  // scripts/release.sh builds with NEXT_DIST_DIR=.next-new, then swaps.
+  ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
   ...(process.env.OPENTUTOR_PACKAGE === "1" ? {output: "standalone" as const} : {}),
   outputFileTracingRoot: path.join(__dirname, "..", ".."),
   turbopack: {

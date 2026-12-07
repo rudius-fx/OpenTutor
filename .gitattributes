@@ -1,0 +1,9 @@
+# Shell scripts must keep LF on every platform: CRLF makes the shebang
+# (`#!/usr/bin/env bash\r`) unrunnable on Linux.
+*.sh   text eol=lf
+*.bash text eol=lf
+
+# Keep SQLite/PNG fixtures binary.
+*.db   binary
+*.png  binary
+*.jpg  binary

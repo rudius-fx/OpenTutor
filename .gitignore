@@ -70,3 +70,7 @@ source-release/
 
 # Isolated native build/audit tools
 .venv-build/
+
+# Per-machine deploy config (service names / restart commands)
+deploy/selfhost/services.env
+
