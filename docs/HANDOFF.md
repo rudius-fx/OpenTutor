@@ -10,7 +10,9 @@
 > 2. **冲刺覆盖层（D3）** —— 课程 `metadata` 里有 `exam_date` 且在窗口内，该课到期的条目整体提到队首。
 >    **只改排序，不动任何存储的间隔**，有测试断言 `problem_srs` 在生成队列前后逐字节相同。
 >
-> **部署状态**：服务器目前仍在 `98bc125`；上面这两项还没推上去（见 §11 的待办）。
+> **部署状态**：服务器已对齐 `52573b0`；`api_health=200`、`web_home=200`、`/api/today=200`、
+> `cards_implemented: true`、**3001 只绑 `127.0.0.1`**。GitHub 出网当天断过两次，都是靠 `git bundle`
+> 离线传过去的，做法见 §7.5。
 >
 > **测试基线（重要，先看这个再跑 pytest）**：全量 `pytest tests -q --no-cov` =
 > **5 failed, 1342 passed, 10 skipped**（这是 12-07 上午的基线，改动前就存在，已用干净 worktree 在
@@ -615,10 +617,11 @@ curl -s http://127.0.0.1:8000/api/today | python3 -m json.tool | head -30
 
 | 项 | 状态 |
 |---|---|
-| 服务器代码 | `98bc125`（12-07 中午对齐）。**`198537b` / `10922af` 还没推上去** |
+| 服务器代码 | **`52573b0`**（12-07 19:12 对齐，含卡片合并 + 冲刺覆盖） |
 | 服务器 :8000 / :3001 | 都在跑，3001 已绑 `127.0.0.1` |
-| 服务器数据库 | `~/.opentutor/data.db`，`problem_srs` 0 行（还没人答题），有 1 个 demo 课程 + 1 批卡片 |
-| GitHub 出网 | 当天断过一次（`SSL_ERROR_SYSCALL`），用 `git bundle` 绕过，见 §7.5 |
+| 服务器 `/api/today` | `cards_implemented: true`、`cards_due: 10`（全是新卡）、`sprint.active: false`（没设 exam_date） |
+| 服务器数据库 | `~/.opentutor/data.db`，`problem_srs` 0 行（还没人答题），1 个 demo 课程 + 1 批卡片 |
+| GitHub 出网 | 断过两次（`SSL_ERROR_SYSCALL` / `Connection was reset`），都用 `git bundle` 绕过，见 §7.5 |
 
 **下次推服务器时的顺序**（GitHub 通就直接 `git switch -C main origin/main`，不通就用 §7.5 的 bundle）：
 
