@@ -129,3 +129,31 @@ def test_rank_is_stable_for_identical_inputs():
     info = SprintInfo(exam_date=None, days_left=None, window_days=14, active=False)
 
     assert rank_key(info, _due(-1), 1.0) == rank_key(info, _due(-1), 1.0)
+
+
+# ── Only an ACTIVE sprint may move anything ──
+
+
+def test_past_exam_ranks_exactly_like_no_exam():
+    past = sprint_info({"exam_date": "2026-12-01"}, TODAY)
+    none = sprint_info(None, TODAY)
+
+    # A finished exam must not keep boosting the course: the exam-date field
+    # falls back to the neutral value, so ordering is decided by due time.
+    assert rank_key(past, _due(-30), 9.0)[:2] == (1, 10**6)
+    assert rank_key(past, _due(-30), 9.0)[:2] == rank_key(none, _due(-1), 0.4)[:2]
+
+
+def test_exam_outside_the_window_ranks_exactly_like_no_exam():
+    far = sprint_info({"exam_date": "2027-06-01"}, TODAY)
+    none = sprint_info(None, TODAY)
+
+    assert rank_key(far, _due(-1), 1.0)[:2] == rank_key(none, _due(-1), 1.0)[:2] == (1, 10**6)
+
+
+def test_active_sprint_is_the_only_thing_that_changes_the_first_keys():
+    active = sprint_info({"exam_date": "2026-12-09"}, TODAY)
+    past = sprint_info({"exam_date": "2026-12-01"}, TODAY)
+
+    assert rank_key(active, _due(-1), 5.0)[:2] == (0, 2)
+    assert rank_key(past, _due(-1), 5.0)[:2] == (1, 10**6)

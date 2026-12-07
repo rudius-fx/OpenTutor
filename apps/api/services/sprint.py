@@ -96,8 +96,12 @@ def rank_key(info: SprintInfo, due_at: datetime | None, stability: float) -> tup
     Active-sprint courses first (nearest exam first), then everything by how
     long it has been waiting, then by fragility. ``due_at`` is never compared
     across the sprint boundary — that is the whole point of the overlay.
+
+    A course with an exam *outside* the window (already past, or months away)
+    must sort exactly like a course with no exam at all. Only ``active`` may
+    move the queue.
     """
-    exam_days = info.days_left if info.days_left is not None else 10**6
+    exam_days = info.days_left if (info.active and info.days_left is not None) else 10**6
     return (
         info.rank,
         exam_days,

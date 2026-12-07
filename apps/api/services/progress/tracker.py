@@ -182,19 +182,21 @@ async def _apply_problem_fsrs_review(
     rating = 3 if is_correct else 1
     now = now or _utcnow()
     try:
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
         from models.problem_srs import ProblemSRS
 
-        srs = (
-            await db.execute(
-                select(ProblemSRS).where(
-                    ProblemSRS.user_id == user_id,
-                    ProblemSRS.problem_id == problem_id,
-                )
-            )
-        ).scalar_one_or_none()
-
-        if srs is None:
-            srs = ProblemSRS(
+        # Atomic "insert if absent". A read-then-insert races when the same
+        # problem is submitted twice concurrently: the second INSERT hits
+        # uq_problem_srs_user_problem, and because the offending INSERT only
+        # materialises at the *next* flush/commit (outside this try), the
+        # IntegrityError used to escape and roll back the entire answer record.
+        # ON CONFLICT DO NOTHING makes the winner irrelevant: both requests
+        # then read the same row and update it.
+        await db.execute(
+            sqlite_insert(ProblemSRS)
+            .values(
+                id=uuid.uuid4(),
                 user_id=user_id,
                 problem_id=problem_id,
                 course_id=course_id,
@@ -206,9 +208,22 @@ async def _apply_problem_fsrs_review(
                 total_reviews=0,
                 total_correct=0,
             )
-            add_result = db.add(srs)
-            if inspect.isawaitable(add_result):
-                await add_result
+            .on_conflict_do_nothing(index_elements=["user_id", "problem_id"])
+        )
+
+        srs = (
+            await db.execute(
+                select(ProblemSRS).where(
+                    ProblemSRS.user_id == user_id,
+                    ProblemSRS.problem_id == problem_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if srs is None:
+            # Should be unreachable after the upsert; bail out without touching
+            # anything rather than raising into the caller.
+            logger.warning("problem_srs row missing right after upsert (user=%s problem=%s)", user_id, problem_id)
+            return
 
         problem_card = FSRSCard(
             difficulty=srs.fsrs_difficulty,

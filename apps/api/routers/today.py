@@ -144,6 +144,18 @@ def _serialize_problem(
     }
 
 
+def _safe_float(value: Any) -> float:
+    """Card FSRS numbers come from JSON written by the LLM path.
+
+    Anything unparseable degrades to 0.0 instead of taking the whole queue
+    down — the card is then treated as new, which is the honest answer.
+    """
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _serialize_card(
     card: dict[str, Any],
     *,
@@ -163,6 +175,9 @@ def _serialize_card(
     concepts = card.get("knowledge_points") or card.get("concepts") or []
     if isinstance(concepts, str):
         concepts = [concepts]
+    fsrs = card.get("fsrs")
+    if not isinstance(fsrs, dict):
+        fsrs = {}
 
     return {
         "kind": "card",
@@ -175,9 +190,9 @@ def _serialize_card(
         "question": card.get("front") or "",
         "knowledge_points": concepts,
         "new": due_at is None,
-        "fsrs_state": (card.get("fsrs") or {}).get("state") or ("new" if due_at is None else "review"),
-        "fsrs_stability": round(float((card.get("fsrs") or {}).get("stability") or 0.0), 3),
-        "fsrs_difficulty": round(float((card.get("fsrs") or {}).get("difficulty") or 0.0), 2),
+        "fsrs_state": fsrs.get("state") or ("new" if due_at is None else "review"),
+        "fsrs_stability": round(_safe_float(fsrs.get("stability")), 3),
+        "fsrs_difficulty": round(_safe_float(fsrs.get("difficulty")), 2),
         "due_at": due_at.isoformat() if due_at else None,
         "overdue": overdue,
         "overdue_days": round(overdue_days, 2),
@@ -236,6 +251,11 @@ async def get_today_queue(
         .join(Course, ProblemSRS.course_id == Course.id)
         .where(
             ProblemSRS.user_id == user.id,
+            # Same defence as the card track: never surface another user's
+            # course, and never trust a denormalised course_id that disagrees
+            # with the problem's real course.
+            Course.user_id == user.id,
+            PracticeProblem.course_id == ProblemSRS.course_id,
             ProblemSRS.next_review_at.isnot(None),
             ProblemSRS.next_review_at <= horizon,
             PracticeProblem.is_archived.is_(False),
@@ -326,7 +346,11 @@ async def get_today_queue(
                 content = json.loads(content)
             except (ValueError, TypeError):
                 continue
-        raw_cards = (content or {}).get("cards") or []
+        # A non-dict document has no cards in it at all — skip the asset rather
+        # than pretending its cards are new.
+        if not isinstance(content, dict):
+            continue
+        raw_cards = content.get("cards") or []
         if not isinstance(raw_cards, list):
             continue
 
@@ -335,7 +359,10 @@ async def get_today_queue(
         for index, card in enumerate(raw_cards):
             if not isinstance(card, dict):
                 continue
-            fsrs = card.get("fsrs") or {}
+            fsrs = card.get("fsrs")
+            if not isinstance(fsrs, dict):
+                # Malformed schedule: treat the card as never reviewed.
+                fsrs = {}
             due_at = _parse_iso(fsrs.get("due"))
             if due_at is not None and due_at > horizon:
                 continue

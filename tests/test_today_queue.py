@@ -18,6 +18,7 @@ from models.practice import PracticeProblem
 from models.problem_srs import ProblemSRS
 from models.user import User
 from routers.today import OVERDUE_THRESHOLD, get_today_queue
+from services.progress.tracker import _apply_problem_fsrs_review
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
@@ -308,8 +309,11 @@ async def test_other_users_rows_are_invisible(db, user, course):
     stranger = User(id=uuid.uuid4(), name="Stranger")
     db.add(stranger)
     await db.flush()
+    stranger_course = Course(id=uuid.uuid4(), user_id=stranger.id, name="Stranger's course")
+    db.add(stranger_course)
+    await db.flush()
 
-    await _make_due(db, stranger, course, due_in=timedelta(days=-1))
+    await _make_due(db, stranger, stranger_course, due_in=timedelta(days=-1))
 
     assert (await _queue(db, user))["due"] == []
     assert (await _queue(db, stranger))["counts"]["due"] == 1
@@ -331,14 +335,16 @@ def _due_card(offset: timedelta, *, front="Q", state="review", stability=1.0):
     }
 
 
-async def _make_card_asset(db, user, course, cards, *, asset_type="flashcards", archived=False):
+async def _make_card_asset(
+    db, user, course, cards, *, asset_type="flashcards", archived=False, content=None
+):
     asset = GeneratedAsset(
         id=uuid.uuid4(),
         user_id=user.id,
         course_id=course.id,
         asset_type=asset_type,
         title="Deck",
-        content={"cards": cards},
+        content=content if content is not None else {"cards": cards},
         batch_id=uuid.uuid4(),
         is_archived=archived,
     )
@@ -555,4 +561,172 @@ async def test_sprint_does_not_touch_the_schedule(db, user):
     }
     assert before == after
     assert older.id in after and newer.id in after
+
+
+# ── Malformed card data must degrade, never 500 (A1) ──
+
+
+@pytest.mark.asyncio
+async def test_non_dict_asset_content_is_skipped_entirely(db, user, course):
+    # A document that is not an object has no cards in it at all.
+    await _make_card_asset(db, user, course, [], content=["not", "a", "dict"])
+
+    result = await _queue(db, user)
+
+    assert result["counts"]["cards_due"] == 0
+    assert result["counts"]["cards_held_back"] == 0
+    assert result["due"] == []
+
+
+@pytest.mark.asyncio
+async def test_card_with_non_dict_fsrs_is_treated_as_new(db, user, course):
+    await _make_card_asset(db, user, course, [{"front": "x", "back": "y", "fsrs": "oops"}])
+
+    result = await _queue(db, user)
+
+    assert result["counts"]["cards_due"] == 1
+    assert result["due"][0]["new"] is True
+    assert result["due"][0]["due_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_card_with_unparseable_stability_does_not_break_the_queue(db, user, course):
+    await _make_card_asset(
+        db,
+        user,
+        course,
+        [
+            {
+                "front": "x",
+                "back": "y",
+                "fsrs": {
+                    "due": (_now() + timedelta(hours=-1)).isoformat(),
+                    "stability": "abc",
+                    "difficulty": None,
+                },
+            }
+        ],
+    )
+
+    result = await _queue(db, user)
+
+    assert result["counts"]["cards_due"] == 1
+    item = result["due"][0]
+    assert item["fsrs_stability"] == 0.0
+    assert item["fsrs_difficulty"] == 0.0
+    assert item["new"] is False
+
+
+@pytest.mark.asyncio
+async def test_cards_array_survives_a_non_object_card(db, user, course):
+    await _make_card_asset(db, user, course, ["just a string", _due_card(timedelta(hours=-1))])
+
+    result = await _queue(db, user)
+
+    assert result["counts"]["cards_due"] == 1
+    assert len(result["cards"]) == 1
+
+
+# ── Cross-user / inconsistent rows must never surface (A4) ──
+
+
+@pytest.mark.asyncio
+async def test_problem_whose_course_belongs_to_someone_else_is_excluded(db, user, course):
+    stranger = User(id=uuid.uuid4(), name="Stranger")
+    db.add(stranger)
+    await db.flush()
+    stranger_course = Course(id=uuid.uuid4(), user_id=stranger.id, name="Not yours")
+    db.add(stranger_course)
+    await db.flush()
+
+    # A row that says "this user has work in someone else's course".
+    await _make_due(db, user, stranger_course, due_in=timedelta(days=-1))
+
+    assert (await _queue(db, user))["due"] == []
+
+
+@pytest.mark.asyncio
+async def test_problem_whose_denormalised_course_disagrees_is_excluded(db, user, course):
+    other = Course(id=uuid.uuid4(), user_id=user.id, name="Other")
+    db.add(other)
+    await db.flush()
+
+    problem = await _make_due(db, user, course, due_in=timedelta(days=-1))
+
+    # Corrupt the denormalised copy so it no longer matches the problem's course.
+    row = (
+        await db.execute(select(ProblemSRS).where(ProblemSRS.problem_id == problem.id))
+    ).scalar_one()
+    row.course_id = other.id
+    await db.commit()
+
+    assert (await _queue(db, user))["due"] == []
+
+
+# ── Problem-level FSRS write is an idempotent upsert (A3) ──
+
+
+async def _bare_problem(db, course, question="bare"):
+    problem = PracticeProblem(
+        id=uuid.uuid4(),
+        course_id=course.id,
+        question_type="mc",
+        question=question,
+        correct_answer="A",
+        knowledge_points=[],
+    )
+    db.add(problem)
+    await db.commit()
+    return problem
+
+
+@pytest.mark.asyncio
+async def test_problem_fsrs_write_twice_keeps_a_single_row(db, user, course):
+    problem = await _bare_problem(db, course)
+
+    await _apply_problem_fsrs_review(db, user.id, course.id, problem.id, True)
+    await db.commit()
+    await _apply_problem_fsrs_review(db, user.id, course.id, problem.id, True)
+    await db.commit()
+
+    rows = (
+        await db.execute(select(ProblemSRS).where(ProblemSRS.problem_id == problem.id))
+    ).scalars().all()
+
+    assert len(rows) == 1
+    assert rows[0].total_reviews == 2
+    assert rows[0].total_correct == 2
+    assert rows[0].fsrs_reps == 2
+
+
+@pytest.mark.asyncio
+async def test_problem_fsrs_write_reuses_a_row_another_writer_created(db, user, course):
+    problem = await _bare_problem(db, course)
+
+    # Someone else got there first.
+    db.add(
+        ProblemSRS(
+            id=uuid.uuid4(),
+            user_id=user.id,
+            problem_id=problem.id,
+            course_id=course.id,
+            fsrs_stability=1.0,
+            fsrs_difficulty=5.0,
+            fsrs_state="review",
+            total_reviews=7,
+        )
+    )
+    await db.commit()
+
+    await _apply_problem_fsrs_review(db, user.id, course.id, problem.id, False)
+    await db.commit()
+
+    rows = (
+        await db.execute(select(ProblemSRS).where(ProblemSRS.problem_id == problem.id))
+    ).scalars().all()
+
+    assert len(rows) == 1
+    assert rows[0].total_reviews == 8
+    # The wrong answer was recorded against the pre-existing row, not a new one.
+    assert rows[0].last_rating == 1
 
