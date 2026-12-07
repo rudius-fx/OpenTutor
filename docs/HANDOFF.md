@@ -6,6 +6,10 @@
 > **这次更新做了什么**：把 `problem_srs` 的**读侧**补上了 —— `GET /api/today` 今日队列、
 > 首页第一屏改成队列、13 条后端测试。之前那张表是"只写不读"的空转状态。
 >
+> **部署状态**：服务器已对齐 `98bc125`；`api_health=200`、`web_home=200`、经前端转发的
+> `/api/today=200`；**3001 已改为只绑 `127.0.0.1`**（原来绑 `*:3001`）。当天 GitHub 出网断了，
+> 是用 `git bundle` 离线传过去的，做法见 §7.5。
+>
 > **测试基线（重要，先看这个再跑 pytest）**：全量 `pytest tests -q --no-cov` =
 > **5 failed, 1342 passed, 10 skipped**。这 5 个失败**在改动前就存在**（已用干净 worktree 在
 > `20fbb86` 上复现同一批），不是回归，见 §5 T0。
@@ -442,19 +446,49 @@ nginx（面板）──反代──> 127.0.0.1:3001 (Next.js)
 - 数据库：`~/.opentutor/data.db`（**不在仓库里**）
 - 备份必须同时覆盖：`$HOME/OpenTutor`（代码，已在 GitHub）+ `~/.opentutor/data.db`（数据，**只有这一份**）
 
-### 7.4 一个仍然悬着的安全口子
+### 7.4 `next dev` 的监听地址（已修，规则保留）
 
-实测监听状态：
+**2026-12-07 复测：服务器上已经是 `127.0.0.1:3001`。** 之前是 `*:3001`，靠安全组没放通兜着。
 
 ```
-LISTEN  127.0.0.1:8000     ← 后端，正确
-LISTEN  *:3001             ← 前端，绑了全部网卡
+LISTEN  127.0.0.1:8000     ← 后端
+LISTEN  127.0.0.1:3001     ← 前端（原来是 *:3001）
 ```
 
-`next dev` 默认就是 `*:3001`。目前靠**安全组没放通 3001** 兜着；一旦为了调试放通，dev server 直接暴露公网。
+规则不要忘：`next dev` / `next start` 默认都绑 `0.0.0.0`。
 
 → 正确做法：`npm run dev -- --hostname 127.0.0.1 --port 3001`，由 nginx 反代。
-→ 生产环境用 `next start` 同理，不要用默认 host。
+→ 重启服务时**必须带上 `--hostname 127.0.0.1`**，否则会悄悄退回裸奔状态。
+
+### 7.5 一次真实的重启序列（2026-12-07 用过，可照抄）
+
+```bash
+# 后端
+cd /home/dsh/OpenTutor/apps/api
+.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000   # 用托管后台任务起
+
+# 前端
+cd /home/dsh/OpenTutor/apps/web
+export npm_config_cache=/home/dsh/OpenTutor/.npm-cache
+export NODE_OPTIONS=--max-old-space-size=1024
+export NEXT_PUBLIC_API_URL=http://127.0.0.1:8000/api
+npm run dev -- --hostname 127.0.0.1 --port 3001                    # 用托管后台任务起
+```
+
+**GitHub 出网断的时候怎么部署**（当天就是这种情况，`SSL_ERROR_SYSCALL` / DNS 被污染）：
+
+```bash
+# 本地
+git bundle create /tmp/x.bundle main --not <服务器当前 HEAD>
+# 传到服务器 /home/dsh/x.bundle（用 Remote Host 的文件上传）
+
+# 服务器
+git fetch /home/dsh/x.bundle main
+git merge --ff-only FETCH_HEAD     # 前置条件对得上就会快进
+rm -f /home/dsh/x.bundle
+```
+
+bundle 自带前置校验（`git bundle verify` 会告诉你需要哪个 commit），比 zip 一层目录靠谱得多。
 
 ---
 
