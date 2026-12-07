@@ -1,18 +1,20 @@
 # HANDOFF — 自用学习系统（OpenTutor fork）当前进度与交接
 
-> **状态快照**：2026-12-07 12:40 (UTC+8)
-> **分支**：`main` @ `98bc125`（已推送到 `origin`）
+> **状态快照**：2026-12-07 18:40 (UTC+8)
+> **分支**：`main` @ `10922af`（已推送到 `origin`）
 >
-> **这次更新做了什么**：把 `problem_srs` 的**读侧**补上了 —— `GET /api/today` 今日队列、
-> 首页第一屏改成队列、13 条后端测试。之前那张表是"只写不读"的空转状态。
+> **这次更新做了什么**（在 12-07 上午那版之上）：
+> 1. **卡片并入队列** —— `/api/today` 现在同时读 `problem_srs` 表和 `generated_assets` 里的卡片
+>    FSRS（`cards_implemented: true`），新卡有每日上限；顺手修了 demo 播种用 `"flashcard"` 单数、
+>    而九个读取处全用 `"flashcards"` 复数导致 demo 卡片对所有接口都不可见的 bug。
+> 2. **冲刺覆盖层（D3）** —— 课程 `metadata` 里有 `exam_date` 且在窗口内，该课到期的条目整体提到队首。
+>    **只改排序，不动任何存储的间隔**，有测试断言 `problem_srs` 在生成队列前后逐字节相同。
 >
-> **部署状态**：服务器已对齐 `98bc125`；`api_health=200`、`web_home=200`、经前端转发的
-> `/api/today=200`；**3001 已改为只绑 `127.0.0.1`**（原来绑 `*:3001`）。当天 GitHub 出网断了，
-> 是用 `git bundle` 离线传过去的，做法见 §7.5。
+> **部署状态**：服务器目前仍在 `98bc125`；上面这两项还没推上去（见 §11 的待办）。
 >
 > **测试基线（重要，先看这个再跑 pytest）**：全量 `pytest tests -q --no-cov` =
-> **5 failed, 1342 passed, 10 skipped**。这 5 个失败**在改动前就存在**（已用干净 worktree 在
-> `20fbb86` 上复现同一批），不是回归，见 §5 T0。
+> **5 failed, 1342 passed, 10 skipped**（这是 12-07 上午的基线，改动前就存在，已用干净 worktree 在
+> `20fbb86` 上复现同一批）。现在新增了 42 条队列/冲刺测试，总数会变，但**失败的仍应只有那 5 个**。
 > **本文写给谁**：接手这个仓库的下一个人 / 下一个 AI。
 > **阅读顺序**：本文 → `docs/PRD.md`（上游原意）→ `apps/api/services/progress/tracker.py`（第一刀改动所在）
 
@@ -20,13 +22,13 @@
 
 ## 0. 一句话现状
 
-**地基打完了，第一层用起来了。** 记忆状态串味已修，今日队列已经能读能看。
+**地基打完了，第一层不仅用起来了，还能按考试日期调优先级。**
 
 ```
 能跑通：上传/导入 → 出题 → 答题 → FSRS 排期 → 统计 → **今日队列（首页第一屏）**
 已修好：题目级 FSRS（problem_srs），4 道题 = 4 条独立记忆状态
-已接通：GET /api/today 读这张表 → 首页渲染成卡片列表（实测 4 题、3 分钟、逾期 1.7 天）
-还没做：冲刺覆盖层、题型注册表、结构化判分、practice-loop 回填、卡片并入队列
+已接通：GET /api/today 读两条轨道（表 + JSON）→ 一个合并队列；冲刺窗口内按考试日期重排
+还没做：题型注册表、结构化判分、practice-loop 回填、中文化收尾、部署长驻
 ```
 
 ---
@@ -214,51 +216,69 @@ _apply_fsrs_review(progress, is_correct)                                        
 → 表「自动出现」是正常的，**不要以为迁移跑了**。
 → 但 `20261204_0027` 是**认真写过的**，生产环境若关掉 `app_auto_create_tables`，必须真的执行迁移。
 
-### 4.5 读侧：`GET /api/today`（`98bc125`）
+### 4.5 读侧：`GET /api/today`（`98bc125` → `10922af`）
 
 **为什么要有它**：`problem_srs` 之前是"只写不读"——每答一次题都更新它，但系统里没有任何代码把它
-查出来，所以「今日该复习什么」根本无从显示。这个接口就是那张表的读侧。
+查出来，所以「今日该复习什么」根本无从显示。这个接口就是那张表的读侧；后来又把**卡片那条 JSON 轨道**
+（§3.2）也并了进来。
 
 ```
-GET /api/today?limit=200&course_id=<uuid>&ahead_hours=0
+GET /api/today?limit=200&course_id=<uuid>&ahead_hours=0&new_cards=20&sprint=true
 → {
     generated_at,
-    counts: {due, overdue, upcoming},
-    est_minutes,
-    due:      [ item, ... ],      # 已经到期的，排好序
-    upcoming: [ item, ... ],      # 只有 ahead_hours>0 时才非空
-    cards: [],                    # 卡片轨道，见下
-    cards_implemented: false,
-    by_course: [{course_id, course_name, due, overdue, upcoming}]
+    counts: {due, overdue, upcoming,        # 题目（due/overdue/upcoming 只统计题目）
+             cards_due, cards_new, cards_held_back,
+             total_due},                     # 题目 + 卡片
+    est_minutes,                             # 两条轨道合计
+    due:      [ item, ... ],                 # 已到期，混合并排好序
+    upcoming: [ item, ... ],                 # 只有 ahead_hours>0 时才非空
+    cards:    [ {..原始卡片.., batch_id, card_index}, ... ],   # 可直接回投 /flashcards/review
+    cards_implemented: true,
+    sprint:   {enabled, active, courses: [{course_id, exam_date, days_to_exam, window_days}]},
+    by_course: [{course_id, course_name, due, overdue, upcoming, cards_due, sprint, days_to_exam}]
   }
 ```
 
-**item 的字段口径（改之前先读懂）：**
+**item 有两种，用 `kind` 区分**（`"problem"` / `"card"`）：
 
 | 字段 | 口径 |
 |---|---|
-| `overdue` | `now - next_review_at > 24h`（`OVERDUE_THRESHOLD`）。刚到期不算逾期 |
+| `kind` | `"problem"` 或 `"card"`。前端据此决定跳 quiz 还是 flashcards 标签页 |
+| `due_at` | 统一叫 `due_at`（题目来自 `problem_srs.next_review_at`，卡片来自 JSON 里的 `fsrs.due`）。**注意：早期版本叫 `next_review_at`** |
+| `overdue` | `now - due_at > 24h`（`OVERDUE_THRESHOLD`）。刚到期不算逾期 |
 | `overdue_days` | 浮点天数，前端再格式化 |
-| `accuracy` | `total_correct / total_reviews`；**0 次作答时是 `null`**，不是 0（D11） |
-| `est_seconds` | 按题型的粗估：`tf` 20s、`mc` 45s、`fill_blank` 60s、`short_answer` 120s、`free_response` 180s |
+| `accuracy` | `total_correct / total_reviews`；**0 次作答时是 `null`**，不是 0（D11）。卡片恒为 `null`（没有对错） |
+| `new` | 仅卡片：**从没复习过**，没有任何排期。这类卡片受 `new_cards` 上限约束 |
+| `est_seconds` | 按题型的粗估：`tf` 20s、`mc` 45s、`fill_blank` 60s、`short_answer` 120s、`free_response` 180s；卡片 25s |
 | `fsrs_stability` / `fsrs_difficulty` | 出参时四舍五入过，否则会漏出 `5.849943999999999` 这种浮点噪声 |
+| `sprint` / `days_to_exam` | 该条所属课程是否在冲刺窗口内 |
 
-**排序**：`next_review_at ASC, fsrs_stability ASC` —— 等得最久的先来；同一时刻到期的，最不稳定的先来。
-**这个 `ORDER BY` 就是冲刺覆盖层（D3）将来唯一被允许插入的位置**：只准改排序/筛选，不准改存储的排期。
+**排序**（`services/sprint.rank_key`）：
+`(冲刺排名, 距考试天数, due_at, fsrs_stability, kind)` —— 冲刺中的课程整体靠前（考试越近越前），
+其余按等得最久的排。**这是冲刺覆盖层唯一被允许动手的地方：只改排序，绝不改存储的排期**（有测试断言）。
+
+**卡片轨道的两个设计决定：**
+
+- **新卡有每日上限**（`new_cards`，默认 20）。从没复习过的卡片没有排期，不放上限的话一生成就全进队列，
+  「今日」就没有意义了。被挡下的数量写在 `counts.cards_held_back`，**不静默丢弃**。
+- **`cards` 数组返回的是原始卡片对象** + `batch_id` + `card_index`，因为
+  `POST /api/flashcards/review` 就需要这个形状，队列可以直接拿来用。
 
 **已知缺口（故意留的，不是 bug）：**
 
-- `cards: []` + `cards_implemented: false` —— 卡片那套 FSRS 存在 `generated_assets.content` JSON 里
-  （§3.2），要遍历 JSON 才能算，所以显式报告"未实现"，而不是假装空队列就是全部
-- 没有 `sprint_boosted` 段，等 P4
+- **卡片上限是"全局每请求"，不是"每天累计"**。刷新页面不会重复计数，但同一天多次请求都会各给 20 张。
+  要严格限流得引入"今日已引入新卡"的持久记录（Anki 的做法）。
+- **卡片按 `batch_id + index` 认身份**，卡片本身没有 id。如果某个 batch 被重新生成并替换，
+  索引会错位。真要长期使用，卡片应该有自己的 id。
 - 时区：SQLite 取出来是 naive，统一按 UTC 附回 tzinfo（`_as_aware`）。**别用 `datetime.now()` 无 tz 版本去比**
 
 **前端落点**：`apps/web/src/components/sections/today-queue-section.tsx`，在首页 `page.tsx` 里排第一块（D6）。
-首页标题也从 `dashboard.title` 换成了 `today.pageTitle`（"Today" / "今日"）。点「开始」跳
-`/course/{course_id}/practice?tab=quiz`。
+首页标题也从 `dashboard.title` 换成了 `today.pageTitle`（"Today" / "今日"）。
+题目点进去跳 `?tab=quiz`，卡片跳 `?tab=flashcards`。
 
-**测试**：`tests/test_today_queue.py`，13 条，覆盖空队列 / 分桶 / 逾期阈值 / 排序 / 课程筛选 / limit /
-archived 排除 / accuracy 为 null / 用户隔离。
+**测试**：`tests/test_today_queue.py` 27 条 + `tests/test_sprint_overlay.py` 15 条，
+覆盖空队列 / 分桶 / 逾期阈值 / 排序 / 课程筛选 / limit / archived 排除 / accuracy 为 null / 用户隔离 /
+卡片合并 / 新卡上限 / 旧单数 asset_type 兼容 / 冲刺激活与失效 / **冲刺不改排期**。
 
 ### 4.6 回归证据（T0 的答案已经有了）
 
@@ -297,18 +317,18 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 > 想自己确认基线：`git worktree add <临时目录> <改动前的 commit>`，在那边跑同一条命令，
 > 跑完 `git worktree remove <临时目录>`（**不要加 `--force`**，安全策略会拦）。
 
-### P1（已完成 `98bc125`）—— `GET /api/today` + 首页今日队列（A1 / M1 / D6）
+### P1（已完成 `98bc125` → 两个增量在 `198537b` / `10922af`）—— `GET /api/today` + 首页今日队列（A1 / M1 / D6）
 
-已经交付，细节见 §4.5。**不要再重写它。** 留给后续的是两个明确的增量：
+已经交付，细节见 §4.5。**不要再重写它。** 两个增量也做完了：
 
-1. **把卡片并入队列**：`cards_implemented` 改成 `true`。做法是遍历
-   `generated_assets.content.cards[i].fsrs`，按 `due <= horizon` 过滤，再和题目列表合并排序。
-   注意 `generated_assets` 是 JSON 列，`Alembic`/SQL 帮不上忙，只能取出来在 Python 里算。
-2. **冲刺覆盖层的插入点**：`routers/today.py` 的 `order_by` 之后、序列化之前。
-   只准改顺序和筛选，**不准改 `next_review_at`**。
+1. ~~卡片并入队列~~ → `cards_implemented: true`（`198537b`）
+2. ~~冲刺覆盖层的插入点~~ → `services/sprint.py` 的 `rank_key()`（`10922af`）
 
-如果要做 UI 打磨：现在是"标题 + 队列卡 + 原仪表盘"。真要彻底贯彻 D6，下一步是把仪表盘剩下的板块
-收进 `/analytics` 或折叠区，首页只留队列 + 课程入口。
+剩下可做的只有打磨，不是功能缺口：
+
+- 首页现在是"标题 + 队列卡 + 原仪表盘"。要彻底贯彻 D6，得把仪表盘其余板块收进 `/analytics` 或折叠区，
+  首页只留队列 + 课程入口。
+- 新卡上限目前是"每次请求"，不是"每天累计"（§4.5 已知缺口）。
 
 ### P2（2 天）—— 评分模型扩展 + 结构化判分（M4 / A5 / D4）
 
@@ -325,13 +345,17 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 `apps/web/src/components/sections/practice/quiz-view.tsx`（16KB）现在是 if-else 长链，每加一种题型就长一截。
 
 - **先抽注册表，再动题型。** 顺序反了会冲突到崩溃。
-- 目标形态：`question_types/<type>/{renderer, grader}`，前后端各一套注册。
+- 目标形态：`question_types/<type>/{renderer, grader}`,前后端各一套注册。
 
-### P4（2 天）—— 冲刺覆盖层 + 考后补偿（M2 / A2 / A3 / D3）
+### P4（已完成 `10922af`，只差考后补偿）—— 冲刺覆盖层（M2 / A2 / D3）
 
-- `Course.exam_date` + `sprint_window_days`
-- 只在**队列生成**时筛选排序，**不碰 `fsrs.py`**
-- `POST /api/courses/{id}/post-exam-reset`：按低保持率强制重排一轮
+- ✅ 配置走 `Course.metadata_` JSON：`exam_date` / `sprint_window_days` / `sprint: true`（见 `services/sprint.py`）
+- ✅ 只在**队列排序**时生效，**不碰 `fsrs.py`**，也不改任何存储的排期
+- ⏳ 还差 `POST /api/courses/{id}/post-exam-reset`：考完按低保持率强制重排一轮（A3）。
+  没有它的话，冲刺期的高频复习会让考后一段时间的保持率虚高
+
+> 为什么配置放 JSON 不放数据库列：`app_auto_create_tables` 只跑 `create_all`，**不会 ALTER 已存在的表**。
+> 加列会让所有已有安装（包括有真实复习记录的那台）缺列而报错。JSON 字段零迁移。
 
 ### P5（2–3 天）—— practice-loop 回填（A6 / A7 / A8 / A9 / A10 / D5 / D8）
 
@@ -377,7 +401,7 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 |---|---|---|---|
 | M10-1 | ✅ 已解决 | `content_node_id` 为 NULL → 所有题共用一条 FSRS | `problem_srs` 按 `problem_id` 独立 |
 | M10-2 | ✅ 已决策 + 实现 | 无题目级 FSRS | D12：自建 `problem_srs` |
-| M10-3 | 🔶 部分 | 三条轨道（`problem_srs` / `learning_progress` / JSON 卡片）无法统一聚合 | 题目轨已由 `/api/today` 覆盖；**卡片轨仍缺**（`cards_implemented: false`） |
+| M10-3 | ✅ 已解决 | 三条轨道（`problem_srs` / `learning_progress` / JSON 卡片）无法统一聚合 | `/api/today` 同时读前两条中的**题目轨**和**卡片轨**并合并排序；`learning_progress` 仍只是概念级信号，不进队列（符合 D12） |
 | M10-4 | ⏳ 待处理 | `esbuild@0.28.2` / `unrs-resolver` 的 postinstall 被 npm 11 `allowScripts` 挡 | dev 可用（Turbopack）；**`next build` 前必须补** |
 | M10-5 | 📝 记录 | 路由与直觉不符：`/courses` `/dashboard` `/review` 均 404 | 真实路由：`/`、`/course/[id]`、`/course/[id]/practice`、`/analytics`、`/new`、`/settings`、`/onboarding`、`/setup` |
 | M10-6 | 📝 记录 | 宝塔环境的 npm cache 指向 root 拥有的目录 | `export npm_config_cache=<repo>/.npm-cache` |
@@ -387,6 +411,7 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 | M10-10 | 🔍 观察 | 无 LLM 时**首次**答题提交可能返回 503，重试即 200 | 大概率是 LLM 分类器冷启动 + 熔断器切换；**配好 key 后需复查是否消失** |
 | M10-11 | ⚠️ 阻断 | `free_response` 被上游硬拒（`4530cb1`） | D4 的实现路径要重选（§3.3） |
 | M10-12 | 🐞 上游 bug | `services/agent/agents/prompts.py:46` 用 `md_path.read_text()` **没写 `encoding="utf-8"`**，Windows 上按 GBK 解码 → `UnicodeDecodeError`（4 个测试因此红） | 改成 `read_text(encoding="utf-8")`。会动上游文件，所以暂时**只记录不修**；Linux 上无影响 |
+| M10-13 | ✅ 已修 `198537b` | `services/templates/demo_course.py` 播种卡片用 `asset_type="flashcard"`（单数），而 `routers/flashcards.py`、anki 导出、agent 工具等 **9 处读写全用 `"flashcards"`（复数）** → demo 卡片对所有接口都不可见，整条卡片链路看起来像坏的 | 改成复数；`/api/today` 另外同时接受两种拼写，兼容已播种的旧数据 |
 
 ---
 
@@ -536,12 +561,21 @@ curl -s http://127.0.0.1:8000/api/today | python3 -m json.tool | head -30
 **通过标准**（和 8.1 的库对得上）：
 
 - `counts.due` == `problem_srs` 里 `next_review_at <= now` 的行数
-- 每条 item 的 `problem_id` 都能在 `problem_srs` 里查到
-- `cards_implemented` 是 `false`（**现在就该是 false**，等 P1 增量做完才变 true）
+- `counts.cards_due` + `counts.cards_held_back` == 所有 batch 里「没有 fsrs 或 fsrs.due <= now」的卡片数
+- 每条 `kind == "problem"` 的 item 的 `problem_id` 都能在 `problem_srs` 里查到
+- `cards_implemented` 是 `true`；`cards` 数组里每项都有 `batch_id` 和 `card_index`
 - 库里 0 行时 → `due: []`、`est_minutes: 0`、`by_course: []`，返回 200 而不是报错
 
+**冲刺覆盖层**（可选）：给课程 `metadata` 加 `{"exam_date": "<今天+3天>"}`，再请求一次：
+
+- `sprint.active` = `true`，`sprint.courses[0].days_to_exam` = 3
+- 该课的条目整体排到队首，且每条 `sprint: true`
+- **`problem_srs` 表里一行都不应变化**（这是 D3 的硬性要求，`tests/test_today_queue.py::test_sprint_does_not_touch_the_schedule` 就在测这个）
+- 加 `&sprint=false` 后排序应恢复成"等得最久的先来"
+
 **前端**：浏览器打开 `http://127.0.0.1:3001/`，第一屏应有 "Today's review / 今日复习" 卡，
-`counts.due` 与 curl 一致；点「开始 / Start」应跳到 `/course/<id>/practice?tab=quiz`。
+`counts` 与 curl 一致；题目行点进去跳 `?tab=quiz`，卡片行（带 `card` 徽标）跳 `?tab=flashcards`。
+冲刺激活时标题下方应出现琥珀色的 "Sprint: … exam in N days" 胶囊。
 
 > 别被 PowerShell 骗了：`Invoke-RestMethod | ConvertTo-Json` 会把 ISO 字符串**解析成 DateTime 再按本地时区
 > 重新序列化**，看起来像 API 返回了 `+08:00`。要核对时间就用 `(Invoke-WebRequest).Content` 看原始字符串。
@@ -572,3 +606,31 @@ curl -s http://127.0.0.1:8000/api/today | python3 -m json.tool | head -30
 - 现象：**覆盖率高于可用性** —— 有大量「看起来实现了、实际跑不通」的模块
 
 → 所以：**任何功能先跑再做，不要读 README 下结论。**（`/courses` `/dashboard` `/review` 三个路由就是这么发现是 404 的。）
+→ 目前已经亲手抓到的两个"看起来能用其实是坏的"：`demo_course.py` 的 `asset_type` 单复数不一致（M10-13）、
+`prompts.py` 的 `read_text()` 缺 encoding（M10-12）。**这个类型的问题还有更多，别信代码形状。**
+
+---
+
+## 11. 部署状态与待办
+
+| 项 | 状态 |
+|---|---|
+| 服务器代码 | `98bc125`（12-07 中午对齐）。**`198537b` / `10922af` 还没推上去** |
+| 服务器 :8000 / :3001 | 都在跑，3001 已绑 `127.0.0.1` |
+| 服务器数据库 | `~/.opentutor/data.db`，`problem_srs` 0 行（还没人答题），有 1 个 demo 课程 + 1 批卡片 |
+| GitHub 出网 | 当天断过一次（`SSL_ERROR_SYSCALL`），用 `git bundle` 绕过，见 §7.5 |
+
+**下次推服务器时的顺序**（GitHub 通就直接 `git switch -C main origin/main`，不通就用 §7.5 的 bundle）：
+
+1. 拉代码 → `git log --oneline -3` 对上 `10922af`
+2. 依赖没变（`requirements-core.txt` / `package.json` 未动）→ 不用重装
+3. 重启后端（**必须**，新增了 `services/sprint.py` 和路由字段）
+4. 重启前端（**必须**，新组件 + 新 i18n key）——记得 `--hostname 127.0.0.1`
+5. 验证 `/api/today` 里有 `sprint` 字段和 `cards_implemented: true`
+6. 别忘了 3001 重新确认仍是 `127.0.0.1:3001`
+
+**仍然欠着的部署债：**
+
+- [ ] 两个进程还是**会话级托管任务**，会话一断就死 → 需要 tmux / systemd（这是长期运行的唯一缺口）
+- [ ] `next build` 因 `esbuild` 二进制缺失大概率失败（M10-4）→ 生产构建前要补
+- [ ] 前端至今只在**本机**做过视觉验证，服务器上只有 HTTP 200
