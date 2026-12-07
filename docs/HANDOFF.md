@@ -1,12 +1,14 @@
 # HANDOFF — 自用学习系统（OpenTutor fork）当前进度与交接
 
-> **状态快照**：2026-12-04 20:05 (UTC+8)
-> **分支**：`main` @ `dab833d`（已推送到 `origin`）
+> **状态快照**：2026-12-07 12:40 (UTC+8)
+> **分支**：`main` @ `98bc125`（已推送到 `origin`）
 >
-> **实时状态（20:05 只读复测）**：代码 `dab833d` 且工作区干净；后端 `:8000/api/health` = **200**；
-> 前端 `:3001/` = **200**；`problem_srs` = **0 行**（新表已建、尚未被触发）；`learning_progress` = 1 行；
-> `MemAvailable` ≈ **1.20 GiB**。
-> ⚠️ 前端仍监听 `*:3001`（**全部网卡**），见 §7.4。
+> **这次更新做了什么**：把 `problem_srs` 的**读侧**补上了 —— `GET /api/today` 今日队列、
+> 首页第一屏改成队列、13 条后端测试。之前那张表是"只写不读"的空转状态。
+>
+> **测试基线（重要，先看这个再跑 pytest）**：全量 `pytest tests -q --no-cov` =
+> **5 failed, 1342 passed, 10 skipped**。这 5 个失败**在改动前就存在**（已用干净 worktree 在
+> `20fbb86` 上复现同一批），不是回归，见 §5 T0。
 > **本文写给谁**：接手这个仓库的下一个人 / 下一个 AI。
 > **阅读顺序**：本文 → `docs/PRD.md`（上游原意）→ `apps/api/services/progress/tracker.py`（第一刀改动所在）
 
@@ -14,13 +16,13 @@
 
 ## 0. 一句话现状
 
-**上游能跑，通病已定位，最致命的一个（记忆状态串味）已经在代码层面修好并验证。**
-现在缺的不是地基，是「让用户真正看到今日该复习什么」的那一层。
+**地基打完了，第一层用起来了。** 记忆状态串味已修，今日队列已经能读能看。
 
 ```
-能跑通：上传/导入 → 出题 → 答题 → FSRS 排期 → 统计
+能跑通：上传/导入 → 出题 → 答题 → FSRS 排期 → 统计 → **今日队列（首页第一屏）**
 已修好：题目级 FSRS（problem_srs），4 道题 = 4 条独立记忆状态
-还没做：今日队列 API、首页改造、冲刺覆盖层、题型注册表、回填
+已接通：GET /api/today 读这张表 → 首页渲染成卡片列表（实测 4 题、3 分钟、逾期 1.7 天）
+还没做：冲刺覆盖层、题型注册表、结构化判分、practice-loop 回填、卡片并入队列
 ```
 
 ---
@@ -169,14 +171,21 @@ Index("ix_problem_srs_user_due", "user_id", "next_review_at")                   
 
 ### 4.2 双轨写法（关键：**顺序**和**容错**）
 
-`_apply_fsrs_review(db, user_id, course_id, problem_id, progress, is_correct)`：
+后来又被拆成两个函数（`e242a06`），为的是**让上游函数保持原样**、方便合并 upstream：
 
-1. **先**写题目级 `problem_srs`（`problem_id is None` 时跳过）
-2. **再**跑上游原有的知识点级 `learning_progress`（**一字未改**）
+```python
+# tracker.py 里现在的样子
+if problem_id is not None:
+    await _apply_problem_fsrs_review(db, user_id, course_id, problem_id, is_correct)  # 本 fork 新增
+_apply_fsrs_review(progress, is_correct)                                                # 上游原样（同步）
+```
+
+1. **先**写题目级 `problem_srs`（`problem_id is None` 时整段跳过）
+2. **再**跑上游原有的知识点级 `learning_progress`（**一字未改**，签名也回到上游的样子）
 3. 题目级那段包在 `try/except (SQLAlchemyError, ValueError, TypeError)` 里 —— **失败只记日志，不让答题主流程 500**
 
-> 设计意图：这是一次「加表 + 加写」，**不是替换**。上游所有分析（mastery / BKT / gap）继续读 `learning_progress`，
-> 所以这次改动的回归风险应当很低 —— 但**这一点还没被测试证明**，见 §5 的 T0。
+> 设计意图：这是一次「加表 + 加写」，**不是替换**。上游所有分析（mastery / BKT / gap）继续读 `learning_progress`。
+> 回归风险已用测试证明：见 §5 T0 与 §4.5。
 
 ### 4.3 验证证据
 
@@ -201,40 +210,101 @@ Index("ix_problem_srs_user_due", "user_id", "next_review_at")                   
 → 表「自动出现」是正常的，**不要以为迁移跑了**。
 → 但 `20261204_0027` 是**认真写过的**，生产环境若关掉 `app_auto_create_tables`，必须真的执行迁移。
 
+### 4.5 读侧：`GET /api/today`（`98bc125`）
+
+**为什么要有它**：`problem_srs` 之前是"只写不读"——每答一次题都更新它，但系统里没有任何代码把它
+查出来，所以「今日该复习什么」根本无从显示。这个接口就是那张表的读侧。
+
+```
+GET /api/today?limit=200&course_id=<uuid>&ahead_hours=0
+→ {
+    generated_at,
+    counts: {due, overdue, upcoming},
+    est_minutes,
+    due:      [ item, ... ],      # 已经到期的，排好序
+    upcoming: [ item, ... ],      # 只有 ahead_hours>0 时才非空
+    cards: [],                    # 卡片轨道，见下
+    cards_implemented: false,
+    by_course: [{course_id, course_name, due, overdue, upcoming}]
+  }
+```
+
+**item 的字段口径（改之前先读懂）：**
+
+| 字段 | 口径 |
+|---|---|
+| `overdue` | `now - next_review_at > 24h`（`OVERDUE_THRESHOLD`）。刚到期不算逾期 |
+| `overdue_days` | 浮点天数，前端再格式化 |
+| `accuracy` | `total_correct / total_reviews`；**0 次作答时是 `null`**，不是 0（D11） |
+| `est_seconds` | 按题型的粗估：`tf` 20s、`mc` 45s、`fill_blank` 60s、`short_answer` 120s、`free_response` 180s |
+| `fsrs_stability` / `fsrs_difficulty` | 出参时四舍五入过，否则会漏出 `5.849943999999999` 这种浮点噪声 |
+
+**排序**：`next_review_at ASC, fsrs_stability ASC` —— 等得最久的先来；同一时刻到期的，最不稳定的先来。
+**这个 `ORDER BY` 就是冲刺覆盖层（D3）将来唯一被允许插入的位置**：只准改排序/筛选，不准改存储的排期。
+
+**已知缺口（故意留的，不是 bug）：**
+
+- `cards: []` + `cards_implemented: false` —— 卡片那套 FSRS 存在 `generated_assets.content` JSON 里
+  （§3.2），要遍历 JSON 才能算，所以显式报告"未实现"，而不是假装空队列就是全部
+- 没有 `sprint_boosted` 段，等 P4
+- 时区：SQLite 取出来是 naive，统一按 UTC 附回 tzinfo（`_as_aware`）。**别用 `datetime.now()` 无 tz 版本去比**
+
+**前端落点**：`apps/web/src/components/sections/today-queue-section.tsx`，在首页 `page.tsx` 里排第一块（D6）。
+首页标题也从 `dashboard.title` 换成了 `today.pageTitle`（"Today" / "今日"）。点「开始」跳
+`/course/{course_id}/practice?tab=quiz`。
+
+**测试**：`tests/test_today_queue.py`，13 条，覆盖空队列 / 分桶 / 逾期阈值 / 排序 / 课程筛选 / limit /
+archived 排除 / accuracy 为 null / 用户隔离。
+
+### 4.6 回归证据（T0 的答案已经有了）
+
+| 项 | 结果 |
+|---|---|
+| 全量后端 `pytest tests -q --no-cov` | **5 failed, 1342 passed, 10 skipped**（12m56s） |
+| 干净 worktree 在改动前 `20fbb86` 上跑同 5 个用例 | **同样 5 failed, 21 passed** |
+| 结论 | 5 个失败是**环境/上游的老问题**，本次改动 **0 回归** |
+
+那 5 个是：
+
+1. `test_optimization_features.py::TestTeachingAgentPrompt` ×4 —— `UnicodeDecodeError: 'gbk' codec`
+   读 `apps/api/prompts/teaching_strategies.md`。**代码里 `read_text()` 没写 `encoding="utf-8"`**，
+   在 Windows 上按 ANSI 解码就炸；Linux CI 默认 UTF-8 所以上游一直没发现。→ 记为 **M10-12**
+2. `test_url_validation.py::test_rejects_unresolvable` —— 这台机器 DNS 行为不同，URL 先被判定为
+   "Internal URLs are not allowed"，没走到 "resolved" 分支
+
+前端：`vitest run` = **42 files / 252 tests 全过**；`tsc --noEmit` 无输出；`eslint` 干净。
+
 ---
 
 ## 5. 待办清单（按优先级，直接可开工）
 
-### T0（先做，半天）—— 跑测试，证明没打断上游
+### T0（已完成，别重复劳动）—— 测试基线已经拿到
 
 ```bash
-cd apps/api && .venv/bin/python -m pytest -q
+cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
+# 期望：5 failed, 1342 passed, 10 skipped
 ```
 
-这次改动是「双写」，理论上无回归风险，但**回归风险 ≠ 0**。基线是什么样要先知道：
+这 5 个失败**改之前就有**（§4.6 有干净 worktree 的复现证据）。判断标准因此变成：
 
-- 如果**改之前就红**：记下来，别试图全修
-- 如果**改之后才红**：立刻回滚 `dab833d` 再想
+- **失败数 > 5，或出现新的文件名** → 有回归，先查
+- 仍然是那 5 个 → 正常，别去修（其中 4 个是上游 Windows 编码 bug，修了会动到上游文件）
 
-### P1（1–2 天）—— `GET /api/today` + 首页今日队列（对应 A1 / M1 / D6）
+> 想自己确认基线：`git worktree add <临时目录> <改动前的 commit>`，在那边跑同一条命令，
+> 跑完 `git worktree remove <临时目录>`（**不要加 `--force`**，安全策略会拦）。
 
-**这是当前最高杠杆的一步。** 地基已经在了，但**没有任何地方读 `problem_srs`** ——表在空转。
+### P1（已完成 `98bc125`）—— `GET /api/today` + 首页今日队列（A1 / M1 / D6）
 
-```python
-GET /api/today
-→ {
-    due:      [ {problem_id, course_id, title, next_review_at, overdue_days, ...} ],
-    overdue:  [...],                     # next_review_at < now - 1d
-    cards:    [...],                     # 来自 generated_assets JSON（§3.2 的第二条轨道）
-    sprint_boosted: [...],               # P4 之后才有
-    est_minutes: int,
-    by_course:   [{course_id, name, due_count}]
-  }
-```
+已经交付，细节见 §4.5。**不要再重写它。** 留给后续的是两个明确的增量：
 
-排序建议：`overdue_days DESC, next_review_at ASC, fsrs_stability ASC`（越容易忘的越靠前）。
+1. **把卡片并入队列**：`cards_implemented` 改成 `true`。做法是遍历
+   `generated_assets.content.cards[i].fsrs`，按 `due <= horizon` 过滤，再和题目列表合并排序。
+   注意 `generated_assets` 是 JSON 列，`Alembic`/SQL 帮不上忙，只能取出来在 Python 里算。
+2. **冲刺覆盖层的插入点**：`routers/today.py` 的 `order_by` 之后、序列化之前。
+   只准改顺序和筛选，**不准改 `next_review_at`**。
 
-**注意**：第一次实现可以**只做题目轨**，卡片轨留 `cards: []` 占位。不要为了「一屏完整」卡住。
+如果要做 UI 打磨：现在是"标题 + 队列卡 + 原仪表盘"。真要彻底贯彻 D6，下一步是把仪表盘剩下的板块
+收进 `/analytics` 或折叠区，首页只留队列 + 课程入口。
 
 ### P2（2 天）—— 评分模型扩展 + 结构化判分（M4 / A5 / D4）
 
@@ -303,15 +373,16 @@ GET /api/today
 |---|---|---|---|
 | M10-1 | ✅ 已解决 | `content_node_id` 为 NULL → 所有题共用一条 FSRS | `problem_srs` 按 `problem_id` 独立 |
 | M10-2 | ✅ 已决策 + 实现 | 无题目级 FSRS | D12：自建 `problem_srs` |
-| M10-3 | ⏳ 待处理 | 三条轨道（表 / 表 / JSON）无法统一聚合 | 今日队列做多源聚合（§5 P1） |
+| M10-3 | 🔶 部分 | 三条轨道（`problem_srs` / `learning_progress` / JSON 卡片）无法统一聚合 | 题目轨已由 `/api/today` 覆盖；**卡片轨仍缺**（`cards_implemented: false`） |
 | M10-4 | ⏳ 待处理 | `esbuild@0.28.2` / `unrs-resolver` 的 postinstall 被 npm 11 `allowScripts` 挡 | dev 可用（Turbopack）；**`next build` 前必须补** |
-| M10-5 | 📝 记录 | 路由与直觉不符：`/courses` `/dashboard` `/review` 均 404 | 真实路由：`/`、`/course/[id]`、`/analytics`、`/new`、`/settings`、`/onboarding`、`/setup` |
+| M10-5 | 📝 记录 | 路由与直觉不符：`/courses` `/dashboard` `/review` 均 404 | 真实路由：`/`、`/course/[id]`、`/course/[id]/practice`、`/analytics`、`/new`、`/settings`、`/onboarding`、`/setup` |
 | M10-6 | 📝 记录 | 宝塔环境的 npm cache 指向 root 拥有的目录 | `export npm_config_cache=<repo>/.npm-cache` |
 | M10-7 | ⚠️ 安全 | `next dev` 默认绑 `0.0.0.0` | 必须加 `--hostname 127.0.0.1`，否则安全组一放通就裸奔公网 |
 | M10-8 | 🔁 复现 | 沙箱里 `nohup &` 会被 `--die-with-parent` 杀 | 用托管后台任务 / tmux / systemd |
 | M10-9 | 📝 记录 | 数据库不在仓库里，在 `~/.opentutor/data.db` | **备份必须单独覆盖这个路径** |
 | M10-10 | 🔍 观察 | 无 LLM 时**首次**答题提交可能返回 503，重试即 200 | 大概率是 LLM 分类器冷启动 + 熔断器切换；**配好 key 后需复查是否消失** |
 | M10-11 | ⚠️ 阻断 | `free_response` 被上游硬拒（`4530cb1`） | D4 的实现路径要重选（§3.3） |
+| M10-12 | 🐞 上游 bug | `services/agent/agents/prompts.py:46` 用 `md_path.read_text()` **没写 `encoding="utf-8"`**，Windows 上按 GBK 解码 → `UnicodeDecodeError`（4 个测试因此红） | 改成 `read_text(encoding="utf-8")`。会动上游文件，所以暂时**只记录不修**；Linux 上无影响 |
 
 ---
 
@@ -332,7 +403,12 @@ uv pip install --python .venv\Scripts\python.exe -r requirements-core.txt `
 ```
 
 - `/api/health` → 200，`/docs` → 200
-- **前端本机尚未安装**（`apps/web/node_modules` 不存在）。要跑：`cd apps\web; npm ci`，然后 `npm run dev -- --hostname 127.0.0.1`（端口 3001）
+- **前端本机已装好**（`apps/web/node_modules`，`npm ci` 约 1 分钟 / 962 包）。跑法：
+  ```powershell
+  cd apps\web
+  npm run dev -- --hostname 127.0.0.1      # 脚本自带 --port 3001
+  ```
+  验证过：`tsc --noEmit` 无输出、`vitest run` 252 全过、`eslint` 干净、`/` 200、`/api/health` 经 rewrite 200
 
 ### 7.2 服务器（Linux，长期运行位置）
 
@@ -416,6 +492,25 @@ PY
 python3 -c "import sqlite3,os;c=sqlite3.connect(os.path.expanduser('~/.opentutor/data.db'));print(sorted(r[0] for r in c.execute(\"select name from sqlite_master where type='table'\")))"
 # 期望包含 problem_srs
 ```
+
+### 8.4 今日队列是否真的读到了那张表
+
+```bash
+curl -s http://127.0.0.1:8000/api/today | python3 -m json.tool | head -30
+```
+
+**通过标准**（和 8.1 的库对得上）：
+
+- `counts.due` == `problem_srs` 里 `next_review_at <= now` 的行数
+- 每条 item 的 `problem_id` 都能在 `problem_srs` 里查到
+- `cards_implemented` 是 `false`（**现在就该是 false**，等 P1 增量做完才变 true）
+- 库里 0 行时 → `due: []`、`est_minutes: 0`、`by_course: []`，返回 200 而不是报错
+
+**前端**：浏览器打开 `http://127.0.0.1:3001/`，第一屏应有 "Today's review / 今日复习" 卡，
+`counts.due` 与 curl 一致；点「开始 / Start」应跳到 `/course/<id>/practice?tab=quiz`。
+
+> 别被 PowerShell 骗了：`Invoke-RestMethod | ConvertTo-Json` 会把 ISO 字符串**解析成 DateTime 再按本地时区
+> 重新序列化**，看起来像 API 返回了 `+08:00`。要核对时间就用 `(Invoke-WebRequest).Content` 看原始字符串。
 
 ---
 
