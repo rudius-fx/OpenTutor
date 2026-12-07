@@ -414,6 +414,7 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 | M10-11 | ⚠️ 阻断 | `free_response` 被上游硬拒（`4530cb1`） | D4 的实现路径要重选（§3.3） |
 | M10-12 | 🐞 上游 bug | `services/agent/agents/prompts.py:46` 用 `md_path.read_text()` **没写 `encoding="utf-8"`**，Windows 上按 GBK 解码 → `UnicodeDecodeError`（4 个测试因此红） | 改成 `read_text(encoding="utf-8")`。会动上游文件，所以暂时**只记录不修**；Linux 上无影响 |
 | M10-13 | ✅ 已修 `198537b` | `services/templates/demo_course.py` 播种卡片用 `asset_type="flashcard"`（单数），而 `routers/flashcards.py`、anki 导出、agent 工具等 **9 处读写全用 `"flashcards"`（复数）** → demo 卡片对所有接口都不可见，整条卡片链路看起来像坏的 | 改成复数；`/api/today` 另外同时接受两种拼写，兼容已播种的旧数据 |
+| M10-14 | ✅ 已修 `v0.1.2` | **构建期依赖 Google Fonts**：`app/layout.tsx` 用 `next/font/google` 加载 `Space_Grotesk`，`next build` 会在构建时去 `fonts.googleapis.com` 下载字体文件。`next dev` 只是宽限（回退系统字体 + 告警），**只有 build 会硬失败**（`EAI_AGAIN`），所以「dev 能跑」不能证明「能发版」。这台机器访问不了 Google，`release.sh` 的第 5 步会直接卡住 | 删掉 `next/font/google` 与 `Space_Grotesk` 常量；`globals.css` 把 `var(--font-space-grotesk)` 换成字面量 `"Space Grotesk"`。**第二处不能漏**：`var()` 引用未定义变量会让整条声明失效，字体退化成衬线体。若要恢复原字形，用 `next/font/local` 把 woff2 提交进仓库 |
 
 ---
 
