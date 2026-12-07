@@ -146,7 +146,11 @@ async def update_quiz_result(
     except (ValueError, RuntimeError, OSError, SQLAlchemyError):
         logger.exception("Mastery snapshot failed (best-effort)")
 
-    await _apply_fsrs_review(db, user_id, course_id, problem_id, progress, is_correct)
+    # FSRS 双轨：先题目级（本 fork 新增，problem_srs），再知识点级（上游原样，learning_progress）。
+    # 题目轨是独立函数、自带容错，失败不会影响知识点轨和答题主流程。
+    if problem_id is not None:
+        await _apply_problem_fsrs_review(db, user_id, course_id, problem_id, is_correct)
+    _apply_fsrs_review(progress, is_correct)
 
     if progress.mastery_score >= 0.8 and progress.quiz_attempts >= 3:
         progress.status = "mastered"
@@ -156,85 +160,84 @@ async def update_quiz_result(
     return progress
 
 
-async def _apply_fsrs_review(
+async def _apply_problem_fsrs_review(
     db: AsyncSession,
     user_id: uuid.UUID,
     course_id: uuid.UUID,
-    problem_id: uuid.UUID | None,
-    progress: LearningProgress,
+    problem_id: uuid.UUID,
     is_correct: bool,
+    now: datetime | None = None,
 ) -> None:
-    """Apply an FSRS review on two independent tracks.
+    """题目级 FSRS 复习（本 fork 新增，见 docs/HANDOFF.md §4 / D12）。
 
-    Track 1 — per-problem (added here): ``problem_srs`` is keyed by
-    ``(user_id, problem_id)`` and is the single source of truth for
-    "which problem should come back next". Without it, two questions under
-    the same knowledge point share one stability pair, and problems whose
-    ``content_node_id`` is NULL collapse onto a single row.
+    ``problem_srs`` 以 ``(user_id, problem_id)`` 为键，是「哪道题该回来复习」的唯一来源。
+    上游只有知识点级的 ``learning_progress``：同一知识点下的不同题共用一组 stability，
+    ``content_node_id`` 为 NULL 时整门课的题会挤进同一行，互相污染。
 
-    Track 2 — per-concept (upstream, unchanged): ``learning_progress`` keeps
-    its own FSRS fields as a coarse "how strong is this knowledge point"
-    signal for mastery / BKT. It no longer drives problem scheduling, but it
-    is left in place so existing analytics and API consumers keep working.
+    与上游 ``_apply_fsrs_review`` 刻意保持为两个独立函数：上游函数签名与行为一字不改，
+    便于合并 upstream、也让上游单测保持有效。
+
+    尽力而为：查询/计算异常只记日志，不抛出，不让答题主流程 500。
     """
     rating = 3 if is_correct else 1
-    now = _utcnow()
+    now = now or _utcnow()
+    try:
+        from models.problem_srs import ProblemSRS
 
-    # --- Track 1: per-problem scheduling -------------------------------------
-    if problem_id is not None:
-        try:
-            from models.problem_srs import ProblemSRS
-
-            srs = (
-                await db.execute(
-                    select(ProblemSRS).where(
-                        ProblemSRS.user_id == user_id,
-                        ProblemSRS.problem_id == problem_id,
-                    )
+        srs = (
+            await db.execute(
+                select(ProblemSRS).where(
+                    ProblemSRS.user_id == user_id,
+                    ProblemSRS.problem_id == problem_id,
                 )
-            ).scalar_one_or_none()
-
-            if srs is None:
-                srs = ProblemSRS(
-                    user_id=user_id,
-                    problem_id=problem_id,
-                    course_id=course_id,
-                    fsrs_difficulty=5.0,
-                    fsrs_stability=0.0,
-                    fsrs_reps=0,
-                    fsrs_lapses=0,
-                    fsrs_state="new",
-                    total_reviews=0,
-                    total_correct=0,
-                )
-                db.add(srs)
-
-            problem_card = FSRSCard(
-                difficulty=srs.fsrs_difficulty,
-                stability=srs.fsrs_stability,
-                reps=srs.fsrs_reps,
-                lapses=srs.fsrs_lapses,
-                last_review=srs.last_reviewed_at,
-                due=srs.next_review_at,
-                state=srs.fsrs_state,
             )
-            updated_problem_card, _problem_log = review_card(problem_card, rating, now)
+        ).scalar_one_or_none()
 
-            srs.fsrs_difficulty = updated_problem_card.difficulty
-            srs.fsrs_stability = updated_problem_card.stability
-            srs.fsrs_reps = updated_problem_card.reps
-            srs.fsrs_lapses = updated_problem_card.lapses
-            srs.fsrs_state = updated_problem_card.state
-            srs.next_review_at = updated_problem_card.due
-            srs.last_reviewed_at = now
-            srs.last_rating = rating
-            srs.total_reviews = (srs.total_reviews or 0) + 1
-            if is_correct:
-                srs.total_correct = (srs.total_correct or 0) + 1
-        except (SQLAlchemyError, ValueError, TypeError):
-            logger.exception("Per-problem FSRS update failed (best-effort)")
+        if srs is None:
+            srs = ProblemSRS(
+                user_id=user_id,
+                problem_id=problem_id,
+                course_id=course_id,
+                fsrs_difficulty=5.0,
+                fsrs_stability=0.0,
+                fsrs_reps=0,
+                fsrs_lapses=0,
+                fsrs_state="new",
+                total_reviews=0,
+                total_correct=0,
+            )
+            add_result = db.add(srs)
+            if inspect.isawaitable(add_result):
+                await add_result
 
-    # --- Track 2: per-concept (upstream behaviour, kept as-is) ---------------
+        problem_card = FSRSCard(
+            difficulty=srs.fsrs_difficulty,
+            stability=srs.fsrs_stability,
+            reps=srs.fsrs_reps,
+            lapses=srs.fsrs_lapses,
+            last_review=srs.last_reviewed_at,
+            due=srs.next_review_at,
+            state=srs.fsrs_state,
+        )
+        updated, _log = review_card(problem_card, rating, now)
+
+        srs.fsrs_difficulty = updated.difficulty
+        srs.fsrs_stability = updated.stability
+        srs.fsrs_reps = updated.reps
+        srs.fsrs_lapses = updated.lapses
+        srs.fsrs_state = updated.state
+        srs.next_review_at = updated.due
+        srs.last_reviewed_at = now
+        srs.last_rating = rating
+        srs.total_reviews = (srs.total_reviews or 0) + 1
+        if is_correct:
+            srs.total_correct = (srs.total_correct or 0) + 1
+    except (SQLAlchemyError, ValueError, TypeError):
+        logger.exception("Per-problem FSRS update failed (best-effort)")
+
+
+def _apply_fsrs_review(progress: LearningProgress, is_correct: bool) -> None:
+    """Apply FSRS review to update spaced repetition fields."""
     card = FSRSCard(
         difficulty=progress.fsrs_difficulty,
         stability=progress.fsrs_stability,
@@ -244,6 +247,8 @@ async def _apply_fsrs_review(
         due=progress.next_review_at,
         state=progress.fsrs_state,
     )
+    rating = 3 if is_correct else 1
+    now = _utcnow()
     updated_card, _log = review_card(card, rating, now)
     progress.fsrs_difficulty = updated_card.difficulty
     progress.fsrs_stability = updated_card.stability
