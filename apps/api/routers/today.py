@@ -32,6 +32,7 @@ from models.practice import PracticeProblem
 from models.problem_srs import ProblemSRS
 from models.user import User
 from services.auth.dependency import get_current_user
+from services.sprint import SprintInfo, rank_key, sprint_info
 
 router = APIRouter()
 
@@ -211,6 +212,10 @@ async def get_today_queue(
         le=500,
         description="How many never-reviewed flashcards to admit (0 disables them).",
     ),
+    sprint: bool = Query(
+        True,
+        description="Apply the exam sprint overlay (re-ranks only; never rewrites a schedule).",
+    ),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -259,14 +264,25 @@ async def get_today_queue(
     asset_rows = (await db.execute(asset_stmt)).all()
 
     # --- Assemble ------------------------------------------------------------
-    ranked: list[tuple[tuple[float, int, float], dict[str, Any]]] = []
+    ranked: list[tuple[tuple, dict[str, Any]]] = []
     cards_payload: list[dict[str, Any]] = []
     by_course: dict[str, dict[str, Any]] = {}
     new_candidates: list[tuple[tuple[str, str, int], dict[str, Any], dict[str, Any], datetime]] = []
     cards_held_back = 0
 
-    def course_bucket(cid: str, name: str | None) -> dict[str, Any]:
-        return by_course.setdefault(
+    today_date = now.date()
+    sprint_by_course: dict[str, SprintInfo] = {}
+
+    def sprint_of(course: Course) -> SprintInfo:
+        key = str(course.id)
+        info = sprint_by_course.get(key)
+        if info is None:
+            info = sprint_info(course.metadata_ if sprint else None, today_date)
+            sprint_by_course[key] = info
+        return info
+
+    def course_bucket(cid: str, name: str | None, info: SprintInfo | None = None) -> dict[str, Any]:
+        entry = by_course.setdefault(
             cid,
             {
                 "course_id": cid,
@@ -275,19 +291,30 @@ async def get_today_queue(
                 "overdue": 0,
                 "upcoming": 0,
                 "cards_due": 0,
+                "sprint": False,
+                "days_to_exam": None,
             },
         )
+        if info is not None:
+            entry["sprint"] = info.active
+            entry["days_to_exam"] = info.days_left
+        return entry
 
-    def admit(item: dict[str, Any], when: datetime, rank: int, stability: float) -> None:
-        ranked.append(((when.timestamp(), rank, stability), item))
+    def admit(item: dict[str, Any], when: datetime, kind_rank: int, stability: float, info: SprintInfo) -> None:
+        # Sprint rank first, then waiting time; kind_rank only breaks exact ties
+        # so a problem never displaces an equally-due card by accident.
+        ranked.append((rank_key(info, when, stability) + (kind_rank,), item))
 
     for srs, problem, course in rows:
+        info = sprint_of(course)
         item = _serialize_problem(srs, problem, course, now)
+        item["sprint"] = info.active
+        item["days_to_exam"] = info.days_left
         next_review = _as_aware(srs.next_review_at)
         bucket = "upcoming" if (next_review is not None and next_review > now) else "due"
         item["bucket"] = bucket
-        admit(item, next_review or now, 0, item["fsrs_stability"])
-        entry = course_bucket(item["course_id"], item["course_name"])
+        admit(item, next_review or now, 0, item["fsrs_stability"], info)
+        entry = course_bucket(item["course_id"], item["course_name"], info)
         entry[bucket] += 1
         if item["overdue"]:
             entry["overdue"] += 1
@@ -302,6 +329,8 @@ async def get_today_queue(
         raw_cards = (content or {}).get("cards") or []
         if not isinstance(raw_cards, list):
             continue
+
+        info = sprint_of(course)
 
         for index, card in enumerate(raw_cards):
             if not isinstance(card, dict):
@@ -321,6 +350,7 @@ async def get_today_queue(
                         ),
                         payload,
                         now,
+                        info,
                     )
                 )
                 continue
@@ -328,10 +358,12 @@ async def get_today_queue(
             item = _serialize_card(
                 card, batch=asset, course=course, index=index, due_at=due_at, now=now
             )
+            item["sprint"] = info.active
+            item["days_to_exam"] = info.days_left
             item["bucket"] = "upcoming" if due_at > now else "due"
-            admit(item, due_at, 1, item["fsrs_stability"])
+            admit(item, due_at, 1, item["fsrs_stability"], info)
             cards_payload.append(payload)
-            entry = course_bucket(str(course.id), course.name)
+            entry = course_bucket(str(course.id), course.name, info)
             entry["cards_due"] += 1
             if item["bucket"] == "upcoming":
                 entry["upcoming"] += 1
@@ -339,11 +371,13 @@ async def get_today_queue(
     # New cards enter last-in-first-out by course name so a day's intake is
     # stable across refreshes instead of following dict order.
     new_candidates.sort(key=lambda item: item[0])
-    for _key, item, payload, when in new_candidates[: max(0, new_cards)]:
+    for _key, item, payload, when, info in new_candidates[: max(0, new_cards)]:
+        item["sprint"] = info.active
+        item["days_to_exam"] = info.days_left
         item["bucket"] = "due"
-        admit(item, when, 1, item["fsrs_stability"])
+        admit(item, when, 1, item["fsrs_stability"], info)
         cards_payload.append(payload)
-        course_bucket(item["course_id"], item["course_name"])["cards_due"] += 1
+        course_bucket(item["course_id"], item["course_name"], info)["cards_due"] += 1
     cards_held_back = max(0, len(new_candidates) - max(0, new_cards))
 
     ranked.sort(key=lambda pair: pair[0])
@@ -376,10 +410,26 @@ async def get_today_queue(
         # /api/flashcards/review.
         "cards": cards_payload,
         "cards_implemented": True,
+        # Which courses are in a sprint right now. Read-only report: the overlay
+        # changed the order, it did not touch a single stored interval.
+        "sprint": {
+            "enabled": sprint,
+            "active": any(info.active for info in sprint_by_course.values()),
+            "courses": [
+                {
+                    "course_id": cid,
+                    "exam_date": info.exam_date.isoformat() if info.exam_date else None,
+                    "days_to_exam": info.days_left,
+                    "window_days": info.window_days,
+                }
+                for cid, info in sorted(sprint_by_course.items())
+                if info.active
+            ],
+        },
         "by_course": sorted(
             by_course.values(),
             key=lambda entry: (
-                -(entry["due"] + entry["cards_due"]),
+                -entry["due"] - entry["cards_due"],
                 -entry["overdue"],
                 entry["course_name"] or "",
             ),

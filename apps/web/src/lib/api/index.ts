@@ -252,4 +252,6 @@ export type {
   TodayQueueCounts,
   TodayCourseBreakdown,
   TodayQueueParams,
+  SprintState,
+  SprintCourse,
 } from "./today";

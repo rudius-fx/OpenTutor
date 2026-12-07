@@ -26,6 +26,9 @@ interface TodayQueueItemBase {
   /** null when there is no evidence yet (never 0). Cards always null. */
   accuracy: number | null;
   est_seconds: number;
+  /** Course is inside its exam sprint window right now. */
+  sprint: boolean;
+  days_to_exam: number | null;
 }
 
 export interface TodayQueueProblem extends TodayQueueItemBase {
@@ -58,6 +61,21 @@ export interface TodayCourseBreakdown {
   overdue: number;
   upcoming: number;
   cards_due: number;
+  sprint: boolean;
+  days_to_exam: number | null;
+}
+
+export interface SprintCourse {
+  course_id: string;
+  exam_date: string | null;
+  days_to_exam: number | null;
+  window_days: number;
+}
+
+export interface SprintState {
+  enabled: boolean;
+  active: boolean;
+  courses: SprintCourse[];
 }
 
 export interface TodayQueueCounts {
@@ -83,6 +101,8 @@ export interface TodayQueue {
   cards: unknown[];
   cards_implemented: boolean;
   by_course: TodayCourseBreakdown[];
+  /** Exam sprint overlay state. It re-ranks the queue; it never reschedules. */
+  sprint: SprintState;
 }
 
 export interface TodayQueueParams {

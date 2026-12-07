@@ -18,6 +18,7 @@ from models.practice import PracticeProblem
 from models.problem_srs import ProblemSRS
 from models.user import User
 from routers.today import OVERDUE_THRESHOLD, get_today_queue
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -105,12 +106,13 @@ async def _make_due(
     return problem
 
 
-async def _queue(db, user, *, limit=200, course_id=None, ahead_hours=0, new_cards=20):
+async def _queue(db, user, *, limit=200, course_id=None, ahead_hours=0, new_cards=20, sprint=True):
     return await get_today_queue(
         limit=limit,
         course_id=course_id,
         ahead_hours=ahead_hours,
         new_cards=new_cards,
+        sprint=sprint,
         user=user,
         db=db,
     )
@@ -469,4 +471,88 @@ async def test_cards_count_toward_the_time_estimate(db, user, course):
     assert result["due"][0]["est_seconds"] == 25
     assert result["est_minutes"] == 1
     assert result["by_course"][0]["cards_due"] == 1
+
+
+# ── Sprint overlay (D3: re-ranks only, never reschedules) ──
+
+
+def _exam_in(days: int) -> str:
+    return (_now().date() + timedelta(days=days)).isoformat()
+
+
+async def _make_course(db, user, name, metadata=None):
+    c = Course(id=uuid.uuid4(), user_id=user.id, name=name, metadata_=metadata or {})
+    db.add(c)
+    await db.flush()
+    return c
+
+
+@pytest.mark.asyncio
+async def test_sprint_course_outranks_a_longer_waiting_one(db, user):
+    normal = await _make_course(db, user, "Normal")
+    exam_course = await _make_course(db, user, "Exam Soon", {"exam_date": _exam_in(3)})
+
+    await _make_due(db, user, normal, due_in=timedelta(days=-7), question="week old")
+    await _make_due(db, user, exam_course, due_in=timedelta(hours=-1), question="exam soon")
+
+    boosted = await _queue(db, user)
+
+    assert [item["question"] for item in boosted["due"]] == ["exam soon", "week old"]
+    assert boosted["due"][0]["sprint"] is True
+    assert boosted["due"][0]["days_to_exam"] == 3
+    assert boosted["due"][1]["sprint"] is False
+
+
+@pytest.mark.asyncio
+async def test_sprint_can_be_switched_off(db, user):
+    normal = await _make_course(db, user, "Normal")
+    exam_course = await _make_course(db, user, "Exam Soon", {"exam_date": _exam_in(3)})
+
+    await _make_due(db, user, normal, due_in=timedelta(days=-7), question="week old")
+    await _make_due(db, user, exam_course, due_in=timedelta(hours=-1), question="exam soon")
+
+    plain = await _queue(db, user, sprint=False)
+
+    assert [item["question"] for item in plain["due"]] == ["week old", "exam soon"]
+    assert plain["sprint"] == {"enabled": False, "active": False, "courses": []}
+    assert plain["due"][1]["sprint"] is False
+
+
+@pytest.mark.asyncio
+async def test_sprint_summary_reports_the_course(db, user):
+    exam_course = await _make_course(db, user, "Exam Soon", {"exam_date": _exam_in(2)})
+    await _make_due(db, user, exam_course, due_in=timedelta(hours=-1))
+
+    result = await _queue(db, user)
+
+    assert result["sprint"]["enabled"] is True
+    assert result["sprint"]["active"] is True
+    assert len(result["sprint"]["courses"]) == 1
+    entry = result["sprint"]["courses"][0]
+    assert entry["course_id"] == str(exam_course.id)
+    assert entry["days_to_exam"] == 2
+    assert result["by_course"][0]["sprint"] is True
+
+
+@pytest.mark.asyncio
+async def test_sprint_does_not_touch_the_schedule(db, user):
+    """The overlay may reorder, never reschedule — the stored row must be identical."""
+    normal = await _make_course(db, user, "Normal")
+    exam_course = await _make_course(db, user, "Exam Soon", {"exam_date": _exam_in(3)})
+    older = await _make_due(db, user, normal, due_in=timedelta(days=-7))
+    newer = await _make_due(db, user, exam_course, due_in=timedelta(hours=-1))
+
+    before = {
+        row.problem_id: row.next_review_at
+        for row in (await db.execute(select(ProblemSRS))).scalars().all()
+    }
+
+    await _queue(db, user)
+
+    after = {
+        row.problem_id: row.next_review_at
+        for row in (await db.execute(select(ProblemSRS))).scalars().all()
+    }
+    assert before == after
+    assert older.id in after and newer.id in after
 

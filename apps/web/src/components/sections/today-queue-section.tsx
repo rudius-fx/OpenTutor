@@ -55,6 +55,11 @@ function QueueItemRow({
                 {t("today.kind.card")}
               </span>
             )}
+            {item.sprint && (
+              <span className="rounded-full bg-warning-muted px-1.5 py-0.5 text-[10px] font-medium text-warning">
+                {t("today.sprint.badge")}
+              </span>
+            )}
             <span className="truncate">{item.course_name}</span>
             <span aria-hidden="true">·</span>
             <span>
@@ -150,6 +155,21 @@ export function TodayQueueSection() {
       .replace("{minutes}", String(queue?.est_minutes ?? 0));
   })();
 
+  // The overlay only re-ranks, so all we surface is "this course is sprinting".
+  const sprintBanner = (() => {
+    const sprint = queue?.sprint;
+    if (!sprint?.active || sprint.courses.length === 0) return null;
+    const entry = sprint.courses[0];
+    const courseName =
+      queue?.by_course.find((c) => c.course_id === entry.course_id)?.course_name ?? "";
+    const days = entry.days_to_exam;
+    if (days == null) return t("today.sprint.forced").replace("{course}", courseName);
+    if (days <= 0) return t("today.sprint.today").replace("{course}", courseName);
+    return t("today.sprint.banner")
+      .replace("{course}", courseName)
+      .replace("{days}", String(days));
+  })();
+
   return (
     <section className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-5 card-shadow sm:p-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -158,6 +178,11 @@ export function TodayQueueSection() {
             {t("today.title")}
           </h2>
           <p className="text-sm text-muted-foreground">{summary}</p>
+          {sprintBanner && (
+            <p className="w-fit rounded-full bg-warning-muted px-2 py-0.5 text-[11px] font-medium text-warning">
+              {sprintBanner}
+            </p>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
