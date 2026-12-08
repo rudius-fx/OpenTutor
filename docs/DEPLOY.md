@@ -116,6 +116,48 @@ scripts/release.sh v0.1.1
 scripts/release.sh v0.1.1 --dry-run
 ```
 
+## 3.1 v0.2.0 上线清单（登录页 + i18n）
+
+标签：`v0.2.0`（`a5da3b6`）。代码来自 GitHub，不必打 bundle。
+
+**0. 先看不动手**
+
+```bash
+cd /home/dsh/OpenTutor
+git fetch origin --tags
+git tag -l 'v0.2.*'                                  # 应能看到 v0.2.0
+git merge-base --is-ancestor HEAD v0.2.0 && echo OK   # OK = 可以快进
+OPENTUTOR_API_PORT=8008 OPENTUTOR_WEB_PORT=3003 scripts/release.sh v0.2.0 --dry-run
+```
+
+**1. 发版**（面板里先把两个项目点起来，脚本末尾要你按回车）
+
+```bash
+OPENTUTOR_API_PORT=8008 OPENTUTOR_WEB_PORT=3003 scripts/release.sh v0.2.0
+```
+
+**2. 自检**（都在服务器上跑）
+
+```bash
+curl -s -o /dev/null -w 'health   %{http_code}\n' http://127.0.0.1:8008/api/health
+curl -s -o /dev/null -w 'web      %{http_code}\n' http://127.0.0.1:3003/
+curl -s -o /dev/null -w 'auth     %{http_code}\n' http://127.0.0.1:8008/api/auth/status
+curl -s -o /dev/null -w 'login503 %{http_code}\n' -X POST http://127.0.0.1:8008/api/auth/login \
+  -H 'Content-Type: application/json' -d '{"email":"a@b.co","password":"x"}'
+curl -s http://127.0.0.1:8008/api/today | head -c 120; echo
+```
+
+期望：`200 / 200 / 200 / 503`，`/api/today` 有 JSON。
+`login503` 是**对的** —— 还没开鉴权，登录端点明确回 503 而不是 404。
+
+**3. 外侧确认**（浏览器 / 你自己的机器）
+
+- `https://study.rudiusfx.cn/` 正常
+- `https://study.rudiusfx.cn/login` 会**跳回首页**（鉴权关着，没有可登录的东西）
+
+到这里就等于旧功能 + 登录页代码上线了，行为与发版前一致；
+真正开始用登录页，走 §7.1。
+
 ## 4. 回滚
 
 回滚和发版是同一条命令：
