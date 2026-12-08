@@ -15,7 +15,9 @@
 | `NEXT_PUBLIC_API_URL` | `http://127.0.0.1:8008/api` | **构建时烧进产物**，端口变了必须重建前端 |
 | 域名 | **`study.rudiusfx.cn`** → `122.51.13.231` | 已备案，80 → 443 301 |
 | 证书 | TrustAsia LiteSSL RSA CA 2025，**90 天自动续签** | 续期走 **80 端口**的 `/.well-known`，不受 443 白名单影响 |
-| 访问控制 | **IP 白名单**（见 `deploy/selfhost/nginx.conf.example`） | 应用层还没有鉴权，登录页做完之前靠这层挡 |
+| 访问控制 | **IP 白名单**（见 `deploy/selfhost/nginx.conf.example`） | 应用层鉴权已经有了（v0.2.0），但还没打开 |
+| SSH | **端口 5419**，只有 `root` 能用密钥登录 | `dsh` 没有装密钥；22 端口是关的 |
+| 服务重启 | `bash /root/opentutor-restart.sh`（root） | 面板守护进程重启**不会**带起这两个项目，见 §3.2 |
 
 > ⚠️ **端口是构建期耦合的。** `next.config.ts` 用 `NEXT_PUBLIC_API_URL` 生成 `rewrites` 目标和 CSP
 > `connect-src`，两处都在 `next build` 时写死。所以：
@@ -130,10 +132,12 @@ git merge-base --is-ancestor HEAD v0.2.0 && echo OK   # OK = 可以快进
 OPENTUTOR_API_PORT=8008 OPENTUTOR_WEB_PORT=3003 scripts/release.sh v0.2.0 --dry-run
 ```
 
-**1. 发版**（面板里先把两个项目点起来，脚本末尾要你按回车）
+**1. 发版**（非交互环境先写占位 `services.env`，见 §3.2）
 
 ```bash
+cd /home/dsh/OpenTutor
 OPENTUTOR_API_PORT=8008 OPENTUTOR_WEB_PORT=3003 scripts/release.sh v0.2.0
+bash /root/opentutor-restart.sh          # root 身份，真正让新代码跑起来
 ```
 
 **2. 自检**（都在服务器上跑）
@@ -158,13 +162,54 @@ curl -s http://127.0.0.1:8008/api/today | head -c 120; echo
 到这里就等于旧功能 + 登录页代码上线了，行为与发版前一致；
 真正开始用登录页，走 §7.1。
 
-## 4. 回滚
+## 3.2 重启服务（这部分以前写错了，以这节为准）
 
-回滚和发版是同一条命令：
+**`systemctl restart bt` 不会重启这两个项目。** 2026-12-08 实测：面板守护进程重启了，
+两个进程的 PID 和运行时长都没变。原因在面板的库里写着：
+
+| 项目 | 关键字段 | 含义 |
+|---|---|---|
+| `OpenTutor`（Node，`site.db:33`） | `project_script: npm start -- --port 3003 --hostname 127.0.0.1`、`run_user: www` | 端口/用户/命令 |
+| `OpenTutor-API`（Python，`site.db:34`） | `auto_run: false`、`start_sh: .venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8008` | **不会跟着面板起来** |
+
+`bt.service` 的 `KillMode=process` 只杀主进程，项目进程不是它的子进程管理者，
+所以面板重启对它们等于没发生。
+
+**可靠的重启方式：服务器上有一条现成脚本**（2026-12-08 装好并验证过）：
 
 ```bash
-scripts/release.sh v0.1.0
+bash /root/opentutor-restart.sh    # 以 root 执行，停 8008/3003 再按面板的方式起回来
 ```
+
+它会按上面表格里的命令、以 `www` 身份重启，并等到两个端口都返回 200 才结束。
+发版流程因此变成：
+
+```bash
+# 1) 发版（dsh 身份，构建+切换产物）
+cd /home/dsh/OpenTutor && OPENTUTOR_API_PORT=8008 OPENTUTOR_WEB_PORT=3003 scripts/release.sh v0.2.0
+# 2) 重启（root 身份）
+bash /root/opentutor-restart.sh
+# 3) 自检
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8008/api/health
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3003/
+```
+
+`release.sh` 末尾的「按回车继续」那一步在没有 `services.env` 时会直接失败退出（非交互环境），
+所以非交互发版时给 `deploy/selfhost/services.env` 写两行 `API_RESTART="true"` / `WEB_RESTART="true"`
+占位，发完再删掉 —— 真正的重启交给第 2 步。
+
+## 4. 回滚
+
+回滚和发版是同一条命令，**之后同样要跑重启脚本**：
+
+```bash
+cd /home/dsh/OpenTutor
+OPENTUTOR_API_PORT=8008 OPENTUTOR_WEB_PORT=3003 scripts/release.sh <旧tag>
+bash /root/opentutor-restart.sh
+```
+
+`release.sh` 每次都会打印上一个版本，例如 v0.2.0 的日志里写着
+`previous: v0.1.3-1-g1efa9c7 (1efa9c7)`，直接拿它回滚。
 
 **数据库不会回滚**。原因：schema 升级是前向的（`services/sqlite_migrations.py`），
 而每次升级前应用自己会先备份到库文件旁的 `backups/`。真要连数据一起回退，
@@ -199,9 +244,9 @@ bundle 里带着 tag，所以断网时回滚同样可用。
 | 无零停机 | 切换 + 重启期间约 3–10 秒访问中断 |
 | 数据库不回滚 | 见第 4 节 |
 | 前端首次构建慢 | 2 核机器约 1–3 分钟，期间旧站点正常服务 |
-| 进程存活依赖宝塔 | 面板里的项目必须开机自启，否则重启机器后站点 502 |
+| 进程存活依赖宝塔 | **两个项目的「开机自启」都是关的**（`auto_run: false`）：机器或面板重启后站点 502，要手动跑一次 `/root/opentutor-restart.sh` |
 | 无 Docker | 上游 compose 声明 5G 内存，这台机器 3.6G 跑不起来 |
-| 当前无应用层鉴权 | 只有 nginx 的 IP 白名单挡着；中转换 IP 就会 403 |
+| 鉴权默认关闭 | 登录页已上线，但 `AUTH_ENABLED=false`；现在仍只有 nginx 的 IP 白名单挡着，中转换 IP 就 403 |
 
 ## 7.1 开鉴权（登录页已经有了，随时可以切）
 
