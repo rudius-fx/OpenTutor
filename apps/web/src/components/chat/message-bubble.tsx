@@ -111,7 +111,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
               open={verifier?.status === "failed"}
             >
               <summary className="flex cursor-pointer list-none flex-wrap items-center gap-1.5 text-[11px] font-medium opacity-80">
-                <span>Why this answer</span>
+                <span>{translate("chat.whyThisAnswer")}</span>
                 {verifier ? (
                   <Badge variant="outline" className="text-[10px]">
                     {verifier.status}
@@ -148,7 +148,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
 
                 {evidenceGroups.length > 0 ? (
                   <div className="space-y-1">
-                    <p className="text-[10px] font-medium uppercase tracking-wide opacity-60">Merged evidence</p>
+                    <p className="text-[10px] font-medium uppercase tracking-wide opacity-60">{translate("chat.mergedEvidence")}</p>
                     {evidenceGroups.map((group, index) => (
                       <div key={`${group.label ?? "group"}-${index}`} className="rounded border border-black/10 px-2 py-1.5 text-[11px] dark:border-white/10">
                         {group.label ? <p className="font-medium">{group.label}</p> : null}
@@ -176,7 +176,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
                   </div>
                 ) : contentRefs.length > 0 ? (
                   <div className="space-y-1">
-                    <p className="text-[10px] font-medium uppercase tracking-wide opacity-60">Evidence</p>
+                    <p className="text-[10px] font-medium uppercase tracking-wide opacity-60">{translate("chat.evidence")}</p>
                     {contentRefs.slice(0, 2).map((ref, index) => (
                       <div key={`${ref.title ?? "evidence"}-${index}`} className="rounded border border-black/10 px-2 py-1.5 text-[11px] dark:border-white/10">
                         {ref.title ? <p className="font-medium">{ref.title}</p> : null}

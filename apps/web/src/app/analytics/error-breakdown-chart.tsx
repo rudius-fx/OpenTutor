@@ -8,6 +8,7 @@ import {
   ResponsiveContainer,
 } from "recharts";
 import { ERROR_COLORS } from "./chart-colors";
+import { useT } from "@/lib/i18n-context";
 
 interface PieDataEntry {
   name: string;
@@ -30,11 +31,12 @@ function buildErrorPieData(errorBreakdown: Record<string, number>): PieDataEntry
 }
 
 export function ErrorBreakdownChart({ errorBreakdown }: ErrorBreakdownChartProps) {
+  const t = useT();
   const data = buildErrorPieData(errorBreakdown);
 
   return (
     <section className="rounded-xl border border-border bg-card p-4">
-      <h2 className="font-medium mb-4 text-foreground">Error Category Breakdown</h2>
+      <h2 className="font-medium mb-4 text-foreground">{t("analytics.errorBreakdown")}</h2>
       {data.length > 0 ? (
         <div className="h-56">
           <ResponsiveContainer width="100%" height="100%">
@@ -60,7 +62,7 @@ export function ErrorBreakdownChart({ errorBreakdown }: ErrorBreakdownChartProps
           </ResponsiveContainer>
         </div>
       ) : (
-        <p className="text-sm text-muted-foreground py-8 text-center">No error data yet</p>
+        <p className="text-sm text-muted-foreground py-8 text-center">{t("analytics.noErrorData")}</p>
       )}
     </section>
   );

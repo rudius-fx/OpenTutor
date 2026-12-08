@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useCallback, useEffect, useState } from "react";
 import {
   RefreshCw,
@@ -168,7 +169,7 @@ export function SyncSettingsPanel({ courseId }: SyncSettingsPanelProps) {
     <div className="space-y-3">
       <div className="flex items-center gap-2">
         <RefreshCw className="size-4 text-muted-foreground" />
-        <h3 className="text-sm font-semibold text-foreground">Auto Sync</h3>
+        <h3 className="text-sm font-semibold text-foreground">{translate("blocks.autoSync")}</h3>
       </div>
 
       <div className="space-y-2">

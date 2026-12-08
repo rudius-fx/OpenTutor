@@ -2,16 +2,17 @@
 
 import { useState, useMemo } from "react";
 import { Plus, Lock } from "lucide-react";
-import { USER_ADDABLE_BLOCKS, BLOCK_REGISTRY } from "@/lib/block-system/registry";
+import { USER_ADDABLE_BLOCKS, BLOCK_REGISTRY, blockLabel } from "@/lib/block-system/registry";
 import { useWorkspaceStore } from "@/store/workspace";
 import { useCourseStore } from "@/store/course";
 import { isBlockUnlocked, getUnlockContext } from "@/lib/block-system/feature-unlock";
 import { useParams } from "next/navigation";
-import { useT } from "@/lib/i18n-context";
+import { useLocale, useT } from "@/lib/i18n-context";
 import { recordBlockEvent } from "@/hooks/use-block-engagement";
 
 export function BlockPalette() {
   const t = useT();
+  const { locale } = useLocale();
   const [open, setOpen] = useState(false);
   const addBlock = useWorkspaceStore((s) => s.addBlock);
   const mode = useWorkspaceStore((s) => s.spaceLayout.mode);
@@ -72,7 +73,7 @@ export function BlockPalette() {
                   }`}
                 >
                   <div className="flex flex-col min-w-0 flex-1">
-                    <span className="text-sm font-medium text-foreground">{entry.label}</span>
+                    <span className="text-sm font-medium text-foreground">{blockLabel(entry, locale)}</span>
                     <span className="text-xs text-muted-foreground truncate">
                       {unlocked ? entry.description : unlockHint}
                     </span>

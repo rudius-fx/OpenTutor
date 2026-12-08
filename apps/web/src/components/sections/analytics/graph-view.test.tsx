@@ -38,7 +38,7 @@ describe("GraphView", () => {
 
     render(<GraphView courseId="course-1" />);
 
-    await screen.findByText("Knowledge Graph (LOOM) is an experimental feature.");
+    await screen.findByText("analytics.loomExperimental");
     expect(getKnowledgeGraph).not.toHaveBeenCalled();
   });
 });

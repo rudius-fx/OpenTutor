@@ -1,5 +1,7 @@
 "use client";
 
+import { t } from "@/lib/i18n";
+
 export default function GlobalError({
   error,
   reset,
@@ -11,7 +13,7 @@ export default function GlobalError({
     <html lang="en">
       <body className="antialiased flex items-center justify-center min-h-screen bg-background text-foreground">
         <div className="text-center max-w-md px-6">
-          <h2 className="text-lg font-semibold mb-2">Something went wrong</h2>
+          <h2 className="text-lg font-semibold mb-2">{t("error.somethingWentWrong")}</h2>
           <p className="text-sm text-muted-foreground mb-4">
             {error.message || "An unexpected error occurred."}
           </p>

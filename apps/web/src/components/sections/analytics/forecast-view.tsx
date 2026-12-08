@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { getForgettingForecast, getFeatureFlags, type ForgettingForecast, type ForgettingPrediction } from "@/lib/api";
+import { t as translate } from "@/lib/i18n";
 
 interface ForecastViewProps {
   courseId: string;
@@ -24,7 +25,7 @@ function RetrievabilityBar({ value }: { value: number }) {
 
   return (
     <div className="flex items-center gap-2 min-w-[120px]">
-      <div role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Retrievability" className="flex-1 h-1.5 rounded-full bg-muted overflow-hidden">
+      <div role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={translate("analytics.retrievability")} className="flex-1 h-1.5 rounded-full bg-muted overflow-hidden">
         <div className={`h-full rounded-full ${color} transition-all`} style={{ width: `${pct}%` }} />
       </div>
       <span className="text-[10px] tabular-nums text-muted-foreground w-8 text-right">{pct}%</span>
@@ -86,8 +87,12 @@ export function ForecastView({ courseId }: ForecastViewProps) {
   if (featureEnabled === false) {
     return (
       <div className="p-6 text-center text-muted-foreground">
-        <p className="text-sm">Forgetting Forecast requires LOOM (experimental).</p>
-        <p className="text-xs mt-1">Set <code className="bg-muted px-1 rounded">ENABLE_EXPERIMENTAL_LOOM=true</code> to enable.</p>
+        <p className="text-sm">{translate("analytics.loomRequired")}</p>
+        <p className="text-xs mt-1">
+          {translate("analytics.enableHint")}{" "}
+          <code className="bg-muted px-1 rounded">ENABLE_EXPERIMENTAL_LOOM=true</code>{" "}
+          {translate("analytics.enableHintToEnable")}
+        </p>
       </div>
     );
   }
@@ -95,7 +100,7 @@ export function ForecastView({ courseId }: ForecastViewProps) {
   if (error) {
     return (
       <div className="flex-1 flex items-center justify-center p-8 text-xs text-muted-foreground">
-        Failed to load forecast.
+        {translate("analytics.loadFailed")}
       </div>
     );
   }
@@ -125,21 +130,21 @@ export function ForecastView({ courseId }: ForecastViewProps) {
   const okItems = data.predictions.filter((p) => p.urgency === "ok");
 
   return (
-    <div role="region" aria-label="Forgetting forecast" className="flex-1 flex flex-col overflow-y-auto" data-testid="forecast-panel">
+    <div role="region" aria-label={translate("analytics.forecastPanel")} className="flex-1 flex flex-col overflow-y-auto" data-testid="forecast-panel">
       {/* Summary cards */}
       <div className="grid grid-cols-3 gap-2 p-4 pb-2">
         <div className="rounded-2xl card-shadow bg-card p-3.5 flex flex-col gap-0.5">
-          <span className="text-xs text-muted-foreground">Tracked</span>
+          <span className="text-xs text-muted-foreground">{translate("analytics.forecastTracked")}</span>
           <span className="text-xl font-semibold tabular-nums">{data.total_items}</span>
         </div>
         <div className="rounded-2xl card-shadow bg-red-50 dark:bg-red-900/20 p-3.5 flex flex-col gap-0.5">
-          <span className="text-xs text-red-600 dark:text-red-400">Urgent</span>
+          <span className="text-xs text-red-600 dark:text-red-400">{translate("analytics.forecastUrgent")}</span>
           <span className="text-xl font-semibold tabular-nums text-red-700 dark:text-red-400">
             {data.urgent_count}
           </span>
         </div>
         <div className="rounded-2xl card-shadow bg-yellow-50 dark:bg-yellow-900/20 p-3.5 flex flex-col gap-0.5">
-          <span className="text-xs text-yellow-600 dark:text-yellow-400">Warning</span>
+          <span className="text-xs text-yellow-600 dark:text-yellow-400">{translate("analytics.forecastWarning")}</span>
           <span className="text-xl font-semibold tabular-nums text-yellow-700 dark:text-yellow-400">
             {data.warning_count}
           </span>

@@ -75,7 +75,7 @@ export function NotesDrawer({ courseId, open, onOpenChange, aiActionsEnabled = t
       >
         {/* Drawer header with close button */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-border/40 shrink-0">
-          <span className="text-sm font-semibold text-foreground">Notes</span>
+          <span className="text-sm font-semibold text-foreground">{translate("blocks.notesTitle")}</span>
           <button
             onClick={() => onOpenChange(false)}
             className="text-muted-foreground hover:text-foreground transition-colors p-1 rounded-md hover:bg-muted/50"

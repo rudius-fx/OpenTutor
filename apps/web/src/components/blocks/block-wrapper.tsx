@@ -4,14 +4,14 @@ import { Suspense, useMemo } from "react";
 import Link from "next/link";
 import { X, Check, Sparkles, Maximize2, AlertTriangle, Lock } from "lucide-react";
 import { ErrorBoundary } from "@/components/shared/error-boundary";
-import { BLOCK_REGISTRY } from "@/lib/block-system/registry";
+import { BLOCK_REGISTRY, blockLabel } from "@/lib/block-system/registry";
 import type { BlockInstance, BlockType, LearningMode } from "@/lib/block-system/types";
 import { updateUnlockContext, isBlockUnlocked, getUnlockContext } from "@/lib/block-system/feature-unlock";
 import { logAgentDecision } from "@/lib/api";
 import { useWorkspaceStore } from "@/store/workspace";
 import { useCourseStore } from "@/store/course";
 import { cn } from "@/lib/utils";
-import { useT } from "@/lib/i18n-context";
+import { useLocale, useT } from "@/lib/i18n-context";
 import { toast } from "sonner";
 import { recordBlockEvent, useBlockEngagement } from "@/hooks/use-block-engagement";
 
@@ -37,6 +37,7 @@ interface BlockWrapperProps {
 
 export function BlockWrapper({ block, courseId, aiActionsEnabled }: BlockWrapperProps) {
   const t = useT();
+  const { locale } = useLocale();
   const removeBlock = useWorkspaceStore((s) => s.removeBlock);
   const addBlock = useWorkspaceStore((s) => s.addBlock);
   const approveAgentBlock = useWorkspaceStore((s) => s.approveAgentBlock);
@@ -134,7 +135,7 @@ export function BlockWrapper({ block, courseId, aiActionsEnabled }: BlockWrapper
     <div
       ref={engagementRef}
       role="region"
-      aria-label={entry.label}
+      aria-label={blockLabel(entry, locale)}
       tabIndex={0}
       className={cn(
         "rounded-2xl bg-card overflow-hidden flex flex-col card-shadow",
@@ -146,7 +147,7 @@ export function BlockWrapper({ block, courseId, aiActionsEnabled }: BlockWrapper
       {/* Header bar */}
       <div className="flex items-center gap-2 px-4 py-3 border-b border-border/40">
         <span className="text-sm font-medium text-foreground flex-1 truncate">
-          {entry.label}
+          {blockLabel(entry, locale)}
         </span>
 
         {BLOCK_DRAWER_TYPES.has(block.type) && (
@@ -274,7 +275,7 @@ export function BlockWrapper({ block, courseId, aiActionsEnabled }: BlockWrapper
               <div className="flex size-10 items-center justify-center rounded-full bg-muted ring-2 ring-border group-hover:ring-brand/30 transition-all">
                 <Lock className="size-5 text-muted-foreground group-hover:text-brand transition-colors" />
               </div>
-              <p className="text-sm font-medium text-foreground">{t("block.locked").replace("{label}", entry.label)}</p>
+              <p className="text-sm font-medium text-foreground">{t("block.locked").replace("{label}", blockLabel(entry, locale))}</p>
               {unlockHint && (
                 <p className="text-xs text-muted-foreground max-w-[200px]">{unlockHint}</p>
               )}

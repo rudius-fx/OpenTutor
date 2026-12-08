@@ -121,7 +121,7 @@ export function IngestionProgress({ courseId, onIngestionComplete }: IngestionPr
           <div className="flex items-start gap-3">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" />
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold">Canvas session expired</p>
+              <p className="text-sm font-semibold">{translate("chat.canvasSessionExpired")}</p>
               <p className="text-sm text-amber-900/85">
                 Your Canvas login session has expired. Please re-login to continue syncing course content.
               </p>

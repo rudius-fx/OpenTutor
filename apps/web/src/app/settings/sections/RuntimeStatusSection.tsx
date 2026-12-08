@@ -74,15 +74,22 @@ export function RuntimeStatusSection({
                 {t("settings.migrationStatus")}:{" "}
                 {health.migration_status || t("settings.unknown")}
               </Badge>
-              <Badge
-                variant={
-                  health.alembic_version_present ? "secondary" : "destructive"
-                }
-              >
-                {health.alembic_version_present
-                  ? t("settings.alembicTracked")
-                  : t("settings.alembicMissing")}
-              </Badge>
+              {databaseBackend === "sqlite" ? (
+                // SQLite has no alembic_version table by design — the fork tracks
+                // its schema in opentutor_schema_version — so the alembic badge
+                // would otherwise stay red forever on this deployment.
+                <Badge variant="secondary">{t("settings.alembicSqliteTracked")}</Badge>
+              ) : (
+                <Badge
+                  variant={
+                    health.alembic_version_present ? "secondary" : "destructive"
+                  }
+                >
+                  {health.alembic_version_present
+                    ? t("settings.alembicTracked")
+                    : t("settings.alembicMissing")}
+                </Badge>
+              )}
               <Badge variant="outline">
                 {t("settings.sandbox")}: {health.code_sandbox_backend}/
                 {health.code_sandbox_runtime}
@@ -118,8 +125,16 @@ export function RuntimeStatusSection({
             </p>
             {health.deployment_mode === "single_user" && (
               <div className="rounded-md border border-dashed border-border p-3 text-xs text-muted-foreground">
-                <p>{t("settings.singleUserNote")}</p>
-                <p className="mt-2">{t("settings.localModeHelp")}</p>
+                <p>
+                  {health.auth_enabled
+                    ? t("settings.jwtSingleOwnerNote")
+                    : t("settings.singleUserNote")}
+                </p>
+                <p className="mt-2">
+                  {health.auth_enabled
+                    ? t("settings.jwtAccountHelp")
+                    : t("settings.localModeHelp")}
+                </p>
               </div>
             )}
             {health.migration_required && (

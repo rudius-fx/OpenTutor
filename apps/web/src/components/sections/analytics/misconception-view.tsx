@@ -193,15 +193,15 @@ export function MisconceptionView({ courseId }: MisconceptionViewProps) {
       {/* Summary cards */}
       <div className="grid grid-cols-3 gap-2">
         <div className="rounded-2xl card-shadow bg-card p-3 flex flex-col gap-0.5">
-          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Active</span>
+          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">{translate("analytics.misconceptionActive")}</span>
           <span className="text-xl font-semibold tabular-nums">{summary.total_active_errors}</span>
         </div>
         <div className="rounded-2xl card-shadow bg-card p-3 flex flex-col gap-0.5">
-          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Resolved</span>
+          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">{translate("analytics.misconceptionResolved")}</span>
           <span className="text-xl font-semibold tabular-nums">{summary.total_resolved}</span>
         </div>
         <div className="rounded-2xl card-shadow bg-card p-3 flex flex-col gap-0.5">
-          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Rate</span>
+          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">{translate("analytics.misconceptionRate")}</span>
           <span className="text-xl font-semibold tabular-nums">{summary.resolution_rate}%</span>
         </div>
       </div>

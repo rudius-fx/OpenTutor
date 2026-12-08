@@ -289,7 +289,7 @@ export function WrongAnswersView({ courseId }: WrongAnswersViewProps) {
       >
         <CheckCircle2 className="size-10 text-success" />
         <div>
-          <p className="text-sm font-medium">No active wrong answers</p>
+          <p className="text-sm font-medium">{translate("wrongAnswers.noActive")}</p>
           <p className="text-xs text-muted-foreground">
             New misses will show up here for quick retry and cleanup.
           </p>
@@ -308,7 +308,7 @@ export function WrongAnswersView({ courseId }: WrongAnswersViewProps) {
       <div className="border-b border-border/60 px-4 py-3">
         <div className="flex items-center gap-2 text-sm font-medium">
           <RotateCcw className="size-4 text-warning-foreground" />
-          <span>Wrong Answers</span>
+          <span>{translate("wrongAnswers.title")}</span>
         </div>
         <p className="mt-1 text-xs text-muted-foreground">
           Retry recent mistakes directly here before they harden into habits.
@@ -319,15 +319,15 @@ export function WrongAnswersView({ courseId }: WrongAnswersViewProps) {
         {stats ? (
           <div className="grid gap-2 sm:grid-cols-3">
             <div className="rounded-2xl card-shadow bg-card p-3">
-              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Active</p>
+              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{translate("wrongAnswers.active")}</p>
               <p className="mt-1 text-xl font-semibold tabular-nums">{stats.unmastered}</p>
             </div>
             <div className="rounded-2xl card-shadow bg-card p-3">
-              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Mastered</p>
+              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{translate("wrongAnswers.mastered")}</p>
               <p className="mt-1 text-xl font-semibold tabular-nums">{stats.mastered}</p>
             </div>
             <div className="rounded-2xl card-shadow bg-card p-3">
-              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">All logged</p>
+              <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{translate("wrongAnswers.allLogged")}</p>
               <p className="mt-1 text-xl font-semibold tabular-nums">{stats.total}</p>
             </div>
           </div>

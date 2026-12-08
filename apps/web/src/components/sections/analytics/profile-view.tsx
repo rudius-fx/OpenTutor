@@ -154,34 +154,34 @@ export function ProfileView({ courseId }: ProfileViewProps) {
       {/* Local Learner Persona */}
       {persona.totalSessions > 0 && (
         <div className="rounded-2xl card-shadow bg-card p-4 space-y-3">
-          <h3 className="text-sm font-medium">Study Habits</h3>
+          <h3 className="text-sm font-medium">{translate("analytics.studyHabits")}</h3>
           <div className="grid grid-cols-2 gap-3 text-xs">
             <div>
-              <p className="text-muted-foreground">Sessions tracked</p>
+              <p className="text-muted-foreground">{translate("analytics.sessionsTracked")}</p>
               <p className="text-foreground font-medium">{persona.totalSessions}</p>
             </div>
             {persona.avgSessionMinutes > 0 && (
               <div>
-                <p className="text-muted-foreground">Avg session</p>
+                <p className="text-muted-foreground">{translate("analytics.avgSession")}</p>
                 <p className="text-foreground font-medium">{Math.round(persona.avgSessionMinutes)} min</p>
               </div>
             )}
             {persona.noteFormat !== "auto" && (
               <div>
-                <p className="text-muted-foreground">Note format</p>
+                <p className="text-muted-foreground">{translate("analytics.noteFormat")}</p>
                 <p className="text-foreground font-medium capitalize">{persona.noteFormat.replace(/_/g, " ")}</p>
               </div>
             )}
             {persona.difficultyPreference !== "adaptive" && (
               <div>
-                <p className="text-muted-foreground">Difficulty</p>
+                <p className="text-muted-foreground">{translate("analytics.difficulty")}</p>
                 <p className="text-foreground font-medium capitalize">{persona.difficultyPreference}</p>
               </div>
             )}
           </div>
           {studyWindows.length > 0 && (
             <div>
-              <p className="text-xs text-muted-foreground mb-1">Optimal study windows</p>
+              <p className="text-xs text-muted-foreground mb-1">{translate("analytics.optimalWindows")}</p>
               <div className="flex flex-wrap gap-1.5">
                 {studyWindows.map((w, i) => (
                   <Badge key={i} variant="outline" className="text-xs">
@@ -193,7 +193,7 @@ export function ProfileView({ courseId }: ProfileViewProps) {
           )}
           {persona.stickingPoints.length > 0 && (
             <div>
-              <p className="text-xs text-muted-foreground mb-1">Sticking points</p>
+              <p className="text-xs text-muted-foreground mb-1">{translate("analytics.stickingPoints")}</p>
               <div className="flex flex-wrap gap-1.5">
                 {persona.stickingPoints.slice(0, 5).map((s) => (
                   <Badge key={s} variant="outline" className="text-xs text-orange-600">

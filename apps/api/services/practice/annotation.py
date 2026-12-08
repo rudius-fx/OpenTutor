@@ -29,6 +29,13 @@ VALID_QUESTION_TYPES = {
     "coding",
 }
 
+# Types that can be stored but still cannot be graded. ``quiz_submission``
+# rejects a free-response answer because text equality is not a verdict and no
+# rubric grader exists yet, so a generated question of this type is one the
+# learner can never submit. Generation drops them at intake instead of saving a
+# dead question; the type stays valid for rows that already exist.
+UNGRADABLE_QUESTION_TYPES = frozenset({"free_response"})
+
 VALID_BLOOM_LEVELS = {
     "remember",
     "understand",
@@ -382,6 +389,10 @@ def validate_question_payload(
             errors.append(f"{loc or 'question'}: {issue.get('msg', 'invalid value')}")
 
     question_type = normalized["question_type"]
+    if question_type in UNGRADABLE_QUESTION_TYPES:
+        errors.append(
+            f"question_type: {question_type} needs rubric-based grading and is not supported yet"
+        )
     options = normalized["options"]
     correct_answer = normalized["correct_answer"]
     explanation = normalized["explanation"]

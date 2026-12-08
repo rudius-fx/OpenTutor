@@ -19,6 +19,17 @@ export interface BlockRegistryEntry {
   component: LazyExoticComponent<ComponentType<BlockComponentProps>>;
 }
 
+/**
+ * The block's title in the current locale.
+ *
+ * Every block carries both names, but until now nothing read `labelZh`, so the
+ * workspace showed "Chapters" / "Notes" in a Chinese UI. Use this everywhere a
+ * block name is rendered instead of touching `entry.label` directly.
+ */
+export function blockLabel(entry: BlockRegistryEntry, locale: string): string {
+  return locale === "zh" && entry.labelZh ? entry.labelZh : entry.label;
+}
+
 const entry = (
   type: BlockType,
   label: string,

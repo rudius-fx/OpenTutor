@@ -91,7 +91,7 @@ export default function AnalyticsPage() {
         >
           &larr; Back
         </button>
-        <h1 className="text-lg font-semibold text-foreground">Learning Analytics</h1>
+        <h1 className="text-lg font-semibold text-foreground">{translate("analytics.title")}</h1>
         <div className="ml-auto" />
       </header>
 

@@ -5,7 +5,8 @@ import { useCallback, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useWorkspaceStore } from "@/store/workspace";
 import { useRovingTabindex } from "@/hooks/use-roving-tabindex";
-import { BLOCK_REGISTRY } from "@/lib/block-system/registry";
+import { BLOCK_REGISTRY, blockLabel as registryLabel } from "@/lib/block-system/registry";
+import { useLocale } from "@/lib/i18n-context";
 import { BlockWrapper } from "./block-wrapper";
 import { BlockPalette } from "./block-palette";
 import { cn } from "@/lib/utils";
@@ -16,6 +17,7 @@ interface BlockGridProps {
 }
 
 export function BlockGrid({ courseId, aiActionsEnabled }: BlockGridProps) {
+  const { locale } = useLocale();
   const blocks = useWorkspaceStore((s) => s.spaceLayout.blocks);
   const columns = useWorkspaceStore((s) => s.spaceLayout.columns);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -56,14 +58,14 @@ export function BlockGrid({ courseId, aiActionsEnabled }: BlockGridProps) {
           .map((block, index) => {
             const isCollapsed = collapsed[block.id] ?? false;
             const regEntry = BLOCK_REGISTRY[block.type];
-            const blockLabel = regEntry?.label ?? block.type;
+            const blockTitle = regEntry ? registryLabel(regEntry, locale) : block.type;
 
             return (
               <div
                 key={block.id}
                 role="listitem"
                 aria-roledescription="sortable block"
-                aria-label={`${blockLabel}, position ${index + 1} of ${visibleBlocks.length}`}
+                aria-label={`${blockTitle}, position ${index + 1} of ${visibleBlocks.length}`}
                 tabIndex={index === 0 ? 0 : -1}
                 className={cn("max-sm:col-span-1", sizeToSpan(block.size, columns))}
                 style={{ animation: "block-appear 0.4s ease-out both", animationDelay: `${index * 100}ms` }}
@@ -74,9 +76,9 @@ export function BlockGrid({ courseId, aiActionsEnabled }: BlockGridProps) {
                   className="sm:hidden w-full flex items-center justify-between px-3 py-2 text-xs font-medium text-muted-foreground rounded-t-xl bg-section-header border border-b-0 border-border/60 touch-target"
                   onClick={() => toggleCollapse(block.id)}
                   aria-expanded={!isCollapsed ? "true" : "false"}
-                  aria-label={`${isCollapsed ? "Expand" : "Collapse"} ${blockLabel}`}
+                  aria-label={`${isCollapsed ? "Expand" : "Collapse"} ${blockTitle}`}
                 >
-                  <span>{blockLabel}</span>
+                  <span>{blockTitle}</span>
                   <ChevronDown className={cn("h-4 w-4 transition-transform", isCollapsed && "-rotate-90")} />
                 </button>
                 <div className={cn("sm:!block", isCollapsed && "hidden")}>

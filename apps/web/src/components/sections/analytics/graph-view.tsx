@@ -133,8 +133,12 @@ export function GraphView({ courseId, focusTerms, maxNodes = 20 }: GraphViewProp
   if (!featureEnabled) {
     return (
       <div className="p-8 text-center text-muted-foreground">
-        <p className="text-sm">Knowledge Graph (LOOM) is an experimental feature.</p>
-        <p className="text-xs mt-1">Enable it by setting <code className="bg-muted px-1 rounded">ENABLE_EXPERIMENTAL_LOOM=true</code> in your .env file.</p>
+        <p className="text-sm">{t("analytics.loomExperimental")}</p>
+        <p className="text-xs mt-1">
+          {t("analytics.enableHint")}{" "}
+          <code className="bg-muted px-1 rounded">ENABLE_EXPERIMENTAL_LOOM=true</code>{" "}
+          {t("analytics.enableHintSuffix")}
+        </p>
       </div>
     );
   }

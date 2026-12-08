@@ -2,6 +2,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@/test-utils";
 import { BlockGrid } from "./block-grid";
 
+vi.mock("@/lib/i18n-context", () => ({
+  useLocale: () => ({ locale: "en", setLocale: () => {} }),
+}));
+
 vi.mock("@/hooks/use-roving-tabindex", () => ({
   useRovingTabindex: vi.fn(),
 }));
@@ -22,6 +26,7 @@ vi.mock("@/lib/block-system/registry", () => ({
     quiz: { label: "Quiz" },
     progress: { label: "Progress" },
   },
+  blockLabel: (entry: { label: string }) => entry.label,
 }));
 
 const MOCK_BLOCKS = [

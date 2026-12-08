@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useEffect, useState } from "react";
 import { TrendingUp, BarChart3 } from "lucide-react";
 import { getForgettingForecast, getCourseProgress } from "@/lib/api";
@@ -132,7 +133,7 @@ export default function ForecastBlock({ courseId }: BlockComponentProps) {
       {/* At-risk concepts */}
       {riskPredictions.length > 0 && (
         <div>
-          <p className="text-xs font-medium text-muted-foreground mb-2">At-risk concepts</p>
+          <p className="text-xs font-medium text-muted-foreground mb-2">{translate("analytics.atRisk")}</p>
           <div className="space-y-1.5">
             {riskPredictions.slice(0, 5).map((p, i) => (
               <div key={p.content_node_id ?? i} className="flex items-center gap-2 text-xs rounded-xl bg-muted/30 p-3.5">

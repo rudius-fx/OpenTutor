@@ -615,6 +615,41 @@ async def test_prepare_generated_questions_drops_duplicates_and_invalid_items():
 
 
 @pytest.mark.asyncio
+async def test_prepare_generated_questions_drops_ungradable_free_response():
+    """A generated free-response question can never be submitted, so drop it.
+
+    ``quiz_submission`` rejects free-response answers because text equality is
+    not a verdict and no rubric grader exists; saving one would leave the
+    learner with a question that always fails on submit.
+    """
+    prepared = await prepare_generated_questions(
+        raw_content=json.dumps(
+            [
+                {
+                    "question_type": "free_response",
+                    "question": "Explain in your own words why binary search needs sorted input.",
+                    "correct_answer": "Because each step discards half of the range...",
+                    "explanation": "Ordering is what makes the half-range decision valid.",
+                    "problem_metadata": {"core_concept": "binary search prerequisite"},
+                },
+                {
+                    "question_type": "tf",
+                    "question": "Binary search requires sorted input.",
+                    "correct_answer": "True",
+                    "explanation": "Each step discards half the range based on ordering.",
+                    "problem_metadata": {"core_concept": "binary search prerequisite"},
+                },
+            ]
+        ),
+        title="Binary Search Basics",
+    )
+
+    assert [q["question_type"] for q in prepared.questions] == ["tf"]
+    assert prepared.discarded_count == 1
+    assert any("rubric" in error for error in prepared.errors)
+
+
+@pytest.mark.asyncio
 async def test_prepare_generated_questions_filters_near_duplicates_and_overrepresented_types():
     prepared = await prepare_generated_questions(
         raw_content=json.dumps(

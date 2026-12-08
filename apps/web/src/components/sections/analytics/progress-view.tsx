@@ -90,7 +90,7 @@ export function ProgressView({ courseId }: ProgressViewProps) {
       className="flex-1 flex flex-col gap-4 p-4 overflow-y-auto"
       data-testid="progress-panel"
     >
-      <h3 className="text-sm font-medium">Course Completion</h3>
+      <h3 className="text-sm font-medium">{translate("analytics.courseCompletion")}</h3>
 
       <div className="grid grid-cols-2 gap-2">
         {[
