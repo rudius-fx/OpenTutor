@@ -616,13 +616,37 @@ curl -s http://127.0.0.1:8000/api/today | python3 -m json.tool | head -30
 
 ## 11. 部署状态与待办
 
+> **2026-12-08：服务器改由宝塔项目管理器托管。** 下面这张表是那一刻之后的真实形态，
+> 和 §7 里「源码直跑的会话任务」那套已经不一样了。
+
 | 项 | 状态 |
 |---|---|
-| 服务器代码 | **`52573b0`**（12-07 19:12 对齐，含卡片合并 + 冲刺覆盖） |
-| 服务器 :8000 / :3001 | 都在跑，3001 已绑 `127.0.0.1` |
-| 服务器 `/api/today` | `cards_implemented: true`、`cards_due: 10`（全是新卡）、`sprint.active: false`（没设 exam_date） |
-| 服务器数据库 | `~/.opentutor/data.db`，`problem_srs` 0 行（还没人答题），1 个 demo 课程 + 1 批卡片 |
-| GitHub 出网 | 断过两次（`SSL_ERROR_SYSCALL` / `Connection was reset`），都用 `git bundle` 绕过，见 §7.5 |
+| 服务器代码 | **`4bdb058`（= `v0.1.2`）** |
+| 进程托管 | **宝塔面板的 Python / Node 项目**，运行用户 **`www`**（不是 `dsh`，改 dsh 起不来） |
+| 端口 | **API `127.0.0.1:8008`、Web `127.0.0.1:3003`**。<br>8000/3001 **不能用**——被别的服务占着。面板当初就是因此跳到 8008/3003 |
+| 前端产物 | `NEXT_PUBLIC_API_URL=http://127.0.0.1:8008/api` **烧进构建**（`8008 命中 6 处 / 8000 命中 0 处`） |
+| 代码目录属主 | **`dsh:dsh`**，`/home/dsh` 是 **711**。宝塔建项目时会 chown 成 `www`，那会让 `dsh` **失去构建设能力**（`npm run build` 静默 `Permission denied`）→ 每次改完面板项目都要重跑 §9 的 chown |
+| 数据库 | `~/.opentutor/data.db`，`problem_srs` 0 行，1 个 demo 课程 + 1 批卡片 |
+| GitHub 出网 | 断过多次（`SSL_ERROR_SYSCALL` / `Connection was reset`），都用 `git bundle` 绕过，见 §7.5 |
+| 已知事故 | 宝塔用 **pnpm** 装过依赖，删了 `package-lock.json`、改了 `tsconfig.json`、加了 `pnpm-lock.yaml`。已 `git stash` 收起（`bt-pnpm-drift-*`），面板已切回 **npm** |
+
+**发版就用 `release.sh`，端口用环境变量覆盖**（脚本已经支持）：
+
+```bash
+export OPENTUTOR_API_PORT=8008
+export OPENTUTOR_WEB_PORT=3003
+scripts/release.sh <tag>
+```
+
+但注意：**重启那一步脚本自己做不到** —— 宝塔的项目是 root 的 systemd/pm2，`dsh` 无权重启。
+`deploy/selfhost/services.env` 留空时会走「手动重启」模式（停下来等你点面板）。
+
+**仍然欠着的部署债：**
+
+- [ ] `next build` 产物的切换需要重启面板项目才生效，切换与重启之间会短暂 500
+- [ ] 没有 HTTPS 时 production 模式的 CSRF cookie（`secure=True`）会让所有写操作 403
+- [ ] 前端仍是「构建期绑定后端端口」，改端口必须重建（解耦方案见 `DEPLOY.md` §8）
+
 
 **下次推服务器时的顺序**（GitHub 通就直接 `git switch -C main origin/main`，不通就用 §7.5 的 bundle）：
 
