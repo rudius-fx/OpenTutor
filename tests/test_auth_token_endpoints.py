@@ -15,6 +15,7 @@ from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from database import get_db
+from routers import auth as auth_routes
 from routers.auth import router
 from services.auth import dependency, jwt as token_service
 
@@ -47,6 +48,9 @@ async def auth_client(monkeypatch):
     )
     monkeypatch.setattr(dependency, "settings", settings)
     monkeypatch.setattr(token_service, "settings", settings)
+    # The token endpoints now refuse to run with auth disabled (503), so the
+    # router needs the same patched settings as the token service.
+    monkeypatch.setattr(auth_routes, "settings", settings)
 
     user = SimpleNamespace(id=uuid.UUID(USER_ID), is_active=True)
     result = MagicMock()

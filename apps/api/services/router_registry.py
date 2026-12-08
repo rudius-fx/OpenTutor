@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
-from config import settings
 from routers import (
     agenda,
     auth,
@@ -68,8 +67,10 @@ def _include_router(app: FastAPI, router, prefix: str | None = None, tags: list[
 
 
 def register_routers(app: FastAPI) -> None:
-    if settings.auth_enabled:
-        _include_router(app, auth.router, prefix="/api/auth", tags=["auth"])
+    # Mounted unconditionally. With auth switched off the token endpoints answer
+    # 503 and `GET /api/auth/status` still works, which is what lets the login
+    # page tell "auth is off" apart from "this build has no auth at all".
+    _include_router(app, auth.router, prefix="/api/auth", tags=["auth"])
 
     for router, prefix, tags in CORE_ROUTERS:
         _include_router(app, router, prefix=prefix, tags=tags)

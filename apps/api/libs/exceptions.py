@@ -112,6 +112,21 @@ class PermissionDeniedError(AppError):
         super().__init__(message)
 
 
+class RegistrationClosedError(AppError):
+    """Raised when someone tries to create a second account.
+
+    The instance is single-owner by design: the first account that gets a
+    password owns it. A distinct ``code`` lets the frontend tell this apart
+    from an ordinary permission failure and show the login form instead.
+    """
+
+    code = "registration_closed"
+    status = 403
+
+    def __init__(self, message: str = "Registration is closed: this instance already has an owner"):
+        super().__init__(message)
+
+
 class IngestionError(AppError):
     """Raised when document ingestion or parsing fails."""
     code = "ingestion_error"

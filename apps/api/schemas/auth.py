@@ -1,16 +1,46 @@
 """Auth request/response schemas."""
 
-from pydantic import BaseModel, EmailStr, Field
+import re
+from typing import Annotated
+
+from pydantic import AfterValidator, BaseModel, Field
+
+MAX_EMAIL_LENGTH = 255
+
+# Deliberately lenient: one @, no whitespace, a dot in the domain. Anything
+# stricter rejects addresses that work in practice, and the real proof of a
+# valid identifier here is whether the account can be created with it.
+_EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def normalise_email(value: str) -> str:
+    """Strip and lowercase, so ``Me@Example.com`` and ``me@example.com`` are one account.
+
+    Applied on the way in (both on register and on login) rather than at the
+    storage layer, because that is the only place both paths share.
+    """
+    email = value.strip().lower()
+    if len(email) > MAX_EMAIL_LENGTH:
+        raise ValueError(f"Email must be at most {MAX_EMAIL_LENGTH} characters")
+    if not _EMAIL_PATTERN.match(email):
+        raise ValueError("Enter a valid email address")
+    return email
+
+
+# `EmailStr` would need the optional `email-validator` package, which this
+# install does not ship; this keeps the check and the dependency list honest.
+NormalisedEmail = Annotated[str, AfterValidator(normalise_email)]
 
 
 class RegisterRequest(BaseModel):
-    email: str = Field(..., min_length=3, max_length=255)
+    email: NormalisedEmail = Field(..., max_length=MAX_EMAIL_LENGTH)
     password: str = Field(..., min_length=8, max_length=128)
     name: str = Field(default="User", max_length=100)
 
 
 class LoginRequest(BaseModel):
-    email: str
+    # No length floor on the password: a wrong password must be a 401, not a 422.
+    email: NormalisedEmail = Field(..., max_length=MAX_EMAIL_LENGTH)
     password: str
 
 
@@ -30,3 +60,19 @@ class UserResponse(BaseModel):
     name: str
 
     model_config = {"from_attributes": True}
+
+
+class AuthStatusResponse(BaseModel):
+    """What the login page needs to decide which form to show.
+
+    Deliberately unauthenticated and free of account details: it answers
+    "is auth on?", "is there an owner yet?" and "is there a passwordless user
+    waiting to be claimed?", nothing about who.
+    """
+
+    auth_enabled: bool
+    #: At least one user has a password, so the owner account exists.
+    has_accounts: bool
+    #: Exactly one passwordless user exists and no owner yet — the first
+    #: registration should adopt that row instead of creating a new one.
+    needs_bootstrap: bool
