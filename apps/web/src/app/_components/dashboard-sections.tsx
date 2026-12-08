@@ -15,6 +15,7 @@ import { ModeBadge } from "@/components/course/mode-selector";
 import { Button } from "@/components/ui/button";
 import { DashSection } from "./dash-section";
 import { DigestFallback } from "./digest-fallback";
+import { useT, useTF } from "@/lib/i18n-context";
 import {
   formatDate,
   getDashboardNowMs,
@@ -286,15 +287,9 @@ export function PendingApprovalsSection({
   );
 }
 
-export function WeeklyStatsSection({
-  weeklyReport,
-  t,
-  tf,
-}: {
-  weeklyReport: WeeklyReport | null;
-  t: (key: string) => string;
-  tf: (key: string, vars?: Record<string, string | number | null | undefined>) => string;
-}) {
+export function WeeklyStatsSection({ weeklyReport }: { weeklyReport: WeeklyReport | null }) {
+  const t = useT();
+  const tf = useTF();
   if (!weeklyReport) return null;
   const { this_week, last_week, deltas } = weeklyReport;
 
@@ -309,24 +304,24 @@ export function WeeklyStatsSection({
   };
 
   return (
-    <DashSection title={t("home.statsWeekly")} icon={TrendingUp}>
+    <DashSection title={t("home.weeklyStats.title")} icon={TrendingUp}>
       <div className="grid grid-cols-3 gap-3">
         <div className="rounded-xl bg-muted/30 p-3.5 flex flex-col gap-1">
-          <p className="text-[11px] text-muted-foreground">{t("home.studyMinutes")}</p>
-          <p className="text-lg font-bold text-foreground tabular-nums">{this_week.study_minutes}<span className="text-xs font-normal text-muted-foreground ml-0.5">{t("home.unitMinutes")}</span></p>
-          {delta(deltas.study_minutes, "min")}
-          <p className="text-[10px] text-muted-foreground">{tf("home.lastWeekMinutes", { minutes: last_week.study_minutes })}</p>
+          <p className="text-[11px] text-muted-foreground">{t("home.weeklyStats.studyTime")}</p>
+          <p className="text-lg font-bold text-foreground tabular-nums">{this_week.study_minutes}<span className="text-xs font-normal text-muted-foreground ml-0.5">{t("home.stats.minutes")}</span></p>
+          {delta(deltas.study_minutes, t("home.stats.minutes"))}
+          <p className="text-[10px] text-muted-foreground">{tf("home.weeklyStats.lastWeek", { value: `${last_week.study_minutes}${t("home.stats.minutes")}` })}</p>
         </div>
         <div className="rounded-xl bg-muted/30 p-3.5 flex flex-col gap-1">
-          <p className="text-[11px] text-muted-foreground">{t("home.quizAccuracy")}</p>
+          <p className="text-[11px] text-muted-foreground">{t("home.weeklyStats.quizAccuracy")}</p>
           <p className="text-lg font-bold text-foreground tabular-nums">{this_week.accuracy}<span className="text-xs font-normal text-muted-foreground ml-0.5">%</span></p>
           {delta(deltas.accuracy, "%")}
-          <p className="text-[10px] text-muted-foreground">{tf("home.lastWeekAccuracy", { percent: last_week.accuracy })}</p>
+          <p className="text-[10px] text-muted-foreground">{tf("home.weeklyStats.lastWeek", { value: `${last_week.accuracy}%` })}</p>
         </div>
         <div className="rounded-xl bg-muted/30 p-3.5 flex flex-col gap-1">
-          <p className="text-[11px] text-muted-foreground">{t("home.activeDays")}</p>
-          <p className="text-lg font-bold text-foreground tabular-nums">{this_week.active_days}<span className="text-xs font-normal text-muted-foreground ml-0.5">{t("home.unitDays")}</span></p>
-          <p className="text-[10px] text-muted-foreground">{tf("home.lastWeekDays", { days: last_week.active_days })}</p>
+          <p className="text-[11px] text-muted-foreground">{t("home.weeklyStats.activeDays")}</p>
+          <p className="text-lg font-bold text-foreground tabular-nums">{this_week.active_days}<span className="text-xs font-normal text-muted-foreground ml-0.5">{t("home.stats.days")}</span></p>
+          <p className="text-[10px] text-muted-foreground">{tf("home.weeklyStats.lastWeek", { value: `${last_week.active_days}${t("home.stats.days")}` })}</p>
         </div>
       </div>
       {weeklyReport.highlights.length > 0 && (
@@ -346,28 +341,27 @@ export function WeeklyStatsSection({
 export function MasteryOverviewSection({
   masteryOverview,
   onNavigate,
-  t,
 }: {
   masteryOverview: LearningOverview | null;
   onNavigate: (path: string) => void;
-  t: (key: string) => string;
 }) {
+  const t = useT();
   if (!masteryOverview || masteryOverview.course_summaries.length === 0) return null;
 
   return (
-    <DashSection title={t("home.statsMastery")} icon={BookOpen}>
+    <DashSection title={t("home.masteryOverview.title")} icon={BookOpen}>
       <div className="space-y-3">
         <div className="grid grid-cols-2 gap-3">
           <div className="rounded-xl bg-muted/30 p-3.5">
-            <p className="text-[11px] text-muted-foreground">{t("home.averageMastery")}</p>
+            <p className="text-[11px] text-muted-foreground">{t("home.masteryOverview.average")}</p>
             <p className="text-xl font-bold text-brand tabular-nums">
               {Math.round(masteryOverview.average_mastery * 100)}%
             </p>
           </div>
           <div className="rounded-xl bg-muted/30 p-3.5">
-            <p className="text-[11px] text-muted-foreground">{t("home.totalStudyMinutes")}</p>
+            <p className="text-[11px] text-muted-foreground">{t("home.masteryOverview.totalStudyTime")}</p>
             <p className="text-xl font-bold text-foreground tabular-nums">
-              {masteryOverview.total_study_minutes}<span className="text-xs font-normal text-muted-foreground ml-0.5">{t("home.unitMinutes")}</span>
+              {masteryOverview.total_study_minutes}<span className="text-xs font-normal text-muted-foreground ml-0.5">{t("home.stats.minutes")}</span>
             </p>
           </div>
         </div>
