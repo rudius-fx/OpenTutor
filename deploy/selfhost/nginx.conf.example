@@ -1,24 +1,29 @@
 # 宝塔 Nginx 反代到 OpenTutor 的参考配置
 #
-# 用法：宝塔 → 网站 → 添加站点（域名 YOUR_DOMAIN）→ 设置 → 反向代理 → 自定义配置文件，
-# 或在「配置文件」里贴入下面的 server 块内容。**域名和证书路径要换成你自己的。**
+# 目标域名：study.rudiusfx.cn
+# 访问控制：IP 白名单（应用层还没有鉴权，登录页做完之前靠这个挡）
+#
+# 用法：宝塔 → 网站 → 添加站点（study.rudiusfx.cn，先不要开 SSL）
+#       → 设置 → 配置文件 → 用下面的内容替换对应的 server 块
+#       → 保存并重载 → 再在「SSL」里申请 Let's Encrypt 证书
 #
 # 拓扑：
 #   浏览器 --https--> nginx :443 --http--> 127.0.0.1:3003 (next start)
 #                                            └─ /api/* 由 Next 的 rewrites 转到 127.0.0.1:8008
 #   后端 8008 永远不直接对公网暴露。
-#
-# ⚠️ 为什么只反代 3003：前端构建时已经把 API 地址烧进产物（当前是 8008），
-#    `/api` 由 Next 自己转发。改后端端口 => 前端必须重建。想解耦见 docs/DEPLOY.md §8。
 
+# ─────────────────────────────────────────────────────────────
+# 80：只做证书验证 + 跳转，不放业务
+# ─────────────────────────────────────────────────────────────
 server {
     listen 80;
     listen [::]:80;
-    server_name YOUR_DOMAIN;
+    server_name study.rudiusfx.cn;
 
-    # Let's Encrypt 续期要走这个路径，别拦
+    # 证书续期必须能匿名访问 —— 这个 location 不能加 allow/deny，
+    # 否则 certbot 拿不到验证文件，续期会失败。
     location ^~ /.well-known/acme-challenge/ {
-        root /www/wwwroot/YOUR_DOMAIN;
+        root /www/wwwroot/study.rudiusfx.cn;
         default_type "text/plain";
     }
 
@@ -27,44 +32,50 @@ server {
     }
 }
 
+# ─────────────────────────────────────────────────────────────
+# 443：业务入口
+# ─────────────────────────────────────────────────────────────
 server {
     listen 443 ssl;
     listen [::]:443 ssl;
     http2 on;
-    server_name YOUR_DOMAIN;
+    server_name study.rudiusfx.cn;
 
-    # 宝塔申请证书后会自动写入这两行，路径以面板为准
-    ssl_certificate     /www/server/panel/vhost/cert/YOUR_DOMAIN/fullchain.pem;
-    ssl_certificate_key /www/server/panel/vhost/cert/YOUR_DOMAIN/privkey.pem;
+    # 宝塔签发后会自己写这两行，路径以面板为准
+    ssl_certificate     /www/server/panel/vhost/cert/study.rudiusfx.cn/fullchain.pem;
+    ssl_certificate_key /www/server/panel/vhost/cert/study.rudiusfx.cn/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_ciphers HIGH:!aNULL:!MD5;
     ssl_session_cache shared:SSL:10m;
     ssl_session_timeout 10m;
 
-    # ── 上传：默认 1M 会直接挡掉教材/图片上传 ──
+    # 上传：默认 1M 会直接挡掉教材/图片上传
     client_max_body_size 50m;
     client_body_timeout 300s;
 
-    # ── 鉴权（强烈建议：登录页做好之前先挂这层）──
-    # 生成：printf '%s\n' "$(openssl passwd -apr1 '你的密码')" | sed 's/^/opentutor:/' > /home/dsh/opentutor.htpasswd
-    # auth_basic "OpenTutor";
-    # auth_basic_user_file /home/dsh/opentutor.htpasswd;
-
     location / {
+        # ── IP 白名单 ──
+        # 把这里换成你自己的固定出口 IP。多个就写多行 allow。
+        # 没有公网固定 IP 的话，这条会随 IP 变动失效（见文末说明）。
+        allow 127.0.0.1;
+        allow ::1;
+        # allow 1.2.3.4;        ← 你的 IP
+        # allow 5.6.7.0/24;     ← 支持网段
+        deny  all;
+
         proxy_pass http://127.0.0.1:3003;
         proxy_http_version 1.1;
 
         proxy_set_header Host              $host;
         proxy_set_header X-Real-IP         $remote_addr;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
-        # 必须显式告诉后端这是 HTTPS：否则 CSRF cookie 的 Secure 属性、
-        # 以及任何基于 request.url.scheme 的判断都会按 http 处理，写操作可能 403。
+        # 必须显式告诉后端这是 HTTPS：否则 CSRF cookie 的 Secure 属性和
+        # 任何基于 request.url.scheme 的判断都会按 http 处理。
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header Upgrade           $http_upgrade;
         proxy_set_header Connection        $connection_upgrade;
 
-        # ── 流式响应（聊天 SSE）──
-        # 开着缓冲会让逐字输出变成"憋很久然后一次性出现"。
+        # 流式响应（聊天 SSE）：开着缓冲会变成"憋很久然后一次性出现"
         proxy_buffering    off;
         proxy_cache        off;
         proxy_read_timeout 600s;
@@ -72,11 +83,28 @@ server {
 
         proxy_redirect off;
     }
+
+    # 被拒绝时返回 403 而不是默认的 403 页面，便于区分"没权限"和"服务挂了"
+    error_page 403 /_denied.html;
+    location = /_denied.html {
+        internal;
+        default_type text/plain;
+        return 403 "forbidden by ip allowlist\n";
+    }
 }
 
-# http_upgrade 变量需要放在 http {} 上下文里。宝塔的 nginx.conf 一般已经有，
+# http_upgrade 变量需要放在 http {} 上下文里。宝塔的 nginx.conf 一般已经有；
 # 没有的话在 nginx.conf 的 http 块里加：
 #   map $http_upgrade $connection_upgrade {
 #       default upgrade;
 #       ''      close;
 #   }
+#
+# ── IP 白名单的已知代价 ──
+# 1. 手机蜂窝网络出口 IP 随时会变 → 手机大概率打不开。这与「手机为主」的目标冲突。
+#    要手机可用，通常需要：家里/公司有固定 IP 时从那些网络访问，或用 VPN 回内网，
+#    或等登录页做完后改成账号鉴权（任意网络可用）。
+# 2. 家宽多数是动态 IP → 断线重播后白名单失效，需要重进面板改。
+#    面板在另一个端口，不受这条规则影响，所以不会把自己锁死。
+# 3. 白名单判断用的是 $remote_addr，即真实对端 IP。这里 nginx 是边缘，
+#    中间没有别的代理，所以这个值可信；如果以后加 CDN，必须改用 $http_x_forwarded_for。
