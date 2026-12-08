@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useEffect, useState } from "react";
 import { getMisconceptionDashboard, type MisconceptionDashboard, type MisconceptionItem } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
@@ -176,7 +177,7 @@ export function MisconceptionView({ courseId }: MisconceptionViewProps) {
   return (
     <div
       role="region"
-      aria-label="Misconception analysis"
+      aria-label={translate("a11y.misconceptionAnalysis")}
       className="flex-1 flex flex-col gap-4 p-4 overflow-y-auto"
       data-testid="misconception-panel"
     >

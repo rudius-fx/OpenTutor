@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { RotateCcw, ArrowRight } from "lucide-react";
@@ -82,7 +83,7 @@ export default function ReviewBlock({ courseId }: BlockComponentProps) {
 
       <Link
         href={`/course/${courseId}/review`}
-        aria-label="Start full review session"
+        aria-label={translate("a11y.startReview")}
         className="flex items-center justify-center gap-1.5 w-full py-2.5 text-sm font-medium text-brand-foreground bg-brand rounded-xl hover:opacity-90 transition-opacity"
       >
         Start Full Review

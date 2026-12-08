@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import Image from "next/image";
 import type { ImageAttachment } from "@/lib/api";
 import { X } from "lucide-react";
@@ -36,7 +37,7 @@ export function ImagePreviewStrip({ images, onRemove }: ImagePreviewStripProps) 
             type="button"
             onClick={() => onRemove(i)}
             className="absolute -top-1.5 -right-1.5 rounded-full bg-destructive text-destructive-foreground p-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
-            aria-label="Remove image"
+            aria-label={translate("a11y.removeImage")}
           >
             <X className="size-3" />
           </button>

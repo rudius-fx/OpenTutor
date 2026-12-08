@@ -82,8 +82,8 @@ export default function DashboardPage() {
               />
             )}
 
-            {courses.length > 0 && <WeeklyStatsSection weeklyReport={weeklyReport} />}
-            {courses.length > 1 && <MasteryOverviewSection masteryOverview={masteryOverview} onNavigate={navigate} />}
+            {courses.length > 0 && <WeeklyStatsSection weeklyReport={weeklyReport} t={t} tf={tf} />}
+            {courses.length > 1 && <MasteryOverviewSection masteryOverview={masteryOverview} onNavigate={navigate} t={t} />}
 
             {courses.length > 0 && (
               <TodayDigestSection

@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
 interface Props {
@@ -56,7 +57,7 @@ export class ErrorBoundary extends Component<Props, State> {
             </p>
             <button
               onClick={this.reset}
-              aria-label="Retry loading this component"
+              aria-label={translate("a11y.retryComponent")}
               className="text-xs text-brand hover:underline"
             >
               Try again

@@ -5,6 +5,19 @@ import { TimelineView } from "./timeline-view";
 
 vi.mock("@/lib/api", () => ({ listStudyGoals: vi.fn() }));
 
+vi.mock("@/lib/i18n-context", () => {
+  const MESSAGES: Record<string, string> = {
+    "plan.loading": "Loading…",
+    "plan.timelineToday": "Today",
+  };
+  const t = (key: string) => MESSAGES[key] ?? key;
+  return {
+    useT: () => t,
+    useTF: () => t,
+    useLocale: () => ({ locale: "en", setLocale: vi.fn() }),
+  };
+});
+
 function deferredGoals() {
   let resolve!: (goals: StudyGoal[]) => void;
   let reject!: (reason: Error) => void;
@@ -49,7 +62,7 @@ describe("TimelineView", () => {
     rerender(<TimelineView courseId="current" />);
 
     await act(async () => old.reject(new Error("Old request failed")));
-    expect(screen.getByText("加载中…")).toBeInTheDocument();
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
 
     await act(async () => current.resolve([goal("Current goal")]));
     expect(screen.getByText("Current goal")).toBeInTheDocument();
@@ -67,6 +80,6 @@ describe("TimelineView", () => {
     await act(async () => current.reject(new Error("Request failed")));
 
     expect(screen.queryByText("Old goal")).not.toBeInTheDocument();
-    expect(screen.queryByText("加载中…")).not.toBeInTheDocument();
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
   });
 });

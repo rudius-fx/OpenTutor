@@ -24,17 +24,17 @@ const BLOCK_ICONS: Record<string, typeof BookOpen> = {
 };
 
 const BLOCK_NAMES: Record<string, string> = {
-  notes: "笔记",
-  quiz: "测验",
-  flashcards: "闪卡",
-  progress: "进度",
-  knowledge_graph: "知识图谱",
-  review: "复习",
-  chapter_list: "章节",
-  plan: "计划",
-  wrong_answers: "错题本",
-  forecast: "预测",
-  agent_insight: "AI 洞察",
+  notes: "habit.block.notes",
+  quiz: "habit.block.quiz",
+  flashcards: "habit.block.flashcards",
+  progress: "habit.block.progress",
+  knowledge_graph: "habit.block.knowledgeGraph",
+  review: "habit.block.review",
+  chapter_list: "habit.block.chapterList",
+  plan: "habit.block.plan",
+  wrong_answers: "habit.block.wrongAnswers",
+  forecast: "habit.block.forecast",
+  agent_insight: "habit.block.agentInsight",
 };
 
 interface ChatMessage {
@@ -101,12 +101,12 @@ export function HabitInterviewStep({ onComplete, onSkip, onBack, t }: HabitInter
     } catch {
       setMessages([
         ...newMessages,
-        { role: "assistant", content: "抱歉，出了点问题。你可以跳过这一步，手动选择模板。" },
+        { role: "assistant", content: t("habit.error") },
       ]);
     } finally {
       setIsTyping(false);
     }
-  }, [messages, partialProfile]);
+  }, [messages, partialProfile, t]);
 
   const handleSubmit = useCallback((e: React.FormEvent) => {
     e.preventDefault();
@@ -126,14 +126,10 @@ export function HabitInterviewStep({ onComplete, onSkip, onBack, t }: HabitInter
       {/* Header */}
       <div className="mb-4">
         <h2 className="text-lg font-semibold text-foreground">
-          {t("setup.interviewTitle") !== "setup.interviewTitle"
-            ? t("setup.interviewTitle")
-            : "告诉我你的学习方式"}
+          {t("setup.interviewTitle")}
         </h2>
         <p className="text-sm text-muted-foreground mt-1">
-          {t("setup.interviewDescription") !== "setup.interviewDescription"
-            ? t("setup.interviewDescription")
-            : "回答几个简单问题，我会为你推荐最适合的学习空间"}
+          {t("setup.interviewDescription")}
         </p>
       </div>
 
@@ -170,7 +166,7 @@ export function HabitInterviewStep({ onComplete, onSkip, onBack, t }: HabitInter
         <div className="border rounded-xl p-5 mb-4 bg-card border-brand/30">
           <div className="flex items-center gap-2 mb-3">
             <Sparkles className="size-4 text-brand" />
-            <p className="text-sm font-medium text-foreground">为你推荐的学习空间</p>
+            <p className="text-sm font-medium text-foreground">{t("habit.recommended")}</p>
           </div>
 
           <div className={`grid gap-2 mb-4 ${recommendedLayout.columns === 3 ? "grid-cols-3" : "grid-cols-2"}`}>
@@ -178,7 +174,7 @@ export function HabitInterviewStep({ onComplete, onSkip, onBack, t }: HabitInter
               .filter((b) => b.type !== "chapter_list")
               .map((block, i) => {
                 const Icon = BLOCK_ICONS[block.type] || BookOpen;
-                const name = BLOCK_NAMES[block.type] || block.type;
+                const name = BLOCK_NAMES[block.type] ? t(BLOCK_NAMES[block.type]) : block.type;
                 const span =
                   block.size === "large"
                     ? "col-span-2"
@@ -204,7 +200,7 @@ export function HabitInterviewStep({ onComplete, onSkip, onBack, t }: HabitInter
               onClick={handleAccept}
               className="flex-1 flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-brand text-brand-foreground hover:opacity-90 transition-opacity"
             >
-              开始学习
+              {t("habit.start")}
               <ChevronRight className="size-4" />
             </button>
             <button
@@ -212,7 +208,7 @@ export function HabitInterviewStep({ onComplete, onSkip, onBack, t }: HabitInter
               onClick={onSkip}
               className="px-4 py-2 text-sm rounded-lg border border-border text-muted-foreground hover:text-foreground hover:border-foreground/20 transition-colors"
             >
-              手动调整
+              {t("habit.adjust")}
             </button>
           </div>
         </div>
@@ -225,7 +221,7 @@ export function HabitInterviewStep({ onComplete, onSkip, onBack, t }: HabitInter
             type="text"
             value={inputValue}
             onChange={(e) => setInputValue(e.target.value)}
-            placeholder="描述你的学习方式..."
+            placeholder={t("habit.placeholder")}
             disabled={isTyping}
             className="flex-1 px-4 py-2.5 text-sm rounded-xl border border-border bg-background placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-brand/50 disabled:opacity-50"
           />
@@ -247,14 +243,14 @@ export function HabitInterviewStep({ onComplete, onSkip, onBack, t }: HabitInter
             onClick={onBack}
             className="text-xs text-muted-foreground hover:text-foreground transition-colors"
           >
-            {t("common.back") !== "common.back" ? t("common.back") : "返回"}
+            {t("common.back")}
           </button>
           <button
             type="button"
             onClick={onSkip}
             className="text-xs text-muted-foreground hover:text-foreground transition-colors"
           >
-            {t("setup.interviewSkip") !== "setup.interviewSkip" ? t("setup.interviewSkip") : "跳过，手动选择模板"}
+            {t("setup.interviewSkip")}
           </button>
         </div>
       )}

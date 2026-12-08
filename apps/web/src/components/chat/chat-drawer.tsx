@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatView } from "./chat-view";
 import { cn } from "@/lib/utils";
@@ -86,7 +87,7 @@ export function ChatDrawer({
     <>
       {/* Mobile: bottom sheet — only mount when actually mobile to avoid Radix portal leak */}
       {isMobile && (
-        <BottomSheet open={open} onOpenChange={(v) => onOpenChange?.(v)} title="Chat">
+        <BottomSheet open={open} onOpenChange={(v) => onOpenChange?.(v)} title={translate("course.chat")}>
           <div className="h-[75dvh]">
             {open && <ChatView courseId={courseId} aiActionsEnabled={aiActionsEnabled}  />}
           </div>
@@ -97,7 +98,7 @@ export function ChatDrawer({
       <div
         ref={drawerRef}
         role="complementary"
-        aria-label="Chat panel"
+        aria-label={translate("a11y.chatPanel")}
         aria-hidden={!open ? "true" : undefined}
         className={cn(
           "hidden md:block fixed top-0 right-0 z-40 h-full w-full sm:w-[420px] md:w-[480px]",

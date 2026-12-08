@@ -4,6 +4,7 @@
  * intervention feedback (thumbs up/down).
  */
 
+import { t as translate } from "@/lib/i18n";
 import { toast } from "sonner";
 import { Brain, ThumbsUp, ThumbsDown } from "lucide-react";
 import type { BlockUpdateOp } from "@/lib/api";
@@ -47,10 +48,10 @@ export function showAdaptationToast(
         <p className="text-xs text-muted-foreground whitespace-pre-line">{description}</p>
         {firstInterventionId && (
           <div className="flex items-center gap-2 pt-1">
-            <span className="text-xs text-muted-foreground">Was this helpful?</span>
+            <span className="text-xs text-muted-foreground">{translate("chat.wasHelpful")}</span>
             <button
               type="button"
-              title="Helpful"
+              title={translate("chat.helpful")}
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs hover:bg-green-100 dark:hover:bg-green-900/30 transition-colors"
               onClick={() => {
                 submitFeedback(firstInterventionId, "helpful");
@@ -61,7 +62,7 @@ export function showAdaptationToast(
             </button>
             <button
               type="button"
-              title="Not helpful"
+              title={translate("chat.notHelpful")}
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs hover:bg-red-100 dark:hover:bg-red-900/30 transition-colors"
               onClick={() => {
                 submitFeedback(firstInterventionId, "not_helpful");

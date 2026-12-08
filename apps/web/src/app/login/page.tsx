@@ -168,7 +168,7 @@ export default function LoginPage() {
                 <input
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Owner"
+                  placeholder={t("auth.namePlaceholder")}
                   autoComplete="name"
                   maxLength={100}
                   className="h-10 rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-brand"

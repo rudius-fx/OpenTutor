@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -86,7 +87,7 @@ export default function AnalyticsPage() {
           type="button"
           onClick={() => router.push("/")}
           className="text-sm text-muted-foreground hover:text-foreground"
-          title="Back to dashboard"
+          title={translate("analytics.backToDashboard")}
         >
           &larr; Back
         </button>

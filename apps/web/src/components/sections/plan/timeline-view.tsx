@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { listStudyGoals, type StudyGoal } from "@/lib/api";
+import { useLocale, useT, useTF } from "@/lib/i18n-context";
 
 interface TimelineViewProps {
   courseId: string;
@@ -14,11 +15,15 @@ function getUrgency(daysLeft: number): "overdue" | "soon" | "normal" | "future" 
   return "future";
 }
 
-function formatDaysLeft(daysLeft: number): string {
-  if (daysLeft < 0) return `${Math.abs(daysLeft)}天前过期`;
-  if (daysLeft === 0) return "今天";
-  if (daysLeft === 1) return "明天";
-  return `${daysLeft}天后`;
+function formatDaysLeft(
+  daysLeft: number,
+  t: (key: string) => string,
+  tf: (key: string, vars?: Record<string, string | number | null | undefined>) => string,
+): string {
+  if (daysLeft < 0) return tf("plan.daysAgo", { days: Math.abs(daysLeft) });
+  if (daysLeft === 0) return t("plan.timelineToday");
+  if (daysLeft === 1) return t("plan.tomorrow");
+  return tf("plan.daysLeft", { days: daysLeft });
 }
 
 export function TimelineView({ courseId }: TimelineViewProps) {
@@ -27,6 +32,10 @@ export function TimelineView({ courseId }: TimelineViewProps) {
 }
 
 function CourseTimeline({ courseId }: TimelineViewProps) {
+  const t = useT();
+  const tf = useTF();
+  const { locale } = useLocale();
+  const dateLocale = locale === "zh" ? "zh-CN" : "en-US";
   const [goals, setGoals] = useState<StudyGoal[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -53,7 +62,7 @@ function CourseTimeline({ courseId }: TimelineViewProps) {
   if (loading) {
     return (
       <div className="flex items-center justify-center h-48 text-sm text-muted-foreground">
-        加载中…
+        {t("plan.loading")}
       </div>
     );
   }
@@ -61,12 +70,11 @@ function CourseTimeline({ courseId }: TimelineViewProps) {
   if (sorted.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center h-48 gap-2 text-center p-6">
-        <p className="text-sm text-muted-foreground">暂无学习目标</p>
-        <p className="text-xs text-muted-foreground">在计划视图中添加目标，时间线将显示在这里</p>
+        <p className="text-sm text-muted-foreground">{t("plan.noGoals")}</p>
+        <p className="text-xs text-muted-foreground">{t("plan.noGoalsHint")}</p>
       </div>
     );
   }
-
   // Build time extent for the timeline bar (from earliest to latest + 7d buffer)
   const goalsWithDate = sorted.filter((g) => g.target_date);
   const earliestMs = goalsWithDate.length > 0
@@ -87,7 +95,7 @@ function CourseTimeline({ courseId }: TimelineViewProps) {
       {/* Timeline header */}
       <div className="relative">
         <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">
-          时间线
+          {t("plan.timeline")}
         </div>
 
         {/* Timeline axis */}
@@ -96,7 +104,7 @@ function CourseTimeline({ courseId }: TimelineViewProps) {
           <div
             className="absolute top-1/2 -translate-y-1/2 w-0.5 h-5 bg-brand rounded-full z-10"
             style={{ left: `${todayPct}%` }}
-            title="今天"
+            title={t("plan.timelineToday")}
           />
           {/* Goal markers */}
           {goalsWithDate.map((g) => {
@@ -117,7 +125,7 @@ function CourseTimeline({ courseId }: TimelineViewProps) {
                 key={g.id}
                 className={`absolute top-1/2 -translate-y-1/2 size-3 rounded-full ${color} ring-2 ring-background z-10`}
                 style={{ left: `${pct}%`, transform: "translate(-50%, -50%)" }}
-                title={`${g.title}: ${formatDaysLeft(daysLeft)}`}
+                title={`${g.title}: ${formatDaysLeft(daysLeft, t, tf)}`}
               />
             );
           })}
@@ -125,9 +133,9 @@ function CourseTimeline({ courseId }: TimelineViewProps) {
 
         {/* Date labels */}
         <div className="flex justify-between mt-1 text-[10px] text-muted-foreground">
-          <span>{new Date(earliestMs).toLocaleDateString("zh-CN", { month: "short", day: "numeric" })}</span>
-          <span className="text-brand font-medium">今天</span>
-          <span>{new Date(latestMs).toLocaleDateString("zh-CN", { month: "short", day: "numeric" })}</span>
+          <span>{new Date(earliestMs).toLocaleDateString(dateLocale, { month: "short", day: "numeric" })}</span>
+          <span className="text-brand font-medium">{t("plan.timelineToday")}</span>
+          <span>{new Date(latestMs).toLocaleDateString(dateLocale, { month: "short", day: "numeric" })}</span>
         </div>
       </div>
 
@@ -170,7 +178,7 @@ function CourseTimeline({ courseId }: TimelineViewProps) {
                   <p className="text-sm font-medium text-foreground truncate">{goal.title}</p>
                   {goal.status === "completed" && (
                     <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-success-muted text-success font-medium shrink-0">
-                      完成
+                      {t("plan.done")}
                     </span>
                   )}
                 </div>
@@ -198,17 +206,17 @@ function CourseTimeline({ courseId }: TimelineViewProps) {
                             : "text-muted-foreground"
                       }`}
                     >
-                      {formatDaysLeft(daysLeft)}
+                      {formatDaysLeft(daysLeft, t, tf)}
                     </p>
                     <p className="text-[10px] text-muted-foreground">
-                      {new Date(goal.target_date!).toLocaleDateString("zh-CN", {
+                      {new Date(goal.target_date!).toLocaleDateString(dateLocale, {
                         month: "short",
                         day: "numeric",
                       })}
                     </p>
                   </>
                 ) : (
-                  <p className="text-xs text-muted-foreground">无截止日期</p>
+                  <p className="text-xs text-muted-foreground">{t("plan.noDueDate")}</p>
                 )}
               </div>
             </div>
@@ -220,19 +228,19 @@ function CourseTimeline({ courseId }: TimelineViewProps) {
       <div className="flex items-center gap-4 text-[11px] text-muted-foreground pt-2 border-t border-border/40">
         <div className="flex items-center gap-1.5">
           <div className="size-2 rounded-full bg-destructive" />
-          <span>已逾期</span>
+          <span>{t("plan.overdue")}</span>
         </div>
         <div className="flex items-center gap-1.5">
           <div className="size-2 rounded-full bg-warning" />
-          <span>7天内</span>
+          <span>{t("plan.within7")}</span>
         </div>
         <div className="flex items-center gap-1.5">
           <div className="size-2 rounded-full bg-brand" />
-          <span>30天内</span>
+          <span>{t("plan.within30")}</span>
         </div>
         <div className="flex items-center gap-1.5">
           <div className="size-2 rounded-full bg-muted-foreground/40" />
-          <span>较远</span>
+          <span>{t("plan.later")}</span>
         </div>
       </div>
     </div>

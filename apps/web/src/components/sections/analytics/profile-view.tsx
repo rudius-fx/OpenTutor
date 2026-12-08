@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useCallback, useEffect, useState } from "react";
 import {
   getLearningProfile,
@@ -222,7 +223,7 @@ export function ProfileView({ courseId }: ProfileViewProps) {
                 type="button"
                 className="ml-1 hidden rounded-full p-0.5 text-muted-foreground hover:bg-destructive/20 hover:text-destructive group-hover:inline-flex"
                 onClick={() => void handleDismissPreference(pref)}
-                title="Dismiss this preference"
+                title={translate("settings.dismissPreference")}
               >
                 ✕
               </button>
@@ -251,7 +252,7 @@ export function ProfileView({ courseId }: ProfileViewProps) {
                   type="button"
                   className="ml-1 hidden rounded-full p-0.5 text-muted-foreground hover:bg-destructive/20 hover:text-destructive group-hover:inline-flex"
                   onClick={() => void handleDismissSignal(signal)}
-                  title="Dismiss this signal"
+                  title={translate("settings.dismissSignal")}
                 >
                   ✕
                 </button>
@@ -278,7 +279,7 @@ export function ProfileView({ courseId }: ProfileViewProps) {
                   type="button"
                   className="hidden shrink-0 rounded p-0.5 text-muted-foreground hover:bg-destructive/20 hover:text-destructive group-hover:inline-flex"
                   onClick={() => void handleDismissMemory(mem)}
-                  title="Dismiss this memory"
+                  title={translate("settings.dismissMemory")}
                 >
                   ✕
                 </button>

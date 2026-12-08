@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useCallback, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useWorkspaceStore } from "@/store/workspace";
@@ -44,7 +45,7 @@ export function BlockGrid({ courseId, aiActionsEnabled }: BlockGridProps) {
       <div
         ref={gridRef}
         role="list"
-        aria-label="Workspace blocks"
+        aria-label={translate("a11y.workspaceBlocks")}
         className="grid gap-5 max-sm:!grid-cols-1"
         style={{
           gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,

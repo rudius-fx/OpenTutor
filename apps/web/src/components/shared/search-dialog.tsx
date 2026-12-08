@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Search, X, FileText, ArrowRight } from "lucide-react";
@@ -79,7 +80,7 @@ export function SearchDialog({ open, onClose, courseId }: SearchDialogProps) {
       <div className="fixed inset-0 bg-black/40 backdrop-blur-sm" aria-hidden="true" onClick={handleClose} />
 
       {/* Dialog */}
-      <div ref={dialogRef} role="dialog" aria-label="Search notes and concepts" aria-modal="true" className="relative w-full max-w-lg mx-4 bg-card rounded-2xl card-shadow overflow-hidden animate-fade-in">
+      <div ref={dialogRef} role="dialog" aria-label={translate("a11y.searchNotes")} aria-modal="true" className="relative w-full max-w-lg mx-4 bg-card rounded-2xl card-shadow overflow-hidden animate-fade-in">
         {/* Search input */}
         <div className="flex items-center gap-3 px-4 py-3 border-b border-border/60">
           <Search className="size-4 text-muted-foreground shrink-0" />
@@ -88,12 +89,12 @@ export function SearchDialog({ open, onClose, courseId }: SearchDialogProps) {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            aria-label="Search notes and concepts"
-            placeholder="Search notes, concepts..."
+            aria-label={translate("a11y.searchNotes")}
+            placeholder={translate("search.placeholder")}
             className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none"
           />
           {query && (
-            <button onClick={() => setQuery("")} aria-label="Clear search" className="text-muted-foreground hover:text-foreground">
+            <button onClick={() => setQuery("")} aria-label={translate("a11y.clearSearch")} className="text-muted-foreground hover:text-foreground">
               <X className="size-3.5" />
             </button>
           )}

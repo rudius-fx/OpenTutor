@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { NotesSection } from "@/components/sections/notes-section";
@@ -52,7 +53,7 @@ export function NotesDrawer({ courseId, open, onOpenChange, aiActionsEnabled = t
     <>
       {/* Mobile: bottom sheet — only mount when actually mobile to avoid Radix portal leak */}
       {isMobile && (
-        <BottomSheet open={open} onOpenChange={onOpenChange} title="Notes">
+        <BottomSheet open={open} onOpenChange={onOpenChange} title={translate("course.notes")}>
           <div className="h-[75dvh]">
             {open && <NotesSection courseId={courseId} aiActionsEnabled={aiActionsEnabled} />}
           </div>
@@ -63,7 +64,7 @@ export function NotesDrawer({ courseId, open, onOpenChange, aiActionsEnabled = t
       <div
         ref={drawerRef}
         role="complementary"
-        aria-label="Notes panel"
+        aria-label={translate("a11y.notesPanel")}
         aria-hidden={!open ? "true" : undefined}
         className={cn(
           "hidden md:flex md:flex-col fixed top-0 right-0 z-40 h-full w-full sm:w-[420px] md:w-[480px]",
@@ -78,7 +79,7 @@ export function NotesDrawer({ courseId, open, onOpenChange, aiActionsEnabled = t
           <button
             onClick={() => onOpenChange(false)}
             className="text-muted-foreground hover:text-foreground transition-colors p-1 rounded-md hover:bg-muted/50"
-            aria-label="Close notes panel"
+            aria-label={translate("a11y.closeNotesPanel")}
           >
             <X className="size-4" />
           </button>

@@ -40,7 +40,7 @@ export function PlanSection({
   const tabs: TabDef<PlanTab>[] = [
     { id: "plan", label: t("plan.tabs.plan"), testId: "right-tab-plan" },
     { id: "calendar", label: t("plan.tabs.calendar") },
-    { id: "timeline", label: "时间线" },
+    { id: "timeline", label: t("plan.timeline") },
     { id: "tasks", label: t("plan.tabs.tasks") },
   ];
   const resolvedDefaultTab: PlanTab =

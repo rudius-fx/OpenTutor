@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import Image from "next/image";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
@@ -201,12 +202,12 @@ export function MessageBubble({ message }: MessageBubbleProps) {
           onClick={() => setExpandedImage(null)}
           onKeyDown={(e) => { if (e.key === "Escape") setExpandedImage(null); }}
           role="dialog"
-          aria-label="Expanded image view. Click or press Escape to close."
+          aria-label={translate("a11y.expandedImage")}
           aria-modal="true"
         >
           <Image
             src={expandedImage}
-            alt="Expanded view"
+            alt={translate("a11y.expandedView")}
             width={1440}
             height={1080}
             unoptimized

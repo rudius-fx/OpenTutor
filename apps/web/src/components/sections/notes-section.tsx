@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
@@ -275,7 +276,7 @@ export function NotesSection({
                   className="px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-30"
                   disabled={!canPrev}
                   onClick={() => canPrev && setSelectedNodeId(contentNodes[currentIndex - 1].id)}
-                  aria-label="Previous section"
+                  aria-label={translate("a11y.previousSection")}
                 >
                   &lsaquo;
                 </button>
@@ -283,7 +284,7 @@ export function NotesSection({
                   value={selectedNode?.id ?? ""}
                   onChange={(e) => setSelectedNodeId(e.target.value)}
                   className="h-6 text-xs rounded border border-border bg-background px-1 max-w-[160px] truncate"
-                  aria-label="Select section"
+                  aria-label={translate("a11y.selectSection")}
                 >
                   {contentNodes.map((n, i) => (
                     <option key={n.id} value={n.id}>
@@ -296,7 +297,7 @@ export function NotesSection({
                   className="px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-30"
                   disabled={!canNext}
                   onClick={() => canNext && setSelectedNodeId(contentNodes[currentIndex + 1].id)}
-                  aria-label="Next section"
+                  aria-label={translate("a11y.nextSection")}
                 >
                   &rsaquo;
                 </button>

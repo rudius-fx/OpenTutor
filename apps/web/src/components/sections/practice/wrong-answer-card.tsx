@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import type { WrongAnswer } from "@/lib/api";
@@ -57,7 +58,7 @@ export function WrongAnswerCard({
           <Button
             size="sm"
             variant="ghost"
-            aria-label="Mark as mastered"
+            aria-label={translate("a11y.markMastered")}
             onClick={() => void onMarkMastered(item)}
             disabled={markingId === item.id || !item.correct_answer}
           >
@@ -67,7 +68,7 @@ export function WrongAnswerCard({
             data-testid={`derive-${item.id}`}
             size="sm"
             variant="outline"
-            aria-label="Derive diagnostic question"
+            aria-label={translate("a11y.deriveQuestion")}
             onClick={() => void onDerive(item.id)}
             disabled={!aiActionsEnabled || derivingId === item.id}
           >

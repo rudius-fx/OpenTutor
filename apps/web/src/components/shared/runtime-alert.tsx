@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useState } from "react";
 import { AlertTriangle, Database, X } from "lucide-react";
 import type { HealthStatus } from "@/lib/api";
@@ -85,7 +86,7 @@ export function RuntimeAlert({ health, className }: RuntimeAlertProps) {
                   type="button"
                   onClick={() => setDismissed((prev) => new Set(prev).add(key))}
                   className="mt-0.5 shrink-0 text-amber-600 hover:text-amber-900 transition-colors"
-                  aria-label="Dismiss"
+                  aria-label={translate("a11y.dismissAlert")}
                 >
                   <X className="size-4" />
                 </button>

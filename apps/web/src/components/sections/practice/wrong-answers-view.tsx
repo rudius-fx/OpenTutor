@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { RotateCcw, CheckCircle2, AlertTriangle } from "lucide-react";
 import { listWrongAnswers, retryWrongAnswer, getWrongAnswerStats, type WrongAnswer } from "@/lib/api";
@@ -136,7 +137,7 @@ function WrongAnswerRow({
           <Input
             value={value}
             disabled={submitting}
-            placeholder="Type your retry answer"
+            placeholder={translate("wrongAnswers.retryPlaceholder")}
             onChange={(event) => onRetryInputChange(item.id, event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && value.trim()) {
@@ -300,7 +301,7 @@ export function WrongAnswersView({ courseId }: WrongAnswersViewProps) {
   return (
     <div
       role="region"
-      aria-label="Wrong answers"
+      aria-label={translate("a11y.wrongAnswers")}
       className="flex-1 flex flex-col overflow-hidden"
       data-testid="wrong-answers-panel"
     >

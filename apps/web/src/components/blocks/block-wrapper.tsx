@@ -274,7 +274,7 @@ export function BlockWrapper({ block, courseId, aiActionsEnabled }: BlockWrapper
               <div className="flex size-10 items-center justify-center rounded-full bg-muted ring-2 ring-border group-hover:ring-brand/30 transition-all">
                 <Lock className="size-5 text-muted-foreground group-hover:text-brand transition-colors" />
               </div>
-              <p className="text-sm font-medium text-foreground">{entry.label} 已锁定</p>
+              <p className="text-sm font-medium text-foreground">{t("block.locked").replace("{label}", entry.label)}</p>
               {unlockHint && (
                 <p className="text-xs text-muted-foreground max-w-[200px]">{unlockHint}</p>
               )}

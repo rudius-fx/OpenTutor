@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Bell } from "lucide-react";
@@ -137,7 +138,7 @@ export function NotificationBell() {
             {unreadCount > 0 && (
               <button
                 type="button"
-                aria-label="Mark all notifications as read"
+                aria-label={translate("a11y.markAllRead")}
                 className="text-[10px] text-primary hover:underline"
                 onClick={() => void handleMarkAllRead()}
               >

@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import {
   useEffect,
   useRef,
@@ -131,7 +132,7 @@ export function ChatInput({ courseId, disabled }: ChatInputProps) {
   return (
     <div
       role="form"
-      aria-label="Chat input"
+      aria-label={translate("a11y.chatInput")}
       className={cn(
         "shrink-0 border-t border-border/60 bg-background px-3 py-2",
         isDragOver && "ring-2 ring-primary ring-inset bg-primary/5",
@@ -147,7 +148,7 @@ export function ChatInput({ courseId, disabled }: ChatInputProps) {
         accept="image/*"
         multiple
         className="hidden"
-        aria-label="Attach images"
+        aria-label={translate("a11y.attachImage")}
         onChange={handleImageChange}
       />
 
@@ -177,7 +178,7 @@ export function ChatInput({ courseId, disabled }: ChatInputProps) {
           onChange={handleInput}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
-          aria-label="Message input"
+          aria-label={translate("a11y.messageInput")}
           aria-describedby="chat-input-hint"
           placeholder={
             isDisabled

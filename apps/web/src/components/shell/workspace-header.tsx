@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useState, useCallback } from "react";
 import Link from "next/link";
 import { ArrowLeft, BarChart3, BookOpen, GitBranch, RefreshCw, Search, Settings } from "lucide-react";
@@ -58,7 +59,7 @@ export function WorkspaceHeader({
   return (
     <header
       role="banner"
-      aria-label="Workspace header"
+      aria-label={translate("a11y.workspaceHeader")}
       className="flex h-12 shrink-0 items-center gap-2 border-b border-border/60 px-4 glass"
     >
       <div className="flex items-center gap-2 min-w-0">
@@ -67,7 +68,7 @@ export function WorkspaceHeader({
           size="icon-xs"
           asChild
           className="shrink-0 text-muted-foreground hover:text-foreground rounded-lg"
-          title="Home"
+          title={translate("nav.dashboard")}
         >
           <Link href="/" aria-label={t("nav.back") || "Back"}>
             <ArrowLeft className="size-4" />
@@ -124,8 +125,8 @@ export function WorkspaceHeader({
           variant="ghost"
           size="icon-xs"
           className="text-muted-foreground hover:text-foreground rounded-lg"
-          title="Search (⌘K)"
-          aria-label="Search"
+          title={translate("nav.searchShortcut")}
+          aria-label={translate("a11y.search")}
           onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true }))}
         >
           <Search className="size-3.5" />
@@ -138,16 +139,16 @@ export function WorkspaceHeader({
             <Link
               href={`/course/${courseId}/notes`}
               className="p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-              title="Notes"
-              aria-label="Notes"
+              title={translate("course.notes")}
+              aria-label={translate("course.notes")}
             >
               <BookOpen className="size-4" />
             </Link>
             <Link
               href={`/course/${courseId}/graph`}
               className="p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-              title="Knowledge Graph"
-              aria-label="Knowledge Graph"
+              title={translate("nav.knowledgeGraph")}
+              aria-label={translate("nav.knowledgeGraph")}
             >
               <GitBranch className="size-4" />
             </Link>
@@ -167,7 +168,7 @@ export function WorkspaceHeader({
           size="icon-xs"
           asChild
           className="text-muted-foreground hover:text-foreground rounded-lg"
-          title="Settings"
+          title={translate("nav.settings")}
         >
           <Link href="/settings" aria-label={t("nav.settings") || "Settings"}>
             <Settings className="size-3.5" />

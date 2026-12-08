@@ -1,5 +1,6 @@
 "use client";
 
+import { t as translate } from "@/lib/i18n";
 import { useEffect, useRef, useCallback, useState } from "react";
 import { Loader2, AlertCircle, AlertTriangle, X, ExternalLink } from "lucide-react";
 import { useCourseStore } from "@/store/course";
@@ -140,7 +141,7 @@ export function IngestionProgress({ courseId, onIngestionComplete }: IngestionPr
               type="button"
               onClick={() => setCanvasAlertDismissed(true)}
               className="mt-0.5 shrink-0 text-amber-600 hover:text-amber-900 transition-colors"
-              aria-label="Dismiss Canvas session alert"
+              aria-label={translate("a11y.dismissCanvasAlert")}
             >
               <X className="size-4" />
             </button>
