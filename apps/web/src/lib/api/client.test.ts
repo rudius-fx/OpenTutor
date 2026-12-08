@@ -17,6 +17,8 @@ vi.mock("@/lib/auth-session", () => ({
   redirectToLogin: vi.fn(),
 }));
 
+import { refreshAccessToken } from "@/lib/auth-session";
+
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -181,6 +183,9 @@ describe("requestBlob", () => {
     );
 
     await expect(requestBlob("/export/session")).rejects.toThrow(ApiError);
+    // A download gets the same session handling as JSON: the 401 was offered
+    // to the refresh path and the original request was not replayed.
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
