@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { hasLostSession } from "@/lib/auth-session";
 import { useCourseStore } from "@/store/course";
 import {
   getHealthStatus,
@@ -75,6 +76,10 @@ export function useDashboardData() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (!fetchTriggered || loading) return; // wait for initial fetch to complete
+    // A failed fetch (401 in particular) means "we do not know what is there",
+    // not "there is nothing". apiFetch has already sent the browser to /login;
+    // also navigating to /setup here makes two pages fight over the tab.
+    if (hasLostSession()) return;
 
     // If courses exist, mark onboarded and skip setup
     if (courses.length > 0) {

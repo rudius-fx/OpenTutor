@@ -68,6 +68,41 @@ describe("clearTokens", () => {
     expect(getAccessToken()).toBeNull();
     expect(getRefreshToken()).toBeNull();
   });
+
+  it("removes every legacy key lib/auth would still send", () => {
+    // A stale token under any of these keeps going out after sign-out, which
+    // makes every request 401 and bounces the browser to /login for ever.
+    for (const key of [
+      "accessToken",
+      "auth.access_token",
+      "authToken",
+      "token",
+      "opentutor.access_token",
+      "opentutor.auth",
+      "opentutor.session",
+    ]) {
+      window.localStorage.setItem(key, "stale");
+    }
+    window.sessionStorage.setItem("token", "stale");
+    document.cookie = "token=stale";
+    saveTokens({ access_token: "access-1", refresh_token: "refresh-1" });
+
+    clearTokens();
+
+    for (const key of [
+      "accessToken",
+      "auth.access_token",
+      "authToken",
+      "token",
+      "opentutor.access_token",
+      "opentutor.auth",
+      "opentutor.session",
+    ]) {
+      expect(window.localStorage.getItem(key)).toBeNull();
+    }
+    expect(window.sessionStorage.getItem("token")).toBeNull();
+    expect(document.cookie).not.toContain("token=stale");
+  });
 });
 
 describe("refreshAccessToken", () => {

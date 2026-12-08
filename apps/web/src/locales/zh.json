@@ -1096,5 +1096,8 @@
   "home.stats.days": "天",
   "home.masteryOverview.title": "跨课程掌握度",
   "home.masteryOverview.average": "总体平均掌握度",
-  "home.masteryOverview.totalStudyTime": "累计学习时长"
+  "home.masteryOverview.totalStudyTime": "累计学习时长",
+  "auth.disabledTitle": "登录未启用",
+  "auth.disabledBody": "这套实例目前没有开启鉴权，所以没有可登录的东西。如果不是你预期的状态，请设置 AUTH_ENABLED=true 并重启 API。",
+  "auth.goHome": "进入应用"
 }

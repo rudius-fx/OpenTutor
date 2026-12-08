@@ -14,7 +14,7 @@
  */
 
 import { buildAuthHeaders } from "@/lib/auth";
-import { redirectToLogin, refreshAccessToken } from "@/lib/auth-session";
+import { markSessionLost, redirectToLogin, refreshAccessToken } from "@/lib/auth-session";
 
 import { API_BASE } from "./base";
 
@@ -162,6 +162,9 @@ export async function apiFetch(
       authRecovered = true;
       const token = await refreshAccessToken();
       if (!token) {
+        // Announce it once: the navigation it triggers is a full page load, and
+        // a handful of parallel 401s must not each start their own.
+        markSessionLost();
         redirectToLogin();
         return response;
       }

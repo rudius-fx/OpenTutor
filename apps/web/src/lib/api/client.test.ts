@@ -15,6 +15,7 @@ vi.mock("@/lib/auth", () => ({
 vi.mock("@/lib/auth-session", () => ({
   refreshAccessToken: vi.fn().mockResolvedValue(null),
   redirectToLogin: vi.fn(),
+  markSessionLost: vi.fn(),
 }));
 
 import { refreshAccessToken } from "@/lib/auth-session";

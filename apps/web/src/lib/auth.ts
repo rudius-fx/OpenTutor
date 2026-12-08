@@ -1,4 +1,11 @@
-const TOKEN_STORAGE_KEYS = [
+/**
+ * Every key `getStoredAccessToken` will accept, in priority order.
+ *
+ * Exported because clearing a session has to remove *all* of them: a leftover
+ * token under a legacy key keeps being sent after sign-out, which turns every
+ * request into a 401 and bounce the browser to /login forever.
+ */
+export const TOKEN_STORAGE_KEYS = [
   "access_token",
   "accessToken",
   "auth.access_token",
@@ -9,7 +16,7 @@ const TOKEN_STORAGE_KEYS = [
   "opentutor.session",
 ] as const;
 
-const TOKEN_COOKIE_KEYS = [
+export const TOKEN_COOKIE_KEYS = [
   "access_token",
   "auth_token",
   "token",

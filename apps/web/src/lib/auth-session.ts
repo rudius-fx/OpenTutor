@@ -11,6 +11,7 @@
  */
 
 import { API_BASE } from "@/lib/api/base";
+import { TOKEN_COOKIE_KEYS, TOKEN_STORAGE_KEYS } from "@/lib/auth";
 
 /** The first key `lib/auth.ts` checks, so the access token always wins. */
 const ACCESS_TOKEN_KEY = "access_token";
@@ -41,13 +42,35 @@ export function saveTokens(tokens: AuthTokens): void {
   if (tokens.refresh_token) {
     store.setItem(REFRESH_TOKEN_KEY, tokens.refresh_token);
   }
+  sessionLost = false;
 }
 
+/**
+ * Remove every credential the app could still send.
+ *
+ * Not just `access_token`: `lib/auth.ts` walks a list of legacy keys and
+ * sessionStorage and cookies, so anything left behind keeps going out as a
+ * bearer token. A stale one under `token` survives sign-out and makes every
+ * request 401 — which is a bounce to /login that never ends.
+ */
 export function clearTokens(): void {
   const store = storage();
-  if (!store) return;
-  store.removeItem(ACCESS_TOKEN_KEY);
-  store.removeItem(REFRESH_TOKEN_KEY);
+  if (store) {
+    for (const key of TOKEN_STORAGE_KEYS) store.removeItem(key);
+    store.removeItem(REFRESH_TOKEN_KEY);
+  }
+  if (typeof window !== "undefined") {
+    try {
+      for (const key of TOKEN_STORAGE_KEYS) window.sessionStorage.removeItem(key);
+    } catch {
+      // Storage can be unavailable; nothing to clear then.
+    }
+  }
+  if (typeof document !== "undefined") {
+    for (const key of TOKEN_COOKIE_KEYS) {
+      document.cookie = `${key}=; Max-Age=0; path=/`;
+    }
+  }
 }
 
 export function getRefreshToken(): string | null {
@@ -125,6 +148,26 @@ export function loginRedirectUrl(
   return `/login?next=${encodeURIComponent(`${pathname}${search}${hash}`)}`;
 }
 
+/**
+ * Set once a 401 could not be recovered.
+ *
+ * Two things read it: `redirectToLogin` (so a burst of parallel 401s issues one
+ * navigation instead of one per request) and the dashboard (so "the course
+ * fetch failed" is not mistaken for "there are no courses, go to setup").
+ */
+let sessionLost = false;
+let redirectIssuedAt = 0;
+
+const REDIRECT_COOLDOWN_MS = 5_000;
+
+export function markSessionLost(): void {
+  sessionLost = true;
+}
+
+export function hasLostSession(): boolean {
+  return sessionLost;
+}
+
 /** Send the browser to the login page, remembering where it was. */
 export function redirectToLogin(): void {
   if (typeof window === "undefined") return;
@@ -133,5 +176,10 @@ export function redirectToLogin(): void {
     window.location.search,
     window.location.hash,
   );
-  if (target) window.location.assign(target);
+  if (!target) return;
+
+  const now = Date.now();
+  if (now - redirectIssuedAt < REDIRECT_COOLDOWN_MS) return;
+  redirectIssuedAt = now;
+  window.location.assign(target);
 }

@@ -21,6 +21,9 @@ const { MESSAGES } = vi.hoisted(() => ({
     "auth.failed": "Something went wrong. Try again.",
     "auth.invalidCredentials": "Wrong email or password.",
     "auth.registrationClosed": "This instance already has an owner — sign in instead.",
+    "auth.disabledTitle": "Sign-in is switched off",
+    "auth.disabledBody": "This instance runs without authentication.",
+    "auth.goHome": "Continue to the app",
   } as Record<string, string>,
 }));
 
@@ -77,16 +80,18 @@ beforeEach(() => {
 });
 
 describe("LoginPage — which form to show", () => {
-  it("leaves an instance that has authentication switched off", async () => {
+  it("explains that sign-in is off instead of bouncing the browser home", async () => {
     mockApiFetch.mockResolvedValueOnce(
       status({ auth_enabled: false, has_accounts: false, needs_bootstrap: false }),
     );
 
     render(<LoginPage />);
 
-    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith("/"));
+    // A redirect here would be one half of an infinite bounce: /login → / ,
+    // and every 401 on / sends it straight back.
+    expect(await screen.findByText("Sign-in is switched off")).toBeInTheDocument();
+    expect(mockReplace).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Sign in" })).not.toBeInTheDocument();
-    expect(screen.queryByText("Create your account")).not.toBeInTheDocument();
   });
 
   it("offers the create form on a brand new install with no users at all", async () => {

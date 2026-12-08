@@ -17,9 +17,11 @@ vi.mock("@/lib/auth", () => ({
 
 const mockRefresh = vi.fn();
 const mockRedirect = vi.fn();
+const mockMarkLost = vi.fn();
 vi.mock("@/lib/auth-session", () => ({
   refreshAccessToken: () => mockRefresh(),
   redirectToLogin: () => mockRedirect(),
+  markSessionLost: () => mockMarkLost(),
 }));
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -102,6 +104,7 @@ describe("apiFetch", () => {
 
     expect(response.status).toBe(401);
     expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockMarkLost).toHaveBeenCalledTimes(1);
     expect(mockRedirect).toHaveBeenCalledTimes(1);
   });
 

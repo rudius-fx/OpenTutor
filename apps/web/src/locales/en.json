@@ -1096,5 +1096,8 @@
   "home.stats.days": " d",
   "home.masteryOverview.title": "Mastery Across Courses",
   "home.masteryOverview.average": "Average mastery",
-  "home.masteryOverview.totalStudyTime": "Total study time"
+  "home.masteryOverview.totalStudyTime": "Total study time",
+  "auth.disabledTitle": "Sign-in is switched off",
+  "auth.disabledBody": "This instance runs without authentication, so there is nothing to sign in to. If that is not what you expect, set AUTH_ENABLED=true and restart the API.",
+  "auth.goHome": "Continue to the app"
 }

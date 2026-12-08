@@ -16,6 +16,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { apiFetch } from "@/lib/api/fetch";
 import { saveTokens, type AuthTokens } from "@/lib/auth-session";
 import { useT } from "@/lib/i18n-context";
@@ -26,7 +27,7 @@ interface AuthStatus {
   needs_bootstrap: boolean;
 }
 
-type Mode = "checking" | "login" | "create" | "leaving";
+type Mode = "checking" | "login" | "create" | "disabled";
 
 /** Only same-origin paths: an absolute URL here would be an open redirect. */
 function safeNextPath(): string {
@@ -63,8 +64,10 @@ export default function LoginPage() {
       if (cancelled) return;
 
       if (status && !status.auth_enabled) {
-        setMode("leaving");
-        router.replace("/");
+        // No automatic redirect. This page is one end of the 401 → /login
+        // bounce; if it could also send the browser home, an instance whose
+        // status and data endpoints ever disagreed would ping-pong forever.
+        setMode("disabled");
         return;
       }
       // No status at all (server unreachable) assumes this instance has an
@@ -75,7 +78,10 @@ export default function LoginPage() {
     return () => {
       cancelled = true;
     };
-  }, [router]);
+    // Deliberately empty: the status is a one-shot lookup. Depending on
+    // `router` (a fresh object under some hosts) re-ran this on every render
+    // and issued the request again and again.
+  }, []);
 
   const finish = useCallback(
     (tokens: AuthTokens) => {
@@ -145,22 +151,25 @@ export default function LoginPage() {
   );
 
   const creating = mode === "create";
+  const disabled = mode === "disabled";
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-background px-4 py-12">
       <section className="w-full max-w-sm rounded-2xl border border-border bg-card p-6 card-shadow sm:p-8">
         <h1 className="text-lg font-semibold tracking-tight text-foreground">
-          {creating ? t("auth.createTitle") : t("auth.signInTitle")}
+          {disabled ? t("auth.disabledTitle") : creating ? t("auth.createTitle") : t("auth.signInTitle")}
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          {mode === "checking"
-            ? t("auth.checking")
+          {disabled
+            ? t("auth.disabledBody")
+            : mode === "checking"
+              ? t("auth.checking")
             : creating
               ? t("auth.createSubtitle")
               : t("auth.signInSubtitle")}
         </p>
 
-        {mode !== "checking" && mode !== "leaving" && (
+        {mode !== "checking" && mode !== "disabled" && (
           <form className="mt-6 flex flex-col gap-4" onSubmit={(e) => void onSubmit(e)}>
             {creating && (
               <label className="flex flex-col gap-1 text-sm">
@@ -224,6 +233,15 @@ export default function LoginPage() {
                   : t("auth.signInAction")}
             </button>
           </form>
+        )}
+
+        {disabled && (
+          <Link
+            href="/"
+            className="mt-6 flex h-10 items-center justify-center rounded-full border border-border text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            {t("auth.goHome")}
+          </Link>
         )}
       </section>
     </main>
