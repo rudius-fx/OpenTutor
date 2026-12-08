@@ -98,7 +98,26 @@ For final release closeout, run `scripts/quickstart.sh` on a clean machine and v
 
 ### `AUTH_ENABLED=true`
 
-This switches the backend into JWT mode. The current local product flow does not expose a full login UI, so this usually creates confusing 401s.
+This switches the backend into JWT mode, and `/login` now handles it end to end:
+
+- **first run** — the page offers *Create your account*. If a passwordless user
+  already exists (a database created before authentication was switched on holds
+  one, usually called `Local User` or `Owner`), that row is **adopted** rather
+  than duplicated, so every existing course stays attached and the user id never
+  changes. If more than one passwordless row exists the API refuses with 500 and
+  prints the query needed to inspect them.
+- **after that** — registration is closed (`403 registration_closed`) and the
+  page offers the login form. One instance, one owner.
+- Signed-in state lives in localStorage; the access token lasts 30 minutes and is
+  refreshed automatically by `lib/api/fetch.ts`. Settings → Account shows the
+  email and signs out.
+
+Requirements: `JWT_SECRET_KEY` of at least 32 characters. Outside
+`ENVIRONMENT=development` the process also insists on `ENCRYPTION_KEY`.
+
+The failure shape to recognise is a `401` on a normal page load: that is an
+expired session whose refresh token is gone too, and the client sends the browser
+to `/login?next=<where it was>`.
 
 ### `DEPLOYMENT_MODE=multi_user`
 

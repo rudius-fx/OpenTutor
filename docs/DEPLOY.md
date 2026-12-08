@@ -159,6 +159,38 @@ bundle 里带着 tag，所以断网时回滚同样可用。
 | 前端首次构建慢 | 2 核机器约 1–3 分钟，期间旧站点正常服务 |
 | 进程存活依赖宝塔 | 面板里的项目必须开机自启，否则重启机器后站点 502 |
 | 无 Docker | 上游 compose 声明 5G 内存，这台机器 3.6G 跑不起来 |
+| 当前无应用层鉴权 | 只有 nginx 的 IP 白名单挡着；中转换 IP 就会 403 |
+
+## 7.1 开鉴权（登录页已经有了，随时可以切）
+
+代码侧不需要再改，只需要给 **API 项目**加三个环境变量并重启：
+
+```
+AUTH_ENABLED=true
+JWT_SECRET_KEY=<至少 32 字符，随机>          # 变了 = 所有人重新登录
+ENCRYPTION_KEY=<Fernet key>                  # ENVIRONMENT 非 development 时必需
+```
+
+生成两个值：
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+顺序不能反：
+
+1. **先在 `ENVIRONMENT=development` + `AUTH_ENABLED=true` 下重启**，浏览器打开
+   `https://study.rudiusfx.cn/login`，用你要用的邮箱注册。
+   这一步会**收养**线上那个 `Local User`（id 不变，课程全在），不会多出第二个用户。
+2. 确认登录后能看到原有课程，再考虑把 `ENVIRONMENT` 改成 `production`
+   （改之前记得 `ENCRYPTION_KEY` 必须已在）。
+3. 确认登录链路通了，**再**撤 nginx 的 IP 白名单 —— 那之后随便什么网络都能打开登录页，
+   但没有密码进不去。
+
+失败时的表现：页面能开、数据全空、控制台 401 —— 说明 token 没存住或
+`JWT_SECRET_KEY` 在两次重启之间变了。清掉站点 localStorage 再登录一次。
+
 
 ## 8. 想解掉「改端口就要重建前端」的话
 

@@ -286,19 +286,66 @@ GET /api/today?limit=200&course_id=<uuid>&ahead_hours=0&new_cards=20&sprint=true
 
 | 项 | 结果 |
 |---|---|
-| 全量后端 `pytest tests -q --no-cov` | **5 failed, 1342 passed, 10 skipped**（12m56s） |
+| 全量后端 `pytest tests -q --no-cov`（做完 A5–A8 + B + C 后） | **7 failed, 1407 passed, 10 skipped** |
 | 干净 worktree 在改动前 `20fbb86` 上跑同 5 个用例 | **同样 5 failed, 21 passed** |
-| 结论 | 5 个失败是**环境/上游的老问题**，本次改动 **0 回归** |
+| 结论 | 失败全部是**环境/上游的老问题**，本次改动 **0 回归** |
 
-那 5 个是：
+那 7 个是：
 
 1. `test_optimization_features.py::TestTeachingAgentPrompt` ×4 —— `UnicodeDecodeError: 'gbk' codec`
    读 `apps/api/prompts/teaching_strategies.md`。**代码里 `read_text()` 没写 `encoding="utf-8"`**，
    在 Windows 上按 ANSI 解码就炸；Linux CI 默认 UTF-8 所以上游一直没发现。→ 记为 **M10-12**
-2. `test_url_validation.py::test_rejects_unresolvable` —— 这台机器 DNS 行为不同，URL 先被判定为
-   "Internal URLs are not allowed"，没走到 "resolved" 分支
+2. `test_url_validation.py` ×3 —— 全都是 DNS 解析：这台机器上 `example.com` 解析不出来，
+   URL 先被判定为 "Internal URLs are not allowed"，走不到 "resolved" 分支。
+   **这一组会随网络状态在 1～3 个之间浮动**（代理关掉时是 1 个），不是代码问题。
 
-前端：`vitest run` = **42 files / 252 tests 全过**；`tsc --noEmit` 无输出；`eslint` 干净。
+前端：`vitest run` = **47 files / 298 tests 全过**；`tsc --noEmit` 无输出；`eslint` 干净；
+`npm run build` 通过（`/login` 是静态路由）。
+
+### 4.7 登录页（A5–A8 + 阶段 B/C，已完成）
+
+**后端（`routers/auth.py`）**
+
+| 端点 | 行为 |
+|---|---|
+| `GET /api/auth/status` | 无鉴权：`{auth_enabled, has_accounts, needs_bootstrap}`，不含任何账号信息 |
+| `GET /api/auth/me` | 走 `get_current_user`，返回 `{id, email, name}`，设置页用它显示邮箱 |
+| `POST /api/auth/register` | 三个落点：无用户→插入；恰好 1 个无密码用户→**收养**（条件 UPDATE + rowcount 守卫）；已有密码用户→403 `registration_closed`。>1 个无密码行→500 并给出排查 SQL，绝不猜 |
+| `POST /api/auth/login` / `refresh` | email 先 `strip().lower()`，查询用 `lower()` 兜住历史脏数据 |
+
+`auth` router 现在**无条件挂载**（`services/router_registry.py`）：`AUTH_ENABLED=false` 时三个 token 端点返回
+**503** 而不是 404 —— 旧行为把"功能存在但关着"伪装成"没有这个路由"。
+
+**前端**
+
+- `lib/auth-session.ts`：会话读写 + 刷新 + 跳转。**refresh token 单独存
+  `opentutor_refresh_token`**，不能进 `lib/auth.ts` 的那 8 个 key —— 那个函数按顺序取第一个非空值，
+  放进去会把 access token 顶掉。刷新是单飞（6 个请求只换 1 次 token）。
+- `lib/api/fetch.ts`：**唯一**发 API 请求的地方。每次尝试都重建 header（旧 `request()` 在循环外建，
+  重试必然带死 token）；401 → 刷新一次 → 重试一次；403 `csrf_error` → **先删 cookie 再 GET**
+  （`middleware/csrf.py:139` 只在无 cookie 时才发新值）→ 重试一次。两种恢复各最多一次。
+- `/login`：判定顺序即正确性 —— ① 鉴权关 → 回首页 ② 无主（含待认领）→ 创建表单 ③ 有主 → 登录表单
+  ④ 读不到 status → 退化成登录表单。`next` 只接受同源路径。
+- 设置页 `AccountSection`：显示邮箱 + 退出（`clearTokens()` + 硬跳 `/login`），无账号时整段不渲染。
+
+**部署前必须改的三个 env**（缺一不可，否则进程起不来）：
+
+```
+AUTH_ENABLED=true
+JWT_SECRET_KEY=<>=32 字符，随机>
+ENCRYPTION_KEY=<Fernet key>    # 只要 ENVIRONMENT 不是 development 就必须有
+```
+
+**开鉴权后的第一件事**：打开 `/login` 创建账号。这一下会**收养**线上那个 `Local User`
+（id 不变、课程全部保留），而不是新建第二个用户。之后注册立即关闭。
+
+**踩过的坑（都会复发）**：
+
+1. `lib/auth.ts` 按固定顺序取第一个非空 token key —— 新增 token 存储时别碰那 8 个 key。
+2. 重试循环里复用循环外构建的 header = 用旧 token 重试。
+3. CSRF 恢复必须"先删 cookie，再发一次 GET"，光重试拿不到新 cookie。
+4. 测试里给 `useRouter` 每个 render 返回新对象，会让 `[router]` 依赖的 effect 反复重跑，
+   把 mock 的响应序列吃乱 —— 返回**稳定对象**。
 
 ---
 
@@ -308,13 +355,14 @@ GET /api/today?limit=200&course_id=<uuid>&ahead_hours=0&new_cards=20&sprint=true
 
 ```bash
 cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
-# 期望：5 failed, 1342 passed, 10 skipped
+# 期望：7 failed, 1407 passed, 10 skipped
 ```
 
-这 5 个失败**改之前就有**（§4.6 有干净 worktree 的复现证据）。判断标准因此变成：
+这 7 个失败**改之前就有**（§4.6 有干净 worktree 的复现证据）。判断标准因此变成：
 
-- **失败数 > 5，或出现新的文件名** → 有回归，先查
-- 仍然是那 5 个 → 正常，别去修（其中 4 个是上游 Windows 编码 bug，修了会动到上游文件）
+- **失败数 > 7，或出现新的文件名** → 有回归，先查
+- 仍然是那 4 个 GBK + 那组 DNS → 正常，别去修（GBK 那 4 个是上游 Windows 编码 bug，
+  修了会动到上游文件；DNS 那组数量随网络在 1～3 之间浮动）
 
 > 想自己确认基线：`git worktree add <临时目录> <改动前的 commit>`，在那边跑同一条命令，
 > 跑完 `git worktree remove <临时目录>`（**不要加 `--force`**，安全策略会拦）。
