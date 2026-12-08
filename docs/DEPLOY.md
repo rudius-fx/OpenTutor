@@ -246,7 +246,7 @@ bundle 里带着 tag，所以断网时回滚同样可用。
 | 前端首次构建慢 | 2 核机器约 1–3 分钟，期间旧站点正常服务 |
 | 进程存活依赖宝塔 | **两个项目的「开机自启」都是关的**（`auto_run: false`）：机器或面板重启后站点 502，要手动跑一次 `/root/opentutor-restart.sh` |
 | 无 Docker | 上游 compose 声明 5G 内存，这台机器 3.6G 跑不起来 |
-| 鉴权默认关闭 | 登录页已上线，但 `AUTH_ENABLED=false`；现在仍只有 nginx 的 IP 白名单挡着，中转换 IP 就 403 |
+| 鉴权 | **已开启**（`AUTH_ENABLED=true`，`ENVIRONMENT=production`），登录页 `/login` 可用；ngnix 白名单还在，撤掉之前先从别的网络实测一次 |
 
 ## 7.1 开鉴权（登录页已经有了，随时可以切）
 
@@ -270,26 +270,51 @@ python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().
 1. **先在 `ENVIRONMENT=development` + `AUTH_ENABLED=true` 下重启**，浏览器打开
    `https://study.rudiusfx.cn/login`，用你要用的邮箱注册。
    这一步会**收养**线上那个 `Local User`（id 不变，课程全在），不会多出第二个用户。
-2. 确认登录后能看到原有课程，再考虑把 `ENVIRONMENT` 改成 `production`
-   （改之前记得 `ENCRYPTION_KEY` 必须已在）。
+2. 确认登录后能看到原有课程，再把 `ENVIRONMENT` 改成 `production` 并加 `ENCRYPTION_KEY`。
 3. 确认登录链路通了，**再**撤 nginx 的 IP 白名单 —— 那之后随便什么网络都能打开登录页，
    但没有密码进不去。
 
-> ⚠️ **环境变量只有一个来源：`/root/opentutor.env`**，由 `/root/opentutor-restart.sh` 读取。
-> 在**面板里点重启不会带上它** —— 项目记录里 `env_list` 是空的，于是 API 会用默认值启动：
-> `AUTH_ENABLED=false`（鉴权悄悄关掉）并且 `JWT_SECRET_KEY` 每次随机生成（所有人被登出）。
-> 也就是说：**开鉴权之后，重启只能用那个脚本**。
-> 想改回面板重启也能生效，得把这两个变量写进宝塔项目记录（需要动 `site.db`），要做再说。
+> ✅ **环境变量的唯一来源是宝塔项目记录（`OpenTutor-API` → 环境变量 / `env_list`）。**
+>
+> 宝塔启动这个项目时走的是自己生成的脚本：
+>
+> ```
+> /www/server/python_project/vhost/scripts/OpenTutor-API_cmd.sh
+>   → source /www/server/python_project/vhost/env/OpenTutor-API.env   ← 由 env_list 生成
+>   → cd apps/api && nohup .venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8008
+>   → echo $! > /www/server/python_project/vhost/pids/OpenTutor-API.pid
+> ```
+>
+> 所以在面板里改环境变量 = 生效，面板点重启 = 生效。**不要再写第二个 env 文件**
+> （曾经有过 `/root/opentutor.env`，已废弃），否则两处不一致时会出现
+> “面板重启后鉴权悄悄关了 / 所有人被登出”。
 
-文件长这样（`chmod 600`）：
+当前线上这四条（2026-12-08）：
 
 ```
 AUTH_ENABLED=true
-JWT_SECRET_KEY=<至少 32 字符>
-# ENVIRONMENT=production
-# ENCRYPTION_KEY=<Fernet key>
+JWT_SECRET_KEY=<≥32 字符，改了等于踢掉所有会话>
+ENVIRONMENT=production
+ENCRYPTION_KEY=<Fernet key，44 字符>
 ```
 
+生成 `ENCRYPTION_KEY` 必须用**项目 venv 的 python**，宿主机自带的 python3 没装 cryptography：
+
+```bash
+/home/dsh/OpenTutor/apps/api/.venv/bin/python \
+  -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+改完 env 后的正确重启姿势（不要用面板的「重启」以外的野办法）：
+
+```bash
+# 面板点重启，或者：
+bash /root/opentutor-restart.sh     # 它内部调的就是面板自己的启动脚本
+```
+
+`production` 打开后有两个可见效果：CSRF cookie 带 `Secure`（必须 HTTPS），
+以及缺 `ENCRYPTION_KEY` 时进程直接启动失败（不会半开）→ 日志在
+`/www/wwwlogs/python/OpenTutor-API/error.log`。
 
 失败时的表现：页面能开、数据全空、控制台 401 —— 说明 token 没存住或
 `JWT_SECRET_KEY` 在两次重启之间变了。清掉站点 localStorage 再登录一次。
