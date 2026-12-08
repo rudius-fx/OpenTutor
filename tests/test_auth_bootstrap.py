@@ -277,3 +277,25 @@ async def test_a_wrong_password_is_a_401_not_a_validation_error(api, auth_on):
 
     assert response.status_code == 401
     assert "Invalid credentials" in response.json()["detail"]
+
+
+# ── /auth/me: what the settings page shows ──
+
+
+@pytest.mark.asyncio
+async def test_me_returns_the_account_behind_the_token(api, auth_on):
+    await _register(api)
+    token = (await _login(api)).json()["access_token"]
+
+    response = await api.client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 200
+    assert response.json()["email"] == OWNER_EMAIL
+    assert response.json()["name"] == "Owner"
+
+
+@pytest.mark.asyncio
+async def test_me_needs_a_token_when_auth_is_on(api, auth_on):
+    response = await api.client.get("/api/auth/me")
+
+    assert response.status_code == 401

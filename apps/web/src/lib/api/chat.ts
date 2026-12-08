@@ -1,4 +1,5 @@
-import { API_BASE, buildSecureRequestInit, request, type JsonObject } from "./client";
+import { apiFetch } from "./fetch";
+import { request, type JsonObject } from "./client";
 
 // ── Chat types ──
 
@@ -229,25 +230,26 @@ export async function* streamChat(
 ): AsyncGenerator<StreamEvent, void, unknown> {
   // Avoid the trailing slash here: FastAPI may emit a 307 redirect for `/chat/`,
   // which causes the browser to follow the backend origin directly and trip CORS.
-  const res = await fetch(`${API_BASE}/chat`, {
-    ...buildSecureRequestInit({
-      method: "POST",
-      includeJsonContentType: true,
-      body: JSON.stringify({
-        course_id: opts.courseId,
-        message: opts.message,
-        active_tab: opts.activeTab,
-        tab_context: opts.tabContext,
-        session_id: opts.sessionId,
-        history: opts.history ?? [],
-        images: opts.images ?? [],
-        ...(opts.interrupt ? { interrupt: true } : {}),
-        ...(opts.learningMode ? { learning_mode: opts.learningMode } : {}),
-        ...(opts.blockTypes?.length ? { block_types: opts.blockTypes } : {}),
-        ...(opts.dismissedBlockTypes?.length ? { dismissed_block_types: opts.dismissedBlockTypes } : {}),
-      }),
-      signal: opts.signal,
+  const res = await apiFetch("/chat", {
+    method: "POST",
+    includeJsonContentType: true,
+    // A teaching turn streams for as long as it takes; the 30s default would
+    // cut it off mid-answer.
+    timeoutMs: null,
+    body: JSON.stringify({
+      course_id: opts.courseId,
+      message: opts.message,
+      active_tab: opts.activeTab,
+      tab_context: opts.tabContext,
+      session_id: opts.sessionId,
+      history: opts.history ?? [],
+      images: opts.images ?? [],
+      ...(opts.interrupt ? { interrupt: true } : {}),
+      ...(opts.learningMode ? { learning_mode: opts.learningMode } : {}),
+      ...(opts.blockTypes?.length ? { block_types: opts.blockTypes } : {}),
+      ...(opts.dismissedBlockTypes?.length ? { dismissed_block_types: opts.dismissedBlockTypes } : {}),
     }),
+    signal: opts.signal,
   });
 
   if (!res.ok || !res.body) {

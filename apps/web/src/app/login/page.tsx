@@ -1,0 +1,231 @@
+"use client";
+
+/**
+ * Sign-in page.
+ *
+ * The branch order is the correctness: with authentication switched off there
+ * is nothing to sign in to, so leave. Then a first-run instance (nobody owns it
+ * yet — with or without a passwordless user waiting to be claimed) shows the
+ * create form, and only an instance that already has an owner shows the login
+ * form. Getting ①②③④ out of order produces either a dead end (no form at all)
+ * or a create form that the API answers with 403.
+ *
+ * This page must never trigger a refresh or a redirect-to-login: it is where
+ * the tokens come from in the first place.
+ */
+
+import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { apiFetch } from "@/lib/api/fetch";
+import { saveTokens, type AuthTokens } from "@/lib/auth-session";
+import { useT } from "@/lib/i18n-context";
+
+interface AuthStatus {
+  auth_enabled: boolean;
+  has_accounts: boolean;
+  needs_bootstrap: boolean;
+}
+
+type Mode = "checking" | "login" | "create" | "leaving";
+
+/** Only same-origin paths: an absolute URL here would be an open redirect. */
+function safeNextPath(): string {
+  if (typeof window === "undefined") return "/";
+  const requested = new URLSearchParams(window.location.search).get("next");
+  if (!requested || !requested.startsWith("/") || requested.startsWith("//")) return "/";
+  if (requested.startsWith("/login")) return "/";
+  return requested;
+}
+
+export default function LoginPage() {
+  const t = useT();
+  const router = useRouter();
+
+  const [mode, setMode] = useState<Mode>("checking");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [name, setName] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    void (async () => {
+      let status: AuthStatus | null = null;
+      try {
+        const res = await apiFetch("/auth/status", { recoverAuth: false });
+        if (res.ok) status = (await res.json()) as AuthStatus;
+      } catch {
+        // A dead backend is not a reason to strand the user on a blank page:
+        // fall through to the login form and let the submit show the error.
+      }
+      if (cancelled) return;
+
+      if (status && !status.auth_enabled) {
+        setMode("leaving");
+        router.replace("/");
+        return;
+      }
+      // No status at all (server unreachable) assumes this instance has an
+      // owner: offering to create one when it might already exist is worse.
+      setMode(status && !status.has_accounts ? "create" : "login");
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [router]);
+
+  const finish = useCallback(
+    (tokens: AuthTokens) => {
+      saveTokens(tokens);
+      const next = safeNextPath();
+      router.replace(next);
+    },
+    [router],
+  );
+
+  const postJson = useCallback(
+    async (path: string, body: unknown) => {
+      const res = await apiFetch(path, {
+        method: "POST",
+        body: JSON.stringify(body),
+        // The login page mints tokens; it must never try to refresh one.
+        recoverAuth: false,
+      });
+      const payload = (await res.json().catch(() => null)) as
+        | (Partial<AuthTokens> & { detail?: string; message?: string; code?: string })
+        | null;
+      if (!res.ok) {
+        const detail = payload?.detail ?? payload?.message;
+        throw Object.assign(new Error(detail || t("auth.failed")), {
+          code: payload?.code,
+          status: res.status,
+        });
+      }
+      return payload;
+    },
+    [t],
+  );
+
+  const onSubmit = useCallback(
+    async (event: React.FormEvent) => {
+      event.preventDefault();
+      if (submitting) return;
+      setSubmitting(true);
+      setError(null);
+
+      try {
+        if (mode === "create") {
+          await postJson("/auth/register", {
+            email,
+            password,
+            name: name.trim() || "Owner",
+          });
+        }
+        const tokens = (await postJson("/auth/login", { email, password })) as AuthTokens;
+        finish(tokens);
+      } catch (err) {
+        const failure = err as Error & { code?: string; status?: number };
+        if (failure.code === "registration_closed") {
+          // Somebody else claimed the instance between page load and submit.
+          setMode("login");
+          setError(t("auth.registrationClosed"));
+        } else if (failure.status === 401) {
+          setError(t("auth.invalidCredentials"));
+        } else {
+          setError(failure.message || t("auth.failed"));
+        }
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [email, finish, mode, name, password, postJson, submitting, t],
+  );
+
+  const creating = mode === "create";
+
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-background px-4 py-12">
+      <section className="w-full max-w-sm rounded-2xl border border-border bg-card p-6 card-shadow sm:p-8">
+        <h1 className="text-lg font-semibold tracking-tight text-foreground">
+          {creating ? t("auth.createTitle") : t("auth.signInTitle")}
+        </h1>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {mode === "checking"
+            ? t("auth.checking")
+            : creating
+              ? t("auth.createSubtitle")
+              : t("auth.signInSubtitle")}
+        </p>
+
+        {mode !== "checking" && mode !== "leaving" && (
+          <form className="mt-6 flex flex-col gap-4" onSubmit={(e) => void onSubmit(e)}>
+            {creating && (
+              <label className="flex flex-col gap-1 text-sm">
+                <span className="text-muted-foreground">{t("auth.name")}</span>
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Owner"
+                  autoComplete="name"
+                  maxLength={100}
+                  className="h-10 rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-brand"
+                />
+              </label>
+            )}
+
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="text-muted-foreground">{t("auth.email")}</span>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                autoComplete={creating ? "username" : "username"}
+                autoFocus
+                className="h-10 rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-brand"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="text-muted-foreground">{t("auth.password")}</span>
+              <input
+                type="password"
+                required
+                minLength={creating ? 8 : undefined}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete={creating ? "new-password" : "current-password"}
+                className="h-10 rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none focus:border-brand"
+              />
+            </label>
+
+            {creating && (
+              <p className="text-xs text-muted-foreground">{t("auth.passwordHint")}</p>
+            )}
+
+            {error && (
+              <p className="rounded-lg bg-destructive/5 px-3 py-2 text-sm text-destructive">
+                {error}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="h-10 rounded-full bg-brand text-sm font-medium text-brand-foreground transition-all hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {submitting
+                ? t("auth.submitting")
+                : creating
+                  ? t("auth.createAction")
+                  : t("auth.signInAction")}
+            </button>
+          </form>
+        )}
+      </section>
+    </main>
+  );
+}

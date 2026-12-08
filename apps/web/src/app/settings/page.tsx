@@ -20,6 +20,7 @@ import {
   UsageSection,
   DataExportSection,
   TemplatesSection,
+  AccountSection,
 } from "./sections";
 import { RuntimeAlert } from "@/components/shared/runtime-alert";
 
@@ -146,6 +147,8 @@ export default function SettingsPage() {
         <DataExportSection />
 
         <TemplatesSection />
+
+        <AccountSection />
       </div>
     </div>
   );

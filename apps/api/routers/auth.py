@@ -31,6 +31,7 @@ from schemas.auth import (
     TokenResponse,
     UserResponse,
 )
+from services.auth.dependency import get_current_user
 from services.auth.password import hash_password, verify_password
 from services.auth.jwt import JWTError, create_access_token, create_refresh_token, decode_token
 
@@ -157,6 +158,17 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
     db.add(user)
     await db.commit()
     await db.refresh(user)
+    return UserResponse(id=str(user.id), email=user.email, name=user.name)
+
+
+@router.get("/me", response_model=UserResponse)
+async def me(user: User = Depends(get_current_user)):
+    """Who the caller is. The settings page shows the account from here.
+
+    Resolved through the same dependency as every other endpoint, so it answers
+    correctly with authentication on (from the bearer token) and with it off
+    (the single local user).
+    """
     return UserResponse(id=str(user.id), email=user.email, name=user.name)
 
 

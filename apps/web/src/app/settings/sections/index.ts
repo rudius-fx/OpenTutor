@@ -6,3 +6,4 @@ export { NotificationsSection } from "./NotificationsSection";
 export { UsageSection } from "./UsageSection";
 export { DataExportSection } from "./DataExportSection";
 export { TemplatesSection } from "./TemplatesSection";
+export { AccountSection } from "./AccountSection";

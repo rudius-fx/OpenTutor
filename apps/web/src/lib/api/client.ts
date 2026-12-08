@@ -5,15 +5,10 @@
  */
 
 import { toast } from "sonner";
-import { buildAuthHeaders } from "@/lib/auth";
 
-// In the browser, always use relative "/api" so requests go through the
-// Next.js rewrite (same origin, avoids CSP connect-src issues).
-// On the server (SSR), use NEXT_PUBLIC_API_URL to reach the backend directly.
-export const API_BASE =
-  typeof window !== "undefined"
-    ? "/api"
-    : process.env.NEXT_PUBLIC_API_URL || "/api";
+import { apiFetch, API_BASE, buildApiHeaders } from "./fetch";
+
+export { API_BASE };
 
 /** Show a toast for API errors (non-chat requests). */
 function showApiErrorToast(err: ApiError): void {
@@ -81,7 +76,6 @@ export async function parseApiError(res: Response): Promise<ApiError> {
 
 const MAX_RETRIES = 4;
 const RETRY_BASE_MS = 1500;
-const REQUEST_TIMEOUT_MS = 30_000;
 
 function isRetryable(status: number): boolean {
   return status >= 500 || status === 429;
@@ -91,66 +85,16 @@ function retryDelay(attempt: number): number {
   return RETRY_BASE_MS * 2 ** attempt + Math.random() * 500;
 }
 
-function getCsrfToken(): string | undefined {
-  if (typeof document === "undefined") return undefined;
-  const match = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]*)/);
-  return match?.[1];
-}
-
-function buildRequestHeaders(
-  method: string,
-  headers?: HeadersInit,
-  includeJsonContentType: boolean = true,
-): Headers {
-  const csrfHeaders: Record<string, string> = {};
-  if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
-    const csrfToken = getCsrfToken();
-    if (csrfToken) {
-      csrfHeaders["X-CSRF-Token"] = csrfToken;
-    }
-  }
-  const merged = new Headers();
-  if (includeJsonContentType) {
-    merged.set("Content-Type", "application/json");
-  }
-  for (const [key, value] of Object.entries(csrfHeaders)) {
-    merged.set(key, value);
-  }
-  if (headers) {
-    const incoming = new Headers(headers);
-    incoming.forEach((value, key) => merged.set(key, value));
-  }
-  return buildAuthHeaders(merged);
-}
-
-export interface SecureRequestOptions extends Omit<RequestInit, "headers"> {
-  headers?: HeadersInit;
-  includeJsonContentType?: boolean;
-}
-
+/**
+ * Headers for the one request path that cannot use `apiFetch`: the XHR upload,
+ * which needs `upload.onprogress` and therefore cannot be a fetch at all.
+ */
 export function buildSecureHeaders(
   method: string,
   headers?: HeadersInit,
   includeJsonContentType: boolean = true,
 ): Headers {
-  return buildRequestHeaders(method.toUpperCase(), headers, includeJsonContentType);
-}
-
-export function buildSecureRequestInit(options?: SecureRequestOptions): RequestInit {
-  const {
-    method = "GET",
-    headers,
-    includeJsonContentType = true,
-    credentials = "include",
-    ...rest
-  } = options ?? {};
-  const normalizedMethod = method.toUpperCase();
-  return {
-    ...rest,
-    method: normalizedMethod,
-    credentials,
-    headers: buildSecureHeaders(normalizedMethod, headers, includeJsonContentType),
-  };
+  return buildApiHeaders(method.toUpperCase(), headers, includeJsonContentType);
 }
 
 function parseFilenameFromDisposition(contentDisposition: string | null): string | null {
@@ -168,22 +112,16 @@ function parseFilenameFromDisposition(contentDisposition: string | null): string
 }
 
 export async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const fetchOptions = buildSecureRequestInit({
-    ...(options ?? {}),
-    includeJsonContentType: true,
-  });
-
   let lastError: Error | undefined;
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
-      const res = await fetch(`${API_BASE}${path}`, {
-        ...fetchOptions,
-        signal: controller.signal,
+      // Built per attempt on purpose: `apiFetch` may have refreshed the token
+      // in between, and headers created once outside the loop would be stale.
+      const res = await apiFetch(path, {
+        ...(options ?? {}),
+        includeJsonContentType: true,
       });
-      clearTimeout(timeoutId);
 
       if (!res.ok) {
         const err = await parseApiError(res);
@@ -203,7 +141,6 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
       const text = await res.text();
       return text ? (JSON.parse(text) as T) : (undefined as T);
     } catch (err) {
-      clearTimeout(timeoutId);
       // Abort errors are retryable (request timed out)
       if (err instanceof DOMException && err.name === "AbortError" && attempt < MAX_RETRIES) {
         lastError = new TypeError("Request timed out");
@@ -235,22 +172,16 @@ export interface BinaryResponse {
 }
 
 export async function requestBlob(path: string, options?: RequestInit): Promise<BinaryResponse> {
-  const fetchOptions = buildSecureRequestInit({
-    ...(options ?? {}),
-    includeJsonContentType: false,
-  });
-
   let lastError: Error | undefined;
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
-      const res = await fetch(`${API_BASE}${path}`, {
-        ...fetchOptions,
-        signal: controller.signal,
+      // `apiFetch` gives this the same 401 → refresh → retry path as JSON
+      // requests, which an export download needs as much as anything else.
+      const res = await apiFetch(path, {
+        ...(options ?? {}),
+        includeJsonContentType: false,
       });
-      clearTimeout(timeoutId);
 
       if (!res.ok) {
         const err = await parseApiError(res);
@@ -271,7 +202,6 @@ export async function requestBlob(path: string, options?: RequestInit): Promise<
         contentType: res.headers.get("Content-Type") || "application/octet-stream",
       };
     } catch (err) {
-      clearTimeout(timeoutId);
       if (err instanceof DOMException && err.name === "AbortError" && attempt < MAX_RETRIES) {
         lastError = new TypeError("Request timed out");
         await new Promise((r) => setTimeout(r, retryDelay(attempt)));

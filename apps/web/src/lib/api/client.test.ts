@@ -11,6 +11,12 @@ vi.mock("@/lib/auth", () => ({
   buildAuthHeaders: (headers: Headers) => mockBuildAuthHeaders(headers),
 }));
 
+// Session recovery lives in its own tests; here it must not navigate.
+vi.mock("@/lib/auth-session", () => ({
+  refreshAccessToken: vi.fn().mockResolvedValue(null),
+  redirectToLogin: vi.fn(),
+}));
+
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,

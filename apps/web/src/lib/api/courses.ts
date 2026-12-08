@@ -1,4 +1,5 @@
-import { API_BASE, buildSecureHeaders, buildSecureRequestInit, parseApiError, request } from "./client";
+import { apiFetch } from "./fetch";
+import { API_BASE, buildSecureHeaders, parseApiError, request } from "./client";
 
 import type { ContentMutationResult, SavedGeneratedAsset } from "./client";
 import type { GeneratedAssetBatchSummary } from "./practice";
@@ -248,12 +249,13 @@ export async function uploadFile(
     });
   }
 
-  const res = await fetch(`${API_BASE}/content/upload`, {
-    ...buildSecureRequestInit({
-      method: "POST",
-      includeJsonContentType: false,
-      body: form,
-    }),
+  const res = await apiFetch("/content/upload", {
+    method: "POST",
+    includeJsonContentType: false,
+    body: form,
+    // Uploads have never had a client-side deadline and a slow link is not a
+    // failure; adding one now would turn "still going" into "gave up".
+    timeoutMs: null,
   });
   if (!res.ok) {
     throw await parseApiError(res);
@@ -266,12 +268,12 @@ export async function scrapeUrl(courseId: string, url: string): Promise<ContentM
   form.append("url", url);
   form.append("course_id", courseId);
 
-  const res = await fetch(`${API_BASE}/content/url`, {
-    ...buildSecureRequestInit({
-      method: "POST",
-      includeJsonContentType: false,
-      body: form,
-    }),
+  const res = await apiFetch("/content/url", {
+    method: "POST",
+    includeJsonContentType: false,
+    body: form,
+    // Ingestion of a remote page can outlast the default timeout.
+    timeoutMs: null,
   });
   if (!res.ok) {
     throw await parseApiError(res);
@@ -297,27 +299,18 @@ export async function listAuthSessions(): Promise<AuthSessionSummary[]> {
 export async function canvasBrowserLogin(
   canvasUrl: string,
 ): Promise<{ status: string; message: string }> {
-  // Use a dedicated long timeout (330s > backend 300s) instead of the
-  // generic 30s apiClient timeout, and no retries (each retry opens a new
-  // Chromium window on the backend).
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 330_000);
-  try {
-    const res = await fetch(`${API_BASE}/canvas/browser-login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ canvas_url: canvasUrl, timeout_seconds: 300 }),
-      signal: controller.signal,
-      credentials: "include",
-    });
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({})) as { message?: string; detail?: string };
-      throw new Error(body.message ?? body.detail ?? "Login failed");
-    }
-    return res.json();
-  } finally {
-    clearTimeout(timeoutId);
+  // Every retry opens a new Chromium window on the backend, so this gets one
+  // attempt and a deadline longer than the backend's own 300s.
+  const res = await apiFetch("/canvas/browser-login", {
+    method: "POST",
+    body: JSON.stringify({ canvas_url: canvasUrl, timeout_seconds: 300 }),
+    timeoutMs: 330_000,
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({})) as { message?: string; detail?: string };
+    throw new Error(body.message ?? body.detail ?? "Login failed");
   }
+  return res.json();
 }
 
 export async function fetchCanvasCourseInfo(

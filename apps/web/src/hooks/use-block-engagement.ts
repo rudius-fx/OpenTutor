@@ -6,7 +6,8 @@
  */
 
 import { useEffect, useRef } from "react";
-import { request, API_BASE, buildSecureRequestInit } from "@/lib/api/client";
+import { request } from "@/lib/api/client";
+import { apiFetch } from "@/lib/api/fetch";
 
 interface EngagementEvent {
   block_type: string;
@@ -45,15 +46,15 @@ function flushEventsSync(): void {
   const batch = eventBuffer.splice(0);
   try {
     // keepalive: true allows the request to outlive the page, similar to sendBeacon
-    // but with full header support for auth
-    void fetch(`${API_BASE}/blocks/events`, {
-      ...buildSecureRequestInit({
-        method: "POST",
-        includeJsonContentType: true,
-        keepalive: true,
-        body: JSON.stringify({ events: batch }),
-      }),
-    });
+    // but with full header support for auth. No timeout: the browser's own
+    // keepalive budget already bounds it, and a timer would fire into a dead page.
+    void apiFetch("/blocks/events", {
+      method: "POST",
+      includeJsonContentType: true,
+      keepalive: true,
+      timeoutMs: null,
+      body: JSON.stringify({ events: batch }),
+    }).catch(() => undefined);
   } catch {
     // Best-effort
   }
