@@ -25,6 +25,15 @@ cd "${REPO_ROOT}"
 DB_PATH="${OPENTUTOR_DB:-${HOME}/.opentutor/data.db}"
 BACKUP_DIR="${OPENTUTOR_BACKUP_DIR:-${HOME}/opentutor-backups}"
 
+# The health checks and the baked-in API URL both have to agree with whatever
+# the supervisor actually assigns. Override these when the panel chose other
+# ports (e.g. 8008/3003 because 8000/3001 were taken).
+API_PORT="${OPENTUTOR_API_PORT:-8000}"
+WEB_PORT="${OPENTUTOR_WEB_PORT:-3001}"
+# next bakes this into the build; it MUST point at the real API port or every
+# browser request through the rewrite fails.
+API_URL="${NEXT_PUBLIC_API_URL:-http://127.0.0.1:${API_PORT}/api}"
+
 API_DIR="apps/api"
 WEB_DIR="apps/web"
 RESTART_HOOK="deploy/selfhost/restart.sh"
@@ -89,9 +98,10 @@ would:
   2. git switch --detach ${TARGET_SHA}
   3. install deps only if manifests changed
   4. build ${WEB_DIR} into ${WEB_DIR}/.next-new $( [[ ${SKIP_BUILD} -eq 1 ]] && echo '(SKIPPED)' )
+     with NEXT_PUBLIC_API_URL=${API_URL}
   5. swap .next-new -> .next
   6. bash ${RESTART_HOOK} restart
-  7. health-check :8000/api/health, :3001/, :3001/api/today
+  7. health-check :${API_PORT}/api/health, :${WEB_PORT}/, :${WEB_PORT}/api/today
   on failure -> roll back to ${PREV_REF}
 EOF
   exit 0
@@ -178,15 +188,18 @@ install_frontend_deps() {
 
 build_web() {
   log "building frontend into ${WEB_DIR}/.next-new (live site untouched)"
-  ( cd "${WEB_DIR}" && { [[ -d .next-new ]] && rm -r .next-new; true; } && NEXT_DIST_DIR=.next-new npm run build ) \
+  log "  API baked in as ${API_URL}"
+  ( cd "${WEB_DIR}" \
+    && { [[ -d .next-new ]] && rm -r .next-new; true; } \
+    && NEXT_PUBLIC_API_URL="${API_URL}" NEXT_DIST_DIR=.next-new npm run build ) \
     || die "frontend build failed"
 }
 
 health_check() {
-  log "health checks"
-  local api="http://127.0.0.1:8000/api/health"
-  local web="http://127.0.0.1:3001/"
-  local proxy="http://127.0.0.1:3001/api/today"
+  log "health checks (api :${API_PORT}, web :${WEB_PORT})"
+  local api="http://127.0.0.1:${API_PORT}/api/health"
+  local web="http://127.0.0.1:${WEB_PORT}/"
+  local proxy="http://127.0.0.1:${WEB_PORT}/api/today"
   local i code
 
   for i in 1 2 3 4 5 6 7 8 9 10; do

@@ -1,8 +1,30 @@
 # 部署与发版
 
-> 目标形态：宝塔 Nginx（80/443，HTTPS）→ `127.0.0.1:3001`（`next start`）
-> → rewrites `/api/*` → `127.0.0.1:8000`（uvicorn）。
-> **只有 3001 需要反代**，8000 永不出现在浏览器侧。
+> 目标形态：宝塔 Nginx（80/443，HTTPS）→ 前端端口（`next start`）
+> → rewrites `/api/*` → 后端端口（uvicorn）。
+> 浏览器只碰前端端口，后端端口永不出现在浏览器侧。
+
+## 0.0 这台机器的实际值（2026-12-08 起）
+
+| 项 | 值 | 备注 |
+|---|---|---|
+| 后端端口 | **8008** | 面板当时因为 8000 被占，自动跳到了 8008 |
+| 前端端口 | **3003** | 同上 |
+| 进程运行用户 | **`www`** | 宝塔默认站点用户；改成 `dsh` 起不来 |
+| `/home/dsh` 权限 | **`drwx-----x`（711）** | **必须是 711**。`www` 靠「可穿越不可列目录」读代码；chmod 成 700 站点立刻挂，报错只有 `Permission denied` |
+| `NEXT_PUBLIC_API_URL` | `http://127.0.0.1:8008/api` | **构建时烧进产物**，端口变了必须重建前端 |
+
+> ⚠️ **端口是构建期耦合的。** `next.config.ts` 用 `NEXT_PUBLIC_API_URL` 生成 `rewrites` 目标和 CSP
+> `connect-src`，两处都在 `next build` 时写死。所以：
+> 改后端端口 → 前端必须带新的 `NEXT_PUBLIC_API_URL` 重新构建，否则页面能开、**所有数据请求 500**。
+> 想彻底解耦就改成 nginx 直接转 `/api/`，见第 8 节。
+
+所有端口都可以用环境变量覆盖（`release.sh` 和健康检查会跟着走）：
+
+```bash
+export OPENTUTOR_API_PORT=8008
+export OPENTUTOR_WEB_PORT=3003
+```
 
 ## 0. 一次性准备
 
@@ -16,17 +38,25 @@
 
 ## 1. 宝塔里建两个项目
 
-**Python 项目** → 目录 `/home/dsh/OpenTutor/apps/api`
+**Python 项目** → 目录 `/home/dsh/OpenTutor/apps/api`，运行用户 `www`
 
 ```
 启动方式：自定义命令
-命令：.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000
+命令：.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8008
 ```
 
-**Node 项目** → 目录 `/home/dsh/OpenTutor/apps/web`
+**Node 项目** → 目录 `/home/dsh/OpenTutor/apps/web`，运行用户 `www`
 
 ```
-启动命令：npm start -- --port 3001 --hostname 127.0.0.1
+启动命令：npm start -- --port 3003 --hostname 127.0.0.1
+```
+
+环境变量（面板的「环境变量」框里填）：
+
+```
+NEXT_PUBLIC_API_URL=http://127.0.0.1:8008/api
+NODE_OPTIONS=--max-old-space-size=1024
+npm_config_cache=/home/dsh/OpenTutor/.npm-cache
 ```
 
 依赖安装那一步如果面板要跑 `npm install`，先设置：
@@ -126,3 +156,71 @@ bundle 里带着 tag，所以断网时回滚同样可用。
 | 前端首次构建慢 | 2 核机器约 1–3 分钟，期间旧站点正常服务 |
 | 进程存活依赖宝塔 | 面板里的项目必须开机自启，否则重启机器后站点 502 |
 | 无 Docker | 上游 compose 声明 5G 内存，这台机器 3.6G 跑不起来 |
+
+## 8. 想解掉「改端口就要重建前端」的话
+
+现在 `/api/*` 由 Next 的 rewrites 转发，目标在构建时写死。更干净的做法是让 nginx 直接分流：
+
+```nginx
+location /api/ {
+    proxy_pass http://127.0.0.1:8008;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+
+location / {
+    proxy_pass http://127.0.0.1:3003;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+这样前端产物**完全不需要知道后端端口**，后端换端口、重启、迁移都不用重建前端。
+代价是 nginx 要配两条 location，并且 `next.config.ts` 里的 rewrites 会变成死代码（留着无害）。
+
+改之前先确认：`NEXT_PUBLIC_API_URL` 那套已经不再被依赖（CSP 的 `connect-src` 里还残留着旧端口也无妨，
+因为浏览器只发同源请求）。
+
+## 9. 权限模型（决定：代码归 dsh，www 只读运行）
+
+**为什么重要**：宝塔建项目时会把应用目录 `chown` 成 `www`。那一刻起 `dsh` 就**失去了写权限**，
+`npm run build` 直接 `Permission denied` —— 发版能力被锁死，而且报错藏在构建日志里，看起来像"构建成功"。
+
+约定：
+
+| 对象 | 属主 | 权限 | 原因 |
+|---|---|---|---|
+| `/home/dsh` | dsh | **711** | `www` 能穿越、不能列目录。改成 700 站点立刻挂 |
+| `/home/dsh/OpenTutor` 及子树 | **dsh:dsh** | 目录 755 / 文件 644，其他位至少 `rX` | dsh 能构建，www 能读 |
+| `apps/api/.venv/bin/*` | dsh | 保持可执行 | 被 `chown` 覆盖时容易丢执行位 |
+
+### 一次性修复
+
+```bash
+sudo chown -R dsh:dsh /home/dsh/OpenTutor
+# o+rX：给其他人读权限；X 只对目录和"本来就可执行"的文件加执行位，
+# 不会破坏 .venv/bin 里的可执行文件，也不会给普通文件乱加 +x
+sudo chmod -R o+rX /home/dsh/OpenTutor
+chmod 711 /home/dsh
+```
+
+### 验证
+
+```bash
+ls -ld /home/dsh                       # 期望 drwx--x--x
+test -w /home/dsh/OpenTutor/apps/web && echo 'dsh can build'
+sudo -u www test -r /home/dsh/OpenTutor/apps/web/.next/BUILD_ID && echo 'www can read'
+```
+
+### 已知会反复发生的事
+
+**在宝塔面板里编辑那个项目，可能又把属主改回 `www`。** 每次改完面板项目后，如果
+`test -w /home/dsh/OpenTutor/apps/web` 失败，就重跑一次上面的 `chown -R`。
+
+长期解法（如果冲突频繁）：建一个共享组，仓库 `chgrp` 到该组 + `chmod -R g+w`，
+把 `dsh` 和 `www` 都加进去。代价是要动 `/etc/group`，而且宝塔仍可能改属组。
