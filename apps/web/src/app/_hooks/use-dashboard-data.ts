@@ -71,31 +71,30 @@ export function useDashboardData() {
   const totalRunningTasks = courses.reduce((sum, c) => sum + (c.pending_task_count ?? 0), 0);
   const totalUrgentReviews = reviewSummaries.reduce((s, r) => s + r.overdueCount + r.urgentCount, 0);
 
-  // Onboarding + single-course redirect (only after initial fetch completes)
+  // Route new users to setup after a *successful* initial course fetch.
   const [fetchTriggered, setFetchTriggered] = useState(false);
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (!fetchTriggered || loading) return; // wait for initial fetch to complete
+    if (!fetchTriggered || loading || error) return;
     // A failed fetch (401 in particular) means "we do not know what is there",
     // not "there is nothing". apiFetch has already sent the browser to /login;
     // also navigating to /setup here makes two pages fight over the tab.
     if (hasLostSession()) return;
 
-    // If courses exist, mark onboarded and skip setup
+    // If courses exist, mark onboarded and stay on the dashboard. There used to
+    // be a redirect to the course page when exactly one course existed, which
+    // made Home unreachable for single-course accounts (upstream 9f436a7).
     if (courses.length > 0) {
       try { window.localStorage.setItem("opentutor_onboarded", "true"); } catch { /* quota */ }
-      if (courses.length === 1) {
-        router.replace(`/course/${courses[0].id}`);
-      }
       return;
     }
 
-    // No courses after fetch — check onboarded flag
+    // No courses after a successful fetch — check onboarded flag
     const onboarded = window.localStorage.getItem("opentutor_onboarded");
     if (!onboarded) {
       router.replace("/setup");
     }
-  }, [router, courses, loading, fetchTriggered]);
+  }, [router, courses, loading, error, fetchTriggered]);
 
   // Load courses and health + init study notifications
   useEffect(() => {
