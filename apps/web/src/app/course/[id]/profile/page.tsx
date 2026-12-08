@@ -10,6 +10,7 @@ import { getHealthStatus, type HealthStatus } from "@/lib/api";
 import { ttlCache } from "@/lib/cache";
 import { AnalyticsSection } from "@/components/sections/analytics-section";
 import { ModeSelector } from "@/components/course/mode-selector";
+import { DeleteCourseDialog } from "@/components/course/delete-course-dialog";
 import { useT } from "@/lib/i18n-context";
 
 export default function ProfilePage() {
@@ -64,6 +65,16 @@ export default function ProfilePage() {
         <div className="rounded-2xl bg-card card-shadow overflow-hidden min-h-[380px]">
           <AnalyticsSection courseId={courseId} defaultTab={tab} />
         </div>
+
+        {course && (
+          <section className="rounded-2xl border border-destructive/30 bg-card p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-destructive">{t("course.dangerZone")}</h2>
+            <p className="text-xs text-muted-foreground">
+              {t("course.dangerZoneDescription")}
+            </p>
+            <DeleteCourseDialog courseId={courseId} courseName={course.name} />
+          </section>
+        )}
       </main>
       <ChatFab open={chatOpen} onToggle={() => setChatOpen((v) => !v)} />
       <ChatDrawer courseId={courseId} open={chatOpen} aiActionsEnabled={aiActionsEnabled} />

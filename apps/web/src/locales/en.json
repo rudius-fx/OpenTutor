@@ -1155,5 +1155,18 @@
   "reviewBlock.disabled": "Smart review is not enabled for this installation.",
   "reviewBlock.loadFailed": "Could not load your review. Please try again.",
   "reviewBlock.retry": "Retry",
-  "reviewBlock.empty": "No concepts to review right now. You're all caught up!"
+  "reviewBlock.empty": "No concepts to review right now. You're all caught up!",
+  "course.dangerZone": "Danger zone",
+  "course.dangerZoneDescription": "Deleting this space removes it for good. Export anything you want to keep first.",
+  "course.deleteAction": "Delete this space",
+  "course.deleteTitle": "Delete this space?",
+  "course.deleteDescription": "This permanently deletes “{name}” and everything recorded inside it.",
+  "course.deleteScopeContent": "All uploaded material, notes and the content tree",
+  "course.deleteScopeProblems": "Every practice question and your answers",
+  "course.deleteScopeReviews": "The review schedule for this space (progress is not recoverable)",
+  "course.deleteScopeCards": "Generated flashcards for this space",
+  "course.deleteConfirmLabel": "Type “{name}” to confirm:",
+  "course.deleteConfirmAction": "Delete permanently",
+  "course.deleting": "Deleting...",
+  "course.deleteFailed": "Could not delete this space."
 }

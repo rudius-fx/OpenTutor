@@ -1155,5 +1155,18 @@
   "reviewBlock.disabled": "此安装尚未启用智能复习。",
   "reviewBlock.loadFailed": "无法加载复习内容，请重试。",
   "reviewBlock.retry": "重试",
-  "reviewBlock.empty": "暂时没有需要复习的概念，当前复习已完成。"
+  "reviewBlock.empty": "暂时没有需要复习的概念，当前复习已完成。",
+  "course.dangerZone": "危险操作",
+  "course.dangerZoneDescription": "删除这个空间是不可恢复的。想保留的内容请先导出。",
+  "course.deleteAction": "删除此空间",
+  "course.deleteTitle": "确定删除这个空间？",
+  "course.deleteDescription": "这会永久删除「{name}」以及其中记录的全部内容。",
+  "course.deleteScopeContent": "所有上传的资料、笔记与内容目录",
+  "course.deleteScopeProblems": "全部练习题与你的作答记录",
+  "course.deleteScopeReviews": "该空间的复习排期（进度无法恢复）",
+  "course.deleteScopeCards": "该空间生成的闪卡",
+  "course.deleteConfirmLabel": "输入「{name}」以确认：",
+  "course.deleteConfirmAction": "永久删除",
+  "course.deleting": "正在删除…",
+  "course.deleteFailed": "删除失败，请重试。"
 }
