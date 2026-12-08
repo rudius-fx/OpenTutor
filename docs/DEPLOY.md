@@ -275,6 +275,22 @@ python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().
 3. 确认登录链路通了，**再**撤 nginx 的 IP 白名单 —— 那之后随便什么网络都能打开登录页，
    但没有密码进不去。
 
+> ⚠️ **环境变量只有一个来源：`/root/opentutor.env`**，由 `/root/opentutor-restart.sh` 读取。
+> 在**面板里点重启不会带上它** —— 项目记录里 `env_list` 是空的，于是 API 会用默认值启动：
+> `AUTH_ENABLED=false`（鉴权悄悄关掉）并且 `JWT_SECRET_KEY` 每次随机生成（所有人被登出）。
+> 也就是说：**开鉴权之后，重启只能用那个脚本**。
+> 想改回面板重启也能生效，得把这两个变量写进宝塔项目记录（需要动 `site.db`），要做再说。
+
+文件长这样（`chmod 600`）：
+
+```
+AUTH_ENABLED=true
+JWT_SECRET_KEY=<至少 32 字符>
+# ENVIRONMENT=production
+# ENCRYPTION_KEY=<Fernet key>
+```
+
+
 失败时的表现：页面能开、数据全空、控制台 401 —— 说明 token 没存住或
 `JWT_SECRET_KEY` 在两次重启之间变了。清掉站点 localStorage 再登录一次。
 
