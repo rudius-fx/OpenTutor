@@ -13,6 +13,9 @@
 | 进程运行用户 | **`www`** | 宝塔默认站点用户；改成 `dsh` 起不来 |
 | `/home/dsh` 权限 | **`drwx-----x`（711）** | **必须是 711**。`www` 靠「可穿越不可列目录」读代码；chmod 成 700 站点立刻挂，报错只有 `Permission denied` |
 | `NEXT_PUBLIC_API_URL` | `http://127.0.0.1:8008/api` | **构建时烧进产物**，端口变了必须重建前端 |
+| 域名 | **`study.rudiusfx.cn`** → `122.51.13.231` | 已备案，80 → 443 301 |
+| 证书 | TrustAsia LiteSSL RSA CA 2025，**90 天自动续签** | 续期走 **80 端口**的 `/.well-known`，不受 443 白名单影响 |
+| 访问控制 | **IP 白名单**（见 `deploy/selfhost/nginx.conf.example`） | 应用层还没有鉴权，登录页做完之前靠这层挡 |
 
 > ⚠️ **端口是构建期耦合的。** `next.config.ts` 用 `NEXT_PUBLIC_API_URL` 生成 `rewrites` 目标和 CSP
 > `connect-src`，两处都在 `next build` 时写死。所以：
