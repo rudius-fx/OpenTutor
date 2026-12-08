@@ -71,8 +71,19 @@ done
 log "preflight"
 git rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository"
 
-if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
-  git status --short --untracked-files=no >&2
+# Next.js rewrites apps/web/tsconfig.json on its own (it injects recommended
+# compiler options the first time it runs against a checkout). That leaves the
+# tree permanently "dirty" on a panel-managed host and would block every
+# release, so this one file is stashed automatically instead of aborting.
+TS_DRIFT="apps/web/tsconfig.json"
+if [[ -n "$(git status --porcelain --untracked-files=no -- "${TS_DRIFT}")" ]]; then
+  warn "${TS_DRIFT} 被 Next 改写过，自动 stash（可 git stash pop 找回）"
+  git stash push -q -m "release: next tsconfig drift ($(date +%Y%m%d-%H%M%S))" -- "${TS_DRIFT}" || true
+fi
+
+DIRTY="$(git status --porcelain --untracked-files=no)"
+if [[ -n "${DIRTY}" ]]; then
+  printf '%s\n' "${DIRTY}" >&2
   die "tracked changes present — commit or stash first"
 fi
 
