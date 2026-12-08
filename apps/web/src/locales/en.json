@@ -27,6 +27,7 @@
   "today.unitDays": "d",
   "today.late": "{time} late",
   "today.onTime": "on time",
+  "today.notScheduled": "not scheduled yet",
   "today.state.new": "new",
   "today.state.learning": "learning",
   "today.state.review": "review",

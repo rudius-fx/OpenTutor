@@ -27,6 +27,7 @@
   "today.unitDays": " 天",
   "today.late": "逾期 {time}",
   "today.onTime": "按期",
+  "today.notScheduled": "未排期",
   "today.state.new": "新题",
   "today.state.learning": "学习中",
   "today.state.review": "复习中",

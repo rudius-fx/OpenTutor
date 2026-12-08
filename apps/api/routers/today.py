@@ -11,8 +11,8 @@ Both are merged into one ordered ``due`` list so the client renders a single
 queue. Each item carries ``kind`` so the UI can route a problem to the quiz tab
 and a card to the flashcards tab.
 
-Sprint overlay (D3) is still not implemented. It may only re-rank/filter this
-queue — never rewrite stored intervals. The sort below is where it plugs in.
+Sprint overlay (D3) lives in ``services/sprint.py``. It may only re-rank this
+queue — it never rewrites a stored interval.
 """
 
 import json
@@ -292,6 +292,11 @@ async def get_today_queue(
 
     today_date = now.date()
     sprint_by_course: dict[str, SprintInfo] = {}
+    # Names are cached next to the sprint state because a sprinting course does
+    # not necessarily contribute a row to ``by_course``: an asset whose cards
+    # are all scheduled in the future still registers the course here, yet adds
+    # nothing to the queue breakdown. The banner needs the name either way.
+    sprint_names: dict[str, str | None] = {}
 
     def sprint_of(course: Course) -> SprintInfo:
         key = str(course.id)
@@ -299,6 +304,7 @@ async def get_today_queue(
         if info is None:
             info = sprint_info(course.metadata_ if sprint else None, today_date)
             sprint_by_course[key] = info
+        sprint_names[key] = course.name
         return info
 
     def course_bucket(cid: str, name: str | None, info: SprintInfo | None = None) -> dict[str, Any]:
@@ -445,6 +451,7 @@ async def get_today_queue(
             "courses": [
                 {
                     "course_id": cid,
+                    "course_name": sprint_names.get(cid),
                     "exam_date": info.exam_date.isoformat() if info.exam_date else None,
                     "days_to_exam": info.days_left,
                     "window_days": info.window_days,

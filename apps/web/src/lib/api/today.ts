@@ -67,6 +67,8 @@ export interface TodayCourseBreakdown {
 
 export interface SprintCourse {
   course_id: string;
+  /** Carried on the entry itself: a sprinting course may be absent from `by_course`. */
+  course_name: string | null;
   exam_date: string | null;
   days_to_exam: number | null;
   window_days: number;

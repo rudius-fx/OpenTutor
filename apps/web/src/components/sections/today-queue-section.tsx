@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { getTodayQueue, type TodayQueue, type TodayQueueItem } from "@/lib/api";
 import { useT } from "@/lib/i18n-context";
+import { createRequestSequencer } from "@/lib/latest-request";
 
 /** How many items to show before the "show all" toggle. */
 const PREVIEW_COUNT = 6;
@@ -19,6 +20,39 @@ function formatOverdue(days: number, t: (key: string) => string): string {
   if (days < 1) return `${Math.round(days * 24)}${t("today.unitHours")}`;
   if (days < 10) return `${days.toFixed(1)}${t("today.unitDays")}`;
   return `${Math.round(days)}${t("today.unitDays")}`;
+}
+
+/**
+ * Scheduling badge — three states, not two.
+ *
+ * A never-reviewed card has no `due_at` at all. Calling that "on time" claims a
+ * schedule exists and was met, which is the opposite of the truth, so it gets
+ * its own neutral state instead.
+ */
+function DueBadge({ item }: { item: TodayQueueItem }) {
+  const t = useT();
+
+  if (item.due_at == null) {
+    return (
+      <span className="shrink-0 rounded-full bg-muted px-2 py-1 text-[11px] font-medium text-muted-foreground">
+        {t("today.notScheduled")}
+      </span>
+    );
+  }
+
+  if (item.overdue) {
+    return (
+      <span className="shrink-0 rounded-full bg-destructive/10 px-2 py-1 text-[11px] font-medium text-destructive tabular-nums">
+        {t("today.late").replace("{time}", formatOverdue(item.overdue_days, t))}
+      </span>
+    );
+  }
+
+  return (
+    <span className="shrink-0 rounded-full bg-success-muted px-2 py-1 text-[11px] font-medium text-success">
+      {t("today.onTime")}
+    </span>
+  );
 }
 
 function QueueItemRow({
@@ -81,15 +115,7 @@ function QueueItemRow({
           </span>
         </span>
 
-        {item.overdue ? (
-          <span className="shrink-0 rounded-full bg-destructive/10 px-2 py-1 text-[11px] font-medium text-destructive tabular-nums">
-            {t("today.late").replace("{time}", formatOverdue(item.overdue_days, t))}
-          </span>
-        ) : (
-          <span className="shrink-0 rounded-full bg-success-muted px-2 py-1 text-[11px] font-medium text-success">
-            {t("today.onTime")}
-          </span>
-        )}
+        <DueBadge item={item} />
       </button>
     </li>
   );
@@ -103,18 +129,25 @@ export function TodayQueueSection() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
+  // Mount, refresh and retry all call load(), so two responses can arrive out
+  // of order. Only the most recently started request may write state.
+  const [requests] = useState(createRequestSequencer);
 
   const load = useCallback(async () => {
+    const ticket = requests.begin();
     setLoading(true);
     setError(null);
     try {
-      setQueue(await getTodayQueue({ limit: 200 }));
+      const next = await getTodayQueue({ limit: 200 });
+      if (!requests.isLatest(ticket)) return;
+      setQueue(next);
     } catch (err) {
+      if (!requests.isLatest(ticket)) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (requests.isLatest(ticket)) setLoading(false);
     }
-  }, []);
+  }, [requests]);
 
   useEffect(() => {
     void load();
@@ -160,8 +193,15 @@ export function TodayQueueSection() {
     const sprint = queue?.sprint;
     if (!sprint?.active || sprint.courses.length === 0) return null;
     const entry = sprint.courses[0];
+    // The server sends the name with the entry. The breakdown is only a
+    // fallback for a response from an older build; a sprinting course can be
+    // absent from it when none of its items made today's queue.
     const courseName =
-      queue?.by_course.find((c) => c.course_id === entry.course_id)?.course_name ?? "";
+      entry.course_name ||
+      queue?.by_course.find((c) => c.course_id === entry.course_id)?.course_name ||
+      "";
+    // No name at all means an unrenderable banner: "Sprint: " says nothing.
+    if (!courseName) return null;
     const days = entry.days_to_exam;
     if (days == null) return t("today.sprint.forced").replace("{course}", courseName);
     if (days <= 0) return t("today.sprint.today").replace("{course}", courseName);

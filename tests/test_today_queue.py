@@ -541,6 +541,28 @@ async def test_sprint_summary_reports_the_course(db, user):
 
 
 @pytest.mark.asyncio
+async def test_sprint_summary_names_a_course_with_nothing_due(db, user):
+    """A sprinting course can be missing from `by_course`, so its name travels on the entry.
+
+    `by_course` is built from admitted queue items only. An asset whose cards
+    are all scheduled in the future still registers the course as sprinting,
+    which used to leave the UI building its banner out of an empty string.
+    """
+    exam_course = await _make_course(db, user, "Exam Soon", {"exam_date": _exam_in(2)})
+    await _make_card_asset(db, user, exam_course, [_due_card(timedelta(days=30))])
+
+    result = await _queue(db, user)
+
+    assert result["due"] == []
+    assert result["upcoming"] == []
+    assert result["by_course"] == []
+    assert result["sprint"]["active"] is True
+    entry = result["sprint"]["courses"][0]
+    assert entry["course_id"] == str(exam_course.id)
+    assert entry["course_name"] == "Exam Soon"
+
+
+@pytest.mark.asyncio
 async def test_sprint_does_not_touch_the_schedule(db, user):
     """The overlay may reorder, never reschedule — the stored row must be identical."""
     normal = await _make_course(db, user, "Normal")
@@ -661,6 +683,69 @@ async def test_problem_whose_denormalised_course_disagrees_is_excluded(db, user,
     await db.commit()
 
     assert (await _queue(db, user))["due"] == []
+
+
+@pytest.mark.asyncio
+async def test_orphan_review_rows_are_ignored(db, user, course):
+    """A review row whose problem or course no longer exists must not break the queue.
+
+    Deleting a course cascades to its problems but the ``problem_srs`` rows can
+    be left behind by a partial delete or a hand-edited database. The joins
+    already drop them; this locks that in, because a row that reaches
+    ``_serialize_problem`` would raise on the missing problem.
+    """
+    await _make_due(db, user, course, due_in=timedelta(hours=-1), question="alive")
+
+    # Due in the past, but there is no such problem any more.
+    db.add(
+        ProblemSRS(
+            id=uuid.uuid4(),
+            user_id=user.id,
+            problem_id=uuid.uuid4(),
+            course_id=course.id,
+            fsrs_stability=1.0,
+            fsrs_difficulty=5.0,
+            fsrs_reps=1,
+            fsrs_state="review",
+            next_review_at=_now() - timedelta(days=1),
+            total_reviews=1,
+            total_correct=1,
+        )
+    )
+    # A real problem, but its course row is gone.
+    ghost_course_id = uuid.uuid4()
+    ghost_problem = PracticeProblem(
+        id=uuid.uuid4(),
+        course_id=ghost_course_id,
+        question_type="mc",
+        question="ghost",
+        correct_answer="A",
+        knowledge_points=[],
+    )
+    db.add(ghost_problem)
+    await db.flush()
+    db.add(
+        ProblemSRS(
+            id=uuid.uuid4(),
+            user_id=user.id,
+            problem_id=ghost_problem.id,
+            course_id=ghost_course_id,
+            fsrs_stability=1.0,
+            fsrs_difficulty=5.0,
+            fsrs_reps=1,
+            fsrs_state="review",
+            next_review_at=_now() - timedelta(days=1),
+            total_reviews=1,
+            total_correct=1,
+        )
+    )
+    await db.commit()
+
+    result = await _queue(db, user)
+
+    assert [item["question"] for item in result["due"]] == ["alive"]
+    assert result["counts"]["due"] == 1
+    assert [entry["course_name"] for entry in result["by_course"]] == ["Geography 101"]
 
 
 # ── Problem-level FSRS write is an idempotent upsert (A3) ──
