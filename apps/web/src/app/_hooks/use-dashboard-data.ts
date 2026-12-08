@@ -9,6 +9,7 @@ import {
   getCourseProgress,
   getKnowledgeGraph,
   getReviewSession,
+  getFeatureFlags,
   listAgentTasks,
   approveAgentTask,
   rejectAgentTask,
@@ -114,6 +115,15 @@ export function useDashboardData() {
     if (courses.length === 0) return;
     let cancelled = false;
     const fetchReviews = async () => {
+      // A disabled LECTOR is not a failure: ask the flags first, so the
+      // dashboard does not fire one review request per course just to collect
+      // 501s (upstream fe600d9 / 300dec1).
+      const flags = await getFeatureFlags();
+      if (cancelled) return;
+      if (!flags.lector) {
+        setReviewSummaries([]);
+        return;
+      }
       const results = await Promise.allSettled(
         courses.map(async (course) => {
           const session = await getReviewSession(course.id, 50);

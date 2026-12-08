@@ -13,9 +13,9 @@ import {
 import type { Course, AppNotification, StudyGoal, WeeklyReport, LearningOverview } from "@/lib/api";
 import { ModeBadge } from "@/components/course/mode-selector";
 import { Button } from "@/components/ui/button";
+import { useT, useTF } from "@/lib/i18n-context";
 import { DashSection } from "./dash-section";
 import { DigestFallback } from "./digest-fallback";
-import { useT, useTF } from "@/lib/i18n-context";
 import {
   formatDate,
   getDashboardNowMs,
@@ -310,7 +310,7 @@ export function WeeklyStatsSection({ weeklyReport }: { weeklyReport: WeeklyRepor
           <p className="text-[11px] text-muted-foreground">{t("home.weeklyStats.studyTime")}</p>
           <p className="text-lg font-bold text-foreground tabular-nums">{this_week.study_minutes}<span className="text-xs font-normal text-muted-foreground ml-0.5">{t("home.stats.minutes")}</span></p>
           {delta(deltas.study_minutes, t("home.stats.minutes"))}
-          <p className="text-[10px] text-muted-foreground">{tf("home.weeklyStats.lastWeek", { value: `${last_week.study_minutes}${t("home.stats.minutes")}` })}</p>
+          <p className="text-[10px] text-muted-foreground">{tf("home.weeklyStats.lastWeek", { value: last_week.study_minutes + t("home.stats.minutes") })}</p>
         </div>
         <div className="rounded-xl bg-muted/30 p-3.5 flex flex-col gap-1">
           <p className="text-[11px] text-muted-foreground">{t("home.weeklyStats.quizAccuracy")}</p>
@@ -321,7 +321,7 @@ export function WeeklyStatsSection({ weeklyReport }: { weeklyReport: WeeklyRepor
         <div className="rounded-xl bg-muted/30 p-3.5 flex flex-col gap-1">
           <p className="text-[11px] text-muted-foreground">{t("home.weeklyStats.activeDays")}</p>
           <p className="text-lg font-bold text-foreground tabular-nums">{this_week.active_days}<span className="text-xs font-normal text-muted-foreground ml-0.5">{t("home.stats.days")}</span></p>
-          <p className="text-[10px] text-muted-foreground">{tf("home.weeklyStats.lastWeek", { value: `${last_week.active_days}${t("home.stats.days")}` })}</p>
+          <p className="text-[10px] text-muted-foreground">{tf("home.weeklyStats.lastWeek", { value: last_week.active_days + t("home.stats.days") })}</p>
         </div>
       </div>
       {weeklyReport.highlights.length > 0 && (
