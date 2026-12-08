@@ -409,6 +409,11 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 
 ### P5（2–3 天）—— practice-loop 回填（A6 / A7 / A8 / A9 / A10 / D5 / D8）
 
+> ⚠️ **方向已变更（2026-12-08）**：本条目原计划把 practice-loop 的工作流**做进 OpenTutor**。
+> 现在的决定是：通用部分留 OpenTutor，**做题与代码执行留在本地**，形态是「题码 + 本地 CLI + 可选 agent 适配」，
+> 且**不修改 `.agents/skills/practice-loop`、不满足它的目录契约**（只参考其方法论）。
+> 设计依据与结论见 **`docs/CODE-PRACTICE-PLUGIN.md`**；下面三条端点设想只保留"长期 token"这一条仍有参考价值。
+
 > practice-loop 是一个已有的本地练习工作流：领域包 → 出题 → 批改 → `掌握度档案.md`（P01、P02… 逐轮累积）。
 
 - `POST /api/practice-rounds/ingest`（Bearer token）
