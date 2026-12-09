@@ -15,7 +15,7 @@ from models.content import CourseContentTree
 from models.course import Course
 from models.practice import PracticeProblem, PracticeResult
 from models.user import User
-from routers.quiz_generation import collect_subtree_nodes
+from services.content.subtree import collect_subtree_nodes
 from schemas.quiz import (
     AnswerResponse,
     BatchArchiveRequest,
