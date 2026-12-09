@@ -37,6 +37,7 @@ export default function SettingsPage() {
   const [provider, setProvider] = useState<ProviderName>("ollama");
   const [model, setModel] = useState("llama3.2:3b");
   const [llmRequired, setLlmRequired] = useState(false);
+  const [showAllProviders, setShowAllProviders] = useState(false);
   const healthErrorShown = useRef(false);
   const runtimeErrorShown = useRef(false);
 
@@ -87,9 +88,12 @@ export default function SettingsPage() {
     setRuntimeConfig(config);
   }
 
+  const showDeviceTokensNav = Boolean(health?.auth_enabled);
+  const showOllamaSection = provider === "ollama" || showAllProviders;
+
   return (
     <div className="min-h-screen bg-background">
-      <header className="border-b border-border/60 px-6 py-4 flex items-center gap-3 glass sticky top-0 z-10">
+      <header className="border-b border-border/60 px-6 py-3 flex flex-wrap items-center gap-3 glass sticky top-0 z-10">
         <button
           type="button"
           onClick={() => router.push("/")}
@@ -101,57 +105,100 @@ export default function SettingsPage() {
         <h1 className="text-lg font-bold text-foreground">
           {t("nav.settings")}
         </h1>
+        <nav
+          aria-label={t("settings.nav.label")}
+          className="ml-auto flex flex-wrap items-center gap-1.5 text-xs"
+        >
+          <a
+            href="#settings-ai"
+            className="rounded-lg px-2.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+          >
+            {t("settings.nav.ai")}
+          </a>
+          {showDeviceTokensNav ? (
+            <a
+              href="#settings-devices"
+              className="rounded-lg px-2.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+            >
+              {t("settings.nav.devices")}
+            </a>
+          ) : null}
+          <a
+            href="#settings-preferences"
+            className="rounded-lg px-2.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+          >
+            {t("settings.nav.preferences")}
+          </a>
+          <a
+            href="#settings-data"
+            className="rounded-lg px-2.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+          >
+            {t("settings.nav.dataAccount")}
+          </a>
+        </nav>
       </header>
 
-      <div className="max-w-4xl mx-auto p-6 md:p-10 space-y-8">
+      <div className="max-w-4xl mx-auto p-6 md:p-8 space-y-8">
         <RuntimeAlert health={health} />
 
-        <RuntimeStatusSection
-          health={health}
-          healthLoading={healthLoading}
-          onRefresh={() => void loadHealth()}
-        />
+        <div id="settings-ai" className="scroll-mt-20 space-y-8">
+          <RuntimeStatusSection
+            health={health}
+            healthLoading={healthLoading}
+            onRefresh={() => void loadHealth()}
+          />
 
-        <ProviderConnectionsSection
-          runtimeConfig={runtimeConfig}
-          runtimeLoading={runtimeLoading}
-          provider={provider}
-          model={model}
-          llmRequired={llmRequired}
-          savingRuntime={savingRuntime}
-          onProviderChange={setProvider}
-          onModelChange={setModel}
-          onLlmRequiredToggle={() => setLlmRequired((value) => !value)}
-          onRuntimeSaved={handleRuntimeSaved}
-          onRefreshConfig={() => void loadRuntimeConfig()}
-          onRefreshHealth={() => void loadHealth()}
-          setSavingRuntime={setSavingRuntime}
-        />
+          <ProviderConnectionsSection
+            runtimeConfig={runtimeConfig}
+            runtimeLoading={runtimeLoading}
+            provider={provider}
+            model={model}
+            llmRequired={llmRequired}
+            savingRuntime={savingRuntime}
+            showAllProviders={showAllProviders}
+            onToggleShowAllProviders={() => setShowAllProviders((v) => !v)}
+            onProviderChange={setProvider}
+            onModelChange={setModel}
+            onLlmRequiredToggle={() => setLlmRequired((value) => !value)}
+            onRuntimeSaved={handleRuntimeSaved}
+            onRefreshConfig={() => void loadRuntimeConfig()}
+            onRefreshHealth={() => void loadHealth()}
+            setSavingRuntime={setSavingRuntime}
+          />
 
-        <OllamaSection
-          provider={provider}
-          model={model}
-          savingRuntime={savingRuntime}
-          onProviderChange={setProvider}
-          onModelChange={setModel}
-          onRuntimeSaved={handleRuntimeSaved}
-          onRefreshHealth={() => void loadHealth()}
-          setSavingRuntime={setSavingRuntime}
-        />
+          {showOllamaSection ? (
+            <OllamaSection
+              provider={provider}
+              model={model}
+              savingRuntime={savingRuntime}
+              onProviderChange={setProvider}
+              onModelChange={setModel}
+              onRuntimeSaved={handleRuntimeSaved}
+              onRefreshHealth={() => void loadHealth()}
+              setSavingRuntime={setSavingRuntime}
+            />
+          ) : null}
+        </div>
 
-        <AppearanceSection />
+        <div id="settings-devices" className="scroll-mt-20">
+          <DeviceTokensSection authEnabled={health?.auth_enabled} />
+        </div>
 
-        <NotificationsSection />
+        <div id="settings-preferences" className="scroll-mt-20 space-y-8">
+          <AppearanceSection />
 
-        <UsageSection />
+          <NotificationsSection />
 
-        <DataExportSection />
+          <TemplatesSection />
+        </div>
 
-        <TemplatesSection />
+        <div id="settings-data" className="scroll-mt-20 space-y-8">
+          <UsageSection />
 
-        <DeviceTokensSection authEnabled={health?.auth_enabled} />
+          <DataExportSection />
 
-        <AccountSection />
+          <AccountSection />
+        </div>
       </div>
     </div>
   );

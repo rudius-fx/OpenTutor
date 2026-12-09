@@ -3,6 +3,7 @@ import { useCourseStore } from "@/store/course";
 import { useChatStore } from "@/store/chat";
 import { useWorkspaceStore } from "@/store/workspace";
 import {
+  getFeatureFlags,
   getHealthStatus,
   listWrongAnswers,
   getReviewSession,
@@ -98,8 +99,16 @@ export function useUnitData(courseId: string, nodeId: string) {
         setTrendBaseAnswers([]);
       });
 
-    getReviewSession(courseId, 30)
+    getFeatureFlags()
+      .then((flags) => {
+        if (!flags?.lector) {
+          setReviewItems([]);
+          return null;
+        }
+        return getReviewSession(courseId, 30);
+      })
       .then((session) => {
+        if (!session) return;
         const allItems = session?.items ?? [];
         const filtered = allItems.filter((item) => matchesFocus(item.concept_label, focusTerms));
         setReviewItems((filtered.length > 0 ? filtered : allItems).slice(0, 12));

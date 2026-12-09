@@ -67,7 +67,7 @@ export default function CoursePage() {
     <div className="min-h-screen bg-background flex flex-col">
       <WorkspaceHeader courseName={course?.name || t("course.defaultTitle")} courseId={courseId} />
 
-      <div className="px-5 pt-4 max-w-5xl mx-auto w-full space-y-3">
+      <div className="px-5 pt-4 max-w-7xl mx-auto w-full space-y-3">
         <RuntimeAlert health={health} />
         <SyncSettingsPanel courseId={courseId} />
         <IngestionProgress
@@ -76,7 +76,7 @@ export default function CoursePage() {
         />
       </div>
 
-      <main className="flex-1 max-w-5xl mx-auto w-full px-5 py-8 space-y-6">
+      <main className="flex-1 max-w-7xl mx-auto w-full px-5 py-6 space-y-6">
         <ErrorBoundary section="workspace">
           {hasBlocks ? (
             <BlockGrid courseId={courseId} aiActionsEnabled={aiActionsEnabled} />

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from database import get_db
 from models.user import User
@@ -87,11 +88,15 @@ async def review_flashcard_endpoint(
         )
         asset = result.scalar_one_or_none()
         if asset and asset.content:
-            cards = asset.content.get("cards", [])
+            cards = list(asset.content.get("cards", []))
             if 0 <= body.card_index < len(cards):
-                cards[body.card_index]["fsrs"] = updated_card.get("fsrs", {})
-                # SQLAlchemy needs the JSON column reassigned to detect the mutation
+                cards[body.card_index] = {
+                    **cards[body.card_index],
+                    "fsrs": updated_card.get("fsrs", {}),
+                }
+                # Copy list + card dict and explicitly mark modified so SQLAlchemy emits UPDATE
                 asset.content = {**asset.content, "cards": cards}
+                flag_modified(asset, "content")
 
     # Emit standardized learning event for analytics + plugin hooks
     try:
@@ -300,22 +305,27 @@ async def get_due_flashcards(
 
     for batch in batches:
         cards = (batch.content or {}).get("cards", [])
-        for card in cards:
+        for idx, card in enumerate(cards):
+            card_meta = {
+                **card,
+                "batch_id": str(batch.batch_id),
+                "card_index": idx,
+            }
             fsrs = card.get("fsrs")
             if not fsrs:
                 # New card — always due
-                due_cards.append({**card, "batch_id": str(batch.id)})
+                due_cards.append(card_meta)
             else:
                 due_str = fsrs.get("due")
                 if due_str:
                     try:
                         due_dt = datetime.fromisoformat(due_str.replace("Z", "+00:00"))
                         if due_dt <= now:
-                            due_cards.append({**card, "batch_id": str(batch.id)})
+                            due_cards.append(card_meta)
                     except (ValueError, TypeError):
-                        due_cards.append({**card, "batch_id": str(batch.id)})
+                        due_cards.append(card_meta)
                 else:
-                    due_cards.append({**card, "batch_id": str(batch.id)})
+                    due_cards.append(card_meta)
 
     # Adjust card order based on cognitive load (easier cards first when loaded)
     try:

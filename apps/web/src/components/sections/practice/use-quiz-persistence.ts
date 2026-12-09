@@ -13,6 +13,7 @@ export interface QuizSessionState {
   currentIdx: number;
   score: { correct: number; total: number };
   answeredMap: Record<string, string>; // problemId -> selectedOption
+  answeredResults?: Record<string, boolean>; // problemId -> is_correct
   consecutiveWrong: number;
   savedAt: number;
 }

@@ -137,7 +137,7 @@ def _extract_named_concept(question_text: str) -> str:
 def _normalize_core_concept(value: Any, *, title: str, question_text: str) -> str:
     candidate = _clean_string(value)
     lowered = candidate.lower()
-    if lowered in _PLACEHOLDER_METADATA_VALUES or len(candidate) < 3:
+    if lowered in _PLACEHOLDER_METADATA_VALUES or len(candidate) < 2:
         candidate = _extract_named_concept(question_text) or _clean_string(title)
     return candidate or _clean_string(title) or "Core concept"
 
@@ -189,21 +189,21 @@ def _normalize_mc_answer(value: Any, options: dict[str, str] | None) -> str | No
 
 def _normalize_tf_answer(value: Any) -> str | None:
     candidate = _clean_string(value).lower()
-    if candidate in {"true", "t", "yes"}:
+    if candidate in {"true", "t", "yes", "正确", "对", "是", "真"}:
         return "True"
-    if candidate in {"false", "f", "no"}:
+    if candidate in {"false", "f", "no", "错误", "错", "否", "假"}:
         return "False"
     return _normalize_text_answer(value)
 
 
 def build_question_dedupe_key(question: str) -> str:
-    """Build a stable question key for duplicate detection."""
-    return re.sub(r"[^a-z0-9]+", " ", _clean_string(question).lower()).strip()
+    """Build a stable Unicode/CJK-safe question key for duplicate detection."""
+    return re.sub(r"[^\w]+|_", " ", _clean_string(question).lower(), flags=re.UNICODE).strip()
 
 
 class ProblemMetadataContract(BaseModel):
     answer_type: Literal["text", "number"] = "text"
-    core_concept: str = Field(min_length=3)
+    core_concept: str = Field(min_length=2)
     bloom_level: str
     potential_traps: list[str] = Field(default_factory=list)
     layer_justification: str = Field(min_length=3)

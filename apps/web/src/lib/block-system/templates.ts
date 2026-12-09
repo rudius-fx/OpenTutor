@@ -142,9 +142,8 @@ export const LEARNING_MODES: Record<LearningMode, LearningModeDefinition> = {
     columns: 2,
     blocks: [
       b("chapter_list", "full"),
-      b("notes", "large"),
+      b("notes", "medium"),
       b("quiz", "medium"),
-      b("flashcards", "medium"),
     ],
   },
   self_paced: {

@@ -11,6 +11,7 @@ function freshCards() {
 
 vi.mock("@/lib/api", () => ({
   getDueFlashcards: vi.fn(),
+  getLectorOrderedFlashcards: vi.fn(),
   generateFlashcards: vi.fn(),
   reviewFlashcard: vi.fn(),
   saveGeneratedFlashcards: vi.fn(),
@@ -34,12 +35,14 @@ vi.mock("@/store/workspace", () => ({
   ),
 }));
 
+const loadBatchesMock = vi.fn();
+
 vi.mock("@/hooks/use-batch-manager", () => ({
-  useBatchManager: () => ({ saving: false, latestBatch: null, wrapSave: vi.fn() }),
+  useBatchManager: () => ({ saving: false, latestBatch: null, wrapSave: vi.fn(), loadBatches: loadBatchesMock }),
 }));
 
 vi.mock("sonner", () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
 
 vi.mock("@/components/shared/ai-feature-blocked", () => ({
@@ -59,8 +62,14 @@ describe("FlashcardView", () => {
     (api.getDueFlashcards as ReturnType<typeof vi.fn>).mockResolvedValue({ cards: freshCards(), due_count: 2 });
     (api.generateFlashcards as ReturnType<typeof vi.fn>).mockResolvedValue({ cards: freshCards(), count: 2 });
     (api.reviewFlashcard as ReturnType<typeof vi.fn>).mockResolvedValue({});
-    (api.saveGeneratedFlashcards as ReturnType<typeof vi.fn>).mockResolvedValue({});
+    (api.saveGeneratedFlashcards as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "asset-1",
+      batch_id: "batch-auto-1",
+      version: 1,
+      replaced: false,
+    });
     (api.listGeneratedFlashcardBatches as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (api.getLectorOrderedFlashcards as ReturnType<typeof vi.fn>).mockResolvedValue({ cards: freshCards(), count: 2 });
     (practice.getLectorOrderedFlashcards as ReturnType<typeof vi.fn>).mockResolvedValue({ cards: freshCards(), count: 2 });
   });
 
@@ -162,5 +171,38 @@ describe("FlashcardView", () => {
     render(<FlashcardView courseId="test-course" />);
     await waitFor(() => screen.getByText("What is 2+2?"));
     expect(screen.getByRole("region", { name: "flashcard.title" })).toBeInTheDocument();
+  });
+
+  it("auto-saves newly generated flashcards and attaches batch_id and card_index for FSRS review", async () => {
+    const api = await import("@/lib/api");
+    const practice = await import("@/lib/api/practice");
+    (api.getLectorOrderedFlashcards as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ cards: [], count: 0 });
+    (practice.getLectorOrderedFlashcards as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ cards: [], count: 0 });
+    (api.getDueFlashcards as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ cards: [], due_count: 0 });
+
+    render(<FlashcardView courseId="test-course" />);
+    await waitFor(() => screen.getByText("flashcard.generate"));
+
+    fireEvent.click(screen.getByRole("button", { name: "flashcard.generate" }));
+
+    await waitFor(() => {
+      expect(api.saveGeneratedFlashcards).toHaveBeenCalledTimes(1);
+    });
+    expect(loadBatchesMock).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "flashcard.retrySave" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /flashcard\.ariaQuestion/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Rate: flashcard\.good/ }));
+
+    await waitFor(() => {
+      expect(api.reviewFlashcard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "c1",
+          batch_id: "batch-auto-1",
+          card_index: 0,
+        }),
+        3,
+      );
+    });
   });
 });

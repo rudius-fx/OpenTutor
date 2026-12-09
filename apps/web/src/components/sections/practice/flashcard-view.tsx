@@ -35,7 +35,7 @@ export function FlashcardView({
   const loadFailedLabel = t("flashcard.loadFailed");
   const reviewFailedLabel = t("flashcard.reviewFailed");
   const refreshKey = useWorkspaceStore((s) => s.sectionRefreshKey["practice"]);
-  const { saving, latestBatch, wrapSave } = useBatchManager({
+  const { saving, loadBatches } = useBatchManager({
     courseId,
     refreshSection: "practice",
     listFn: listGeneratedFlashcardBatches,
@@ -47,6 +47,8 @@ export function FlashcardView({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [retryingSave, setRetryingSave] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [reviewed, setReviewed] = useState(0);
   const [dueCount, setDueCount] = useState(0);
   const [useLector, setUseLector] = useState(false);
@@ -119,30 +121,65 @@ export function FlashcardView({
 
   const handleGenerate = useCallback(async () => {
     setLoading(true);
+    setSaveFailed(false);
     try {
       const mode = useWorkspaceStore.getState().spaceLayout.mode ?? undefined;
       const data = await generateFlashcards(courseId, 5, mode);
-      setCards(data.cards);
+      let nextCards: (Flashcard | LectorFlashcard)[] = data.cards;
+      let persisted = false;
+      if (data.cards.length > 0) {
+        try {
+          const saved = await saveGeneratedFlashcards(courseId, data.cards, t("flashcard.defaultSetTitle"));
+          nextCards = data.cards.map((card, idx) => ({
+            ...card,
+            batch_id: saved.batch_id,
+            card_index: idx,
+          }));
+          persisted = true;
+          void loadBatches?.();
+        } catch {
+          setSaveFailed(true);
+        }
+      }
+      setCards(nextCards);
       setIndex(0);
       setFlipped(false);
       setReviewed(0);
-      toast.success(t("flashcard.generateSuccess").replace("{count}", String(data.count)));
+      if (data.cards.length > 0 && persisted) {
+        toast.success(t("flashcard.generateAndSaveSuccess").replace("{count}", String(data.cards.length)));
+      } else if (data.cards.length > 0 && !persisted) {
+        toast.warning(t("flashcard.autoSaveFailed"));
+      } else {
+        toast.success(t("flashcard.generateSuccess").replace("{count}", String(data.count)));
+      }
     } catch (error) {
       toast.error((error as Error).message || t("flashcard.generateFailed"));
     } finally {
       setLoading(false);
     }
-  }, [courseId, t]);
+  }, [courseId, loadBatches, t]);
 
-  const handleSave = useCallback(
-    async (replaceBatchId?: string) => {
-      if (cards.length === 0) return;
-      await wrapSave(() =>
-        saveGeneratedFlashcards(courseId, cards, "Flashcard Set", replaceBatchId),
+  const handleRetrySave = useCallback(async () => {
+    if (cards.length === 0 || retryingSave) return;
+    setRetryingSave(true);
+    try {
+      const saved = await saveGeneratedFlashcards(courseId, cards, t("flashcard.defaultSetTitle"));
+      setCards((prev) =>
+        prev.map((card, idx) => ({
+          ...card,
+          batch_id: saved.batch_id,
+          card_index: idx,
+        })),
       );
-    },
-    [cards, courseId, wrapSave],
-  );
+      setSaveFailed(false);
+      void loadBatches?.();
+      toast.success(t("flashcard.saveSuccess"));
+    } catch (error) {
+      toast.error((error as Error).message || t("flashcard.autoSaveFailed"));
+    } finally {
+      setRetryingSave(false);
+    }
+  }, [cards, courseId, loadBatches, retryingSave, t]);
 
   const handleFlip = useCallback(() => {
     if (!submitting) setFlipped((value) => !value);
@@ -250,6 +287,7 @@ export function FlashcardView({
   }
 
   const card = cards[index];
+  const isPersisted = cards.length > 0 && cards.every((c) => Boolean(c.batch_id));
 
   return (
     <div role="region" aria-label={t("flashcard.title")} className="flex-1 flex flex-col items-center justify-center gap-6 p-6">
@@ -265,24 +303,26 @@ export function FlashcardView({
           ) : null}
         </div>
         <div className="flex items-center gap-2">
-          {latestBatch ? (
+          {saveFailed || !isPersisted ? (
             <Button
               size="sm"
               variant="outline"
-              onClick={() => void handleSave(latestBatch.batch_id)}
-              disabled={saving || submitting}
+              onClick={() => void handleRetrySave()}
+              disabled={saving || retryingSave || submitting}
             >
-              {t("flashcard.replaceLatest")}
+              {retryingSave ? "..." : t("flashcard.retrySave")}
             </Button>
           ) : null}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => void handleSave()}
-            disabled={saving || submitting}
-          >
-            {t("flashcard.saveNew")}
-          </Button>
+          {aiActionsEnabled ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => void handleGenerate()}
+              disabled={saving || retryingSave || submitting}
+            >
+              + {t("flashcard.generateMore")}
+            </Button>
+          ) : null}
         </div>
       </div>
 

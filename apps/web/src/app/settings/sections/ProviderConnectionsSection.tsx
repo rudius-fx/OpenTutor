@@ -12,7 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { useT } from "@/lib/i18n-context";
+import { useT, useTF } from "@/lib/i18n-context";
 import {
   testLlmRuntimeConnection,
   updateLlmRuntimeConfig,
@@ -33,6 +33,8 @@ interface ProviderConnectionsSectionProps {
   model: string;
   llmRequired: boolean;
   savingRuntime: boolean;
+  showAllProviders?: boolean;
+  onToggleShowAllProviders?: () => void;
   onProviderChange: (provider: ProviderName) => void;
   onModelChange: (model: string) => void;
   onLlmRequiredToggle: () => void;
@@ -49,6 +51,8 @@ export function ProviderConnectionsSection({
   model,
   llmRequired,
   savingRuntime,
+  showAllProviders,
+  onToggleShowAllProviders,
   onProviderChange,
   onModelChange,
   onLlmRequiredToggle,
@@ -58,6 +62,8 @@ export function ProviderConnectionsSection({
   setSavingRuntime,
 }: ProviderConnectionsSectionProps) {
   const t = useT();
+  const tf = useTF();
+  const [internalShowAll, setInternalShowAll] = useState(false);
   const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
   const [showKeys, setShowKeys] = useState<Record<string, boolean>>({});
   const [deleteTarget, setDeleteTarget] = useState<ProviderName | null>(null);
@@ -78,6 +84,29 @@ export function ProviderConnectionsSection({
       status: byProvider.get(name),
     }));
   }, [runtimeConfig]);
+
+  const isExpanded = showAllProviders ?? internalShowAll;
+  const toggleExpanded = () => {
+    if (onToggleShowAllProviders) {
+      onToggleShowAllProviders();
+    } else {
+      setInternalShowAll((v) => !v);
+    }
+  };
+
+  const { visibleProviders, hiddenCount } = useMemo(() => {
+    const pinned = providerStatus.filter(
+      ({ provider: name, status }) =>
+        name === provider ||
+        Boolean(status?.has_key) ||
+        Boolean(draftKeys[name]?.trim()) ||
+        Boolean(keyErrors[name]),
+    );
+    if (isExpanded) {
+      return { visibleProviders: providerStatus, hiddenCount: providerStatus.length - pinned.length };
+    }
+    return { visibleProviders: pinned, hiddenCount: providerStatus.length - pinned.length };
+  }, [providerStatus, provider, draftKeys, keyErrors, isExpanded]);
 
   async function handleSaveRuntime(): Promise<void> {
     setSavingRuntime(true);
@@ -220,7 +249,7 @@ export function ProviderConnectionsSection({
           </div>
 
           <div className="grid gap-3 md:grid-cols-2">
-            {providerStatus.map(({ provider: name, status }) => (
+            {visibleProviders.map(({ provider: name, status }) => (
               <ProviderCard
                 key={name}
                 name={name}
@@ -249,6 +278,23 @@ export function ProviderConnectionsSection({
               />
             ))}
           </div>
+
+          {hiddenCount > 0 ? (
+            <div className="flex items-center justify-center">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="settings-toggle-other-providers"
+                onClick={toggleExpanded}
+                className="text-xs text-muted-foreground hover:text-foreground"
+              >
+                {isExpanded
+                  ? t("settings.hideOtherProviders")
+                  : tf("settings.showOtherProviders", { count: hiddenCount })}
+              </Button>
+            </div>
+          ) : null}
 
           <div className="flex items-center justify-end gap-2">
             <Button

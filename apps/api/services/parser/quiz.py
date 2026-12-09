@@ -10,6 +10,7 @@ tracking. The metadata schema is generic learning analytics, not domain-specific
 from dataclasses import dataclass, field
 import logging
 import math
+import re
 from typing import Any
 import uuid
 
@@ -54,6 +55,7 @@ Given the content below, extract or generate practice questions. Follow these ru
    - layer_justification: one short reason for the difficulty_layer choice
    - skill_focus: what ability is being tested (for example recall, comparison, derivation, interpretation)
    - source_section: the section title if obvious from context
+7. Language rule: Match the primary language of the provided source material. When the source material is in Chinese (or another non-English language), write `question`, `options` text, `explanation`, `core_concept`, `potential_traps`, `layer_justification`, and `source_section` in that same language (keep technical terms/code identifiers as written in the source). Always keep protocol enum/key fields in English: `question_type`, `bloom_level`, `mc` option keys (`A`/`B`/`C`/`D`), and `tf` `correct_answer` (`"True"` or `"False"`).
 
 Output ONLY a valid JSON array with this structure:
 ```json
@@ -169,6 +171,7 @@ Rules:
 - For `mc`, provide exactly 4 options and ensure `correct_answer` is one option label.
 - For `tf`, use `True` or `False`.
 - Always provide a non-empty `correct_answer` and `explanation`.
+- Match the primary language of the provided source excerpt for natural-language fields (`question`, `options` text, `explanation`, `core_concept`, `potential_traps`, `layer_justification`, `source_section`) while keeping protocol enum/key values in English.
 - Never add commentary outside the JSON object."""
 
 _SHORT_CONTENT_THRESHOLD = 500
@@ -254,12 +257,22 @@ def _minimum_valid_questions(content: str) -> int:
     return _MIN_VALID_QUESTIONS_DEFAULT
 
 
+_CJK_SPAN_RE = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+")
+
+
 def _question_token_set(text: str) -> set[str]:
-    return {
-        token
-        for token in build_question_dedupe_key(text).split()
-        if len(token) >= 3
-    }
+    tokens: set[str] = set()
+    for word in build_question_dedupe_key(text).split():
+        for span in _CJK_SPAN_RE.findall(word):
+            if len(span) >= 2:
+                for idx in range(len(span) - 1):
+                    tokens.add(span[idx : idx + 2])
+            else:
+                tokens.add(span)
+        for non_cjk in _CJK_SPAN_RE.split(word):
+            if len(non_cjk) >= 3:
+                tokens.add(non_cjk)
+    return tokens
 
 
 def _questions_are_too_similar(first: str, second: str) -> bool:

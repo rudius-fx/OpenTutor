@@ -20,6 +20,14 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/lib/api", () => ({
+  getFeatureFlags: vi.fn().mockResolvedValue({
+    loom: false,
+    lector: true,
+    cat_pretest: false,
+    browser: false,
+    vision: false,
+    notion_export: false,
+  }),
   getReviewSession: (...args: unknown[]) => getReviewSession(...args),
   submitReviewRating: (...args: unknown[]) => submitReviewRating(...args),
 }));

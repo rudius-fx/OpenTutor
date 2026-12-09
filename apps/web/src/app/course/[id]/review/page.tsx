@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, CheckCircle2, ChevronLeft, ChevronRight } from "lucide-react";
 import {
+  getFeatureFlags,
   getReviewSession,
   submitReviewRating,
   type ReviewItem,
@@ -53,9 +54,17 @@ export default function ReviewPage() {
   useEffect(() => {
     if (sessionByCourse[courseId] || errorByCourse[courseId]) return;
     let cancelled = false;
-    getReviewSession(courseId, 20)
+    getFeatureFlags()
+      .then((flags) => {
+        if (cancelled) return null;
+        if (!flags?.lector) {
+          setErrorByCourse((prev) => ({ ...prev, [courseId]: t("review.lectorDisabled") }));
+          return null;
+        }
+        return getReviewSession(courseId, 20);
+      })
       .then((data) => {
-        if (cancelled) return;
+        if (cancelled || !data) return;
         setSessionByCourse((prev) => ({ ...prev, [courseId]: data }));
         if (ratings.size > 0) {
           let startIdx = 0;

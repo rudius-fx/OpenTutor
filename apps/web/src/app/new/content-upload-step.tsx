@@ -57,6 +57,7 @@ export function ContentUploadStep({
   const [dragging, setDragging] = useState(false);
 
   const hasUploadErrors = nameError !== null || urlError !== null;
+  const hasSources = files.length > 0 || (url.trim().length > 0 && (mode === "url" || mode === "both"));
 
   function handleFileAdd(e: React.ChangeEvent<HTMLInputElement>): void {
     const selected = e.target.files;
@@ -100,14 +101,8 @@ export function ContentUploadStep({
     onFilesChange([...files, ...newFiles]);
   }, [files, onFilesChange]);
 
-  function getModeLabel(): string {
-    if (mode === "upload") return t("new.mode.upload");
-    if (mode === "url") return t("new.mode.url");
-    return `${t("new.mode.both")}: ${t("new.mode.upload")} + ${t("new.addUrl")}`;
-  }
-
   return (
-    <div className="max-w-4xl mx-auto p-12 flex flex-col gap-8 animate-in fade-in duration-300">
+    <div className="max-w-4xl mx-auto px-6 py-6 md:px-10 md:py-7 flex flex-col gap-5 animate-in fade-in duration-300">
       {/* Top nav */}
       <div className="flex items-center gap-3">
         <button type="button" data-testid="new-back-mode" onClick={onBack} className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
@@ -119,21 +114,15 @@ export function ContentUploadStep({
         <StepIndicator currentStep="upload" t={t} />
       </div>
 
-      <div className="flex items-center gap-2">
-        <span className="px-2 py-1 bg-brand-muted text-brand text-[11px] font-medium rounded">
-          {getModeLabel()}
-        </span>
-      </div>
-
       {/* Project Name */}
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-1.5">
         <label className="font-semibold text-sm text-foreground">
           {t("new.projectName")}
           <span className="text-muted-foreground font-normal text-xs ml-1.5">{t("new.projectNameHint")}</span>
         </label>
         <input
           data-testid="project-name-input"
-          className={`w-full h-11 px-4 border rounded-lg bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-brand/20 focus:border-brand ${nameError ? "border-destructive" : "border-border"}`}
+          className={`w-full h-10 px-4 border rounded-lg bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-brand/20 focus:border-brand ${nameError ? "border-destructive" : "border-border"}`}
           value={projectName}
           onChange={(e) => {
             onProjectNameChange(e.target.value);
@@ -147,11 +136,11 @@ export function ContentUploadStep({
       </div>
 
       {/* Learning Mode */}
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-1.5">
         <label className="font-semibold text-sm text-foreground">
           {t("mode.title") !== "mode.title" ? t("mode.title") : "Learning Mode"}
         </label>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {(
             [
               { id: "course_following", icon: GraduationCap },
@@ -182,6 +171,11 @@ export function ContentUploadStep({
           })}
         </div>
       </div>
+
+      {/* Optional materials hint */}
+      <p className="text-xs text-muted-foreground">
+        {t("new.optionalSourcesHint")}
+      </p>
 
       {/* Upload Section */}
       {(mode === "upload" || mode === "both") && (
@@ -214,8 +208,8 @@ export function ContentUploadStep({
 
       <div className="w-full h-px bg-border" />
 
-      <div className="flex justify-end gap-4">
-        <button type="button" data-testid="new-cancel-upload" onClick={onBack} disabled={submitting} className="h-11 px-6 border border-border rounded-lg text-muted-foreground font-medium text-sm hover:border-foreground/20 disabled:opacity-50">
+      <div className="flex justify-end gap-3">
+        <button type="button" data-testid="new-cancel-upload" onClick={onBack} disabled={submitting} className="h-10 px-5 border border-border rounded-lg text-muted-foreground font-medium text-sm hover:border-foreground/20 disabled:opacity-50">
           {t("new.cancel")}
         </button>
         <button
@@ -223,9 +217,13 @@ export function ContentUploadStep({
           onClick={onStartParsing}
           data-testid="start-parsing"
           disabled={hasUploadErrors || submitting}
-          className={`h-11 px-7 text-brand-foreground rounded-lg flex items-center gap-2 font-semibold text-sm ${hasUploadErrors || submitting ? "bg-brand/50 cursor-not-allowed" : "bg-brand hover:opacity-90"}`}
+          className={`h-10 px-6 text-brand-foreground rounded-lg flex items-center gap-2 font-semibold text-sm ${hasUploadErrors || submitting ? "bg-brand/50 cursor-not-allowed" : "bg-brand hover:opacity-90"}`}
         >
-          {t("new.startParsing")} &rarr;
+          {submitting
+            ? `${t("new.creating")}...`
+            : hasSources
+              ? `${t("new.startParsing")} \u2192`
+              : `${t("new.createEmptySpace")} \u2192`}
         </button>
       </div>
     </div>
@@ -262,7 +260,7 @@ function UploadSection({
       <h3 className="text-base font-semibold text-foreground">{t("new.uploadMaterials")}</h3>
       <div
         data-testid="upload-dropzone"
-        className={`w-full h-40 border-2 border-dashed rounded-lg flex flex-col items-center justify-center gap-3 cursor-pointer transition-colors ${
+        className={`w-full h-28 border-2 border-dashed rounded-lg flex flex-col items-center justify-center gap-1.5 cursor-pointer transition-colors ${
           dragging
             ? "border-brand bg-brand-muted"
             : "border-border bg-muted hover:border-brand hover:bg-brand-muted"

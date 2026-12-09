@@ -58,6 +58,7 @@ export function QuizView({
   const [result, setResult] = useState<AnswerResult | null>(null);
   const [score, setScore] = useState({ correct: 0, total: 0 });
   const [answeredMap, setAnsweredMap] = useState<Record<string, string>>({});
+  const [answeredResults, setAnsweredResults] = useState<Record<string, boolean>>({});
   const consecutiveWrongRef = useRef(0);
   const questionStartTimeRef = useRef(Date.now());
   const restoredRef = useRef(false);
@@ -80,6 +81,7 @@ export function QuizView({
         if (saved) {
           setScore(saved.score);
           setAnsweredMap(saved.answeredMap);
+          setAnsweredResults(saved.answeredResults ?? {});
           consecutiveWrongRef.current = saved.consecutiveWrong;
         }
         if (targetIdx >= 0) {
@@ -166,9 +168,17 @@ export function QuizView({
       setScore(newScore);
       const newAnswered = { ...answeredMap, [problemId]: option };
       setAnsweredMap(newAnswered);
+      const newResults = { ...answeredResults, [problemId]: res.is_correct };
+      setAnsweredResults(newResults);
 
       // Persist immediately after answer
-      save({ currentIdx, score: newScore, answeredMap: newAnswered, consecutiveWrong: consecutiveWrongRef.current });
+      save({
+        currentIdx,
+        score: newScore,
+        answeredMap: newAnswered,
+        answeredResults: newResults,
+        consecutiveWrong: consecutiveWrongRef.current,
+      });
 
       // Track feature-unlock context
       const ctx = getUnlockContext(courseId, 0);
@@ -246,7 +256,21 @@ export function QuizView({
   }
 
   const problem = problems[currentIdx];
-  const optionKeys = problem.options ? Object.keys(problem.options).sort() : [];
+  const isTrueFalse = problem.question_type === "tf" || problem.question_type === "true_false";
+  const hasRawOptions = Boolean(problem.options && Object.keys(problem.options).length > 0);
+  const resolvedOptions: Record<string, string> = hasRawOptions
+    ? (problem.options as Record<string, string>)
+    : isTrueFalse
+      ? { True: t("quiz.trueOption"), False: t("quiz.falseOption") }
+      : {};
+  const rawOptionKeys = Object.keys(resolvedOptions);
+  const optionKeys = isTrueFalse
+    ? [...rawOptionKeys].sort((a, b) => {
+        const aRank = a.toLowerCase() === "true" ? 0 : 1;
+        const bRank = b.toLowerCase() === "true" ? 0 : 1;
+        return aRank - bRank;
+      })
+    : [...rawOptionKeys].sort();
   const accuracy = score.total > 0 ? Math.round((score.correct / score.total) * 100) : null;
   const difficultyLayer = problem.difficulty_layer ?? null;
   const metadata = (problem.problem_metadata ?? {}) as Record<string, unknown>;
@@ -286,13 +310,53 @@ export function QuizView({
             variant="ghost"
             size="sm"
             className="text-xs h-6 px-2"
+            title={t("quiz.generateMoreTooltip")}
+            aria-label={t("quiz.generateMoreTooltip")}
             disabled={extracting || submitting}
             onClick={() => void handleExtract()}
           >
-            {extracting ? "..." : "+"}
+            {extracting ? "..." : `+ ${t("quiz.generateMore")}`}
           </Button>
         ) : null}
       </div>
+
+      {problems.length > 1 ? (
+        <div
+          className="flex items-center gap-1 px-3 py-1.5 border-b border-border/40 overflow-x-auto scrollbar-thin shrink-0"
+          data-testid="quiz-jump-bar"
+          aria-label={t("quiz.jumpBarLabel")}
+        >
+          {problems.map((item, idx) => {
+            const isCurrent = idx === currentIdx;
+            const hasResult = item.id in answeredResults;
+            const isCorrect = answeredResults[item.id];
+            const isAnsweredLegacy = item.id in answeredMap;
+            let pillClass = "border-border bg-background text-muted-foreground hover:border-primary/40";
+            if (isCurrent) {
+              pillClass = "border-primary bg-primary text-primary-foreground font-semibold";
+            } else if (hasResult && isCorrect) {
+              pillClass = "border-green-500/40 bg-green-500/15 text-green-700 dark:text-green-400";
+            } else if (hasResult && !isCorrect) {
+              pillClass = "border-destructive/40 bg-destructive/15 text-destructive";
+            } else if (isAnsweredLegacy) {
+              pillClass = "border-brand/40 bg-brand/10 text-brand";
+            }
+            return (
+              <button
+                key={item.id}
+                type="button"
+                disabled={submitting}
+                onClick={() => setCurrentIdx(idx)}
+                aria-current={isCurrent ? "step" : undefined}
+                aria-label={`${t("quiz.question")} ${idx + 1}`}
+                className={`h-6 min-w-6 px-1.5 rounded-md border text-[11px] shrink-0 transition-colors ${pillClass}`}
+              >
+                {idx + 1}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
 
       <div className="flex-1 overflow-y-auto scrollbar-thin p-4 space-y-4">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -340,12 +404,12 @@ export function QuizView({
               </Button>
             )}
           </div>
-        ) : (
+        ) : optionKeys.length > 0 ? (
           <div className="space-y-3">
             {isMultiSelect && <p className="text-xs text-muted-foreground">{t("quiz.multiSelectHint")}</p>}
             <QuizOptions
               optionKeys={optionKeys}
-              options={problem.options ?? {}}
+              options={resolvedOptions}
               selectedOption={answeredMap[problem.id] ?? selectedOption}
               multiple={isMultiSelect}
               selectedOptions={multiSelection}
@@ -367,6 +431,10 @@ export function QuizView({
                 {submitting ? `${t("quiz.text.submitting")}...` : t("quiz.text.submit")}
               </Button>
             )}
+          </div>
+        ) : (
+          <div className="rounded-lg border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground">
+            {t("quiz.unsupportedTypeHint")}
           </div>
         )}
 

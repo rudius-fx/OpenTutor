@@ -379,4 +379,48 @@ describe("QuizView", () => {
       expect(screen.getByText("What color is the sky?")).toBeInTheDocument();
     });
   });
+
+  it("renders True before False fallback options without prefix for tf with null options and jumps via jump bar", async () => {
+    const tfProblem: QuizProblem = {
+      id: "tf-null-1",
+      question_type: "tf",
+      question: "A pointer stores a memory address.",
+      options: null,
+      order_index: 0,
+    };
+    const secondProblem: QuizProblem = {
+      id: "mc-2",
+      question_type: "mc",
+      question: "Second question",
+      options: { A: "One", B: "Two" },
+      order_index: 1,
+    };
+    vi.mocked(listProblems).mockResolvedValueOnce([tfProblem, secondProblem]);
+    vi.mocked(submitAnswer).mockResolvedValueOnce({
+      is_correct: true,
+      correct_answer: "true",
+      explanation: "Pointers hold addresses.",
+    });
+
+    const user = userEvent.setup();
+    render(<QuizView courseId="test" />);
+
+    const radios = await screen.findAllByRole("radio");
+    expect(radios).toHaveLength(2);
+    expect(radios[0]).toHaveTextContent("quiz.trueOption");
+    expect(radios[0].textContent).not.toContain("TRUE.");
+    expect(radios[1]).toHaveTextContent("quiz.falseOption");
+
+    await user.click(radios[0]);
+    expect(submitAnswer).toHaveBeenCalledWith("tf-null-1", "True", expect.any(Number));
+    await waitFor(() => {
+      expect(radios[0]).toHaveClass("border-green-500");
+    });
+
+    // Jump directly to question 2 using jump bar
+    const jumpBar = screen.getByTestId("quiz-jump-bar");
+    expect(jumpBar).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "quiz.question 2" }));
+    expect(screen.getByText("Second question")).toBeInTheDocument();
+  });
 });

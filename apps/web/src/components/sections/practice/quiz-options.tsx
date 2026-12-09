@@ -30,9 +30,17 @@ export function QuizOptions({
   onOptionClick,
 }: QuizOptionsProps) {
   const t = useT();
-  const selected = multiple ? selectedOptions.map((key) => key.toLowerCase()) : [selectedOption];
-  const isSelected = (key: string) => selected.includes(multiple ? key.toLowerCase() : key);
-  const correct = multiple ? parseChoiceAnswer(result?.correct_answer) : [result?.correct_answer];
+  const selected = multiple
+    ? selectedOptions.map((key) => key.toLowerCase())
+    : selectedOption
+      ? [selectedOption.toLowerCase()]
+      : [];
+  const isSelected = (key: string) => selected.includes(key.toLowerCase());
+  const correct = multiple
+    ? parseChoiceAnswer(result?.correct_answer)
+    : result?.correct_answer
+      ? [result.correct_answer.trim().toLowerCase()]
+      : [];
   const locked = disabled || !!result || submitting;
   const optionStyle = (key: string) => {
     if (!result) {
@@ -40,7 +48,7 @@ export function QuizOptions({
         ? "border-primary bg-primary/10"
         : "border-border hover:border-primary/50";
     }
-    if (correct.includes(multiple ? key.toLowerCase() : key)) return "border-green-500 bg-green-500/10";
+    if (correct.includes(key.toLowerCase())) return "border-green-500 bg-green-500/10";
     if (isSelected(key) && !result.is_correct) {
       return "border-destructive bg-destructive/10";
     }
@@ -80,7 +88,9 @@ export function QuizOptions({
           }}
           className={`w-full text-left rounded-xl border px-3.5 py-3 text-sm min-h-[44px] transition-colors ${optionStyle(key)} disabled:cursor-default`}
         >
-          <span className="font-medium mr-2">{key.toUpperCase()}.</span>
+          {/^[a-z]$/i.test(key) ? (
+            <span className="font-medium mr-2">{key.toUpperCase()}.</span>
+          ) : null}
           {options[key]}
         </button>
       ))}

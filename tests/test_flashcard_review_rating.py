@@ -66,3 +66,94 @@ async def test_review_accepts_each_valid_rating(review_client, rating):
     assert fsrs["due"] is not None
     assert fsrs["state"] == ("review" if rating >= 3 else "learning")
     db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_due_flashcards_returns_batch_id_and_card_index_and_persists_review(tmp_path):
+    """验证 /due/{course_id} 返回真实 batch.batch_id 与 card_index，且 /review 能将 FSRS 写回数据库。"""
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from database import Base
+    from models.course import Course
+    from models.generated_asset import GeneratedAsset
+    from models.user import User
+
+    db_path = tmp_path / "flashcards_due_review.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    user_id = uuid.uuid4()
+    course_id = uuid.uuid4()
+    asset_pk = uuid.uuid4()
+    batch_uuid = uuid.uuid4()
+    assert asset_pk != batch_uuid
+
+    async with session_factory() as db:
+        db.add(User(id=user_id, email="fc@test.local", name="FC User"))
+        db.add(Course(id=course_id, user_id=user_id, name="C 语言"))
+        db.add(
+            GeneratedAsset(
+                id=asset_pk,
+                user_id=user_id,
+                course_id=course_id,
+                asset_type="flashcards",
+                title="指针闪卡",
+                batch_id=batch_uuid,
+                version=1,
+                is_archived=False,
+                content={
+                    "cards": [
+                        {"front": "什么是指针？", "back": "存储内存地址的变量", "difficulty": "easy"},
+                        {"front": "什么是空指针？", "back": "不指向任何有效地址的指针", "difficulty": "medium"},
+                    ]
+                },
+            )
+        )
+        await db.commit()
+
+    async def override_db():
+        async with session_factory() as session:
+            yield session
+
+    app = FastAPI()
+    app.include_router(router, prefix="/flashcards")
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=user_id)
+
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        due_res = await client.get(f"/flashcards/due/{course_id}")
+        assert due_res.status_code == 200
+        due_cards = due_res.json()["cards"]
+        assert len(due_cards) == 2
+        assert due_cards[0]["batch_id"] == str(batch_uuid)
+        assert due_cards[0]["batch_id"] != str(asset_pk)
+        assert due_cards[0]["card_index"] == 0
+        assert due_cards[1]["card_index"] == 1
+
+        review_res = await client.post(
+            "/flashcards/review",
+            json={
+                "card": due_cards[1],
+                "rating": 3,
+                "course_id": str(course_id),
+                "batch_id": due_cards[1]["batch_id"],
+                "card_index": due_cards[1]["card_index"],
+            },
+        )
+        assert review_res.status_code == 200
+
+    async with session_factory() as db:
+        saved = (
+            await db.execute(select(GeneratedAsset).where(GeneratedAsset.batch_id == batch_uuid))
+        ).scalar_one()
+        cards = saved.content["cards"]
+        assert "fsrs" not in cards[0]
+        assert cards[1]["fsrs"]["reps"] == 1
+        assert cards[1]["fsrs"]["due"] is not None
+
+    await engine.dispose()

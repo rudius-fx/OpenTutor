@@ -1,13 +1,13 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
 import { useState, useCallback } from "react";
 import Link from "next/link";
-import { ArrowLeft, BarChart3, BookOpen, GitBranch, RefreshCw, Search, Settings } from "lucide-react";
+import { usePathname } from "next/navigation";
+import { ArrowLeft, BarChart3, BookOpen, GitBranch, Home, RefreshCw, Search, Settings } from "lucide-react";
 import { NotificationBell } from "./notification-bell";
 import { ModeSelector } from "@/components/course/mode-selector";
 import { Button } from "@/components/ui/button";
-import { useT } from "@/lib/i18n-context";
+import { useT, useTF } from "@/lib/i18n-context";
 import { syncCourse } from "@/lib/api";
 import { useCourseStore } from "@/store/course";
 import { useWorkspaceStore } from "@/store/workspace";
@@ -23,6 +23,13 @@ export function WorkspaceHeader({
   courseId,
 }: WorkspaceHeaderProps) {
   const t = useT();
+  const tf = useTF();
+  const pathname = usePathname();
+  const normalizedPath = pathname?.replace(/\/+$/, "") ?? "";
+  const isCourseSubpage = Boolean(courseId && normalizedPath.startsWith(`/course/${courseId}/`));
+  const backHref = isCourseSubpage ? `/course/${courseId}` : "/";
+  const backLabel = isCourseSubpage ? t("nav.backToCourse") : t("nav.dashboard");
+
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
@@ -36,10 +43,10 @@ export function WorkspaceHeader({
     try {
       const result = await syncCourse(courseId);
       const parts: string[] = [];
-      if (result.new_files > 0) parts.push(`${result.new_files} new`);
-      if (result.updated_files > 0) parts.push(`${result.updated_files} updated`);
-      if (result.unchanged_files > 0) parts.push(`${result.unchanged_files} unchanged`);
-      setSyncMessage(parts.length > 0 ? parts.join(", ") : "Up to date");
+      if (result.new_files > 0) parts.push(tf("course.syncNew", { count: result.new_files }));
+      if (result.updated_files > 0) parts.push(tf("course.syncUpdated", { count: result.updated_files }));
+      if (result.unchanged_files > 0) parts.push(tf("course.syncUnchanged", { count: result.unchanged_files }));
+      setSyncMessage(parts.length > 0 ? parts.join(", ") : t("course.syncUpToDate"));
 
       // Refresh content tree and jobs
       void fetchContentTree(courseId);
@@ -48,18 +55,18 @@ export function WorkspaceHeader({
       // Clear message after 4 seconds
       setTimeout(() => setSyncMessage(null), 4000);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Sync failed";
+      const msg = err instanceof Error ? err.message : t("course.syncFailed");
       setSyncMessage(msg);
       setTimeout(() => setSyncMessage(null), 5000);
     } finally {
       setSyncing(false);
     }
-  }, [courseId, syncing, fetchContentTree, fetchIngestionJobs]);
+  }, [courseId, syncing, fetchContentTree, fetchIngestionJobs, t, tf]);
 
   return (
     <header
       role="banner"
-      aria-label={translate("a11y.workspaceHeader")}
+      aria-label={t("a11y.workspaceHeader")}
       className="flex h-12 shrink-0 items-center gap-2 border-b border-border/60 px-4 glass"
     >
       <div className="flex items-center gap-2 min-w-0">
@@ -68,24 +75,34 @@ export function WorkspaceHeader({
           size="icon-xs"
           asChild
           className="shrink-0 text-muted-foreground hover:text-foreground rounded-lg"
-          title={translate("nav.dashboard")}
+          title={backLabel}
         >
-          <Link href="/" aria-label={t("nav.back") || "Back"}>
+          <Link href={backHref} aria-label={backLabel}>
             <ArrowLeft className="size-4" />
           </Link>
         </Button>
 
-        <span className="truncate text-sm font-semibold text-foreground">
-          {courseName}
-        </span>
+        {isCourseSubpage && courseId ? (
+          <Link
+            href={`/course/${courseId}`}
+            className="truncate text-sm font-semibold text-foreground hover:text-brand transition-colors"
+            title={t("nav.backToCourse")}
+          >
+            {courseName}
+          </Link>
+        ) : (
+          <span className="truncate text-sm font-semibold text-foreground">
+            {courseName}
+          </span>
+        )}
 
         {courseId && (
           <Button
             variant="ghost"
             size="icon-xs"
             className="shrink-0 text-muted-foreground hover:text-foreground rounded-lg"
-            title={syncing ? "Syncing..." : "Sync course content"}
-            aria-label={syncing ? "Syncing course content" : "Sync course content"}
+            title={syncing ? t("course.syncingWebSources") : t("course.syncWebSources")}
+            aria-label={syncing ? t("course.syncingWebSources") : t("course.syncWebSources")}
             onClick={handleSync}
             disabled={syncing}
           >
@@ -111,10 +128,14 @@ export function WorkspaceHeader({
                   ? "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400"
                   : "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400"
             }`}
-            title={`Cognitive load: ${Math.round(cognitiveState.score * 100)}%`}
+            title={tf("course.cognitiveLoadTooltip", { percent: Math.round(cognitiveState.score * 100) })}
           >
             <span className="size-1.5 rounded-full bg-current" />
-            {cognitiveState.level === "high" ? "Overloaded" : cognitiveState.level === "medium" ? "Moderate" : "Focused"}
+            {cognitiveState.level === "high"
+              ? t("course.cognitiveOverloaded")
+              : cognitiveState.level === "medium"
+                ? t("course.cognitiveModerate")
+                : t("course.cognitiveFocused")}
           </span>
         )}
 
@@ -125,8 +146,8 @@ export function WorkspaceHeader({
           variant="ghost"
           size="icon-xs"
           className="text-muted-foreground hover:text-foreground rounded-lg"
-          title={translate("nav.searchShortcut")}
-          aria-label={translate("a11y.search")}
+          title={t("nav.searchShortcut")}
+          aria-label={t("a11y.search")}
           onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true }))}
         >
           <Search className="size-3.5" />
@@ -134,21 +155,35 @@ export function WorkspaceHeader({
 
         <NotificationBell />
 
+        {isCourseSubpage && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            asChild
+            className="text-muted-foreground hover:text-foreground rounded-lg"
+            title={t("nav.dashboard")}
+          >
+            <Link href="/" aria-label={t("nav.dashboard")}>
+              <Home className="size-3.5" />
+            </Link>
+          </Button>
+        )}
+
         {courseId && (
           <>
             <Link
               href={`/course/${courseId}/notes`}
               className="p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-              title={translate("course.notes")}
-              aria-label={translate("course.notes")}
+              title={t("course.notes")}
+              aria-label={t("course.notes")}
             >
               <BookOpen className="size-4" />
             </Link>
             <Link
               href={`/course/${courseId}/graph`}
               className="p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-              title={translate("nav.knowledgeGraph")}
-              aria-label={translate("nav.knowledgeGraph")}
+              title={t("nav.knowledgeGraph")}
+              aria-label={t("nav.knowledgeGraph")}
             >
               <GitBranch className="size-4" />
             </Link>
@@ -156,7 +191,7 @@ export function WorkspaceHeader({
               href={`/course/${courseId}/profile`}
               className="p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
               title={t("nav.analytics")}
-              aria-label={t("nav.analytics") || "Analytics"}
+              aria-label={t("nav.analytics")}
             >
               <BarChart3 className="size-4" />
             </Link>
@@ -168,9 +203,9 @@ export function WorkspaceHeader({
           size="icon-xs"
           asChild
           className="text-muted-foreground hover:text-foreground rounded-lg"
-          title={translate("nav.settings")}
+          title={t("nav.settings")}
         >
-          <Link href="/settings" aria-label={t("nav.settings") || "Settings"}>
+          <Link href="/settings" aria-label={t("nav.settings")}>
             <Settings className="size-3.5" />
           </Link>
         </Button>

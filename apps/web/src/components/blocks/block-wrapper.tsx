@@ -233,8 +233,11 @@ export function BlockWrapper({ block, courseId, aiActionsEnabled }: BlockWrapper
         )}
       </div>
 
-      {/* Agent reason banner */}
-      {isAgent && block.agentMeta?.reason && (
+      {/* Agent reason banner (hidden when AgentInsightBlock renders the same reason inside) */}
+      {isAgent &&
+        block.agentMeta?.reason &&
+        block.type !== "agent_insight" &&
+        block.agentMeta.reason !== block.config?.reason && (
         <div className="px-4 py-2 text-xs text-brand bg-brand-muted/50 border-b border-brand/10">
           {block.agentMeta.reason}
         </div>

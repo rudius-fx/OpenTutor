@@ -38,7 +38,8 @@ Rules:
 - Focus on key concepts and definitions
 - Avoid trivial questions
 - Make questions specific enough to have one clear answer
-- Include a mix of recall, understanding, and application questions"""
+- Include a mix of recall, understanding, and application questions
+- Match the primary language of the provided content for `front` and `back` (e.g., write Chinese flashcards for Chinese notes, keeping code/technical terms as-is), while keeping `difficulty` as `easy`, `medium`, or `hard`"""
 
 _MODE_FLASHCARD_HINTS: dict[str, str] = {
     "exam_prep": "\nMode: EXAM PREP — Prefer cloze-deletion style and application questions. Bias toward harder difficulty.",

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
+import { toast } from "sonner";
 import {
   type IngestionJobSummary,
   listIngestionJobs,
@@ -190,10 +191,40 @@ export function useNewProject() {
     }
   }, [t, url, autoFillCanvasName]);
 
-  /* ---------- Start parsing ---------- */
+  /* ---------- Start parsing (or direct empty-space creation) ---------- */
   const startParsing = useCallback(async () => {
     if (creatingRef.current) return;
     creatingRef.current = true;
+    const hasSources = files.length > 0 || (url.trim().length > 0 && (mode === "url" || mode === "both"));
+
+    // Empty space: skip the parsing progress step and enter the workspace directly
+    if (!hasSources) {
+      setIsSubmittingContent(true);
+      try {
+        const layout = buildLayoutFromMode(learningMode);
+        const metadata = {
+          ...buildMetadata(features, autoScrape, url, mode),
+          learning_mode: learningMode,
+          spaceLayout: layout,
+        };
+        const description = nlInput.trim() || undefined;
+        const course = await addCourse(projectName.trim() || t("new.untitledProject"), description, metadata);
+        setCreatedCourseId(course.id);
+        useWorkspaceStore.getState().loadBlocks(layout);
+        persistCourseSpaceLayoutLocally(course.id, layout);
+        if (nlInput.trim()) {
+          try { localStorage.setItem(`course_init_prompt_${course.id}`, nlInput.trim()); } catch { /* quota */ }
+        }
+        router.push(`/course/${course.id}`);
+      } catch (err) {
+        toast.error((err as Error).message || t("new.logError"));
+      } finally {
+        creatingRef.current = false;
+        setIsSubmittingContent(false);
+      }
+      return;
+    }
+
     setStep("parsing");
     setIngestionJobs([]);
     setParseLogs([]);
@@ -242,6 +273,7 @@ export function useNewProject() {
     mode,
     nlInput,
     projectName,
+    router,
     t,
     url,
   ]);

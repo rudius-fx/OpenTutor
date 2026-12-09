@@ -143,7 +143,9 @@ export function useReviewCheck(
       if (latch.retryAt && now < latch.retryAt) return;
 
       try {
-        const { getReviewSession } = await import("@/lib/api");
+        const { getFeatureFlags, getReviewSession } = await import("@/lib/api");
+        const flags = await getFeatureFlags().catch(() => null);
+        if (cancelled || !flags?.lector) return;
         const result = await getReviewSession(courseId);
         if (cancelled) return;
 

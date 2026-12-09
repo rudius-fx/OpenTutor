@@ -1,6 +1,5 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
@@ -95,7 +94,7 @@ export function NotesSection({
   const setSelectedNodeId = useWorkspaceStore((s) => s.setSelectedNodeId);
   const [draft, setDraft] = useState<GeneratedNoteDraft | null>(null);
   const [generating, setGenerating] = useState(false);
-  const [viewMode, setViewMode] = useState<"ai" | "source">("ai");
+  const [viewMode, setViewMode] = useState<"ai" | "source">("source");
   const [aiNote, setAiNote] = useState<AiNoteForNode | null>(null);
   const [aiNoteLoading, setAiNoteLoading] = useState(false);
   const [aiNoteError, setAiNoteError] = useState<string | null>(null);
@@ -178,7 +177,7 @@ export function NotesSection({
 
   const handleGenerate = useCallback(async () => {
     if (!selectedNode) {
-      toast.error("Select a section with content first");
+      toast.error(t("notes.selectSectionFirst"));
       return;
     }
 
@@ -191,26 +190,26 @@ export function NotesSection({
       const nextDraft = normalizeGeneratedNoteDraft(
         result,
         selectedNode.id,
-        selectedNode.title || "Untitled section",
+        selectedNode.title || t("notes.untitledSection"),
       );
 
       if (!nextDraft) {
-        throw new Error("AI notes came back empty");
+        throw new Error(t("notes.aiEmptyError"));
       }
 
       setDraft(nextDraft);
       setViewMode("ai");
-      toast.success("Generated AI notes");
+      toast.success(t("notes.generatedSuccess"));
     } catch (error) {
       if (requestId === generateRequestRef.current) {
-        toast.error((error as Error).message || "Failed to generate notes");
+        toast.error((error as Error).message || t("notes.generateFailed"));
       }
     } finally {
       if (requestId === generateRequestRef.current) {
         setGenerating(false);
       }
     }
-  }, [selectedNode]);
+  }, [selectedNode, t]);
 
   const handleSave = useCallback(
     async (replaceBatchId?: string) => {
@@ -238,23 +237,13 @@ export function NotesSection({
   }
 
   return (
-    <div role="region" aria-label="Course notes" className="flex-1 flex overflow-hidden" data-testid="notes-panel">
+    <div role="region" aria-label={t("course.notes")} className="flex-1 flex overflow-hidden" data-testid="notes-panel">
       <div className="flex-1 flex flex-col overflow-hidden">
-        <div role="toolbar" aria-label="Notes toolbar" className="px-3 py-1.5 border-b border-border/60 flex items-center gap-2 shrink-0">
-          {/* AI / Source toggle */}
-          <div role="group" aria-label="View mode" className="flex items-center gap-0.5 rounded-xl bg-muted/30 p-0.5">
+        <div role="toolbar" aria-label={t("notes.toolbar")} className="px-3 py-1.5 border-b border-border/60 flex items-center gap-2 shrink-0">
+          {/* Source / AI toggle */}
+          <div role="group" aria-label={t("notes.viewMode")} className="flex items-center gap-0.5 rounded-xl bg-muted/30 p-0.5">
             <button
-              aria-pressed={viewMode === "ai" ? "true" : "false"}
-              className={`px-2 py-0.5 text-xs rounded ${
-                viewMode === "ai"
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-              onClick={() => setViewMode("ai")}
-            >
-              AI Notes
-            </button>
-            <button
+              type="button"
               aria-pressed={viewMode === "source" ? "true" : "false"}
               className={`px-2 py-0.5 text-xs rounded ${
                 viewMode === "source"
@@ -263,7 +252,19 @@ export function NotesSection({
               }`}
               onClick={() => setViewMode("source")}
             >
-              Source
+              {t("notes.sourceTab")}
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === "ai" ? "true" : "false"}
+              className={`px-2 py-0.5 text-xs rounded ${
+                viewMode === "ai"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+              onClick={() => setViewMode("ai")}
+            >
+              {t("notes.aiTab")}
             </button>
           </div>
 
@@ -276,7 +277,7 @@ export function NotesSection({
                   className="px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-30"
                   disabled={!canPrev}
                   onClick={() => canPrev && setSelectedNodeId(contentNodes[currentIndex - 1].id)}
-                  aria-label={translate("a11y.previousSection")}
+                  aria-label={t("a11y.previousSection")}
                 >
                   &lsaquo;
                 </button>
@@ -284,7 +285,7 @@ export function NotesSection({
                   value={selectedNode?.id ?? ""}
                   onChange={(e) => setSelectedNodeId(e.target.value)}
                   className="h-6 text-xs rounded border border-border bg-background px-1 max-w-[160px] truncate"
-                  aria-label={translate("a11y.selectSection")}
+                  aria-label={t("a11y.selectSection")}
                 >
                   {contentNodes.map((n, i) => (
                     <option key={n.id} value={n.id}>
@@ -297,7 +298,7 @@ export function NotesSection({
                   className="px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-30"
                   disabled={!canNext}
                   onClick={() => canNext && setSelectedNodeId(contentNodes[currentIndex + 1].id)}
-                  aria-label={translate("a11y.nextSection")}
+                  aria-label={t("a11y.nextSection")}
                 >
                   &rsaquo;
                 </button>
@@ -316,7 +317,7 @@ export function NotesSection({
                 onClick={() => void handleSave(latestBatch.batch_id)}
                 disabled={saving || generating}
               >
-                Replace Latest
+                {t("notes.replaceLatest")}
               </Button>
             ) : null}
             {draft ? (
@@ -327,7 +328,7 @@ export function NotesSection({
                 onClick={() => void handleSave()}
                 disabled={saving || generating}
               >
-                Save New
+                {t("notes.saveNew")}
               </Button>
             ) : null}
             <Button
@@ -350,7 +351,7 @@ export function NotesSection({
             <>
               {aiNoteLoading ? (
                 <div className="flex items-center justify-center py-12">
-                  <p className="text-sm text-muted-foreground animate-pulse">Loading AI notes...</p>
+                  <p className="text-sm text-muted-foreground animate-pulse">{t("notes.loadingAi")}</p>
                 </div>
               ) : aiNoteError ? (
                 <div
@@ -374,14 +375,14 @@ export function NotesSection({
                     <div>
                       <p className="text-sm font-medium">{aiTitle}</p>
                       <p className="text-xs text-muted-foreground">
-                        {draft ? "AI note preview" : "Auto-generated AI notes"}
-                        {aiNote?.auto_generated ? " • auto" : ""}
+                        {draft ? t("notes.aiPreview") : t("notes.autoGenerated")}
+                        {aiNote?.auto_generated ? ` • ${t("notes.autoBadge")}` : ""}
                       </p>
                     </div>
                     {latestBatch ? (
                       <Badge variant="secondary">
                         v{latestBatch.current_version}
-                        {latestBatch.is_active ? " active" : ""}
+                        {latestBatch.is_active ? ` ${t("notes.activeBadge")}` : ""}
                       </Badge>
                     ) : null}
                   </div>
@@ -393,14 +394,14 @@ export function NotesSection({
               ) : (
                 <div className="flex flex-col items-center justify-center py-12 gap-3">
                   <p className="text-sm text-muted-foreground">
-                    No AI notes yet for this section.
+                    {t("notes.noAiYet")}
                   </p>
                   <Button
                     size="sm"
                     onClick={() => void handleGenerate()}
                     disabled={!aiActionsEnabled || generating || !selectedNode}
                   >
-                    {generating ? "Generating..." : "Generate AI Notes"}
+                    {generating ? `${t("notes.generating")}...` : t("notes.generateAi")}
                   </Button>
                 </div>
               )}

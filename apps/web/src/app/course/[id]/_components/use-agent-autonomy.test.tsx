@@ -5,9 +5,11 @@ import type { SpaceLayout } from "@/lib/block-system/types";
 import { useReviewCheck } from "./use-agent-autonomy";
 
 const getReviewSession = vi.fn();
+const getFeatureFlags = vi.fn();
 
 vi.mock("@/lib/api", () => ({
   getReviewSession: (...args: unknown[]) => getReviewSession(...args),
+  getFeatureFlags: (...args: unknown[]) => getFeatureFlags(...args),
 }));
 
 vi.mock("@/lib/block-system/feature-unlock", () => ({
@@ -25,6 +27,15 @@ describe("useReviewCheck", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     getReviewSession.mockReset();
+    getFeatureFlags.mockReset();
+    getFeatureFlags.mockResolvedValue({
+      loom: false,
+      lector: true,
+      cat_pretest: false,
+      browser: false,
+      vision: false,
+      notion_export: false,
+    });
     sessionStorage.clear();
     localStorage.clear();
     useWorkspaceStore.setState({
@@ -88,5 +99,23 @@ describe("useReviewCheck", () => {
       (block) => block.type === "agent_insight" && block.config.insightType === "review_needed",
     );
     expect(hasReviewInsight).toBe(true);
+  });
+
+  it("skips getReviewSession silently when lector feature flag is disabled", async () => {
+    getFeatureFlags.mockResolvedValueOnce({
+      loom: false,
+      lector: false,
+      cat_pretest: false,
+      browser: false,
+      vision: false,
+      notion_export: false,
+    });
+
+    renderHook(() => useReviewCheck("course-1", { id: "course-1" }, true));
+
+    await vi.waitFor(() => {
+      expect(getFeatureFlags).toHaveBeenCalledTimes(1);
+    });
+    expect(getReviewSession).not.toHaveBeenCalled();
   });
 });
