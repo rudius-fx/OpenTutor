@@ -9,8 +9,14 @@ export function ContentBlock({ node, depth = 0 }: { node: ContentNode; depth?: n
     headingLevel === 3 ? "text-lg" : "text-base";
 
   return (
-    <div className="mb-6" style={{ paddingLeft: depth > 0 ? `${depth * 12}px` : undefined }}>
-      <h2 className={`font-semibold mb-3 ${sizeClass}`}>{node.title}</h2>
+    <div
+      id={`unit-node-${node.id}`}
+      className="mb-6 scroll-mt-4"
+      style={{ paddingLeft: depth > 0 ? `${depth * 12}px` : undefined }}
+    >
+      <h2 data-unit-node-heading={node.id} className={`font-semibold mb-3 ${sizeClass}`}>
+        {node.title}
+      </h2>
       {node.content ? (
         <MarkdownRenderer
           content={node.content}

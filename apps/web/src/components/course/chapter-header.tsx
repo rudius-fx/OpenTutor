@@ -7,12 +7,18 @@ interface ChapterHeaderProps {
   courseId: string;
   courseName: string;
   chapterTitle: string;
+  maxWidthClass?: string;
 }
 
-export function ChapterHeader({ courseId, courseName, chapterTitle }: ChapterHeaderProps) {
+export function ChapterHeader({
+  courseId,
+  courseName,
+  chapterTitle,
+  maxWidthClass = "max-w-4xl",
+}: ChapterHeaderProps) {
   return (
     <header role="banner" aria-label="Chapter navigation" className="border-b border-border/60 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 sticky top-0 z-30">
-      <div className="max-w-4xl mx-auto px-4 py-3 flex items-center gap-3">
+      <div className={`${maxWidthClass} mx-auto px-4 py-3 flex items-center gap-3`}>
         <Link
           href={`/course/${courseId}`}
           className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors shrink-0"

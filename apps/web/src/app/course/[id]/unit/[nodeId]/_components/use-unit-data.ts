@@ -33,6 +33,8 @@ export function useUnitData(courseId: string, nodeId: string) {
   const [wrongAnswers, setWrongAnswers] = useState<WrongAnswer[]>([]);
   const [trendBaseAnswers, setTrendBaseAnswers] = useState<WrongAnswer[]>([]);
   const [reviewItems, setReviewItems] = useState<ReviewItem[]>([]);
+  const [loomEnabled, setLoomEnabled] = useState(false);
+  const [lectorEnabled, setLectorEnabled] = useState(false);
   const [loadedSignalsKey, setLoadedSignalsKey] = useState<string | null>(null);
 
   const aiActionsEnabled =
@@ -70,9 +72,22 @@ export function useUnitData(courseId: string, nodeId: string) {
   const nodePath = useMemo(() => findPathToNode(contentTree, nodeId), [contentTree, nodeId]);
   const parentNode = nodePath.length > 1 ? nodePath[nodePath.length - 2] : null;
   const signalsKey = `${courseId}:${nodeId}`;
+  const orderedSiblings = useMemo(
+    () => (parentNode ? (parentNode.children ?? []) : contentTree),
+    [parentNode, contentTree],
+  );
+  const currentSiblingIdx = useMemo(
+    () => orderedSiblings.findIndex((item) => item.id === nodeId),
+    [orderedSiblings, nodeId],
+  );
+  const prevNode = currentSiblingIdx > 0 ? orderedSiblings[currentSiblingIdx - 1] : null;
+  const nextNode =
+    currentSiblingIdx >= 0 && currentSiblingIdx < orderedSiblings.length - 1
+      ? orderedSiblings[currentSiblingIdx + 1]
+      : null;
   const siblingNodes = useMemo(
-    () => (parentNode?.children ?? []).filter((child) => child.id !== nodeId),
-    [parentNode, nodeId],
+    () => orderedSiblings.filter((child) => child.id !== nodeId),
+    [orderedSiblings, nodeId],
   );
   const focusTerms = useMemo(() => (node ? buildFocusTerms(node) : []), [node]);
 
@@ -101,6 +116,8 @@ export function useUnitData(courseId: string, nodeId: string) {
 
     getFeatureFlags()
       .then((flags) => {
+        setLoomEnabled(Boolean(flags?.loom));
+        setLectorEnabled(Boolean(flags?.lector));
         if (!flags?.lector) {
           setReviewItems([]);
           return null;
@@ -155,10 +172,15 @@ export function useUnitData(courseId: string, nodeId: string) {
     node,
     nodePath,
     parentNode,
+    orderedSiblings,
+    prevNode,
+    nextNode,
     siblingNodes,
     focusTerms,
     wrongAnswers,
     reviewItems,
+    loomEnabled,
+    lectorEnabled,
     loadingSignals,
     aiActionsEnabled,
     errorPatterns,
