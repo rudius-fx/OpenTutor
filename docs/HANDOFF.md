@@ -1,6 +1,21 @@
 # HANDOFF — 自用学习系统（OpenTutor fork）当前进度与交接
 
-> **状态快照**：2026-12-07 18:40 (UTC+8)
+> **最新状态快照（2026-12-09，阶段 1 / `v0.4.0`）**：
+> - **已完成 Step 0**：服务器已通过宝塔原生计划任务登记每日 `sqlite3 .backup` 备份（`id=3`，每日 `03:30` root 执行，保留 14 天，已实测 `PRAGMA integrity_check = ok`）。
+> - **已完成阶段 1（PC 端 Obsidian 笔记同步闭环 + 今日队列原地连刷）**：
+>   1. **M1 `POST /api/content/markdown`**：JSON 推送单篇 Markdown，统一 CRLF/LF、剥离 YAML Frontmatter、内容哈希幂等短路；同名替换默认**只更新正文、不归档旧题、不自动烧 LLM 出题**，显式保护 `LearningProgress` / `KnowledgeNode` / `PracticeProblem` 不被 `ON DELETE CASCADE` 销毁并按唯一标题回挂。
+>   2. **M2 设备配对 + 长期可吊销令牌**：新增 `device_pairing_codes` / `device_tokens` 表（Alembic `20261209_0028`）与 4 个 `/api/auth/device-*` 端点（5 分钟一次性配对码、并发防双换、IP 滑窗防爆破、`ot_dev_` 令牌吊销即 401、JWT 独占设备管理权限、CSRF 对 `AUTH_ENABLED=true` 下的 `Bearer ot_dev_` 精确放行），以及设置页 `DeviceTokensSection` 双语 UI。
+>   3. **M3 Obsidian 无打包插件（`integrations/obsidian/`）**：纯 CommonJS（`manifest.json`/`main.js`/`styles.css`/`README.md`），支持配对换令牌、拉取课程列表（`/api/courses/`）配文件夹→课程映射、180s 防抖自动同步 + 2 条手动命令，只读不写本地文件（兼容 LiveSync），不监听删除去删远端节点。
+>   4. **M4 今日队列原地连刷 & 精确定位**：新增 `TodaySessionRunner` 支持首页跨课程原地连刷题目与闪卡（全题型兜底 + 闪卡 `1-4` 快捷键）；修复 `reviewFlashcard` 顶层透传 `batch_id`/`card_index` 及 `today.py` 补齐 `options` 与卡片 `course_id`；支持 `/course/[id]/practice?tab=quiz&problemId=<id>` 精确定位（`limit=200`）。
+> - **路线图校准（2026-12-09 与用户确认）**：
+>   - 先在 **PC 端**跑通完整闭环（手机端未来走独立 App，暂不投入移动端适配）；
+>   - **阶段 2（下一阶段）**：题源分级（高权重 `imported` 真题/模拟题 vs 低权重 `ai_generated`）+ 每题一次持久化解析 + 轻量原题录入 + **导入原题 ↔ 笔记覆盖检查**（缺失标出让用户确认「超纲」或「漏记」）+ **新学练熟 vs 知识点级长期复习调度**（每日时间预算、多课配额、同知识点代表题/错题变式、Easy/Suspend 退出阀、错题本重做回写）+ **手写解题图 VLM 逐条步骤判分** + 出题不超纲/覆盖率自检；
+>   - **阶段 3**：本地代码练习插件（题码 + CLI + 并置判分，复用 M2 设备令牌）。
+> - **最新测试基线**：前端 **52 files / 321 passed**、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1206/1206）、`next build` 通过；Obsidian 插件 `node -c` + 4/4 单测通过；后端 **1424 passed**（仅既有环境性 DNS/GBK 失败，0 回归）。
+
+---
+
+> **历史状态快照**：2026-12-07 18:40 (UTC+8)
 > **分支**：`main` @ `10922af`（已推送到 `origin`）
 >
 > **这次更新做了什么**（在 12-07 上午那版之上）：

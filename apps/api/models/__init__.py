@@ -6,6 +6,7 @@ from models.content import CourseContentTree
 from models.preference import UserPreference, PreferenceSignal
 from models.practice import PracticeProblem, PracticeResult
 from models.problem_srs import ProblemSRS
+from models.device_token import DevicePairingCode, DeviceToken
 from models.memory import ConversationMemory
 from models.ingestion import IngestionJob, StudySession, Assignment, WrongAnswer
 from models.progress import LearningProgress, LearningTemplate
@@ -35,6 +36,8 @@ __all__ = [
     "PracticeProblem",
     "PracticeResult",
     "ProblemSRS",
+    "DevicePairingCode",
+    "DeviceToken",
     "ConversationMemory",
     "IngestionJob",
     "StudySession",

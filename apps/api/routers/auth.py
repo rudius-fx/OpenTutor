@@ -14,24 +14,40 @@ registration *adopts* that row instead of inserting a second one, so no existing
 data is orphaned.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
+import uuid
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
-from libs.exceptions import ConflictError, PermissionDeniedError, RegistrationClosedError
+from libs.exceptions import ConflictError, NotFoundError, PermissionDeniedError, RegistrationClosedError
 
 from database import get_db
+from models.device_token import DeviceToken
 from models.user import User
 from schemas.auth import (
     AuthStatusResponse,
+    DevicePairingCreateResponse,
+    DevicePairingExchangeRequest,
+    DevicePairingExchangeResponse,
+    DeviceTokenItem,
     LoginRequest,
     RefreshRequest,
     RegisterRequest,
     TokenResponse,
     UserResponse,
 )
-from services.auth.dependency import get_current_user
+from services.auth.dependency import get_current_user, require_jwt_user
+from services.auth.device_tokens import (
+    PAIRING_CODE_TTL_SECONDS,
+    as_aware_utc,
+    create_pairing_code,
+    exchange_pairing_code,
+    is_exchange_rate_limited,
+    record_exchange_failure,
+)
 from services.auth.password import hash_password, verify_password
 from services.auth.jwt import JWTError, create_access_token, create_refresh_token, decode_token
 
@@ -223,3 +239,127 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
         access_token=create_access_token(str(user.id)),
         refresh_token=create_refresh_token(str(user.id)),
     )
+
+
+def _iso_utc(dt: datetime | None) -> str | None:
+    aware = as_aware_utc(dt)
+    return aware.isoformat() if aware is not None else None
+
+
+@router.post(
+    "/device-pairing",
+    response_model=DevicePairingCreateResponse,
+    status_code=201,
+    dependencies=[Depends(require_auth_enabled)],
+)
+async def create_device_pairing(
+    user: User = Depends(require_jwt_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """生成 5 分钟有效的一次性设备配对码（仅允许交互式 JWT 会话调用）。"""
+    display_code, record = await create_pairing_code(db, user_id=user.id)
+    return DevicePairingCreateResponse(
+        code=display_code,
+        expires_at=_iso_utc(record.expires_at) or "",
+        expires_in_seconds=PAIRING_CODE_TTL_SECONDS,
+    )
+
+
+@router.post(
+    "/device-pairing/exchange",
+    response_model=DevicePairingExchangeResponse,
+    status_code=201,
+    dependencies=[Depends(require_auth_enabled)],
+)
+async def exchange_device_pairing(
+    body: DevicePairingExchangeRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """客户端凭一次性配对码换取长期设备令牌（明文令牌仅返回这一次）。"""
+    from middleware.security import _extract_client_ip
+
+    client_ip = _extract_client_ip(request)
+    if is_exchange_rate_limited(client_ip):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed pairing attempts. Please try again later.",
+        )
+
+    exchanged = await exchange_pairing_code(
+        db,
+        raw_code=body.code,
+        device_name=body.device_name,
+    )
+    if exchanged is None:
+        record_exchange_failure(client_ip)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired pairing code",
+        )
+
+    raw_token, token_row = exchanged
+    return DevicePairingExchangeResponse(
+        token=raw_token,
+        token_id=str(token_row.id),
+        name=token_row.name,
+        token_prefix=token_row.token_prefix,
+        created_at=_iso_utc(token_row.created_at) or "",
+    )
+
+
+@router.get(
+    "/device-tokens",
+    response_model=list[DeviceTokenItem],
+    dependencies=[Depends(require_auth_enabled)],
+)
+async def list_device_tokens(
+    user: User = Depends(require_jwt_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """列出当前用户已签发的所有设备令牌（不含明文与哈希）。"""
+    rows = (
+        await db.execute(
+            select(DeviceToken)
+            .where(DeviceToken.user_id == user.id)
+            .order_by(DeviceToken.created_at.desc())
+        )
+    ).scalars().all()
+    return [
+        DeviceTokenItem(
+            id=str(row.id),
+            name=row.name,
+            token_prefix=row.token_prefix,
+            created_at=_iso_utc(row.created_at) or "",
+            last_used_at=_iso_utc(row.last_used_at),
+            revoked_at=_iso_utc(row.revoked_at),
+        )
+        for row in rows
+    ]
+
+
+@router.delete(
+    "/device-tokens/{token_id}",
+    status_code=204,
+    dependencies=[Depends(require_auth_enabled)],
+)
+async def revoke_device_token(
+    token_id: uuid.UUID,
+    user: User = Depends(require_jwt_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """立即吊销指定设备令牌（幂等，不影响其他令牌）。"""
+    row = (
+        await db.execute(
+            select(DeviceToken).where(
+                DeviceToken.id == token_id,
+                DeviceToken.user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise NotFoundError("Device token")
+    if row.revoked_at is None:
+        row.revoked_at = datetime.now(timezone.utc)
+        await db.commit()
+    return None

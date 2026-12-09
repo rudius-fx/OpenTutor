@@ -36,7 +36,25 @@ _EXEMPT_PREFIXES = (
     "/api/auth/login",
     "/api/auth/register",
     "/api/auth/refresh",
+    "/api/auth/device-pairing/exchange",
 )
+
+_DEVICE_TOKEN_PREFIX = "ot_dev_"
+_DEVICE_TOKEN_MIN_LEN = 20
+
+
+def _is_device_token_request(request: Request) -> bool:
+    """仅当鉴权开启且携带合规前缀的长期设备令牌时，免除浏览器 CSRF 校验。"""
+    auth_header = request.headers.get("authorization", "")
+    if not auth_header:
+        return False
+    parts = auth_header.split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return False
+    token = parts[1].strip()
+    if not token.startswith(_DEVICE_TOKEN_PREFIX) or len(token) < _DEVICE_TOKEN_MIN_LEN:
+        return False
+    return bool(getattr(settings, "auth_enabled", False))
 
 
 def _generate_token() -> str:
@@ -97,6 +115,10 @@ class CSRFMiddleware(BaseHTTPMiddleware):
 
         # Skip exempt paths
         if any(path.startswith(prefix) for prefix in _EXEMPT_PREFIXES):
+            return await call_next(request)
+
+        # 非浏览器设备令牌走显式 Authorization 头，免疫 CSRF 且不种 csrf_token cookie
+        if _is_device_token_request(request):
             return await call_next(request)
 
         method = request.method

@@ -1,0 +1,22 @@
+.opentutor-sync-status {
+  cursor: default;
+}
+
+.opentutor-sync-mapping-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.opentutor-sync-mapping-row input,
+.opentutor-sync-mapping-row select {
+  min-width: 180px;
+}
+
+.opentutor-sync-hint {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  margin-top: 4px;
+}

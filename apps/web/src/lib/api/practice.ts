@@ -191,8 +191,15 @@ export async function extractQuiz(
   });
 }
 
-export async function listProblems(courseId: string): Promise<QuizProblem[]> {
-  return request(`/quiz/${courseId}`);
+export async function listProblems(
+  courseId: string,
+  options?: { limit?: number; offset?: number },
+): Promise<QuizProblem[]> {
+  const search = new URLSearchParams();
+  if (options?.limit != null) search.set("limit", String(options.limit));
+  if (options?.offset != null) search.set("offset", String(options.offset));
+  const qs = search.toString();
+  return request(`/quiz/${courseId}${qs ? `?${qs}` : ""}`);
 }
 
 export async function listGeneratedQuizBatches(courseId: string): Promise<GeneratedQuizBatchSummary[]> {
@@ -254,6 +261,7 @@ export interface Flashcard {
   fsrs: FlashcardFsrsState;
   course_id?: string;
   batch_id?: string;
+  card_index?: number;
 }
 
 export async function generateFlashcards(
@@ -291,10 +299,18 @@ export async function listGeneratedFlashcardBatches(courseId: string): Promise<G
 export async function reviewFlashcard(
   card: Flashcard,
   rating: number,
+  meta?: { batchId?: string; cardIndex?: number },
 ): Promise<FlashcardReviewResult> {
+  const batch_id = meta?.batchId ?? card.batch_id;
+  const card_index = meta?.cardIndex ?? card.card_index;
   return request("/flashcards/review", {
     method: "POST",
-    body: JSON.stringify({ card, rating }),
+    body: JSON.stringify({
+      card,
+      rating,
+      ...(batch_id != null ? { batch_id } : {}),
+      ...(card_index != null ? { card_index } : {}),
+    }),
   });
 }
 

@@ -11,11 +11,12 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, UploadFile, File, Form, Request
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
-from libs.exceptions import AppError, PermissionDeniedError, ValidationError, NotFoundError
+from libs.exceptions import AppError, ConflictError, PermissionDeniedError, ValidationError, NotFoundError
 from database import get_db, async_session
 from models.ingestion import IngestionJob
 from models.user import User
@@ -407,3 +408,174 @@ async def get_uploaded_file(
         media_type=media_type,
         filename=job.original_filename,
     )
+
+
+class MarkdownPushRequest(BaseModel):
+    course_id: str
+    path: str = Field(..., min_length=1, max_length=500)
+    content: str = Field(..., min_length=1)
+    replace: bool = True
+    archive_old_problems: bool = False
+    auto_generate: bool = False
+
+
+def _normalize_markdown_path(raw_path: str) -> str:
+    """规范化逻辑路径并拦截路径穿越或绝对盘符路径。"""
+    normalized = raw_path.strip().replace("\\", "/")
+    if re.match(r"^[a-zA-Z]:/", normalized):
+        raise ValidationError("Invalid path: drive-prefixed absolute paths are not allowed")
+    normalized = normalized.lstrip("/")
+    if not normalized or len(normalized) > 500:
+        raise ValidationError("Invalid path: must be non-empty and at most 500 characters")
+    parts = [p for p in normalized.split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        raise ValidationError("Invalid path: relative traversal segments are not allowed")
+    return "/".join(parts)
+
+
+@router.post(
+    "/markdown",
+    summary="Push markdown content as JSON",
+    description="Ingest or update a Markdown note for a course by logical path without triggering LLM auto-generation by default.",
+)
+async def push_markdown(
+    body: MarkdownPushRequest,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """以 JSON 推送单篇 Markdown 笔记，默认只更新内容树、保留既有题目与学习进度。"""
+    from models.content import CourseContentTree
+    from services.embedding.registry import is_noop_provider
+    from services.ingestion.dispatch import replace_markdown_content_nodes
+
+    try:
+        cid = uuid.UUID(body.course_id)
+    except ValueError as exc:
+        raise ValidationError("Invalid course_id") from exc
+
+    await get_course_or_404(db, cid, user_id=user.id)
+
+    norm_path = _normalize_markdown_path(body.path)
+    normalized_content = body.content.replace("\r\n", "\n").replace("\r", "\n")
+    if not normalized_content.strip():
+        raise ValidationError("Markdown content cannot be empty")
+
+    max_bytes = min(settings.max_upload_size_mb, 5) * 1024 * 1024
+    content_bytes = normalized_content.encode("utf-8")
+    if len(content_bytes) > max_bytes:
+        raise ValidationError(f"Markdown content too large (max {max_bytes // (1024 * 1024)}MB)")
+
+    content_hash = hashlib.sha256(content_bytes).hexdigest()
+
+    existing_node_id = (
+        await db.execute(
+            select(CourseContentTree.id)
+            .where(
+                CourseContentTree.course_id == cid,
+                CourseContentTree.source_file == norm_path,
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    if existing_node_id is not None and not body.replace:
+        raise ConflictError(f"Markdown path already exists: {norm_path}")
+
+    # 内容哈希幂等短路：内容未变且不要求归档旧题/重新生成时，零副作用直接返回
+    if (
+        existing_node_id is not None
+        and not body.archive_old_problems
+        and not body.auto_generate
+    ):
+        latest_job = (
+            await db.execute(
+                select(IngestionJob)
+                .where(
+                    IngestionJob.user_id == user.id,
+                    IngestionJob.course_id == cid,
+                    IngestionJob.original_filename == norm_path,
+                    IngestionJob.source_type == "markdown",
+                    IngestionJob.status == "completed",
+                )
+                .order_by(IngestionJob.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if latest_job is not None and latest_job.content_hash == content_hash:
+            return {
+                "status": "unchanged",
+                "course_id": str(cid),
+                "path": norm_path,
+                "job_id": str(latest_job.id),
+                "nodes_created": 0,
+                "nodes_replaced": 0,
+                "archived_problems": 0,
+                "relinked_problems": 0,
+                "relinked_progress": 0,
+            }
+
+    replace_res = await replace_markdown_content_nodes(
+        db,
+        course_id=cid,
+        source_file=norm_path,
+        normalized_content=normalized_content,
+        archive_old_problems=body.archive_old_problems,
+    )
+
+    noop_embed = is_noop_provider()
+    job = IngestionJob(
+        user_id=user.id,
+        source_type="markdown",
+        original_filename=norm_path,
+        mime_type="text/markdown",
+        file_size=len(content_bytes),
+        content_hash=content_hash,
+        course_id=cid,
+        course_preset=True,
+        content_category="notes",
+        classification_method="markdown_push",
+        status="completed" if noop_embed else "embedding",
+        progress_percent=100 if noop_embed else 90,
+        phase_label="Ready" if noop_embed else "Building semantic index",
+        embedding_status="skipped" if noop_embed else "pending",
+        nodes_created=replace_res["nodes_created"],
+        dispatched=True,
+        dispatched_to={"content_tree": replace_res["nodes_created"]},
+        extracted_markdown=normalized_content,
+    )
+    db.add(job)
+    await db.commit()
+    await db.refresh(job)
+
+    is_test_request = request is not None and hasattr(request.app.state, "test_session_factory")
+    if not is_test_request:
+        if not noop_embed and replace_res["nodes_created"] > 0:
+            track_background_task(asyncio.create_task(_background_embed(cid, job.id, user_id=user.id)))
+        if body.auto_generate and replace_res["nodes"]:
+            from services.ingestion.auto_generation import _auto_generate_learning_content
+
+            nodes_snapshot = list(replace_res["nodes"])
+
+            async def _run_auto_gen() -> None:
+                await asyncio.sleep(1)
+                try:
+                    async with async_session() as bg_db:
+                        await _auto_generate_learning_content(bg_db, cid, user.id, nodes_snapshot)
+                        await bg_db.commit()
+                except Exception:
+                    logger.exception("Markdown push background auto-generation failed")
+
+            track_background_task(asyncio.create_task(_run_auto_gen()))
+
+    return {
+        "status": "ok",
+        "course_id": str(cid),
+        "path": norm_path,
+        "job_id": str(job.id),
+        "nodes_created": replace_res["nodes_created"],
+        "nodes_replaced": replace_res["nodes_replaced"],
+        "archived_problems": replace_res["archived_problems"],
+        "relinked_problems": replace_res["relinked_problems"],
+        "relinked_progress": replace_res["relinked_progress"],
+    }

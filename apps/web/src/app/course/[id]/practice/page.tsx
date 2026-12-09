@@ -43,6 +43,7 @@ export default function PracticePage() {
     health?.llm_status !== "mock_fallback" &&
     health?.llm_status !== "configuration_required";
   const tab = (searchParams.get("tab") ?? "quiz") as "quiz" | "flashcards" | "review";
+  const initialProblemId = searchParams.get("problemId") ?? undefined;
   const difficultyParam = searchParams.get("difficulty");
   const modeParam = searchParams.get("mode");
   const quizDifficultyHint =
@@ -66,6 +67,7 @@ export default function PracticePage() {
           showReview
           aiActionsEnabled={aiActionsEnabled}
           defaultTab={tab}
+          initialProblemId={initialProblemId}
           quizDifficultyHint={quizDifficultyHint}
           quizModeHint={quizModeHint}
         />

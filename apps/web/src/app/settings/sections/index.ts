@@ -7,3 +7,4 @@ export { UsageSection } from "./UsageSection";
 export { DataExportSection } from "./DataExportSection";
 export { TemplatesSection } from "./TemplatesSection";
 export { AccountSection } from "./AccountSection";
+export { DeviceTokensSection } from "./DeviceTokensSection";

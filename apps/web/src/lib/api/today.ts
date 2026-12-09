@@ -6,6 +6,7 @@
  */
 
 import { type NullableDateTime, request } from "./client";
+import type { Flashcard } from "./practice";
 
 export type TodayQueueKind = "problem" | "card";
 
@@ -35,6 +36,7 @@ export interface TodayQueueProblem extends TodayQueueItemBase {
   kind: "problem";
   problem_id: string;
   content_node_id: string | null;
+  options?: Record<string, string> | null;
   fsrs_reps: number;
   fsrs_lapses: number;
   last_reviewed_at: NullableDateTime;
@@ -93,6 +95,12 @@ export interface TodayQueueCounts {
   total_due: number;
 }
 
+export interface TodayQueueCardPayload extends Flashcard {
+  batch_id: string;
+  card_index: number;
+  course_id?: string;
+}
+
 export interface TodayQueue {
   generated_at: string;
   counts: TodayQueueCounts;
@@ -100,7 +108,7 @@ export interface TodayQueue {
   due: TodayQueueItem[];
   upcoming: TodayQueueItem[];
   /** Raw card objects plus batch_id/card_index, ready for POST /flashcards/review. */
-  cards: unknown[];
+  cards: TodayQueueCardPayload[];
   cards_implemented: boolean;
   by_course: TodayCourseBreakdown[];
   /** Exam sprint overlay state. It re-ranks the queue; it never reschedules. */

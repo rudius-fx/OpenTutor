@@ -21,6 +21,7 @@ import {
   DataExportSection,
   TemplatesSection,
   AccountSection,
+  DeviceTokensSection,
 } from "./sections";
 import { RuntimeAlert } from "@/components/shared/runtime-alert";
 
@@ -147,6 +148,8 @@ export default function SettingsPage() {
         <DataExportSection />
 
         <TemplatesSection />
+
+        <DeviceTokensSection authEnabled={health?.auth_enabled} />
 
         <AccountSection />
       </div>

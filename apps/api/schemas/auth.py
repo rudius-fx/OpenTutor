@@ -76,3 +76,31 @@ class AuthStatusResponse(BaseModel):
     #: Exactly one passwordless user exists and no owner yet — the first
     #: registration should adopt that row instead of creating a new one.
     needs_bootstrap: bool
+
+
+class DevicePairingCreateResponse(BaseModel):
+    code: str
+    expires_at: str
+    expires_in_seconds: int
+
+
+class DevicePairingExchangeRequest(BaseModel):
+    code: str = Field(..., min_length=4, max_length=32)
+    device_name: str = Field(default="Device", min_length=1, max_length=100)
+
+
+class DevicePairingExchangeResponse(BaseModel):
+    token: str
+    token_id: str
+    name: str
+    token_prefix: str
+    created_at: str
+
+
+class DeviceTokenItem(BaseModel):
+    id: str
+    name: str
+    token_prefix: str
+    created_at: str
+    last_used_at: str | None = None
+    revoked_at: str | None = None

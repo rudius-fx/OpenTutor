@@ -815,3 +815,62 @@ async def test_problem_fsrs_write_reuses_a_row_another_writer_created(db, user, 
     # The wrong answer was recorded against the pre-existing row, not a new one.
     assert rows[0].last_rating == 1
 
+
+@pytest.mark.asyncio
+async def test_today_queue_includes_problem_options_and_card_course_id(db, user, course):
+    problem = PracticeProblem(
+        id=uuid.uuid4(),
+        course_id=course.id,
+        question_type="mc",
+        question="Pick A",
+        options={"A": "Alpha", "B": "Beta"},
+        correct_answer="A",
+        order_index=1,
+    )
+    db.add(problem)
+    await db.flush()
+    db.add(
+        ProblemSRS(
+            id=uuid.uuid4(),
+            user_id=user.id,
+            problem_id=problem.id,
+            course_id=course.id,
+            fsrs_state="review",
+            fsrs_stability=1.0,
+            fsrs_difficulty=5.0,
+            next_review_at=_now() - timedelta(hours=2),
+            total_reviews=1,
+            total_correct=1,
+        )
+    )
+    batch_id = uuid.uuid4()
+    db.add(
+        GeneratedAsset(
+            id=uuid.uuid4(),
+            user_id=user.id,
+            course_id=course.id,
+            asset_type="flashcards",
+            title="Deck",
+            batch_id=batch_id,
+            content={"cards": [{"front": "F1", "back": "B1", "fsrs": {}}]},
+        )
+    )
+    await db.commit()
+
+    data = await get_today_queue(
+        limit=200,
+        course_id=None,
+        ahead_hours=0,
+        new_cards=20,
+        sprint=True,
+        user=user,
+        db=db,
+    )
+    prob_item = next(item for item in data["due"] if item["kind"] == "problem")
+    assert prob_item["options"] == {"A": "Alpha", "B": "Beta"}
+    assert len(data["cards"]) == 1
+    assert data["cards"][0]["course_id"] == str(course.id)
+    assert data["cards"][0]["batch_id"] == str(batch_id)
+    assert data["cards"][0]["card_index"] == 0
+
+

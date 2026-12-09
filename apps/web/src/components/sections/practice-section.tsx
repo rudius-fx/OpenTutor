@@ -19,6 +19,7 @@ interface PracticeSectionProps {
   showReview?: boolean;
   aiActionsEnabled?: boolean;
   defaultTab?: PracticeTab;
+  initialProblemId?: string;
   quizDifficultyHint?: "easy" | "medium" | "hard";
   quizModeHint?: "course_following" | "self_paced" | "exam_prep" | "maintenance";
 }
@@ -30,6 +31,7 @@ export function PracticeSection({
   showReview = true,
   aiActionsEnabled = true,
   defaultTab = "quiz",
+  initialProblemId,
   quizDifficultyHint,
   quizModeHint,
 }: PracticeSectionProps) {
@@ -67,6 +69,7 @@ export function PracticeSection({
             <QuizView
               courseId={courseId}
               aiActionsEnabled={aiActionsEnabled}
+              initialProblemId={initialProblemId}
               modeHint={quizModeHint}
               difficultyHint={quizDifficultyHint}
             />

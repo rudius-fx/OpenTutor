@@ -125,6 +125,7 @@ def _serialize_problem(
         "content_node_id": str(problem.content_node_id) if problem.content_node_id else None,
         "question_type": problem.question_type,
         "question": problem.question,
+        "options": problem.options,
         "knowledge_points": problem.knowledge_points or [],
         "fsrs_state": srs.fsrs_state,
         "fsrs_stability": round(srs.fsrs_stability or 0.0, 3),
@@ -373,7 +374,12 @@ async def get_today_queue(
             if due_at is not None and due_at > horizon:
                 continue
 
-            payload = {**card, "batch_id": str(asset.batch_id), "card_index": index}
+            payload = {
+                "course_id": str(course.id),
+                **card,
+                "batch_id": str(asset.batch_id),
+                "card_index": index,
+            }
             if due_at is None:
                 new_candidates.append(
                     (

@@ -255,3 +255,13 @@ export type {
   SprintState,
   SprintCourse,
 } from "./today";
+
+export {
+  createDevicePairingCode,
+  listDeviceTokens,
+  revokeDeviceToken,
+} from "./device-tokens";
+export type {
+  DevicePairingCodeResponse,
+  DeviceTokenItem,
+} from "./device-tokens";

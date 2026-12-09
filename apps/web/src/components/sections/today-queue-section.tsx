@@ -1,10 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
 import { getTodayQueue, type TodayQueue, type TodayQueueItem } from "@/lib/api";
 import { useT } from "@/lib/i18n-context";
 import { createRequestSequencer } from "@/lib/latest-request";
+import { TodaySessionRunner } from "./today-session-runner";
 
 /** How many items to show before the "show all" toggle. */
 const PREVIEW_COUNT = 6;
@@ -123,12 +123,13 @@ function QueueItemRow({
 
 export function TodayQueueSection() {
   const t = useT();
-  const router = useRouter();
 
   const [queue, setQueue] = useState<TodayQueue | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
+  // 原地连刷模式：null 表示列表视图，非 null 为当前启动下标
+  const [runnerStartIndex, setRunnerStartIndex] = useState<number | null>(null);
   // Mount, refresh and retry all call load(), so two responses can arrive out
   // of order. Only the most recently started request may write state.
   const [requests] = useState(createRequestSequencer);
@@ -159,20 +160,31 @@ export function TodayQueueSection() {
     [queue],
   );
   const visible = showAll ? allItems : allItems.slice(0, PREVIEW_COUNT);
-  const startCourseId = queue?.due[0]?.course_id ?? queue?.by_course[0]?.course_id ?? null;
+  const canStart = allItems.length > 0;
 
-  // Cards are reviewed in the flashcards tab, problems in the quiz tab.
+  // 点列表项或「开始」直接按同一份 allItems 下标启动原地连刷
   const openItem = useCallback(
     (item: TodayQueueItem) => {
-      const tab = item.kind === "card" ? "flashcards" : "quiz";
-      router.push(`/course/${item.course_id}/practice?tab=${tab}`);
+      const idx = allItems.findIndex((candidate) =>
+        candidate.kind === "card" && item.kind === "card"
+          ? candidate.card_key === item.card_key
+          : candidate.kind === "problem" && item.kind === "problem"
+            ? candidate.problem_id === item.problem_id
+            : false,
+      );
+      setRunnerStartIndex(idx >= 0 ? idx : 0);
     },
-    [router],
+    [allItems],
   );
 
   const start = useCallback(() => {
-    if (startCourseId) router.push(`/course/${startCourseId}/practice?tab=quiz`);
-  }, [router, startCourseId]);
+    if (allItems.length > 0) setRunnerStartIndex(0);
+  }, [allItems.length]);
+
+  const exitRunner = useCallback(() => {
+    setRunnerStartIndex(null);
+    void load();
+  }, [load]);
 
   const summary = (() => {
     if (loading) return t("today.loading");
@@ -236,7 +248,7 @@ export function TodayQueueSection() {
           <button
             type="button"
             onClick={start}
-            disabled={!startCourseId}
+            disabled={!canStart || runnerStartIndex !== null}
             className="h-10 rounded-full bg-brand px-6 text-sm font-medium text-brand-foreground transition-all hover:opacity-90 hover:shadow-md disabled:cursor-not-allowed disabled:opacity-40"
           >
             {t("today.start")}
@@ -244,57 +256,69 @@ export function TodayQueueSection() {
         </div>
       </div>
 
-      {error && (
-        <div className="flex flex-col gap-2 rounded-xl bg-destructive/5 px-4 py-3 text-sm text-destructive">
-          <span>
-            {t("today.error")}: {error}
-          </span>
-          <button
-            type="button"
-            onClick={() => void load()}
-            className="self-start rounded-full border border-destructive/30 px-3 py-1 text-xs"
-          >
-            {t("today.retry")}
-          </button>
-        </div>
-      )}
+      {runnerStartIndex !== null && allItems.length > 0 ? (
+        <TodaySessionRunner
+          items={allItems}
+          cards={queue?.cards ?? []}
+          startIndex={runnerStartIndex}
+          onExit={exitRunner}
+          onCompleted={exitRunner}
+        />
+      ) : (
+        <>
+          {error && (
+            <div className="flex flex-col gap-2 rounded-xl bg-destructive/5 px-4 py-3 text-sm text-destructive">
+              <span>
+                {t("today.error")}: {error}
+              </span>
+              <button
+                type="button"
+                onClick={() => void load()}
+                className="self-start rounded-full border border-destructive/30 px-3 py-1 text-xs"
+              >
+                {t("today.retry")}
+              </button>
+            </div>
+          )}
 
-      {!loading && !error && allItems.length === 0 && (
-        <div className="flex flex-col items-center gap-1 rounded-xl border border-dashed border-border px-4 py-10 text-center">
-          <p className="text-sm font-medium text-foreground">{t("today.empty.title")}</p>
-          <p className="max-w-sm text-sm text-muted-foreground">{t("today.empty.hint")}</p>
-        </div>
-      )}
+          {!loading && !error && allItems.length === 0 && (
+            <div className="flex flex-col items-center gap-1 rounded-xl border border-dashed border-border px-4 py-10 text-center">
+              <p className="text-sm font-medium text-foreground">{t("today.empty.title")}</p>
+              <p className="max-w-sm text-sm text-muted-foreground">{t("today.empty.hint")}</p>
+            </div>
+          )}
 
-      {visible.length > 0 && (
-        <ul className="flex flex-col gap-2">
-          {visible.map((item, index) => (
-            <QueueItemRow
-              key={item.kind === "card" ? item.card_key : item.problem_id}
-              item={item}
-              index={index}
-              onOpen={openItem}
-            />
-          ))}
-        </ul>
-      )}
+          {visible.length > 0 && (
+            <ul className="flex flex-col gap-2">
+              {visible.map((item, index) => (
+                <QueueItemRow
+                  key={item.kind === "card" ? item.card_key : item.problem_id}
+                  item={item}
+                  index={index}
+                  onOpen={openItem}
+                />
+              ))}
+            </ul>
+          )}
 
-      {allItems.length > PREVIEW_COUNT && (
-        <button
-          type="button"
-          onClick={() => setShowAll((v) => !v)}
-          className="self-start text-sm font-medium text-brand hover:underline"
-        >
-          {showAll
-            ? t("today.showLess")
-            : t("today.showAll").replace("{count}", String(allItems.length))}
-        </button>
-      )}
+          {allItems.length > PREVIEW_COUNT && (
+            <button
+              type="button"
+              onClick={() => setShowAll((v) => !v)}
+              className="self-start text-sm font-medium text-brand hover:underline"
+            >
+              {showAll
+                ? t("today.showLess")
+                : t("today.showAll").replace("{count}", String(allItems.length))}
+            </button>
+          )}
 
-      {counts != null && counts.cards_held_back > 0 && (
-        <p className="text-xs text-muted-foreground">
-          {t("today.cardsHeldBack").replace("{count}", String(counts.cards_held_back))}
-        </p>
+          {counts != null && counts.cards_held_back > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {t("today.cardsHeldBack").replace("{count}", String(counts.cards_held_back))}
+            </p>
+          )}
+        </>
       )}
     </section>
   );

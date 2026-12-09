@@ -24,6 +24,7 @@ import { useQuizPersistence } from "./use-quiz-persistence";
 interface QuizViewProps {
   courseId: string;
   aiActionsEnabled?: boolean;
+  initialProblemId?: string;
   modeHint?: "course_following" | "self_paced" | "exam_prep" | "maintenance";
   difficultyHint?: "easy" | "medium" | "hard";
 }
@@ -37,6 +38,7 @@ function layerBadgeClass(layer: number): string {
 export function QuizView({
   courseId,
   aiActionsEnabled = true,
+  initialProblemId,
   modeHint,
   difficultyHint,
 }: QuizViewProps) {
@@ -65,18 +67,25 @@ export function QuizView({
     setLoading(true);
     setLoadError(null);
     try {
-      const items = await listProblems(courseId);
+      const items = await listProblems(courseId, { limit: 200 });
       setProblems(items);
 
-      // Restore session from localStorage (only once per mount)
+      // Restore session from localStorage (only once per mount); explicit problemId takes priority
       if (!restoredRef.current) {
         restoredRef.current = true;
+        const targetIdx = initialProblemId
+          ? items.findIndex((item) => item.id === initialProblemId)
+          : -1;
         const saved = load();
-        if (saved && saved.currentIdx < items.length) {
-          setCurrentIdx(saved.currentIdx);
+        if (saved) {
           setScore(saved.score);
           setAnsweredMap(saved.answeredMap);
           consecutiveWrongRef.current = saved.consecutiveWrong;
+        }
+        if (targetIdx >= 0) {
+          setCurrentIdx(targetIdx);
+        } else if (saved && saved.currentIdx < items.length) {
+          setCurrentIdx(saved.currentIdx);
         }
       }
     } catch (error) {
@@ -87,7 +96,7 @@ export function QuizView({
     } finally {
       setLoading(false);
     }
-  }, [courseId, load, t]);
+  }, [courseId, initialProblemId, load, t]);
 
   useEffect(() => {
     void fetchData();

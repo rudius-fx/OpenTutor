@@ -1,0 +1,10 @@
+{
+  "id": "opentutor-sync",
+  "name": "OpenTutor Sync",
+  "version": "0.1.0",
+  "minAppVersion": "1.4.0",
+  "description": "Push Markdown notes from mapped folders to OpenTutor without modifying local vault files.",
+  "author": "OpenTutor",
+  "authorUrl": "https://github.com/rudius-fx/OpenTutor",
+  "isDesktopOnly": true
+}
