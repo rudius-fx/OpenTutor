@@ -1,18 +1,16 @@
 # HANDOFF — 自用学习系统（OpenTutor fork）当前进度与交接
 
-> **最新状态快照（2026-12-09，`v0.5.0` UX 体验止血与高频页面减负）**：
-> - **已完成 Step 0**：服务器已通过宝塔原生计划任务登记每日 `sqlite3 .backup` 备份（`id=3`，每日 `03:30` root 执行，保留 14 天，已实测 `PRAGMA integrity_check = ok`）；宝塔项目 34 环境变量已补 `APP_AUTO_SEED_DEMO=false`，重启不再重生示例课。
-> - **已完成阶段 1（`v0.4.0`–`v0.4.2`）**：`POST /api/content/markdown` 幂等替换 + 设备配对与 `ot_dev_` 长期令牌 + Obsidian 无打包插件（`integrations/obsidian/`）+ 今日队列原地连刷 + LLM `.env` 权限修复（`www:www 600` + 原地覆写兜底）+ 首页 429 限流风暴/重复建课锁修复。
-> - **已完成 `v0.5.0`（全量 5 项 P0 止血 + 4 项 P1 减负）**：
->   1. **P0-1a/1b 中文出题与判断题修复**：修复 `annotation.py` 纯 ASCII 去重键误杀中文题、`core_concept` 最小长度放宽至 2 容纳 2 字中文概念、补充中文判断题答案归一与 `quiz.py` CJK 2-gram 相似度，并在 `quiz.py`/`flashcards.py` 加入跟随源材料语言规则；前端 `QuizView`/`QuizOptions` 为 `tf` 空选项提供「正确/错误」顺序兜底（无 `TRUE.` 前缀、大小写不敏感高亮）与带红绿对错持久化的题号快速跳转栏。
->   2. **P0-2 闪卡自动保存 + FSRS 真正落库**：修复后端 `/flashcards/due/{course_id}` 返回真实 `batch.batch_id` 与 `card_index`，以及 `review_flashcard_endpoint` 原地修改 JSON list 未触发 SQLAlchemy `UPDATE` 的隐藏 bug（改用不可变拷贝 + `flag_modified`）；前端生成闪卡后自动保存并回填 `batch_id`/`card_index`，已持久化后隐藏重复保存按钮。
->   3. **P0-3/4/5 首页、静音 404 与子页返回**：首页课程直达首屏、全 0 空块收敛至折叠统计区、桌面侧边栏常驻课程列表；`getFeatureFlags()` 增加 60s `ttlCache` + 并发去重并统一门控 3 处 `getReviewSession`（彻底静音 LECTOR 404 红框 Toast）；`WorkspaceHeader` 子页返回箭头与课程名跳回 `/course/[id]` 并统一双语。
->   4. **P1-1/2/3 高频页面减负**：课程页拓宽至 `max-w-7xl`、`FlashcardsBlock` 渲染纯闪卡视图消除双三标签重复、`NotesSection` 默认展示 `Source` 原文并汉化、`block-wrapper.tsx` 消除 `agent_insight` 复读；`/new` 明确可建空课并一步直达工作区、补齐 `.md` 提示；`/settings` 新增顶部分类导航、设备配对前移至第 2 位、默认折叠未配置服务商并按需显示 Ollama。
+> **最新状态快照（2026-12-09，`v0.6.0` 章节三栏工作台 + 章节级练习与题目管理）**：
+> - **已完成 Step 0 & 阶段 1 & `v0.5.0`**：每日宝塔原生 `sqlite3 .backup` 备份（`id=3`）+ `APP_AUTO_SEED_DEMO=false`；Obsidian 同步闭环 + 设备配对令牌 + 今日队列原地连刷；`v0.5.0` 全量 5 项 P0 止血与 4 项 P1 减负（CJK 中文出题/去重、闪卡自动保存与 `flag_modified` FSRS 落库、静音 LECTOR 404、首页/课程/新建/设置页重构）。
+> - **已完成 `v0.6.0`（章节工作台重构 + 章节级出题/刷题 + 测验题目编辑/删除/批量管理）**：
+>   1. **章节子树过滤与父节点递归聚合出题**：`GET /api/quiz/{course_id}` 支持 `content_node_id` + `include_descendants=true` 子树过滤，`ProblemResponse` 透传 `content_node_id`；`POST /api/quiz/extract` 对无正文或 `<100` 字短前言的父节点自动按 DFS 序递归聚合子章节并发出题（彻底消除父章节 404，全空子树返回 `422 ValidationError`）。
+>   2. **单题编辑、软删除（归档）与批量归档全链路一致**：新增 `GET`/`PATCH`/`DELETE /api/quiz/problems/{problem_id}` 与 `POST /api/quiz/problems/batch-archive`（含 `mc`/`select_all`/`tf`/数值题答案一致性校验、`model_fields_set`、`source_owner="ai+user_edited"`）；同步在 `quiz_submission.py`、`wrong_answers.py`、`today.py`、`workflows.py`、`progress.py` 全链路过滤 `PracticeProblem.is_archived.is_(False)`。
+>   3. **方案 A 三栏独立滚动章节工作台**：重构 `/course/[id]/unit/[nodeId]` 为「左吸顶目录（子章节 + `[role="article"]` 页内 H1–H3 锚点局部滚动）+ 中独立滚动长笔记（回顶/宽屏专注）+ 右本章练习（仅本章/全课切换 + 难度选择 + 唯一生成按钮 + 自动切回测验跳新题）」；底部收敛折叠「本章错题与诊断」，未开启的 LOOM/LECTOR 不占位；`QuizView` 新增单题编辑弹窗、确认删除与顶栏批量管理多选删除弹窗，并做足切 scope/删第 0 题防崩溃防残留状态保护。
 > - **路线图校准（2026-12-09 与用户确认）**：
 >   - 先在 **PC 端**跑通完整闭环（手机端未来走独立 App，暂不投入移动端适配）；
 >   - **阶段 2（下一阶段）**：题源分级（高权重 `imported` 真题/模拟题 vs 低权重 `ai_generated`）+ 每题一次持久化解析 + 轻量原题录入 + **导入原题 ↔ 笔记覆盖检查**（缺失标出让用户确认「超纲」或「漏记」）+ **新学练熟 vs 知识点级长期复习调度**（每日时间预算、多课配额、同知识点代表题/错题变式、Easy/Suspend 退出阀、错题本重做回写）+ **手写解题图 VLM 逐条步骤判分** + 出题不超纲/覆盖率自检；
 >   - **阶段 3**：本地代码练习插件（题码 + CLI + 并置判分，复用 M2 设备令牌）。
-> - **最新测试基线**：前端 **52 files / 325 passed**、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1263/1263）、`next build` 通过；后端新增 6 条 CJK 与闪卡落库测试全过（全量 **1432 passed**，仅既有 Windows DNS 环境失败，0 回归）。
+> - **最新测试基线**：前端 **52 files / 329 passed**、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1314/1314）、`next build` 通过；后端新增 `tests/test_quiz_management.py` 4/4 通过（全量 **1436 passed**，仅既有 3 条 Windows DNS 环境失败，0 回归）。
 
 ---
 
