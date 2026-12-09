@@ -1,7 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { listProblems, submitAnswer, type QuizProblem, type AnswerResult } from "@/lib/api";
+import {
+  archiveProblem,
+  batchArchiveProblems,
+  getProblemDetail,
+  listProblems,
+  submitAnswer,
+  updateProblem,
+  type AnswerResult,
+  type QuizProblem,
+} from "@/lib/api";
 import { useQuizPersistence } from "./use-quiz-persistence";
 import { QuizView } from "./quiz-view";
 import { toast } from "sonner";
@@ -10,16 +19,22 @@ vi.mock("@/lib/api", () => ({
   listProblems: vi.fn(),
   extractQuiz: vi.fn().mockResolvedValue({ problems_created: 5 }),
   submitAnswer: vi.fn(),
+  getProblemDetail: vi.fn(),
+  updateProblem: vi.fn(),
+  archiveProblem: vi.fn(),
+  batchArchiveProblems: vi.fn(),
 }));
 
 vi.mock("@/lib/i18n-context", () => {
   const translate = (key: string) => key;
-  return { useT: () => translate };
+  return { useT: () => translate, useTF: () => translate };
 });
 
 vi.mock("sonner", () => ({
   toast: {
     warning: vi.fn(),
+    success: vi.fn(),
+    error: vi.fn(),
   },
 }));
 
@@ -422,5 +437,122 @@ describe("QuizView", () => {
     expect(jumpBar).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "quiz.question 2" }));
     expect(screen.getByText("Second question")).toBeInTheDocument();
+  });
+
+  it("deletes question 0 cleanly without leaking its verdict onto the next question", async () => {
+    vi.mocked(archiveProblem).mockResolvedValueOnce({ archived: true, problem_id: "p1" });
+    const user = userEvent.setup();
+    render(<QuizView courseId="test" />);
+
+    await screen.findByText("What color is the sky?");
+    await user.click(screen.getByRole("radio", { name: /Blue/ }));
+    await screen.findByText(/Blue is correct/);
+
+    await user.click(screen.getByTestId("quiz-delete-btn"));
+    await user.click(screen.getByTestId("quiz-delete-confirm-btn"));
+
+    await waitFor(() => {
+      expect(archiveProblem).toHaveBeenCalledWith("p1");
+    });
+    expect(await screen.findByText("2 + 2 = ?")).toBeInTheDocument();
+    // Stale verdict from deleted Q1 must NOT remain on new Q1
+    expect(screen.queryByText(/Blue is correct/)).not.toBeInTheDocument();
+  });
+
+  it("edits a question and clears its prior answer lock", async () => {
+    vi.mocked(getProblemDetail).mockResolvedValueOnce({
+      id: "p1",
+      question_type: "mc",
+      question: "What color is the sky?",
+      options: { A: "Red", B: "Blue", C: "Green", D: "Yellow" },
+      order_index: 0,
+      difficulty_layer: 1,
+      correct_answer: "B",
+      explanation: "Rayleigh scattering.",
+    });
+    vi.mocked(updateProblem).mockResolvedValueOnce({
+      id: "p1",
+      question_type: "mc",
+      question: "Edited sky question?",
+      options: { A: "Red", B: "Blue", C: "Green", D: "Yellow" },
+      order_index: 0,
+      difficulty_layer: 2,
+      correct_answer: "B",
+      explanation: "Updated explanation.",
+    });
+
+    const user = userEvent.setup();
+    render(<QuizView courseId="test" />);
+
+    await screen.findByText("What color is the sky?");
+    await user.click(screen.getByRole("radio", { name: /Blue/ }));
+    await screen.findByText(/Blue is correct/);
+
+    await user.click(screen.getByTestId("quiz-edit-btn"));
+    await screen.findByTestId("quiz-edit-dialog");
+    const textarea = screen.getByDisplayValue("What color is the sky?");
+    await user.clear(textarea);
+    await user.type(textarea, "Edited sky question?");
+    await user.click(screen.getByRole("button", { name: "quiz.edit.save" }));
+
+    await waitFor(() => {
+      expect(updateProblem).toHaveBeenCalledWith(
+        "p1",
+        expect.objectContaining({ question: "Edited sky question?" }),
+      );
+    });
+    expect(await screen.findByText("Edited sky question?")).toBeInTheDocument();
+    // Prior answer lock cleared so options are clickable again
+    expect(screen.getByRole("radio", { name: /Blue/ })).not.toBeDisabled();
+  });
+
+  it("switches contentNodeId scope safely without crashing on smaller lists", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<QuizView courseId="test" />);
+
+    await screen.findByText("What color is the sky?");
+    await user.click(screen.getByRole("button", { name: "quiz.next" }));
+    expect(screen.getByText("2 + 2 = ?")).toBeInTheDocument();
+
+    vi.mocked(listProblems).mockResolvedValueOnce([
+      {
+        id: "chapter-only-1",
+        content_node_id: "node-1",
+        question_type: "tf",
+        question: "Chapter-scoped question",
+        options: null,
+        order_index: 0,
+      },
+    ]);
+    rerender(<QuizView courseId="test" contentNodeId="node-1" includeDescendants={true} />);
+
+    expect(await screen.findByText("Chapter-scoped question")).toBeInTheDocument();
+    expect(listProblems).toHaveBeenLastCalledWith("test", {
+      limit: 200,
+      contentNodeId: "node-1",
+      includeDescendants: true,
+    });
+  });
+
+  it("supports batch archiving selected questions via manage dialog", async () => {
+    vi.mocked(batchArchiveProblems).mockResolvedValueOnce({
+      archived_count: 1,
+      problem_ids: ["p1"],
+    });
+    const user = userEvent.setup();
+    render(<QuizView courseId="test" />);
+
+    await screen.findByText("What color is the sky?");
+    await user.click(screen.getByTestId("quiz-manage-btn"));
+    await screen.findByTestId("quiz-manage-dialog");
+
+    const checkboxes = screen.getAllByRole("checkbox");
+    await user.click(checkboxes[0]);
+    await user.click(screen.getByRole("button", { name: "quiz.manage.archiveSelected" }));
+
+    await waitFor(() => {
+      expect(batchArchiveProblems).toHaveBeenCalledWith(["p1"]);
+    });
+    expect(await screen.findByText("2 + 2 = ?")).toBeInTheDocument();
   });
 });

@@ -109,12 +109,28 @@ export async function getWrongAnswerStats(courseId: string): Promise<WrongAnswer
 
 export interface QuizProblem {
   id: string;
+  content_node_id?: string | null;
   question_type: string;
   question: string;
   options: Record<string, string> | null;
   order_index: number;
   difficulty_layer?: number | null;
   problem_metadata?: Record<string, unknown> | null;
+}
+
+export interface QuizProblemDetail extends QuizProblem {
+  correct_answer: string | null;
+  explanation: string | null;
+  knowledge_points?: string[] | null;
+}
+
+export interface UpdateProblemPayload {
+  question?: string;
+  options?: Record<string, string> | null;
+  correct_answer?: string | null;
+  explanation?: string | null;
+  difficulty_layer?: number;
+  content_node_id?: string | null;
 }
 
 export interface GeneratedQuizBatchSummary {
@@ -193,13 +209,53 @@ export async function extractQuiz(
 
 export async function listProblems(
   courseId: string,
-  options?: { limit?: number; offset?: number },
+  options?: {
+    limit?: number;
+    offset?: number;
+    contentNodeId?: string;
+    includeDescendants?: boolean;
+  },
 ): Promise<QuizProblem[]> {
   const search = new URLSearchParams();
   if (options?.limit != null) search.set("limit", String(options.limit));
   if (options?.offset != null) search.set("offset", String(options.offset));
+  if (options?.contentNodeId) search.set("content_node_id", options.contentNodeId);
+  if (options?.includeDescendants !== undefined) {
+    search.set("include_descendants", String(options.includeDescendants));
+  }
   const qs = search.toString();
   return request(`/quiz/${courseId}${qs ? `?${qs}` : ""}`);
+}
+
+export async function getProblemDetail(problemId: string): Promise<QuizProblemDetail> {
+  return request(`/quiz/problems/${problemId}`);
+}
+
+export async function updateProblem(
+  problemId: string,
+  body: UpdateProblemPayload,
+): Promise<QuizProblemDetail> {
+  return request(`/quiz/problems/${problemId}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function archiveProblem(
+  problemId: string,
+): Promise<{ archived: boolean; problem_id: string }> {
+  return request(`/quiz/problems/${problemId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function batchArchiveProblems(
+  problemIds: string[],
+): Promise<{ archived_count: number; problem_ids: string[] }> {
+  return request("/quiz/problems/batch-archive", {
+    method: "POST",
+    body: JSON.stringify({ problem_ids: problemIds }),
+  });
 }
 
 export async function listGeneratedQuizBatches(courseId: string): Promise<GeneratedQuizBatchSummary[]> {

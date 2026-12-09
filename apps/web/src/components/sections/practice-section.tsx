@@ -20,8 +20,14 @@ interface PracticeSectionProps {
   aiActionsEnabled?: boolean;
   defaultTab?: PracticeTab;
   initialProblemId?: string;
+  contentNodeId?: string;
+  includeDescendants?: boolean;
+  hideInlineGenerate?: boolean;
+  onExtractOverride?: () => Promise<void>;
+  focusNewestTrigger?: number;
   quizDifficultyHint?: "easy" | "medium" | "hard";
   quizModeHint?: "course_following" | "self_paced" | "exam_prep" | "maintenance";
+  className?: string;
 }
 
 type PracticeTab = "quiz" | "flashcards" | "review";
@@ -32,8 +38,14 @@ export function PracticeSection({
   aiActionsEnabled = true,
   defaultTab = "quiz",
   initialProblemId,
+  contentNodeId,
+  includeDescendants = true,
+  hideInlineGenerate = false,
+  onExtractOverride,
+  focusNewestTrigger = 0,
   quizDifficultyHint,
   quizModeHint,
+  className,
 }: PracticeSectionProps) {
   const t = useT();
   const allTabs: TabDef<PracticeTab>[] = useMemo(
@@ -55,7 +67,7 @@ export function PracticeSection({
   }, []);
 
   return (
-    <div role="region" aria-label="Practice">
+    <div role="region" aria-label="Practice" className={className ?? "h-full flex flex-col min-h-0"}>
     <TabbedSection
       tabs={tabs}
       defaultTab={tabs.some((t) => t.id === defaultTab) ? defaultTab : "quiz"}
@@ -70,6 +82,11 @@ export function PracticeSection({
               courseId={courseId}
               aiActionsEnabled={aiActionsEnabled}
               initialProblemId={initialProblemId}
+              contentNodeId={contentNodeId}
+              includeDescendants={includeDescendants}
+              hideInlineGenerate={hideInlineGenerate}
+              onExtractOverride={onExtractOverride}
+              focusNewestTrigger={focusNewestTrigger}
               modeHint={quizModeHint}
               difficultyHint={quizDifficultyHint}
             />

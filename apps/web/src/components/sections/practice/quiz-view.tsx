@@ -1,30 +1,49 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { ListChecks, Pencil, Trash2 } from "lucide-react";
 import { useT } from "@/lib/i18n-context";
 import {
+  archiveProblem,
   extractQuiz,
+  getProblemDetail,
   listProblems,
   submitAnswer,
-  type QuizProblem,
   type AnswerResult,
+  type QuizProblem,
+  type QuizProblemDetail,
 } from "@/lib/api";
 import { useWorkspaceStore } from "@/store/workspace";
 import type { BlockType } from "@/lib/block-system/types";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { AiFeatureBlocked } from "@/components/shared/ai-feature-blocked";
 import { SkeletonCard } from "@/components/ui/skeleton";
 import { updateUnlockContext, getUnlockContext } from "@/lib/block-system/feature-unlock";
 import { QuizOptions, parseChoiceAnswer } from "./quiz-options";
 import { QuizResult } from "./quiz-result";
+import { QuizEditDialog } from "./quiz-edit-dialog";
+import { QuizManageDialog } from "./quiz-manage-dialog";
 import { useQuizPersistence } from "./use-quiz-persistence";
 
 interface QuizViewProps {
   courseId: string;
   aiActionsEnabled?: boolean;
   initialProblemId?: string;
+  contentNodeId?: string;
+  includeDescendants?: boolean;
+  hideInlineGenerate?: boolean;
+  onExtractOverride?: () => Promise<void>;
+  focusNewestTrigger?: number;
   modeHint?: "course_following" | "self_paced" | "exam_prep" | "maintenance";
   difficultyHint?: "easy" | "medium" | "hard";
 }
@@ -35,15 +54,44 @@ function layerBadgeClass(layer: number): string {
   return "bg-success/10 text-success";
 }
 
+function recomputeScore(
+  answeredMap: Record<string, string>,
+  answeredResults: Record<string, boolean>,
+  fallbackScore: { correct: number; total: number },
+): { correct: number; total: number } {
+  const resultValues = Object.values(answeredResults);
+  if (resultValues.length > 0) {
+    return {
+      correct: resultValues.filter(Boolean).length,
+      total: resultValues.length,
+    };
+  }
+  const answeredCount = Object.keys(answeredMap).length;
+  if (answeredCount === 0) return { correct: 0, total: 0 };
+  return {
+    correct: Math.min(fallbackScore.correct, answeredCount),
+    total: Math.min(fallbackScore.total, answeredCount),
+  };
+}
+
 export function QuizView({
   courseId,
   aiActionsEnabled = true,
   initialProblemId,
+  contentNodeId,
+  includeDescendants = true,
+  hideInlineGenerate = false,
+  onExtractOverride,
+  focusNewestTrigger = 0,
   modeHint,
   difficultyHint,
 }: QuizViewProps) {
   const t = useT();
   const refreshKey = useWorkspaceStore((s) => s.sectionRefreshKey["practice"]);
+  const scopeKey = contentNodeId
+    ? `${courseId}_${contentNodeId}_${includeDescendants ? "tree" : "self"}`
+    : courseId;
+
   const [problems, setProblems] = useState<QuizProblem[]>([]);
   const [currentIdx, setCurrentIdx] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -59,19 +107,66 @@ export function QuizView({
   const [score, setScore] = useState({ correct: 0, total: 0 });
   const [answeredMap, setAnsweredMap] = useState<Record<string, string>>({});
   const [answeredResults, setAnsweredResults] = useState<Record<string, boolean>>({});
+
+  // Edit / Delete / Batch manage states
+  const [editOpen, setEditOpen] = useState(false);
+  const [editLoading, setEditLoading] = useState(false);
+  const [editDetail, setEditDetail] = useState<QuizProblemDetail | null>(null);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
+
   const consecutiveWrongRef = useRef(0);
   const questionStartTimeRef = useRef(Date.now());
   const restoredRef = useRef(false);
-  const { save, load } = useQuizPersistence(courseId);
+  const requestIdRef = useRef(0);
+  const prevProblemIdsRef = useRef<Set<string>>(new Set());
+  const pendingFocusNewestRef = useRef(false);
+  const lastFocusTriggerRef = useRef(focusNewestTrigger);
+  const prevScopeKeyRef = useRef(scopeKey);
+  const { save, load } = useQuizPersistence(scopeKey);
+
+  // Track external focusNewestTrigger increments
+  if (focusNewestTrigger !== lastFocusTriggerRef.current) {
+    lastFocusTriggerRef.current = focusNewestTrigger;
+    pendingFocusNewestRef.current = true;
+  }
+
+  // Reset ephemeral state whenever the active scope changes
+  useEffect(() => {
+    if (prevScopeKeyRef.current === scopeKey) return;
+    prevScopeKeyRef.current = scopeKey;
+    restoredRef.current = false;
+    consecutiveWrongRef.current = 0;
+    prevProblemIdsRef.current = new Set();
+    pendingFocusNewestRef.current = false;
+    setCurrentIdx(0);
+    setScore({ correct: 0, total: 0 });
+    setAnsweredMap({});
+    setAnsweredResults({});
+    setResult(null);
+    setSelectedOption(null);
+    setSelectedOptions([]);
+    setAnswerInput("");
+    setSubmitError(null);
+    setExtractStatus(null);
+  }, [scopeKey]);
 
   const fetchData = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
     setLoading(true);
     setLoadError(null);
     try {
-      const items = await listProblems(courseId, { limit: 200 });
+      const listOpts = contentNodeId
+        ? { limit: 200, contentNodeId, includeDescendants }
+        : { limit: 200 };
+      const items = await listProblems(courseId, listOpts);
+      if (reqId !== requestIdRef.current) return;
+
+      const knownIds = prevProblemIdsRef.current;
+      prevProblemIdsRef.current = new Set(items.map((item) => item.id));
       setProblems(items);
 
-      // Restore session from localStorage (only once per mount); explicit problemId takes priority
       if (!restoredRef.current) {
         restoredRef.current = true;
         const targetIdx = initialProblemId
@@ -88,21 +183,39 @@ export function QuizView({
           setCurrentIdx(targetIdx);
         } else if (saved && saved.currentIdx < items.length) {
           setCurrentIdx(saved.currentIdx);
+        } else {
+          setCurrentIdx(0);
         }
+      } else if (pendingFocusNewestRef.current) {
+        pendingFocusNewestRef.current = false;
+        const firstNewIdx = items.findIndex((item) => !knownIds.has(item.id));
+        if (firstNewIdx >= 0) {
+          setCurrentIdx(firstNewIdx);
+        } else {
+          setCurrentIdx((prev) => Math.min(prev, Math.max(0, items.length - 1)));
+        }
+      } else {
+        setCurrentIdx((prev) => Math.min(prev, Math.max(0, items.length - 1)));
       }
     } catch (error) {
+      if (reqId !== requestIdRef.current) return;
       // An API failure is not "the course has no quiz yet" — surface it
       // instead of silently rendering the empty state.
       setProblems([]);
+      setCurrentIdx(0);
       setLoadError((error as Error).message || t("quiz.loadFailed"));
     } finally {
-      setLoading(false);
+      if (reqId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
-  }, [courseId, initialProblemId, load, t]);
+  }, [courseId, contentNodeId, includeDescendants, initialProblemId, load, t]);
 
   useEffect(() => {
     void fetchData();
-  }, [fetchData, refreshKey]);
+  }, [fetchData, refreshKey, focusNewestTrigger]);
+
+  const currentProblemId = problems[currentIdx]?.id ?? null;
 
   useEffect(() => {
     setResult(null);
@@ -111,18 +224,28 @@ export function QuizView({
     setSubmitError(null);
     questionStartTimeRef.current = Date.now();
     // Show previously-selected option for already-answered questions
-    const pid = problems[currentIdx]?.id;
-    setSelectedOption(pid && answeredMap[pid] ? answeredMap[pid] : null);
+    setSelectedOption(currentProblemId && answeredMap[currentProblemId] ? answeredMap[currentProblemId] : null);
     // Note: persistence is handled in handleOptionClick with fresh values
-  }, [currentIdx]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currentIdx, currentProblemId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleExtract = async () => {
+    if (onExtractOverride) {
+      setExtracting(true);
+      setExtractStatus(null);
+      try {
+        await onExtractOverride();
+      } finally {
+        setExtracting(false);
+      }
+      return;
+    }
+
     setExtracting(true);
     setExtractStatus(null);
     try {
       const layoutMode = useWorkspaceStore.getState().spaceLayout.mode ?? undefined;
       const mode = modeHint ?? layoutMode;
-      const res = await extractQuiz(courseId, undefined, mode, difficultyHint);
+      const res = await extractQuiz(courseId, contentNodeId, mode, difficultyHint);
       let status = t("quiz.extract.success").replace("{count}", String(res.problems_created));
       if (res.discarded_count > 0) {
         status += ` (${res.discarded_count} discarded)`;
@@ -131,6 +254,7 @@ export function QuizView({
         status += ` (${res.warnings[0]})`;
       }
       setExtractStatus(status);
+      pendingFocusNewestRef.current = true;
       await fetchData();
     } catch (error) {
       const message = (error as Error).message;
@@ -141,9 +265,10 @@ export function QuizView({
   };
 
   const handleOptionClick = async (option: string) => {
-    if (result || submitting) return;
+    const activeProblem = problems[currentIdx];
+    if (!activeProblem || result || submitting) return;
 
-    const problemId = problems[currentIdx].id;
+    const problemId = activeProblem.id;
 
     // Idempotency: if already answered (e.g. after refresh), don't re-submit
     if (answeredMap[problemId]) return;
@@ -192,11 +317,11 @@ export function QuizView({
         if (consecutiveWrongRef.current >= 3) {
           const store = useWorkspaceStore.getState();
           const blocks = store.spaceLayout.blocks;
-          const hasWrongAnswersBlock = blocks.some(b => b.type === "wrong_answers");
+          const hasWrongAnswersBlock = blocks.some((b) => b.type === "wrong_answers");
           if (!hasWrongAnswersBlock) {
             store.addBlock("wrong_answers", {}, "agent");
           } else {
-            const wrongFirst = ["wrong_answers", ...blocks.filter(b => b.type !== "wrong_answers").map(b => b.type)];
+            const wrongFirst = ["wrong_answers", ...blocks.filter((b) => b.type !== "wrong_answers").map((b) => b.type)];
             store.reorderBlocks(wrongFirst as BlockType[]);
           }
           consecutiveWrongRef.current = 0;
@@ -209,6 +334,104 @@ export function QuizView({
       setSubmitError(t("quiz.submitFailed"));
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleOpenEdit = async (problemId: string) => {
+    setEditOpen(true);
+    setEditLoading(true);
+    setEditDetail(null);
+    try {
+      const detail = await getProblemDetail(problemId);
+      setEditDetail(detail);
+    } catch (error) {
+      toast.error((error as Error).message || t("quiz.edit.loadFailed"));
+      setEditOpen(false);
+    } finally {
+      setEditLoading(false);
+    }
+  };
+
+  const handleProblemSaved = (updated: QuizProblemDetail) => {
+    setProblems((prev) =>
+      prev.map((item) =>
+        item.id === updated.id
+          ? {
+              ...item,
+              question: updated.question,
+              options: updated.options,
+              difficulty_layer: updated.difficulty_layer,
+              content_node_id: updated.content_node_id,
+            }
+          : item,
+      ),
+    );
+    // Clear prior answer/verdict for the edited question so the user can re-verify cleanly
+    const nextAnswered = { ...answeredMap };
+    delete nextAnswered[updated.id];
+    const nextResults = { ...answeredResults };
+    delete nextResults[updated.id];
+    const nextScore = recomputeScore(nextAnswered, nextResults, score);
+    setAnsweredMap(nextAnswered);
+    setAnsweredResults(nextResults);
+    setScore(nextScore);
+    if (problems[currentIdx]?.id === updated.id) {
+      setResult(null);
+      setSelectedOption(null);
+      setSelectedOptions([]);
+      setAnswerInput("");
+      setSubmitError(null);
+    }
+    save({
+      currentIdx,
+      score: nextScore,
+      answeredMap: nextAnswered,
+      answeredResults: nextResults,
+      consecutiveWrong: consecutiveWrongRef.current,
+    });
+  };
+
+  const applyRemovedIds = (removedIds: string[]) => {
+    if (removedIds.length === 0) return;
+    const removedSet = new Set(removedIds);
+    const nextProblems = problems.filter((item) => !removedSet.has(item.id));
+    const nextIdx = Math.min(currentIdx, Math.max(0, nextProblems.length - 1));
+    const nextAnswered: Record<string, string> = {};
+    for (const [key, val] of Object.entries(answeredMap)) {
+      if (!removedSet.has(key)) nextAnswered[key] = val;
+    }
+    const nextResults: Record<string, boolean> = {};
+    for (const [key, val] of Object.entries(answeredResults)) {
+      if (!removedSet.has(key)) nextResults[key] = val;
+    }
+    const nextScore = recomputeScore(nextAnswered, nextResults, score);
+    prevProblemIdsRef.current = new Set(nextProblems.map((item) => item.id));
+    setProblems(nextProblems);
+    setCurrentIdx(nextIdx);
+    setAnsweredMap(nextAnswered);
+    setAnsweredResults(nextResults);
+    setScore(nextScore);
+    save({
+      currentIdx: nextIdx,
+      score: nextScore,
+      answeredMap: nextAnswered,
+      answeredResults: nextResults,
+      consecutiveWrong: consecutiveWrongRef.current,
+    });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteConfirmId || deleting) return;
+    setDeleting(true);
+    try {
+      await archiveProblem(deleteConfirmId);
+      applyRemovedIds([deleteConfirmId]);
+      toast.success(t("quiz.delete.success"));
+      setDeleteConfirmId(null);
+    } catch (error) {
+      toast.error((error as Error).message || t("quiz.delete.failed"));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -241,7 +464,9 @@ export function QuizView({
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-8 text-center" data-testid="quiz-panel">
         <h3 className="text-sm font-medium mb-1">{t("quiz.title")}</h3>
-        <p className="text-xs text-muted-foreground max-w-xs">{t("quiz.empty")}</p>
+        <p className="text-xs text-muted-foreground max-w-xs">
+          {contentNodeId ? t("quiz.emptyChapter") : t("quiz.empty")}
+        </p>
         {!aiActionsEnabled ? <AiFeatureBlocked compact className="mt-3 w-full max-w-sm text-left" /> : null}
         <Button className="mt-3" size="sm" onClick={() => void handleExtract()} disabled={!aiActionsEnabled || extracting}>
           {extracting ? `${t("quiz.generating")}...` : t("quiz.generate")}
@@ -255,7 +480,8 @@ export function QuizView({
     );
   }
 
-  const problem = problems[currentIdx];
+  const safeIdx = Math.min(currentIdx, problems.length - 1);
+  const problem = problems[safeIdx];
   const isTrueFalse = problem.question_type === "tf" || problem.question_type === "true_false";
   const hasRawOptions = Boolean(problem.options && Object.keys(problem.options).length > 0);
   const resolvedOptions: Record<string, string> = hasRawOptions
@@ -291,10 +517,9 @@ export function QuizView({
     className: `w-full rounded-lg border border-border bg-muted/30 text-sm p-3 focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50 ${isCoding ? "font-mono min-h-[140px] resize-y" : isFillBlank ? "" : "min-h-[100px] resize-y"}`,
   };
 
-
   return (
-    <div role="form" aria-label={t("quiz.ariaLabel")} className="flex-1 flex flex-col overflow-hidden" data-testid="quiz-panel">
-      <div className="flex items-center gap-2 px-3 py-2 border-b border-border/60 shrink-0">
+    <div role="form" aria-label={t("quiz.ariaLabel")} className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="quiz-panel">
+      <div className="flex items-center gap-1.5 px-3 py-2 border-b border-border/60 shrink-0">
         {accuracy !== null ? <Badge variant="outline">{accuracy}%</Badge> : null}
         {Object.keys(answeredMap).length > 0 ? (
           <Badge variant="outline" className="text-muted-foreground">
@@ -302,9 +527,22 @@ export function QuizView({
           </Badge>
         ) : null}
         <span className="ml-auto text-xs text-muted-foreground">
-          {t("quiz.question")} {currentIdx + 1} {t("quiz.of")} {problems.length}
+          {t("quiz.question")} {safeIdx + 1} {t("quiz.of")} {problems.length}
         </span>
-        {aiActionsEnabled ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="text-xs h-6 px-1.5 text-muted-foreground hover:text-foreground"
+          title={t("quiz.manage.action")}
+          aria-label={t("quiz.manage.action")}
+          data-testid="quiz-manage-btn"
+          disabled={submitting}
+          onClick={() => setManageOpen(true)}
+        >
+          <ListChecks className="size-3.5" />
+        </Button>
+        {aiActionsEnabled && !hideInlineGenerate ? (
           <Button
             type="button"
             variant="ghost"
@@ -327,7 +565,7 @@ export function QuizView({
           aria-label={t("quiz.jumpBarLabel")}
         >
           {problems.map((item, idx) => {
-            const isCurrent = idx === currentIdx;
+            const isCurrent = idx === safeIdx;
             const hasResult = item.id in answeredResults;
             const isCorrect = answeredResults[item.id];
             const isAnsweredLegacy = item.id in answeredMap;
@@ -358,7 +596,7 @@ export function QuizView({
         </div>
       ) : null}
 
-      <div className="flex-1 overflow-y-auto scrollbar-thin p-4 space-y-4">
+      <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin p-4 space-y-4">
         <div className="flex flex-wrap items-center gap-1.5">
           {difficultyHint ? (
             <Badge variant="outline" className="text-[10px]">
@@ -380,6 +618,30 @@ export function QuizView({
               {t("quiz.bloom").replace("{level}", bloomLevel)}
             </Badge>
           ) : null}
+          <div className="ml-auto flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => void handleOpenEdit(problem.id)}
+              disabled={submitting}
+              title={t("quiz.edit.action")}
+              aria-label={t("quiz.edit.action")}
+              data-testid="quiz-edit-btn"
+              className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors disabled:opacity-40"
+            >
+              <Pencil className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setDeleteConfirmId(problem.id)}
+              disabled={submitting}
+              title={t("quiz.delete.action")}
+              aria-label={t("quiz.delete.action")}
+              data-testid="quiz-delete-btn"
+              className="rounded-md p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors disabled:opacity-40"
+            >
+              <Trash2 className="size-3.5" />
+            </button>
+          </div>
         </div>
 
         <p id="quiz-question-text" className="text-sm font-medium leading-relaxed" data-testid="quiz-question">
@@ -450,8 +712,8 @@ export function QuizView({
           type="button"
           variant="outline"
           size="sm"
-          disabled={submitting || currentIdx === 0}
-          onClick={() => setCurrentIdx((i) => i - 1)}
+          disabled={submitting || safeIdx === 0}
+          onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
         >
           {t("quiz.prev")}
         </Button>
@@ -459,12 +721,50 @@ export function QuizView({
           type="button"
           variant="outline"
           size="sm"
-          disabled={submitting || currentIdx >= problems.length - 1}
-          onClick={() => setCurrentIdx((i) => i + 1)}
+          disabled={submitting || safeIdx >= problems.length - 1}
+          onClick={() => setCurrentIdx((i) => Math.min(problems.length - 1, i + 1))}
         >
           {t("quiz.next")}
         </Button>
       </div>
+
+      <QuizEditDialog
+        open={editOpen}
+        detail={editDetail}
+        loading={editLoading}
+        onOpenChange={setEditOpen}
+        onSaved={handleProblemSaved}
+      />
+
+      <QuizManageDialog
+        open={manageOpen}
+        problems={problems}
+        onOpenChange={setManageOpen}
+        onBatchArchived={applyRemovedIds}
+      />
+
+      <Dialog open={deleteConfirmId !== null} onOpenChange={(open) => !open && setDeleteConfirmId(null)}>
+        <DialogContent data-testid="quiz-delete-dialog">
+          <DialogHeader>
+            <DialogTitle>{t("quiz.delete.confirmTitle")}</DialogTitle>
+            <DialogDescription>{t("quiz.delete.confirmDesc")}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setDeleteConfirmId(null)} disabled={deleting}>
+              {t("general.cancel")}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              data-testid="quiz-delete-confirm-btn"
+              onClick={() => void handleConfirmDelete()}
+              disabled={deleting}
+            >
+              {deleting ? t("quiz.delete.deleting") : t("quiz.delete.confirmAction")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
