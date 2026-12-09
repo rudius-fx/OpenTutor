@@ -75,6 +75,7 @@ async def get_learning_overview(
         .where(
             WrongAnswer.user_id == user.id,
             WrongAnswer.course_id.in_(course_ids),
+            PracticeProblem.is_archived.is_(False),
         )
     )
     wrong_rows = wrong_result.all()

@@ -207,6 +207,7 @@ async def wrong_answer_review(
             WrongAnswer.user_id == user.id,
             WrongAnswer.course_id == course_id,
             WrongAnswer.mastered == False,  # noqa: E712
+            PracticeProblem.is_archived.is_(False),
         )
         .order_by(WrongAnswer.created_at.desc())
         .limit(20)

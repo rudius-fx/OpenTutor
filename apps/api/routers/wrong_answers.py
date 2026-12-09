@@ -52,6 +52,7 @@ async def list_wrong_answers(
         .where(
             WrongAnswer.course_id == course_id,
             WrongAnswer.user_id == user.id,
+            PracticeProblem.is_archived.is_(False),
         )
         .order_by(WrongAnswer.created_at.desc())
     )
@@ -96,9 +97,12 @@ async def retry_wrong_answer(
 ):
     """Retry a wrong answer. Updates review count and mastery status."""
     result = await db.execute(
-        select(WrongAnswer).where(
+        select(WrongAnswer)
+        .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
+        .where(
             WrongAnswer.id == wrong_answer_id,
             WrongAnswer.user_id == user.id,
+            PracticeProblem.is_archived.is_(False),
         )
     )
     wa = result.scalar_one_or_none()
@@ -136,6 +140,7 @@ async def derive_question(
         .where(
             WrongAnswer.id == wrong_answer_id,
             WrongAnswer.user_id == user.id,
+            PracticeProblem.is_archived.is_(False),
         )
     )
     row = result.one_or_none()
@@ -200,9 +205,12 @@ async def diagnose_from_pair(
     - Both right → mastered
     """
     wa_result = await db.execute(
-        select(WrongAnswer).where(
+        select(WrongAnswer)
+        .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
+        .where(
             WrongAnswer.id == wrong_answer_id,
             WrongAnswer.user_id == user.id,
+            PracticeProblem.is_archived.is_(False),
         )
     )
     wa = wa_result.scalar_one_or_none()
@@ -288,27 +296,35 @@ async def wrong_answer_stats(
     """Get wrong answer statistics for a course."""
     await get_course_or_404(db, course_id, user_id=user.id)
     total_result = await db.execute(
-        select(func.count(WrongAnswer.id)).where(
+        select(func.count(WrongAnswer.id))
+        .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
+        .where(
             WrongAnswer.course_id == course_id,
             WrongAnswer.user_id == user.id,
+            PracticeProblem.is_archived.is_(False),
         )
     )
     total = total_result.scalar() or 0
 
     mastered_result = await db.execute(
-        select(func.count(WrongAnswer.id)).where(
+        select(func.count(WrongAnswer.id))
+        .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
+        .where(
             WrongAnswer.course_id == course_id,
             WrongAnswer.user_id == user.id,
             WrongAnswer.mastered == True,
+            PracticeProblem.is_archived.is_(False),
         )
     )
     mastered = mastered_result.scalar() or 0
 
     category_result = await db.execute(
         select(WrongAnswer.error_category, func.count(WrongAnswer.id))
+        .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
         .where(
             WrongAnswer.course_id == course_id,
             WrongAnswer.user_id == user.id,
+            PracticeProblem.is_archived.is_(False),
         )
         .group_by(WrongAnswer.error_category)
     )
@@ -316,10 +332,12 @@ async def wrong_answer_stats(
 
     diagnosis_result = await db.execute(
         select(WrongAnswer.diagnosis, func.count(WrongAnswer.id))
+        .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
         .where(
             WrongAnswer.course_id == course_id,
             WrongAnswer.user_id == user.id,
             WrongAnswer.diagnosis.isnot(None),
+            PracticeProblem.is_archived.is_(False),
         )
         .group_by(WrongAnswer.diagnosis)
     )

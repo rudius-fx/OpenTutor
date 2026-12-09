@@ -50,6 +50,7 @@ class ExtractResponse(BaseModel):
 
 class ProblemResponse(BaseModel):
     id: uuid.UUID
+    content_node_id: uuid.UUID | None = None
     question_type: str
     question: str
     options: dict[str, str] | None
@@ -63,6 +64,25 @@ class ProblemResponse(BaseModel):
     @classmethod
     def normalize_options(cls, value: Any) -> dict[str, str] | None:
         return normalize_question_options(value)
+
+
+class ProblemDetailResponse(ProblemResponse):
+    correct_answer: str | None = None
+    explanation: str | None = None
+    knowledge_points: list[str] | None = None
+
+
+class ProblemUpdateRequest(BaseModel):
+    question: str | None = Field(default=None, max_length=5000)
+    options: dict[str, str] | None = None
+    correct_answer: str | None = Field(default=None, max_length=5000)
+    explanation: str | None = Field(default=None, max_length=10000)
+    difficulty_layer: int | None = Field(default=None, ge=1, le=3)
+    content_node_id: uuid.UUID | None = None
+
+
+class BatchArchiveRequest(BaseModel):
+    problem_ids: list[uuid.UUID] = Field(min_length=1, max_length=200)
 
 
 class PrerequisiteGap(BaseModel):

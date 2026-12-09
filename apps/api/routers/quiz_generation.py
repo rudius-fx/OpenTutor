@@ -37,6 +37,45 @@ from libs.exceptions import (
 router = APIRouter()
 
 
+async def collect_subtree_nodes(
+    db: AsyncSession,
+    course_id: uuid.UUID,
+    root_node_id: uuid.UUID,
+) -> list[CourseContentTree] | None:
+    """Collect a content node and all its descendants in deterministic DFS order.
+
+    Returns ``None`` if ``root_node_id`` does not exist in ``course_id``.
+    """
+    result = await db.execute(
+        select(CourseContentTree)
+        .where(CourseContentTree.course_id == course_id)
+        .order_by(CourseContentTree.order_index, CourseContentTree.created_at)
+    )
+    all_nodes = result.scalars().all()
+    by_id = {node.id: node for node in all_nodes}
+    root = by_id.get(root_node_id)
+    if root is None:
+        return None
+
+    children_by_parent: dict[uuid.UUID | None, list[CourseContentTree]] = {}
+    for node in all_nodes:
+        children_by_parent.setdefault(node.parent_id, []).append(node)
+
+    ordered: list[CourseContentTree] = []
+    visited: set[uuid.UUID] = set()
+
+    def _walk(current: CourseContentTree) -> None:
+        if current.id in visited:
+            return
+        visited.add(current.id)
+        ordered.append(current)
+        for child in children_by_parent.get(current.id, []):
+            _walk(child)
+
+    _walk(root)
+    return ordered
+
+
 @router.get("/{course_id}/generated-batches", summary="List generated quiz batches", description="Return all AI-generated quiz batches for a course with version info.")
 async def list_generated_batches(
     course_id: uuid.UUID,
@@ -163,53 +202,17 @@ async def extract_quiz(body: ExtractRequest, user: User = Depends(get_current_us
     failures: list[Exception] = []
     results: list[QuizExtractionOutcome] = []
     try:
-        if body.content_node_id:
-            result = await db.execute(
-                select(CourseContentTree).where(
-                    CourseContentTree.id == body.content_node_id,
-                    CourseContentTree.course_id == body.course_id,
-                )
-            )
-            node = result.scalar_one_or_none()
-            if not node or not node.content:
-                raise NotFoundError("Content node not found or empty")
+        import asyncio
 
-            outcome = await extract_questions(
-                node.content,
-                node.title,
-                body.course_id,
-                body.content_node_id,
-                mode=body.mode,
-                difficulty=body.difficulty,
-            )
-        else:
-            import asyncio
-
-            target_count = body.count or 10
-            # Process a reasonable number of nodes -- ~2 questions per node
-            max_nodes = min(max(target_count // 2, 3), 15)
-
-            # Only generate quizzes from knowledge content, not syllabus/info
-            result = await db.execute(
-                select(CourseContentTree)
-                .where(CourseContentTree.course_id == body.course_id)
-                .where(CourseContentTree.content.isnot(None))
-            )
-            nodes = result.scalars().all()
-            eligible = [
-                n for n in nodes
-                if n.content and len(n.content) > 100
-                and n.content_category not in INFO_CATEGORIES
-            ][:max_nodes]
-
+        async def _run_batch(target_nodes: list[CourseContentTree]) -> None:
             sem = asyncio.Semaphore(3)
 
-            async def _extract(n):
+            async def _extract(n: CourseContentTree):
                 async with sem:
                     try:
                         return await asyncio.wait_for(
                             extract_questions(
-                                n.content,
+                                n.content or "",
                                 n.title,
                                 body.course_id,
                                 n.id,
@@ -231,8 +234,9 @@ async def extract_quiz(body: ExtractRequest, user: User = Depends(get_current_us
                             ],
                         )
 
-            results = await asyncio.gather(*[_extract(n) for n in eligible], return_exceptions=True)
-            for item in results:
+            batch_results = await asyncio.gather(*[_extract(n) for n in target_nodes], return_exceptions=True)
+            results.extend(batch_results)
+            for item in batch_results:
                 if isinstance(item, QuizExtractionOutcome):
                     outcome.extend(item)
                 elif isinstance(item, Exception):
@@ -243,8 +247,61 @@ async def extract_quiz(body: ExtractRequest, user: User = Depends(get_current_us
                 logger.warning(
                     "Quiz extraction skipped %d/%d node(s) due to errors",
                     len(failures),
-                    len(results),
+                    len(batch_results),
                 )
+
+        if body.content_node_id:
+            subtree = await collect_subtree_nodes(db, body.course_id, body.content_node_id)
+            if subtree is None:
+                raise NotFoundError("Content node not found")
+
+            root_node = subtree[0]
+            root_text = (root_node.content or "").strip()
+            descendant_candidates = [
+                n for n in subtree[1:]
+                if (n.content or "").strip() and n.content_category not in INFO_CATEGORIES
+            ]
+
+            if root_text and (len(root_text) >= 100 or not descendant_candidates):
+                outcome = await extract_questions(
+                    root_node.content or "",
+                    root_node.title,
+                    body.course_id,
+                    root_node.id,
+                    mode=body.mode,
+                    difficulty=body.difficulty,
+                )
+            else:
+                all_candidates = [
+                    n for n in subtree
+                    if (n.content or "").strip() and n.content_category not in INFO_CATEGORIES
+                ]
+                if not all_candidates:
+                    raise ValidationError("This section and its subsections have no readable content yet.")
+
+                rich_candidates = [n for n in all_candidates if len((n.content or "").strip()) > 100]
+                chosen = rich_candidates if rich_candidates else all_candidates
+                max_nodes = min(max((body.count or 10) // 2, 3), 12)
+                await _run_batch(chosen[:max_nodes])
+        else:
+            target_count = body.count or 10
+            # Process a reasonable number of nodes -- ~2 questions per node
+            max_nodes = min(max(target_count // 2, 3), 15)
+
+            # Only generate quizzes from knowledge content, not syllabus/info
+            result = await db.execute(
+                select(CourseContentTree)
+                .where(CourseContentTree.course_id == body.course_id)
+                .where(CourseContentTree.content.isnot(None))
+            )
+            nodes = result.scalars().all()
+            eligible = [
+                n for n in nodes
+                if n.content and len(n.content) > 100
+                and n.content_category not in INFO_CATEGORIES
+            ][:max_nodes]
+
+            await _run_batch(eligible)
     except (ConnectionError, TimeoutError, ValueError, KeyError, RuntimeError) as exc:
         reraise_as_app_error(exc, "Quiz extraction failed")
     except SQLAlchemyError as exc:
