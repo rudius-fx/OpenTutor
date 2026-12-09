@@ -1,16 +1,16 @@
 # HANDOFF — 自用学习系统（OpenTutor fork）当前进度与交接
 
-> **最新状态快照（2026-12-09，`v0.6.0` 章节三栏工作台 + 章节级练习与题目管理）**：
+> **最新状态快照（2026-12-10，`v0.6.1` 章节三栏工作台 + 测验与闪卡章节作用域及管理全闭环）**：
 > - **已完成 Step 0 & 阶段 1 & `v0.5.0`**：每日宝塔原生 `sqlite3 .backup` 备份（`id=3`）+ `APP_AUTO_SEED_DEMO=false`；Obsidian 同步闭环 + 设备配对令牌 + 今日队列原地连刷；`v0.5.0` 全量 5 项 P0 止血与 4 项 P1 减负（CJK 中文出题/去重、闪卡自动保存与 `flag_modified` FSRS 落库、静音 LECTOR 404、首页/课程/新建/设置页重构）。
-> - **已完成 `v0.6.0`（章节工作台重构 + 章节级出题/刷题 + 测验题目编辑/删除/批量管理）**：
->   1. **章节子树过滤与父节点递归聚合出题**：`GET /api/quiz/{course_id}` 支持 `content_node_id` + `include_descendants=true` 子树过滤，`ProblemResponse` 透传 `content_node_id`；`POST /api/quiz/extract` 对无正文或 `<100` 字短前言的父节点自动按 DFS 序递归聚合子章节并发出题（彻底消除父章节 404，全空子树返回 `422 ValidationError`）。
->   2. **单题编辑、软删除（归档）与批量归档全链路一致**：新增 `GET`/`PATCH`/`DELETE /api/quiz/problems/{problem_id}` 与 `POST /api/quiz/problems/batch-archive`（含 `mc`/`select_all`/`tf`/数值题答案一致性校验、`model_fields_set`、`source_owner="ai+user_edited"`）；同步在 `quiz_submission.py`、`wrong_answers.py`、`today.py`、`workflows.py`、`progress.py` 全链路过滤 `PracticeProblem.is_archived.is_(False)`。
->   3. **方案 A 三栏独立滚动章节工作台**：重构 `/course/[id]/unit/[nodeId]` 为「左吸顶目录（子章节 + `[role="article"]` 页内 H1–H3 锚点局部滚动）+ 中独立滚动长笔记（回顶/宽屏专注）+ 右本章练习（仅本章/全课切换 + 难度选择 + 唯一生成按钮 + 自动切回测验跳新题）」；底部收敛折叠「本章错题与诊断」，未开启的 LOOM/LECTOR 不占位；`QuizView` 新增单题编辑弹窗、确认删除与顶栏批量管理多选删除弹窗，并做足切 scope/删第 0 题防崩溃防残留状态保护。
+> - **已完成 `v0.6.0` & `v0.6.1`（章节工作台重构 + 测验/闪卡章节作用域与管理）**：
+>   1. **章节子树过滤与父节点递归聚合**：抽取共享 `services/content/subtree.py`；测验（`GET /api/quiz/{course_id}`、`POST /api/quiz/extract`）与闪卡（`GET /api/flashcards/{due,lector-order}/{course_id}`、`POST /api/flashcards/generate`）均支持 `content_node_id` + `include_descendants` 子树过滤，父节点无正文或 `<100` 字短前言时自动递归聚合子章节内容（全空子树返回 422）。
+>   2. **测验与闪卡单条编辑/软删除/批量归档全链路一致**：测验新增 `/api/quiz/problems/{id}`（GET/PATCH/DELETE）与 `/batch-archive`；闪卡零迁移复用 JSON `is_archived: true` 新增 `/api/flashcards/cards/{batch_id}/{card_index}`（PATCH/DELETE，全链路 `card_index >= 0` 防负下标、保留原数组下标不偏移）与 `/batch-archive`；归档后同步退出题库/闪卡队列、今日队列、错题本/统计/复盘与 Anki 导出。
+>   3. **方案 A 三栏独立滚动章节工作台**：`/course/[id]/unit/[nodeId]` 重构为左吸顶目录（子章节 + 页内 H1–H3 局部滚动）+ 中独立滚动长笔记 + 右练习区（共用「仅本章 / 全课」作用域，切「闪卡」Tab 自动隐藏测验难度与出题按钮）；`QuizView` 与 `FlashcardView` 均支持单条改/删与批量清理弹窗（含快捷键防穿透与完成态出口）。
 > - **路线图校准（2026-12-09 与用户确认）**：
 >   - 先在 **PC 端**跑通完整闭环（手机端未来走独立 App，暂不投入移动端适配）；
 >   - **阶段 2（下一阶段）**：题源分级（高权重 `imported` 真题/模拟题 vs 低权重 `ai_generated`）+ 每题一次持久化解析 + 轻量原题录入 + **导入原题 ↔ 笔记覆盖检查**（缺失标出让用户确认「超纲」或「漏记」）+ **新学练熟 vs 知识点级长期复习调度**（每日时间预算、多课配额、同知识点代表题/错题变式、Easy/Suspend 退出阀、错题本重做回写）+ **手写解题图 VLM 逐条步骤判分** + 出题不超纲/覆盖率自检；
 >   - **阶段 3**：本地代码练习插件（题码 + CLI + 并置判分，复用 M2 设备令牌）。
-> - **最新测试基线**：前端 **52 files / 329 passed**、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1314/1314）、`next build` 通过；后端新增 `tests/test_quiz_management.py` 4/4 通过（全量 **1436 passed**，仅既有 3 条 Windows DNS 环境失败，0 回归）。
+> - **最新测试基线**：前端 **52 files / 332 passed**、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1336/1336）、`next build` 通过；后端新增 `tests/test_quiz_management.py`（4/4）与 `tests/test_flashcard_management.py`（3/3）全过（全量 **1439 passed**，仅既有 3 条 Windows DNS 环境失败，0 回归）。
 
 ---
 
