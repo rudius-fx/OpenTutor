@@ -37,7 +37,7 @@ export function useNewProject() {
   projectNameRef.current = projectName;
   const [files, setFiles] = useState<FileItem[]>([]);
   const [url, setUrl] = useState("");
-  const [autoScrape, setAutoScrape] = useState(true);
+  const [autoScrape, setAutoScrape] = useState(false);
   const [features, setFeatures] = useState<Record<string, boolean>>({
     notes: true, practice: true, study_plan: true, free_qa: true, wrong_answer: true,
   });
@@ -55,6 +55,8 @@ export function useNewProject() {
   const [noSourcesSubmitted, setNoSourcesSubmitted] = useState(false);
   const [parseLogs, setParseLogs] = useState<ParseLog[]>([]);
   const seenJobStatesRef = useRef<Record<string, string>>({});
+  // 同步互斥锁：卡顿或双击期间禁止重复发起 POST /api/courses/
+  const creatingRef = useRef(false);
 
   /* ---------- Derived values ---------- */
   const parseSteps = useMemo(
@@ -190,6 +192,8 @@ export function useNewProject() {
 
   /* ---------- Start parsing ---------- */
   const startParsing = useCallback(async () => {
+    if (creatingRef.current) return;
+    creatingRef.current = true;
     setStep("parsing");
     setIngestionJobs([]);
     setParseLogs([]);
@@ -223,6 +227,7 @@ export function useNewProject() {
     } catch (err) {
       addLog(`${new Date().toLocaleTimeString()}  ${t("new.logError")}: ${(err as Error).message}`, "text-destructive");
     } finally {
+      creatingRef.current = false;
       setIsSubmittingContent(false);
       if (nextCourseId) void fetchContentTree(nextCourseId).catch(() => undefined);
     }
@@ -271,6 +276,7 @@ export function useNewProject() {
     features, toggleFeature, nlInput, setNlInput,
     showCanvasLogin, setShowCanvasLogin, canvasLogging, canvasLoginError,
     parseSteps, parseProgress, parseLogs, canContinueToFeatures, allJobsFailed, createdCourseId,
+    isSubmittingContent,
     startParsing, enterWorkspace,
   };
 }

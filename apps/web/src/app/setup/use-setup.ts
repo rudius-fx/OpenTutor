@@ -398,11 +398,21 @@ export function useSetup() {
   }, [addCourse, autoScrape, canvasSessionValid, files, projectName, t, url]);
 
   // ── Confirm template: create course and continue with discovery before workspace ──
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [quickStartLoading, setQuickStartLoading] = useState(false);
+  const [skipLoading, setSkipLoading] = useState(false);
+  // 同步互斥锁：杜绝卡顿或连点触发多次 POST /api/courses/
+  const courseCreateLockRef = useRef(false);
+
   const confirmTemplate = useCallback(async () => {
+    if (courseCreateLockRef.current) return;
+    courseCreateLockRef.current = true;
     try {
       await beginDiscovery(selectedTemplate, selectedMode, interviewLayout);
     } catch (err) {
       setNameError((err as Error).message);
+    } finally {
+      courseCreateLockRef.current = false;
     }
   }, [beginDiscovery, interviewLayout, selectedMode, selectedTemplate]);
 
@@ -417,9 +427,9 @@ export function useSetup() {
   }, [createdCourseId, interviewLayout, router, selectedMode, selectedTemplate]);
 
   // ── Demo fast path: one click to a working workspace ──
-  const [demoLoading, setDemoLoading] = useState(false);
-  const [quickStartLoading, setQuickStartLoading] = useState(false);
   const tryDemo = useCallback(async () => {
+    if (courseCreateLockRef.current) return;
+    courseCreateLockRef.current = true;
     setDemoLoading(true);
     try {
       const demo = await getDemoCourse();
@@ -429,11 +439,15 @@ export function useSetup() {
     } catch (err) {
       setNameError((err as Error).message);
       setDemoLoading(false);
+      courseCreateLockRef.current = false;
     }
   }, [router]);
 
   // ── Skip content (empty workspace) ──
   const skipContent = useCallback(async () => {
+    if (courseCreateLockRef.current) return;
+    courseCreateLockRef.current = true;
+    setSkipLoading(true);
     try {
       const { metadata } = buildCourseMetadata({ length: 0 }, "", null, null, false);
       const course = await addCourse(projectName.trim() || t("new.untitledProject"), undefined, metadata);
@@ -442,10 +456,14 @@ export function useSetup() {
       router.push(`/course/${course.id}`);
     } catch (err) {
       setNameError((err as Error).message);
+      setSkipLoading(false);
+      courseCreateLockRef.current = false;
     }
   }, [addCourse, projectName, router, t]);
 
   const quickStart = useCallback(async () => {
+    if (courseCreateLockRef.current) return;
+    courseCreateLockRef.current = true;
     setQuickStartLoading(true);
     setSelectedTemplate(QUICK_START_TEMPLATE);
     setSelectedMode(QUICK_START_MODE);
@@ -455,6 +473,7 @@ export function useSetup() {
       setNameError((err as Error).message);
     } finally {
       setQuickStartLoading(false);
+      courseCreateLockRef.current = false;
     }
   }, [beginDiscovery]);
 
@@ -486,5 +505,6 @@ export function useSetup() {
     startLearning, confirmTemplate, enterWorkspace, skipContent,
     tryDemo, demoLoading,
     quickStart, quickStartLoading,
+    skipLoading,
   };
 }

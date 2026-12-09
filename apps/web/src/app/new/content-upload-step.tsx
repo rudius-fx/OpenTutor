@@ -6,7 +6,7 @@ import type { Mode, FileItem } from "./types";
 import type { LearningMode } from "@/lib/block-system/types";
 import { formatSize } from "./types";
 import { StepIndicator } from "./step-indicator";
-import { UrlSection, AutoScrapeSection } from "./url-section";
+import { UrlSection } from "./url-section";
 
 interface ContentUploadStepProps {
   mode: Mode;
@@ -22,13 +22,12 @@ interface ContentUploadStepProps {
   onUrlChange: (value: string) => void;
   urlError: string | null;
   onValidateUrl: (value: string) => void;
-  autoScrape: boolean;
-  onAutoScrapeChange: (value: boolean) => void;
   isCanvasDetected: boolean;
   canvasSessionValid: boolean;
   onAddUrl: () => void;
   onBack: () => void;
   onStartParsing: () => void;
+  submitting?: boolean;
   t: (key: string) => string;
 }
 
@@ -46,13 +45,12 @@ export function ContentUploadStep({
   onUrlChange,
   urlError,
   onValidateUrl,
-  autoScrape,
-  onAutoScrapeChange,
   isCanvasDetected,
   canvasSessionValid,
   onAddUrl,
   onBack,
   onStartParsing,
+  submitting = false,
   t,
 }: ContentUploadStepProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -214,27 +212,18 @@ export function ContentUploadStep({
         />
       )}
 
-      {/* Auto-Scrape Settings */}
-      {(mode === "url" || mode === "both") && (
-        <AutoScrapeSection
-          autoScrape={autoScrape}
-          onAutoScrapeChange={onAutoScrapeChange}
-          t={t}
-        />
-      )}
-
       <div className="w-full h-px bg-border" />
 
       <div className="flex justify-end gap-4">
-        <button type="button" data-testid="new-cancel-upload" onClick={onBack} className="h-11 px-6 border border-border rounded-lg text-muted-foreground font-medium text-sm hover:border-foreground/20">
+        <button type="button" data-testid="new-cancel-upload" onClick={onBack} disabled={submitting} className="h-11 px-6 border border-border rounded-lg text-muted-foreground font-medium text-sm hover:border-foreground/20 disabled:opacity-50">
           {t("new.cancel")}
         </button>
         <button
           type="button"
           onClick={onStartParsing}
           data-testid="start-parsing"
-          disabled={hasUploadErrors}
-          className={`h-11 px-7 text-brand-foreground rounded-lg flex items-center gap-2 font-semibold text-sm ${hasUploadErrors ? "bg-brand/50 cursor-not-allowed" : "bg-brand hover:opacity-90"}`}
+          disabled={hasUploadErrors || submitting}
+          className={`h-11 px-7 text-brand-foreground rounded-lg flex items-center gap-2 font-semibold text-sm ${hasUploadErrors || submitting ? "bg-brand/50 cursor-not-allowed" : "bg-brand hover:opacity-90"}`}
         >
           {t("new.startParsing")} &rarr;
         </button>

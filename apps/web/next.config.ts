@@ -72,6 +72,24 @@ const nextConfig: NextConfig = {
           destination: `${API_URL}/courses/`,
         },
         {
+          // FastAPI serves goals and tasks list endpoints on trailing-slash paths;
+          // keep trailing slashes explicit to avoid 307 redirects through Next.js.
+          source: "/api/goals",
+          destination: `${API_URL}/goals/`,
+        },
+        {
+          source: "/api/goals/",
+          destination: `${API_URL}/goals/`,
+        },
+        {
+          source: "/api/tasks",
+          destination: `${API_URL}/tasks/`,
+        },
+        {
+          source: "/api/tasks/",
+          destination: `${API_URL}/tasks/`,
+        },
+        {
           source: "/api/:path*",
           destination: `${API_URL}/:path*`,
         },

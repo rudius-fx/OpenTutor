@@ -29,13 +29,12 @@ export default function NewProjectPage() {
           onUrlChange={p.setUrl}
           urlError={p.urlError}
           onValidateUrl={p.validateUrl}
-          autoScrape={p.autoScrape}
-          onAutoScrapeChange={p.setAutoScrape}
           isCanvasDetected={p.isCanvasDetected}
           canvasSessionValid={p.canvasSessionValid}
           onAddUrl={p.handleAddUrl}
           onBack={() => p.router.push("/")}
           onStartParsing={p.startParsing}
+          submitting={p.isSubmittingContent}
           t={p.t}
         />
       )}

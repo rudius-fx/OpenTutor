@@ -75,13 +75,20 @@ export async function parseApiError(res: Response): Promise<ApiError> {
 }
 
 const MAX_RETRIES = 4;
+const MAX_429_RETRIES = 1;
 const RETRY_BASE_MS = 1500;
 
 function isRetryable(status: number): boolean {
   return status >= 500 || status === 429;
 }
 
-function retryDelay(attempt: number): number {
+function retryDelay(attempt: number, retryAfterHeader?: string | null): number {
+  if (retryAfterHeader) {
+    const seconds = Number(retryAfterHeader);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(seconds * 1000, 10_000);
+    }
+  }
   return RETRY_BASE_MS * 2 ** attempt + Math.random() * 500;
 }
 
@@ -125,9 +132,12 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
 
       if (!res.ok) {
         const err = await parseApiError(res);
-        if (attempt < MAX_RETRIES && isRetryable(res.status)) {
+        const maxAttempts = res.status === 429 ? MAX_429_RETRIES : MAX_RETRIES;
+        if (attempt < maxAttempts && isRetryable(res.status)) {
           lastError = err;
-          await new Promise((r) => setTimeout(r, retryDelay(attempt)));
+          await new Promise((r) =>
+            setTimeout(r, retryDelay(attempt, res.headers.get("Retry-After"))),
+          );
           continue;
         }
         showApiErrorToast(err);
@@ -185,9 +195,12 @@ export async function requestBlob(path: string, options?: RequestInit): Promise<
 
       if (!res.ok) {
         const err = await parseApiError(res);
-        if (attempt < MAX_RETRIES && isRetryable(res.status)) {
+        const maxAttempts = res.status === 429 ? MAX_429_RETRIES : MAX_RETRIES;
+        if (attempt < maxAttempts && isRetryable(res.status)) {
           lastError = err;
-          await new Promise((r) => setTimeout(r, retryDelay(attempt)));
+          await new Promise((r) =>
+            setTimeout(r, retryDelay(attempt, res.headers.get("Retry-After"))),
+          );
           continue;
         }
         showApiErrorToast(err);

@@ -76,6 +76,7 @@ function SetupInner() {
               quickStartLoading={s.quickStartLoading}
               onStartLearning={s.startLearning}
               onSkip={s.skipContent}
+              skipLoading={s.skipLoading}
               onTryDemo={s.tryDemo}
               demoLoading={s.demoLoading}
               t={s.t}

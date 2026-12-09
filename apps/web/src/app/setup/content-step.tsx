@@ -27,6 +27,7 @@ interface ContentStepProps {
   quickStartLoading: boolean;
   onStartLearning: () => void;
   onSkip: () => void;
+  skipLoading?: boolean;
   onTryDemo: () => void;
   demoLoading: boolean;
   t: (key: string) => string;
@@ -38,7 +39,7 @@ export function ContentStep({
   url, onUrlChange, urlError, onValidateUrl,
   autoScrape, onAutoScrapeChange,
   isCanvasDetected, canvasSessionValid, canvasAuthenticating,
-  onAuthCanvas, onQuickStart, quickStartLoading, onStartLearning, onSkip, onTryDemo, demoLoading, t,
+  onAuthCanvas, onQuickStart, quickStartLoading, onStartLearning, onSkip, skipLoading = false, onTryDemo, demoLoading, t,
 }: ContentStepProps) {
   const [tab, setTab] = useState<ContentTab>("upload");
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -263,7 +264,8 @@ export function ContentStep({
         <button
           type="button"
           onClick={onSkip}
-          className="h-10 px-4 text-sm text-muted-foreground hover:text-foreground"
+          disabled={skipLoading || quickStartLoading || demoLoading}
+          className="h-10 px-4 text-sm text-muted-foreground hover:text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {t("setup.skipContent")}
         </button>

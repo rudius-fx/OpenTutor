@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { hasLostSession } from "@/lib/auth-session";
 import { useCourseStore } from "@/store/course";
@@ -50,6 +50,10 @@ export function useDashboardData() {
   const router = useRouter();
   const t = useT();
   const tf = useTF();
+  const tRef = useRef(t);
+  const tfRef = useRef(tf);
+  tRef.current = t;
+  tfRef.current = tf;
   const { courses, loading, error } = useCourseStore();
 
   const [health, setHealth] = useState<HealthStatus | null>(
@@ -90,11 +94,7 @@ export function useDashboardData() {
       return;
     }
 
-    // No courses after a successful fetch — check onboarded flag
-    const onboarded = window.localStorage.getItem("opentutor_onboarded");
-    if (!onboarded) {
-      router.replace("/setup");
-    }
+    // 无课程时直接停留在首页，由统一入口进入 /new，不再强制跳转多步 /setup 向导。
   }, [router, courses, loading, error, fetchTriggered]);
 
   // Load courses and health + init study notifications
@@ -160,36 +160,54 @@ export function useDashboardData() {
       .catch((e) => console.error("[Dashboard] notifications fetch failed:", e));
   }, []);
 
-  // Fetch pending approval tasks
+  // Fetch pending approval tasks（单次 O(1) 请求拉取当前用户全部任务，按课程 ID 关联名称）
   useEffect(() => {
-    if (courses.length === 0) return;
+    if (courses.length === 0) {
+      setPendingTasks([]);
+      return;
+    }
     let cancelled = false;
+    const courseNameById = new Map(courses.map((c) => [c.id, c.name]));
     const fetchPendingTasks = async () => {
-      const pending: PendingTaskSummary[] = [];
-      await Promise.all(
-        courses.map(async (course) => {
-          try {
-            const tasks = await listAgentTasks(course.id);
-            tasks
-              .filter((task) => task.status === "pending_approval")
-              .forEach((task) => pending.push({ ...task, courseName: course.name }));
-          } catch (e) { console.warn("[Dashboard] tasks fetch failed for course %s:", course.id, e); }
-        }),
-      );
-      pending.sort((a, b) => new Date(b.created_at ?? 0).getTime() - new Date(a.created_at ?? 0).getTime());
-      if (!cancelled) setPendingTasks(pending.slice(0, 8));
+      try {
+        const tasks = await listAgentTasks();
+        if (cancelled) return;
+        const pending: PendingTaskSummary[] = tasks
+          .filter((task) => task.status === "pending_approval")
+          .map((task) => ({
+            ...task,
+            courseName: (task.course_id ? courseNameById.get(task.course_id) : undefined) ?? "",
+          }));
+        pending.sort((a, b) => new Date(b.created_at ?? 0).getTime() - new Date(a.created_at ?? 0).getTime());
+        setPendingTasks(pending.slice(0, 8));
+      } catch (e) {
+        console.warn("[Dashboard] tasks fetch failed:", e);
+      }
     };
     void fetchPendingTasks();
     return () => { cancelled = true; };
   }, [courses]);
 
-  // Cross-course knowledge density
+  // Cross-course knowledge density（仅当 LOOM 特性开启时才查询，避免关闭时逐课刷 404）
   useEffect(() => {
-    if (courses.length < 2) return;
+    if (courses.length < 2) {
+      setKnowledgeDensity(null);
+      return;
+    }
     let cancelled = false;
     const fetchDensity = async () => {
+      try {
+        const flags = await getFeatureFlags();
+        if (cancelled || !flags.loom) {
+          if (!cancelled) setKnowledgeDensity(null);
+          return;
+        }
+      } catch {
+        return;
+      }
       const conceptFreq = new Map<string, { count: number; display: string }>();
       for (const course of courses) {
+        if (cancelled) return;
         try {
           const graph = await getKnowledgeGraph(course.id);
           const seenInCourse = new Set<string>();
@@ -214,7 +232,7 @@ export function useDashboardData() {
     return () => { cancelled = true; };
   }, [courses]);
 
-  // Goal-driven dashboard data: upcoming deadlines + mode recommendations
+  // Goal-driven dashboard data（O(1) 单次拉取全部 active goals + 低并发拉取进度，且不因语言初始化重跑）
   useEffect(() => {
     if (courses.length === 0) {
       setUpcomingDeadlines([]);
@@ -225,14 +243,32 @@ export function useDashboardData() {
     const fetchGoalDrivenDashboardData = async () => {
       const deadlineItems: Array<StudyGoal & { courseName: string }> = [];
       const next: ModeRecommendation[] = [];
-      await Promise.all(
-        courses.map(async (course) => {
-          let goals: StudyGoal[] = [];
-          try {
-            goals = await listStudyGoals(course.id, "active");
-          } catch (e) {
-            console.warn("[Dashboard] goals fetch failed for course %s:", course.id, e);
-          }
+
+      let allGoals: StudyGoal[] = [];
+      try {
+        allGoals = await listStudyGoals(undefined, "active");
+      } catch (e) {
+        console.warn("[Dashboard] goals fetch failed:", e);
+      }
+      if (cancelled) return;
+
+      const goalsByCourse = new Map<string, StudyGoal[]>();
+      for (const goal of allGoals) {
+        if (!goal.course_id) continue;
+        const list = goalsByCourse.get(goal.course_id) ?? [];
+        list.push(goal);
+        goalsByCourse.set(goal.course_id, list);
+      }
+
+      // 受控低并发（最多 3 个并发）避免多门课程时瞬间打满限流桶
+      const CONCURRENCY = 3;
+      let cursor = 0;
+      const worker = async () => {
+        while (!cancelled) {
+          const idx = cursor++;
+          if (idx >= courses.length) return;
+          const course = courses[idx];
+          const goals = goalsByCourse.get(course.id) ?? [];
           const deadlines = buildGoalDeadlineSnapshots(goals);
           for (const deadline of deadlines) {
             if (deadline.daysLeft >= -1 && deadline.daysLeft <= 30) {
@@ -241,28 +277,33 @@ export function useDashboardData() {
           }
 
           const currentMode = getCourseMode(course);
-          if (!currentMode) return;
+          if (!currentMode) continue;
           const progress =
             currentMode === "course_following" || currentMode === "self_paced"
               ? await getCourseProgress(course.id).catch(() => null)
               : null;
+          if (cancelled) return;
           const suggestion = evaluateModeSuggestion({
             currentMode,
             deadlines,
             progress,
-            t,
-            tf,
+            t: tRef.current,
+            tf: tfRef.current,
           });
-          if (!suggestion) return;
-          if (isModeRecommendationSnoozed(course.id, suggestion.recommendationKey)) return;
+          if (!suggestion) continue;
+          if (isModeRecommendationSnoozed(course.id, suggestion.recommendationKey)) continue;
           next.push({
             courseId: course.id,
             courseName: course.name,
             currentMode,
             ...suggestion,
           });
-        }),
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, courses.length) }, () => worker()),
       );
+
       if (cancelled) return;
       deadlineItems.sort((a, b) => new Date(a.target_date!).getTime() - new Date(b.target_date!).getTime());
       setUpcomingDeadlines(deadlineItems.slice(0, 10));
@@ -270,7 +311,7 @@ export function useDashboardData() {
     };
     void fetchGoalDrivenDashboardData();
     return () => { cancelled = true; };
-  }, [courses, t, tf]);
+  }, [courses]);
 
   // Fetch weekly report and mastery overview
   useEffect(() => {
