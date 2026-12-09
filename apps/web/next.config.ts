@@ -62,6 +62,16 @@ const nextConfig: NextConfig = {
           destination: `${API_URL}/chat/`,
         },
         {
+          // FastAPI serves course listing/creation on `/api/courses/` and issues an
+          // internal 307 redirect when Next.js strips the trailing slash via :path*.
+          source: "/api/courses",
+          destination: `${API_URL}/courses/`,
+        },
+        {
+          source: "/api/courses/",
+          destination: `${API_URL}/courses/`,
+        },
+        {
           source: "/api/:path*",
           destination: `${API_URL}/:path*`,
         },

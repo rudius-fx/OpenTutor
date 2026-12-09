@@ -258,3 +258,48 @@ async def test_fake_device_token_cannot_bypass_csrf_when_auth_disabled(device_au
         )
         assert res.status_code == 403
         assert res.json()["code"] == "csrf_error"
+
+
+def test_local_config_env_in_place_fallback_on_permission_error(monkeypatch, tmp_path):
+    from services.llm import local_config
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("# comment\nLLM_PROVIDER=deepseek\nLLM_MODEL=deepseek-chat\n", encoding="utf-8")
+
+    def _deny(*_args, **_kwargs):
+        raise PermissionError("read-only parent dir")
+
+    monkeypatch.setattr(local_config, "set_key", _deny)
+    monkeypatch.setattr(local_config, "unset_key", _deny)
+
+    local_config._set_env_key(env_file, "LLM_MODEL", "deepseek-reasoner")
+    local_config._set_env_key(env_file, "OPENAI_API_KEY", "sk-test")
+    local_config._unset_env_key(env_file, "LLM_PROVIDER")
+
+    content = env_file.read_text(encoding="utf-8")
+    assert "# comment" in content
+    assert "LLM_MODEL=deepseek-reasoner" in content
+    assert "OPENAI_API_KEY=sk-test" in content
+    assert "LLM_PROVIDER=" not in content
+
+
+@pytest.mark.asyncio
+async def test_courses_overview_accessible_with_device_token(device_auth_env):
+    from routers import courses as courses_router
+
+    _client, factory, _user, _course, jwt_token, _settings = device_auth_env
+    app = FastAPI()
+    app.include_router(courses_router.router, prefix="/api/courses")
+
+    async def override_db():
+        async with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_db
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://test") as c:
+        res = await c.get("/api/courses/overview", headers={"Authorization": f"Bearer {jwt_token}"})
+        assert res.status_code == 200
+        assert len(res.json()) == 1
+
+

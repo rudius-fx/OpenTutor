@@ -322,8 +322,8 @@ if (!obsidian) {
     }
 
     async fetchCourses() {
-      // 必须保留尾斜杠，避开 FastAPI 307 重定向丢失 Authorization 头
-      const res = await this.apiRequest("GET", "/api/courses/");
+      // 使用无尾斜杠的 /api/courses/overview，彻底避开 Next.js rewrite 剥离尾斜杠后触发 FastAPI 307 泄露内网地址
+      const res = await this.apiRequest("GET", "/api/courses/overview");
       if (res.status === 401) {
         throw new Error("设备令牌无效或已被吊销，请重新配对");
       }

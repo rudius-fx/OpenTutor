@@ -120,9 +120,51 @@ def get_llm_runtime_config() -> dict[str, Any]:
     }
 
 
+def _rewrite_env_in_place(env_path: Path, env_key: str, value: str | None) -> None:
+    """当代码目录只读但 .env 文件本身可写时，原地更新或删除指定键（避免同目录建临时文件触发 PermissionError）。"""
+    existing = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
+    lines = existing.splitlines(keepends=True)
+    prefix = f"{env_key}="
+    new_lines: list[str] = []
+    replaced = False
+
+    for line in lines:
+        stripped = line.lstrip()
+        if stripped.startswith(prefix) or stripped.startswith(f"export {prefix}"):
+            if value is not None and not replaced:
+                new_lines.append(f"{env_key}={value}\n")
+                replaced = True
+            # 若 value is None（删除）或重复键则跳过
+            continue
+        new_lines.append(line)
+
+    if value is not None and not replaced:
+        if new_lines and not new_lines[-1].endswith("\n"):
+            new_lines[-1] = new_lines[-1] + "\n"
+        new_lines.append(f"{env_key}={value}\n")
+
+    with env_path.open("w", encoding="utf-8") as fh:
+        fh.writelines(new_lines)
+
+
+def _set_env_key(env_path: Path, env_key: str, value: str) -> None:
+    try:
+        set_key(env_path, env_key, value, quote_mode="never")
+    except PermissionError:
+        _rewrite_env_in_place(env_path, env_key, value)
+
+
+def _unset_env_key(env_path: Path, env_key: str) -> None:
+    try:
+        unset_key(env_path, env_key, quote_mode="never")
+    except PermissionError:
+        _rewrite_env_in_place(env_path, env_key, None)
+
+
 def update_llm_runtime_config(payload: dict[str, Any]) -> dict[str, Any]:
     env_path = _env_path()
-    env_path.touch(exist_ok=True)
+    if not env_path.exists():
+        env_path.touch(exist_ok=True)
 
     updates: dict[str, Any] = {}
     if "provider" in payload:
@@ -139,8 +181,9 @@ def update_llm_runtime_config(payload: dict[str, Any]) -> dict[str, Any]:
         attr_field = LOCAL_BASE_URL_FIELD.get(target_provider)
         if env_key and attr_field:
             base_url = str(payload["base_url"]).strip().rstrip("/")
-            env_path.touch(exist_ok=True)
-            set_key(env_path, env_key, base_url, quote_mode="never")
+            if not env_path.exists():
+                env_path.touch(exist_ok=True)
+            _set_env_key(env_path, env_key, base_url)
             setattr(settings, attr_field, base_url)
             os.environ[env_key] = base_url
 
@@ -154,10 +197,10 @@ def update_llm_runtime_config(payload: dict[str, Any]) -> dict[str, Any]:
     for field, value in updates.items():
         env_name = LLM_ENV_FIELDS[field]
         if value == "":
-            unset_key(env_path, env_name, quote_mode="never")
+            _unset_env_key(env_path, env_name)
         else:
             serialized = "true" if value is True else "false" if value is False else str(value)
-            set_key(env_path, env_name, serialized, quote_mode="never")
+            _set_env_key(env_path, env_name, serialized)
         _apply_runtime_setting(field, value)
 
     _refresh_llm_registry()

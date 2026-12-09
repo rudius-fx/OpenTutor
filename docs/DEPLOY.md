@@ -370,6 +370,11 @@ sudo chown -R dsh:dsh /home/dsh/OpenTutor
 # 不会破坏 .venv/bin 里的可执行文件，也不会给普通文件乱加 +x
 sudo chmod -R o+rX /home/dsh/OpenTutor
 chmod 711 /home/dsh
+# apps/api/.env 由运行用户 www 在设置页保存 LLM 配置时写入，必须归 www 且仅本人可读写
+if [ -f /home/dsh/OpenTutor/apps/api/.env ]; then
+  sudo chown www:www /home/dsh/OpenTutor/apps/api/.env
+  sudo chmod 600 /home/dsh/OpenTutor/apps/api/.env
+fi
 ```
 
 ### 验证
