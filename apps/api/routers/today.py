@@ -364,7 +364,7 @@ async def get_today_queue(
         info = sprint_of(course)
 
         for index, card in enumerate(raw_cards):
-            if not isinstance(card, dict):
+            if not isinstance(card, dict) or card.get("is_archived") is True:
                 continue
             fsrs = card.get("fsrs")
             if not isinstance(fsrs, dict):

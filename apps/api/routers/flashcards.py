@@ -1,11 +1,13 @@
 """Flashcard + FSRS spaced repetition API endpoints."""
 
+import json
 import logging
 import uuid
 from datetime import datetime, timezone
+from typing import Literal
 
-from fastapi import APIRouter, Depends
-from libs.exceptions import AppError, NotFoundError, reraise_as_app_error
+from fastapi import APIRouter, Depends, Path, Query
+from libs.exceptions import NotFoundError, ValidationError, reraise_as_app_error
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -13,14 +15,82 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from database import get_db
+from models.content import CourseContentTree
+from models.generated_asset import GeneratedAsset
 from models.user import User
 from services.auth.dependency import get_current_user
+from services.content.subtree import collect_subtree_nodes
 from services.course_access import get_course_or_404
 from services.llm.readiness import ensure_llm_ready
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+FLASHCARD_ASSET_TYPES = ("flashcards", "flashcard")
+
+
+def _extract_asset_content_and_cards(asset: GeneratedAsset) -> tuple[dict, list]:
+    """Safely parse GeneratedAsset.content (dict or JSON string) and return (content_dict, cards_list)."""
+    content = asset.content
+    if isinstance(content, str):
+        try:
+            content = json.loads(content)
+        except (ValueError, TypeError):
+            return {}, []
+    if not isinstance(content, dict):
+        return {}, []
+    raw_cards = content.get("cards")
+    if not isinstance(raw_cards, list):
+        return content, []
+    return content, raw_cards
+
+
+def _asset_metadata_dict(asset: GeneratedAsset) -> dict:
+    meta = getattr(asset, "metadata_", None)
+    return meta if isinstance(meta, dict) else {}
+
+
+def _card_matches_scope(card: dict, batch: GeneratedAsset, allowed_node_ids: set[str] | None) -> bool:
+    if allowed_node_ids is None:
+        return True
+    node_id = card.get("content_node_id") or _asset_metadata_dict(batch).get("content_node_id")
+    return isinstance(node_id, str) and node_id in allowed_node_ids
+
+
+async def _resolve_allowed_node_ids(
+    db: AsyncSession,
+    course_id: uuid.UUID,
+    content_node_id: uuid.UUID | None,
+    include_descendants: bool,
+) -> set[str] | None:
+    if content_node_id is None:
+        return None
+    subtree = await collect_subtree_nodes(db, course_id, content_node_id)
+    if subtree is None:
+        raise NotFoundError("Content node not found")
+    if include_descendants:
+        return {str(node.id) for node in subtree}
+    return {str(content_node_id)}
+
+
+async def _get_owned_flashcard_asset_or_404(
+    db: AsyncSession,
+    batch_id: uuid.UUID,
+    user_id: uuid.UUID,
+) -> GeneratedAsset:
+    result = await db.execute(
+        select(GeneratedAsset).where(
+            GeneratedAsset.batch_id == batch_id,
+            GeneratedAsset.user_id == user_id,
+            GeneratedAsset.asset_type.in_(FLASHCARD_ASSET_TYPES),
+            GeneratedAsset.is_archived.is_(False),
+        )
+    )
+    asset = result.scalar_one_or_none()
+    if asset is None:
+        raise NotFoundError("Flashcard batch", batch_id)
+    return asset
 
 
 class GenerateRequest(BaseModel):
@@ -34,7 +104,7 @@ class ReviewRequest(BaseModel):
     card: dict
     rating: int = Field(ge=1, le=4)  # 1=Again, 2=Hard, 3=Good, 4=Easy
     batch_id: uuid.UUID | None = None
-    card_index: int | None = None
+    card_index: int | None = Field(default=None, ge=0)
 
 
 class SaveGeneratedFlashcardsRequest(BaseModel):
@@ -42,18 +112,41 @@ class SaveGeneratedFlashcardsRequest(BaseModel):
     cards: list[dict]
     title: str | None = None
     replace_batch_id: uuid.UUID | None = None
+    content_node_id: uuid.UUID | None = None
+
+
+class UpdateFlashcardRequest(BaseModel):
+    front: str | None = Field(default=None, max_length=5000)
+    back: str | None = Field(default=None, max_length=5000)
+    difficulty: Literal["easy", "medium", "hard"] | None = None
+
+
+class CardRef(BaseModel):
+    batch_id: uuid.UUID
+    card_index: int = Field(ge=0)
+
+
+class BatchArchiveCardsRequest(BaseModel):
+    items: list[CardRef] = Field(min_length=1, max_length=200)
 
 
 @router.post("/generate", summary="Generate flashcards", description="Generate flashcards from course content using LLM and FSRS scheduling.")
-async def generate_flashcards(body: GenerateRequest, db: AsyncSession = Depends(get_db)):
+async def generate_flashcards(
+    body: GenerateRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Generate flashcards from course content using LLM + FSRS."""
-    from services.spaced_repetition.flashcards import generate_flashcards
+    from services.spaced_repetition.flashcards import generate_flashcards as generate_flashcards_svc
 
+    await get_course_or_404(db, body.course_id, user_id=user.id)
     await ensure_llm_ready("Flashcard generation")
     try:
-        cards = await generate_flashcards(
+        cards = await generate_flashcards_svc(
             db, body.course_id, body.content_node_id, body.count, mode=body.mode
         )
+    except (NotFoundError, ValidationError):
+        raise
     except (ConnectionError, TimeoutError, ValueError, KeyError, RuntimeError) as exc:
         reraise_as_app_error(exc, "Flashcard generation failed")
     except SQLAlchemyError as exc:
@@ -70,33 +163,31 @@ async def review_flashcard_endpoint(
     """Review a flashcard and get FSRS scheduling result."""
     from services.spaced_repetition.flashcards import review_flashcard
 
+    # Pre-validate target persisted card BEFORE computing side effects / emitting events
+    target_asset: GeneratedAsset | None = None
+    target_content: dict = {}
+    target_cards: list = []
+    if body.batch_id is not None and body.card_index is not None:
+        target_asset = await _get_owned_flashcard_asset_or_404(db, body.batch_id, user.id)
+        target_content, target_cards = _extract_asset_content_and_cards(target_asset)
+        if not (0 <= body.card_index < len(target_cards)):
+            raise NotFoundError("Flashcard", f"{body.batch_id}:{body.card_index}")
+        stored_card = target_cards[body.card_index]
+        if not isinstance(stored_card, dict) or stored_card.get("is_archived") is True:
+            raise NotFoundError("Flashcard", f"{body.batch_id}:{body.card_index}")
+
     updated_card = review_flashcard(body.card, body.rating)
 
     # Persist FSRS state back to the GeneratedAsset in the database.
-    # Note: read-modify-write on JSON column without row-level locking.
-    # Safe under SQLite (serialized writes) but would need SELECT ... FOR UPDATE
-    # if migrated to PostgreSQL with concurrent reviewers.
-    if body.batch_id is not None and body.card_index is not None:
-        from models.generated_asset import GeneratedAsset
-
-        result = await db.execute(
-            select(GeneratedAsset).where(
-                GeneratedAsset.batch_id == body.batch_id,
-                GeneratedAsset.user_id == user.id,
-                GeneratedAsset.is_archived == False,  # noqa: E712
-            )
-        )
-        asset = result.scalar_one_or_none()
-        if asset and asset.content:
-            cards = list(asset.content.get("cards", []))
-            if 0 <= body.card_index < len(cards):
-                cards[body.card_index] = {
-                    **cards[body.card_index],
-                    "fsrs": updated_card.get("fsrs", {}),
-                }
-                # Copy list + card dict and explicitly mark modified so SQLAlchemy emits UPDATE
-                asset.content = {**asset.content, "cards": cards}
-                flag_modified(asset, "content")
+    if target_asset is not None and body.card_index is not None:
+        cards_copy = list(target_cards)
+        cards_copy[body.card_index] = {
+            **cards_copy[body.card_index],
+            "fsrs": updated_card.get("fsrs", {}),
+        }
+        # Copy list + card dict and explicitly mark modified so SQLAlchemy emits UPDATE
+        target_asset.content = {**target_content, "cards": cards_copy}
+        flag_modified(target_asset, "content")
 
     # Emit standardized learning event for analytics + plugin hooks
     try:
@@ -114,7 +205,7 @@ async def review_flashcard_endpoint(
     except (SQLAlchemyError, ValueError, TypeError):
         logger.exception("Flashcard learning event emission failed (best-effort)")
 
-    # Sync flashcard review to LOOM concept mastery (bridges flashcard ↔ knowledge graph)
+    # Sync flashcard review to LOOM concept mastery (bridges flashcard <-> knowledge graph)
     concept_names = body.card.get("knowledge_points") or body.card.get("concepts") or []
     if isinstance(concept_names, str):
         concept_names = [concept_names]
@@ -127,9 +218,9 @@ async def review_flashcard_endpoint(
             for concept in concept_names[:5]:  # Cap to avoid excessive DB ops
                 await update_concept_mastery(db, user.id, str(concept), cid, correct=is_correct, question_type="free_response")
         except ImportError:
-            logger.warning("Flashcard → LOOM mastery sync failed: services.loom_mastery not found")
+            logger.warning("Flashcard -> LOOM mastery sync failed: services.loom_mastery not found")
         except (SQLAlchemyError, ValueError, KeyError):
-            logger.debug("Flashcard → LOOM mastery sync failed (best-effort)")
+            logger.debug("Flashcard -> LOOM mastery sync failed (best-effort)")
 
     # Single commit covers FSRS persistence, analytics event, and mastery sync
     await db.commit()
@@ -140,6 +231,131 @@ async def review_flashcard_endpoint(
     }
 
 
+@router.post("/cards/batch-archive", summary="Batch archive flashcards", description="Soft-archive multiple flashcards in place without shifting card indices.")
+async def batch_archive_flashcards(
+    body: BatchArchiveCardsRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    batch_ids = list({item.batch_id for item in body.items})
+    result = await db.execute(
+        select(GeneratedAsset).where(
+            GeneratedAsset.batch_id.in_(batch_ids),
+            GeneratedAsset.user_id == user.id,
+            GeneratedAsset.asset_type.in_(FLASHCARD_ASSET_TYPES),
+            GeneratedAsset.is_archived.is_(False),
+        )
+    )
+    assets_by_batch = {asset.batch_id: asset for asset in result.scalars().all()}
+
+    indices_by_batch: dict[uuid.UUID, list[int]] = {}
+    for ref in body.items:
+        indices_by_batch.setdefault(ref.batch_id, []).append(ref.card_index)
+
+    archived_items: list[dict] = []
+    for batch_id, indices in indices_by_batch.items():
+        asset = assets_by_batch.get(batch_id)
+        if asset is None:
+            continue
+        content, raw_cards = _extract_asset_content_and_cards(asset)
+        cards_copy = list(raw_cards)
+        changed = False
+        seen_idx: set[int] = set()
+        for idx in indices:
+            if idx in seen_idx or not (0 <= idx < len(cards_copy)):
+                continue
+            seen_idx.add(idx)
+            card = cards_copy[idx]
+            if not isinstance(card, dict) or card.get("is_archived") is True:
+                continue
+            cards_copy[idx] = {**card, "is_archived": True}
+            archived_items.append({"batch_id": str(batch_id), "card_index": idx})
+            changed = True
+        if changed:
+            asset.content = {**content, "cards": cards_copy}
+            flag_modified(asset, "content")
+
+    if archived_items:
+        await db.commit()
+    return {"archived_count": len(archived_items), "items": archived_items}
+
+
+@router.patch("/cards/{batch_id}/{card_index}", summary="Update a flashcard", description="Edit a single flashcard's front, back, or difficulty in place.")
+async def update_flashcard(
+    batch_id: uuid.UUID,
+    body: UpdateFlashcardRequest,
+    card_index: int = Path(..., ge=0),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    asset = await _get_owned_flashcard_asset_or_404(db, batch_id, user.id)
+    content, raw_cards = _extract_asset_content_and_cards(asset)
+    if not (0 <= card_index < len(raw_cards)):
+        raise NotFoundError("Flashcard", f"{batch_id}:{card_index}")
+
+    existing = raw_cards[card_index]
+    if not isinstance(existing, dict) or existing.get("is_archived") is True:
+        raise NotFoundError("Flashcard", f"{batch_id}:{card_index}")
+
+    fields = body.model_fields_set
+    updated = {**existing}
+
+    if "front" in fields:
+        cleaned_front = (body.front or "").strip()
+        if not cleaned_front:
+            raise ValidationError("Flashcard front cannot be empty.")
+        updated["front"] = cleaned_front
+
+    if "back" in fields:
+        cleaned_back = (body.back or "").strip()
+        if not cleaned_back:
+            raise ValidationError("Flashcard back cannot be empty.")
+        updated["back"] = cleaned_back
+
+    if "difficulty" in fields:
+        if body.difficulty is None:
+            raise ValidationError("Flashcard difficulty cannot be null.")
+        updated["difficulty"] = body.difficulty
+
+    cards_copy = list(raw_cards)
+    cards_copy[card_index] = updated
+    asset.content = {**content, "cards": cards_copy}
+    flag_modified(asset, "content")
+    await db.commit()
+
+    return {
+        **updated,
+        "batch_id": str(asset.batch_id),
+        "card_index": card_index,
+    }
+
+
+@router.delete("/cards/{batch_id}/{card_index}", summary="Archive a flashcard", description="Soft-archive a single flashcard in place (idempotent, preserves card indices).")
+async def delete_flashcard(
+    batch_id: uuid.UUID,
+    card_index: int = Path(..., ge=0),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    asset = await _get_owned_flashcard_asset_or_404(db, batch_id, user.id)
+    content, raw_cards = _extract_asset_content_and_cards(asset)
+    if not (0 <= card_index < len(raw_cards)):
+        raise NotFoundError("Flashcard", f"{batch_id}:{card_index}")
+
+    existing = raw_cards[card_index]
+    if not isinstance(existing, dict):
+        raise NotFoundError("Flashcard", f"{batch_id}:{card_index}")
+
+    if existing.get("is_archived") is not True:
+        cards_copy = list(raw_cards)
+        cards_copy[card_index] = {**existing, "is_archived": True}
+        asset.content = {**content, "cards": cards_copy}
+        flag_modified(asset, "content")
+        await db.commit()
+
+    return {"archived": True, "batch_id": str(asset.batch_id), "card_index": card_index}
+
+
 @router.post("/generated/save", summary="Save generated flashcards", description="Persist a batch of generated flashcards as a reusable asset.")
 async def save_generated_flashcards(
     body: SaveGeneratedFlashcardsRequest,
@@ -147,6 +363,29 @@ async def save_generated_flashcards(
     db: AsyncSession = Depends(get_db),
 ):
     course = await get_course_or_404(db, body.course_id, user_id=user.id)
+
+    if body.content_node_id is not None:
+        node_check = await db.execute(
+            select(CourseContentTree.id).where(
+                CourseContentTree.id == body.content_node_id,
+                CourseContentTree.course_id == body.course_id,
+            )
+        )
+        if node_check.scalar_one_or_none() is None:
+            raise ValidationError("Target content_node_id does not belong to this course.")
+
+    normalized_cards: list[dict] = []
+    node_id_str = str(body.content_node_id) if body.content_node_id is not None else None
+    for card in body.cards:
+        if isinstance(card, dict):
+            if node_id_str and not card.get("content_node_id"):
+                normalized_cards.append({**card, "content_node_id": node_id_str})
+            else:
+                normalized_cards.append(card)
+
+    metadata: dict = {"count": len(normalized_cards)}
+    if node_id_str:
+        metadata["content_node_id"] = node_id_str
 
     from services.generated_assets import save_generated_asset
 
@@ -157,8 +396,8 @@ async def save_generated_flashcards(
             course_id=body.course_id,
             asset_type="flashcards",
             title=body.title or course.name,
-            content={"cards": body.cards},
-            metadata={"count": len(body.cards)},
+            content={"cards": normalized_cards},
+            metadata=metadata,
             replace_batch_id=body.replace_batch_id,
         )
     except ValueError as exc:
@@ -189,6 +428,8 @@ async def list_generated_flashcards(
 @router.get("/lector-order/{course_id}", summary="Get LECTOR-ordered flashcards", description="Return due flashcards ordered by LECTOR semantic priority instead of FSRS due date.")
 async def get_lector_ordered_flashcards(
     course_id: uuid.UUID,
+    content_node_id: uuid.UUID | None = Query(default=None),
+    include_descendants: bool = Query(default=True),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -196,10 +437,10 @@ async def get_lector_ordered_flashcards(
 
     Merges LECTOR concept priority with flashcard content for a semantically-aware review order.
     """
-    from models.generated_asset import GeneratedAsset
     from services.lector import get_smart_review_session
 
     await get_course_or_404(db, course_id, user_id=user.id)
+    allowed_node_ids = await _resolve_allowed_node_ids(db, course_id, content_node_id, include_descendants)
 
     # Get LECTOR priority order
     review_items = await get_smart_review_session(db, user.id, course_id, max_items=30)
@@ -220,8 +461,8 @@ async def get_lector_ordered_flashcards(
         select(GeneratedAsset).where(
             GeneratedAsset.user_id == user.id,
             GeneratedAsset.course_id == course_id,
-            GeneratedAsset.asset_type == "flashcards",
-            GeneratedAsset.is_archived == False,  # noqa: E712
+            GeneratedAsset.asset_type.in_(FLASHCARD_ASSET_TYPES),
+            GeneratedAsset.is_archived.is_(False),
         )
     )
     batches = result.scalars().all()
@@ -230,11 +471,16 @@ async def get_lector_ordered_flashcards(
     scored_cards: list[tuple[float, int, dict]] = []
 
     for batch in batches:
-        cards = (batch.content or {}).get("cards", [])
+        _, cards = _extract_asset_content_and_cards(batch)
         for idx, card in enumerate(cards):
+            if not isinstance(card, dict) or card.get("is_archived") is True:
+                continue
+            if not _card_matches_scope(card, batch, allowed_node_ids):
+                continue
+
             fsrs = card.get("fsrs")
             is_due = True
-            if fsrs and fsrs.get("due"):
+            if isinstance(fsrs, dict) and fsrs.get("due"):
                 try:
                     due_dt = datetime.fromisoformat(fsrs["due"].replace("Z", "+00:00"))
                     is_due = due_dt <= now
@@ -246,7 +492,7 @@ async def get_lector_ordered_flashcards(
 
             # Score by LECTOR concept match
             front = (card.get("front") or "").lower()
-            concept = card.get("concept", "").lower()
+            concept = (card.get("concept") or "").lower()
             priority_score = 999.0  # Default: no concept match
             reason = "due"
 
@@ -278,6 +524,8 @@ async def get_lector_ordered_flashcards(
 @router.get("/due/{course_id}", summary="List due flashcards", description="Return flashcards due for review today across all saved batches.")
 async def get_due_flashcards(
     course_id: uuid.UUID,
+    content_node_id: uuid.UUID | None = Query(default=None),
+    include_descendants: bool = Query(default=True),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -286,16 +534,15 @@ async def get_due_flashcards(
     Scans all active flashcard batches and returns cards whose FSRS `due` date
     is at or before the current time, plus any new cards (no FSRS data yet).
     """
-    from models.generated_asset import GeneratedAsset
-
     await get_course_or_404(db, course_id, user_id=user.id)
+    allowed_node_ids = await _resolve_allowed_node_ids(db, course_id, content_node_id, include_descendants)
 
     result = await db.execute(
         select(GeneratedAsset).where(
             GeneratedAsset.user_id == user.id,
             GeneratedAsset.course_id == course_id,
-            GeneratedAsset.asset_type == "flashcards",
-            GeneratedAsset.is_archived == False,  # noqa: E712
+            GeneratedAsset.asset_type.in_(FLASHCARD_ASSET_TYPES),
+            GeneratedAsset.is_archived.is_(False),
         )
     )
     batches = result.scalars().all()
@@ -304,15 +551,20 @@ async def get_due_flashcards(
     due_cards: list[dict] = []
 
     for batch in batches:
-        cards = (batch.content or {}).get("cards", [])
+        _, cards = _extract_asset_content_and_cards(batch)
         for idx, card in enumerate(cards):
+            if not isinstance(card, dict) or card.get("is_archived") is True:
+                continue
+            if not _card_matches_scope(card, batch, allowed_node_ids):
+                continue
+
             card_meta = {
                 **card,
                 "batch_id": str(batch.batch_id),
                 "card_index": idx,
             }
             fsrs = card.get("fsrs")
-            if not fsrs:
+            if not isinstance(fsrs, dict) or not fsrs:
                 # New card — always due
                 due_cards.append(card_meta)
             else:

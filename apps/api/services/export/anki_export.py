@@ -44,8 +44,8 @@ async def export_flashcards_to_anki(
     stmt = select(GeneratedAsset).where(
         GeneratedAsset.user_id == user_id,
         GeneratedAsset.course_id == course_id,
-        GeneratedAsset.asset_type == "flashcards",
-        GeneratedAsset.is_archived == False,  # noqa: E712
+        GeneratedAsset.asset_type.in_(("flashcards", "flashcard")),
+        GeneratedAsset.is_archived.is_(False),
     )
     if batch_id:
         stmt = stmt.where(GeneratedAsset.batch_id == batch_id)
@@ -77,6 +77,8 @@ async def export_flashcards_to_anki(
     for batch in batches:
         cards = (batch.content or {}).get("cards", [])
         for card in cards:
+            if not isinstance(card, dict) or card.get("is_archived") is True:
+                continue
             front = card.get("front", "").strip()
             back = card.get("back", "").strip()
             if front and back:
