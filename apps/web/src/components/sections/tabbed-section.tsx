@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, Suspense, useState } from "react";
+import { type ReactNode, Suspense, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 
 export interface TabDef<T extends string> {
@@ -24,6 +24,7 @@ interface TabbedSectionProps<T extends string> {
   /** External override — when set, the tab switches to this value and the prop is cleared. */
   externalTab?: T | null;
   onExternalTabConsumed?: () => void;
+  onActiveTabChange?: (tab: T) => void;
   children: (activeTab: T) => ReactNode;
 }
 
@@ -33,6 +34,7 @@ export function TabbedSection<T extends string>({
   testId,
   externalTab,
   onExternalTabConsumed,
+  onActiveTabChange,
   children,
 }: TabbedSectionProps<T>) {
   const [activeTab, setActiveTab] = useState<T>(defaultTab);
@@ -45,6 +47,10 @@ export function TabbedSection<T extends string>({
     tabs.find((tab) => tab.id === defaultTab)?.id ??
     tabs[0]?.id ??
     defaultTab;
+
+  useEffect(() => {
+    onActiveTabChange?.(resolvedActiveTab);
+  }, [resolvedActiveTab, onActiveTabChange]);
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden" data-testid={testId}>

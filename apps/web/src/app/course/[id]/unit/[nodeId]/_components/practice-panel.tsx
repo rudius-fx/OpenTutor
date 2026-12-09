@@ -1,7 +1,8 @@
 "use client";
 
-import { Suspense, lazy } from "react";
+import { Suspense, lazy, useState } from "react";
 import { Button } from "@/components/ui/button";
+import type { PracticeTab } from "@/components/sections/practice-section";
 import type { QuizDifficulty } from "./unit-utils";
 
 const PracticeSection = lazy(() =>
@@ -44,6 +45,8 @@ export function PracticePanel({
   onGenerateQuiz,
   t,
 }: PracticePanelProps) {
+  const [activeTab, setActiveTab] = useState<PracticeTab>("quiz");
+
   return (
     <section
       data-testid="unit-practice-panel"
@@ -83,35 +86,37 @@ export function PracticePanel({
           </button>
         </div>
 
-        <div className="ml-auto flex items-center gap-1.5">
-          <select
-            value={difficultyChoice}
-            onChange={(e) => onDifficultyChoiceChange(e.target.value as DifficultyChoice)}
-            aria-label={t("unit.practice.difficultyLabel")}
-            className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground"
-          >
-            <option value="auto">{t("unit.difficulty.auto")}</option>
-            <option value="easy">{t("unit.difficulty.easy")}</option>
-            <option value="medium">{t("unit.difficulty.medium")}</option>
-            <option value="hard">{t("unit.difficulty.hard")}</option>
-          </select>
+        {activeTab === "quiz" ? (
+          <div className="ml-auto flex items-center gap-1.5">
+            <select
+              value={difficultyChoice}
+              onChange={(e) => onDifficultyChoiceChange(e.target.value as DifficultyChoice)}
+              aria-label={t("unit.practice.difficultyLabel")}
+              className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+            >
+              <option value="auto">{t("unit.difficulty.auto")}</option>
+              <option value="easy">{t("unit.difficulty.easy")}</option>
+              <option value="medium">{t("unit.difficulty.medium")}</option>
+              <option value="hard">{t("unit.difficulty.hard")}</option>
+            </select>
 
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="unit-generate-quiz-btn"
-            className="h-7 px-2.5 text-xs"
-            disabled={!aiActionsEnabled || generatingQuiz}
-            onClick={() => void onGenerateQuiz()}
-          >
-            {generatingQuiz
-              ? t("unit.generating")
-              : scope === "chapter"
-                ? `+ ${t("unit.practice.generateChapter")}`
-                : `+ ${t("unit.practice.generateCourse")}`}
-          </Button>
-        </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="unit-generate-quiz-btn"
+              className="h-7 px-2.5 text-xs"
+              disabled={!aiActionsEnabled || generatingQuiz}
+              onClick={() => void onGenerateQuiz()}
+            >
+              {generatingQuiz
+                ? t("unit.generating")
+                : scope === "chapter"
+                  ? `+ ${t("unit.practice.generateChapter")}`
+                  : `+ ${t("unit.practice.generateCourse")}`}
+            </Button>
+          </div>
+        ) : null}
       </div>
 
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -128,6 +133,7 @@ export function PracticePanel({
             focusNewestTrigger={focusNewestTrigger}
             quizDifficultyHint={effectiveDifficulty}
             quizModeHint={quizModeHint}
+            onActiveTabChange={setActiveTab}
           />
         </Suspense>
       </div>

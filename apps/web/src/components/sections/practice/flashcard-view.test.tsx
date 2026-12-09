@@ -16,6 +16,9 @@ vi.mock("@/lib/api", () => ({
   reviewFlashcard: vi.fn(),
   saveGeneratedFlashcards: vi.fn(),
   listGeneratedFlashcardBatches: vi.fn(),
+  updateFlashcard: vi.fn(),
+  archiveFlashcard: vi.fn(),
+  batchArchiveFlashcards: vi.fn(),
 }));
 
 vi.mock("@/lib/api/practice", () => ({
@@ -204,5 +207,123 @@ describe("FlashcardView", () => {
         3,
       );
     });
+  });
+
+  it("edits a persisted flashcard and blocks rating shortcuts while edit dialog is open", async () => {
+    const api = await import("@/lib/api");
+    const persisted = [
+      { id: "c1", front: "What is 2+2?", back: "4", difficulty: "easy", batch_id: "b1", card_index: 0 },
+      { id: "c2", front: "Capital of France?", back: "Paris", difficulty: "medium", batch_id: "b1", card_index: 1 },
+    ];
+    (api.getLectorOrderedFlashcards as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ cards: persisted, count: 2 });
+    (api.updateFlashcard as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ...persisted[0],
+      front: "Edited 2+2?",
+      back: "Four",
+      difficulty: "hard",
+    });
+
+    render(<FlashcardView courseId="test-course" />);
+    await waitFor(() => screen.getByText("What is 2+2?"));
+
+    // Flip card, open edit dialog, press "3" key -> must NOT trigger reviewFlashcard
+    fireEvent.click(screen.getByRole("button", { name: /flashcard\.ariaQuestion/ }));
+    fireEvent.click(screen.getByTestId("flashcard-edit-btn"));
+    await waitFor(() => screen.getByTestId("flashcard-edit-dialog"));
+    fireEvent.keyDown(document, { key: "3" });
+    expect(api.reviewFlashcard).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByDisplayValue("What is 2+2?"), { target: { value: "Edited 2+2?" } });
+    fireEvent.change(screen.getByDisplayValue("4"), { target: { value: "Four" } });
+    fireEvent.click(screen.getByRole("button", { name: "flashcard.edit.save" }));
+
+    await waitFor(() => {
+      expect(api.updateFlashcard).toHaveBeenCalledWith("b1", 0, {
+        front: "Edited 2+2?",
+        back: "Four",
+        difficulty: "easy",
+      });
+    });
+    expect(await screen.findByText("Edited 2+2?")).toBeInTheDocument();
+  });
+
+  it("deletes a persisted flashcard without shifting remaining card_index and supports chapter scope switching", async () => {
+    const api = await import("@/lib/api");
+    const persisted = [
+      { id: "c1", front: "Card 0", back: "Ans 0", difficulty: "easy", batch_id: "b1", card_index: 0 },
+      { id: "c2", front: "Card 1", back: "Ans 1", difficulty: "medium", batch_id: "b1", card_index: 2 },
+    ];
+    (api.getLectorOrderedFlashcards as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ cards: persisted, count: 2 });
+    (api.archiveFlashcard as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      archived: true,
+      batch_id: "b1",
+      card_index: 0,
+    });
+
+    const { rerender } = render(
+      <FlashcardView courseId="test-course" contentNodeId="node-1" includeDescendants={true} />,
+    );
+    await waitFor(() => screen.getByText("Card 0"));
+    expect(api.getLectorOrderedFlashcards).toHaveBeenCalledWith("test-course", {
+      contentNodeId: "node-1",
+      includeDescendants: true,
+    });
+
+    fireEvent.click(screen.getByTestId("flashcard-delete-btn"));
+    await waitFor(() => screen.getByTestId("flashcard-delete-dialog"));
+    fireEvent.click(screen.getByTestId("flashcard-delete-confirm-btn"));
+
+    await waitFor(() => {
+      expect(api.archiveFlashcard).toHaveBeenCalledWith("b1", 0);
+    });
+    expect(await screen.findByText("Card 1")).toBeInTheDocument();
+
+    // Rating remaining card still sends its original card_index=2
+    fireEvent.click(screen.getByRole("button", { name: /flashcard\.ariaQuestion/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Rate: flashcard\.good/ }));
+    await waitFor(() => {
+      expect(api.reviewFlashcard).toHaveBeenCalledWith(
+        expect.objectContaining({ batch_id: "b1", card_index: 2 }),
+        3,
+      );
+    });
+
+    // Completion screen exposes reload / generate actions
+    expect(await screen.findByText("flashcard.reloadDue")).toBeInTheDocument();
+
+    // Switching scope to course-wide reloads cleanly
+    (api.getLectorOrderedFlashcards as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      cards: [{ id: "c-course", front: "Course Card", back: "Course Ans", difficulty: "easy", batch_id: "b2", card_index: 0 }],
+      count: 1,
+    });
+    rerender(<FlashcardView courseId="test-course" />);
+    expect(await screen.findByText("Course Card")).toBeInTheDocument();
+  });
+
+  it("supports batch archiving flashcards via manage dialog", async () => {
+    const api = await import("@/lib/api");
+    const persisted = [
+      { id: "c1", front: "Batch Card 0", back: "A0", difficulty: "easy", batch_id: "b1", card_index: 0 },
+      { id: "c2", front: "Batch Card 1", back: "A1", difficulty: "medium", batch_id: "b1", card_index: 1 },
+    ];
+    (api.getLectorOrderedFlashcards as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ cards: persisted, count: 2 });
+    (api.batchArchiveFlashcards as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      archived_count: 1,
+      items: [{ batch_id: "b1", card_index: 0 }],
+    });
+
+    render(<FlashcardView courseId="test-course" />);
+    await waitFor(() => screen.getByText("Batch Card 0"));
+
+    fireEvent.click(screen.getByTestId("flashcard-manage-btn"));
+    await waitFor(() => screen.getByTestId("flashcard-manage-dialog"));
+    const checkboxes = screen.getAllByRole("checkbox");
+    fireEvent.click(checkboxes[0]);
+    fireEvent.click(screen.getByRole("button", { name: "quiz.manage.archiveSelected" }));
+
+    await waitFor(() => {
+      expect(api.batchArchiveFlashcards).toHaveBeenCalledWith([{ batch_id: "b1", card_index: 0 }]);
+    });
+    expect(await screen.findByText("Batch Card 1")).toBeInTheDocument();
   });
 });

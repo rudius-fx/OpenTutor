@@ -27,10 +27,11 @@ interface PracticeSectionProps {
   focusNewestTrigger?: number;
   quizDifficultyHint?: "easy" | "medium" | "hard";
   quizModeHint?: "course_following" | "self_paced" | "exam_prep" | "maintenance";
+  onActiveTabChange?: (tab: PracticeTab) => void;
   className?: string;
 }
 
-type PracticeTab = "quiz" | "flashcards" | "review";
+export type PracticeTab = "quiz" | "flashcards" | "review";
 
 export function PracticeSection({
   courseId,
@@ -45,6 +46,7 @@ export function PracticeSection({
   focusNewestTrigger = 0,
   quizDifficultyHint,
   quizModeHint,
+  onActiveTabChange,
   className,
 }: PracticeSectionProps) {
   const t = useT();
@@ -74,6 +76,7 @@ export function PracticeSection({
       testId="practice-section"
       externalTab={practiceActiveTab}
       onExternalTabConsumed={clearPracticeTab}
+      onActiveTabChange={onActiveTabChange}
     >
       {(activeTab) => (
         <>
@@ -91,7 +94,14 @@ export function PracticeSection({
               difficultyHint={quizDifficultyHint}
             />
           ) : null}
-          {activeTab === "flashcards" ? <FlashcardView courseId={courseId} aiActionsEnabled={aiActionsEnabled} /> : null}
+          {activeTab === "flashcards" ? (
+            <FlashcardView
+              courseId={courseId}
+              aiActionsEnabled={aiActionsEnabled}
+              contentNodeId={contentNodeId}
+              includeDescendants={includeDescendants}
+            />
+          ) : null}
           {activeTab === "review" && showReview ? <ReviewView courseId={courseId} aiActionsEnabled={aiActionsEnabled} /> : null}
         </>
       )}

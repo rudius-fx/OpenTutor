@@ -316,18 +316,37 @@ export interface Flashcard {
   difficulty: string;
   fsrs: FlashcardFsrsState;
   course_id?: string;
+  content_node_id?: string | null;
   batch_id?: string;
   card_index?: number;
+  is_archived?: boolean;
+}
+
+export interface UpdateFlashcardPayload {
+  front?: string;
+  back?: string;
+  difficulty?: "easy" | "medium" | "hard";
+}
+
+export interface FlashcardRef {
+  batch_id: string;
+  card_index: number;
 }
 
 export async function generateFlashcards(
   courseId: string,
   count: number = 5,
   mode?: string,
+  contentNodeId?: string,
 ): Promise<{ cards: Flashcard[]; count: number }> {
   return request("/flashcards/generate", {
     method: "POST",
-    body: JSON.stringify({ course_id: courseId, count, mode }),
+    body: JSON.stringify({
+      course_id: courseId,
+      count,
+      mode,
+      ...(contentNodeId ? { content_node_id: contentNodeId } : {}),
+    }),
   });
 }
 
@@ -336,6 +355,7 @@ export async function saveGeneratedFlashcards(
   cards: Flashcard[],
   title?: string,
   replaceBatchId?: string,
+  contentNodeId?: string,
 ): Promise<SavedGeneratedAsset> {
   return request("/flashcards/generated/save", {
     method: "POST",
@@ -344,6 +364,7 @@ export async function saveGeneratedFlashcards(
       cards,
       title,
       replace_batch_id: replaceBatchId,
+      ...(contentNodeId ? { content_node_id: contentNodeId } : {}),
     }),
   });
 }
@@ -372,8 +393,16 @@ export async function reviewFlashcard(
 
 export async function getDueFlashcards(
   courseId: string,
+  options?: { contentNodeId?: string; includeDescendants?: boolean },
 ): Promise<DueFlashcardsResult> {
-  return request(`/flashcards/due/${courseId}`);
+  const search = new URLSearchParams();
+  if (options?.contentNodeId) search.set("content_node_id", options.contentNodeId);
+  if (options?.includeDescendants !== undefined) {
+    search.set("include_descendants", String(options.includeDescendants));
+  }
+  const qs = search.toString();
+  const suffix = qs ? `?${qs}` : "";
+  return request(`/flashcards/due/${courseId}${suffix}`);
 }
 
 export interface LectorFlashcard extends Flashcard {
@@ -390,8 +419,45 @@ export interface LectorOrderResult {
 
 export async function getLectorOrderedFlashcards(
   courseId: string,
+  options?: { contentNodeId?: string; includeDescendants?: boolean },
 ): Promise<LectorOrderResult> {
-  return request(`/flashcards/lector-order/${courseId}`);
+  const search = new URLSearchParams();
+  if (options?.contentNodeId) search.set("content_node_id", options.contentNodeId);
+  if (options?.includeDescendants !== undefined) {
+    search.set("include_descendants", String(options.includeDescendants));
+  }
+  const qs = search.toString();
+  const suffix = qs ? `?${qs}` : "";
+  return request(`/flashcards/lector-order/${courseId}${suffix}`);
+}
+
+export async function updateFlashcard(
+  batchId: string,
+  cardIndex: number,
+  body: UpdateFlashcardPayload,
+): Promise<Flashcard> {
+  return request(`/flashcards/cards/${batchId}/${cardIndex}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function archiveFlashcard(
+  batchId: string,
+  cardIndex: number,
+): Promise<{ archived: boolean; batch_id: string; card_index: number }> {
+  return request(`/flashcards/cards/${batchId}/${cardIndex}`, {
+    method: "DELETE",
+  });
+}
+
+export async function batchArchiveFlashcards(
+  items: FlashcardRef[],
+): Promise<{ archived_count: number; items: FlashcardRef[] }> {
+  return request("/flashcards/cards/batch-archive", {
+    method: "POST",
+    body: JSON.stringify({ items }),
+  });
 }
 
 // ── Confusion Pairs ──
