@@ -184,6 +184,25 @@ export function QuizView({
             {t("quiz.chapter.reconcileAction")}
           </Button>
         ) : null}
+        {aiActionsEnabled ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+            disabled={
+              session.completingSolutions ||
+              session.submitting ||
+              (!session.hasActiveFilter && session.problems.length === 0)
+            }
+            title={t("quiz.solutions.batchAction")}
+            data-testid="quiz-batch-complete-solutions-btn"
+            onClick={() => void session.handleBatchCompleteSolutions()}
+          >
+            <Sparkles className={`size-3 mr-1 ${session.completingSolutions ? "animate-pulse" : ""}`} />
+            {t("quiz.solutions.batchAction")}
+          </Button>
+        ) : null}
         <Button
           type="button"
           variant="ghost"
