@@ -24,6 +24,7 @@ from schemas.flashcards import (
     UpdateFlashcardRequest,
 )
 from services.auth.dependency import get_current_user
+from services.content.chapter_assignment import AssignableItem, match_items_to_chapters
 from services.content.subtree import resolve_allowed_node_ids
 from services.course_access import get_course_or_404
 from services.llm.readiness import ensure_llm_ready
@@ -193,6 +194,7 @@ async def update_flashcard(
         front=body.front,
         back=body.back,
         difficulty=body.difficulty,
+        content_node_id=body.content_node_id,
     )
     await db.commit()
     return updated
@@ -229,28 +231,80 @@ async def save_generated_flashcards(
 ):
     course = await get_course_or_404(db, body.course_id, user_id=user.id)
 
-    if body.content_node_id is not None:
-        node_check = await db.execute(
-            select(CourseContentTree.id).where(
-                CourseContentTree.id == body.content_node_id,
-                CourseContentTree.course_id == body.course_id,
-            )
-        )
-        if node_check.scalar_one_or_none() is None:
-            raise ValidationError("Target content_node_id does not belong to this course.")
+    nodes_result = await db.execute(
+        select(CourseContentTree)
+        .where(CourseContentTree.course_id == body.course_id)
+        .order_by(CourseContentTree.level, CourseContentTree.order_index, CourseContentTree.created_at)
+    )
+    course_nodes = list(nodes_result.scalars().all())
+    valid_node_ids = {node.id for node in course_nodes}
+
+    if body.content_node_id is not None and body.content_node_id not in valid_node_ids:
+        raise ValidationError("Target content_node_id does not belong to this course.")
 
     normalized_cards: list[dict] = []
-    node_id_str = str(body.content_node_id) if body.content_node_id is not None else None
-    for card in body.cards:
-        if isinstance(card, dict):
-            if node_id_str and not card.get("content_node_id"):
-                normalized_cards.append({**card, "content_node_id": node_id_str})
-            else:
-                normalized_cards.append(card)
+    auto_assign_indices: list[int] = []
+    auto_assign_items: list[AssignableItem] = []
+    fixed_node_id_str = (
+        str(body.content_node_id)
+        if body.assignment_mode == "fixed" and body.content_node_id is not None
+        else None
+    )
+
+    for raw_card in body.cards:
+        if not isinstance(raw_card, dict):
+            continue
+        card_copy = dict(raw_card)
+        has_node_key = "content_node_id" in card_copy
+        raw_card_nid = card_copy.get("content_node_id")
+
+        if raw_card_nid is not None and str(raw_card_nid).strip() != "":
+            try:
+                parsed_nid = uuid.UUID(str(raw_card_nid).strip())
+            except (ValueError, TypeError) as exc:
+                raise ValidationError("Card content_node_id must be a valid UUID.") from exc
+            if parsed_nid not in valid_node_ids:
+                raise ValidationError("Card content_node_id does not belong to this course.")
+            card_copy["content_node_id"] = str(parsed_nid)
+            card_copy.setdefault("chapter_assignment_source", "auto")
+        elif fixed_node_id_str is not None:
+            card_copy["content_node_id"] = fixed_node_id_str
+            card_copy["chapter_assignment_source"] = "manual"
+        elif has_node_key:
+            # auto 模式下显式传入 null / ""，保留未归属（绝不硬绑触发页）
+            card_copy["content_node_id"] = None
+            card_copy.setdefault("chapter_assignment_source", "auto")
+        else:
+            # auto 模式且缺少 content_node_id 键，走动态按知识点归属
+            idx = len(normalized_cards)
+            auto_assign_indices.append(idx)
+            kps = card_copy.get("knowledge_points") or card_copy.get("concepts") or []
+            if isinstance(kps, str):
+                kps = [kps]
+            auto_assign_items.append(
+                AssignableItem(
+                    item_id=str(idx),
+                    kind="flashcard",
+                    text=str(card_copy.get("front") or ""),
+                    answer=str(card_copy.get("back") or ""),
+                    knowledge_points=[str(k) for k in kps if str(k or "").strip()],
+                )
+            )
+            card_copy["content_node_id"] = None
+            card_copy["chapter_assignment_source"] = "auto"
+
+        normalized_cards.append(card_copy)
+
+    if auto_assign_indices:
+        matched_map = await match_items_to_chapters(auto_assign_items, course_nodes, use_llm=True)
+        for idx in auto_assign_indices:
+            matched_nid = matched_map.get(str(idx))
+            normalized_cards[idx]["content_node_id"] = str(matched_nid) if matched_nid is not None else None
+            normalized_cards[idx]["chapter_assignment_source"] = "auto"
 
     metadata: dict = {"count": len(normalized_cards)}
-    if node_id_str:
-        metadata["content_node_id"] = node_id_str
+    if fixed_node_id_str is not None:
+        metadata["content_node_id"] = fixed_node_id_str
 
     from services.generated_assets import save_generated_asset
 
@@ -295,6 +349,7 @@ async def get_lector_ordered_flashcards(
     course_id: uuid.UUID,
     content_node_id: uuid.UUID | None = Query(default=None),
     include_descendants: bool = Query(default=True),
+    unassigned_only: bool = Query(default=False),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -305,6 +360,8 @@ async def get_lector_ordered_flashcards(
     from services.lector import get_smart_review_session
 
     await get_course_or_404(db, course_id, user_id=user.id)
+    if content_node_id is not None and unassigned_only:
+        raise ValidationError("Cannot combine content_node_id and unassigned_only filters.")
     allowed_node_ids = normalize_node_id_set(
         await resolve_allowed_node_ids(
             db,
@@ -338,7 +395,11 @@ async def get_lector_ordered_flashcards(
     scored_cards: list[tuple[float, int, dict]] = []
 
     for batch in batches:
-        for idx, card in iter_active_cards(batch, allowed_node_ids=allowed_node_ids):
+        for idx, card in iter_active_cards(
+            batch,
+            allowed_node_ids=allowed_node_ids,
+            unassigned_only=unassigned_only,
+        ):
             due_dt = parse_card_due(card)
             if due_dt is not None and due_dt > now:
                 continue
@@ -379,6 +440,7 @@ async def get_due_flashcards(
     course_id: uuid.UUID,
     content_node_id: uuid.UUID | None = Query(default=None),
     include_descendants: bool = Query(default=True),
+    unassigned_only: bool = Query(default=False),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -388,6 +450,8 @@ async def get_due_flashcards(
     is at or before the current time, plus any new cards (no FSRS data yet).
     """
     await get_course_or_404(db, course_id, user_id=user.id)
+    if content_node_id is not None and unassigned_only:
+        raise ValidationError("Cannot combine content_node_id and unassigned_only filters.")
     allowed_node_ids = normalize_node_id_set(
         await resolve_allowed_node_ids(
             db,
@@ -402,7 +466,11 @@ async def get_due_flashcards(
     due_cards: list[dict] = []
 
     for batch in batches:
-        for idx, card in iter_active_cards(batch, allowed_node_ids=allowed_node_ids):
+        for idx, card in iter_active_cards(
+            batch,
+            allowed_node_ids=allowed_node_ids,
+            unassigned_only=unassigned_only,
+        ):
             due_dt = parse_card_due(card)
             if due_dt is not None and due_dt > now:
                 continue

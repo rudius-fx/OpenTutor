@@ -62,6 +62,7 @@ async def list_active_problems(
     *,
     content_node_id: uuid.UUID | None = None,
     include_descendants: bool = True,
+    unassigned_only: bool = False,
     include_diagnostic: bool = False,
     batch_id: uuid.UUID | None = None,
     source_category: str | None = None,
@@ -69,7 +70,9 @@ async def list_active_problems(
     limit: int | None = None,
     offset: int = 0,
 ) -> list[PracticeProblem]:
-    """查询课程下未归档的练习题，支持按章节子树、批次、题源与笔记覆盖状态过滤。"""
+    """查询课程下未归档的练习题，支持按章节子树、未归属状态、批次、题源与笔记覆盖状态过滤。"""
+    if content_node_id is not None and unassigned_only:
+        raise ValidationError("Cannot combine content_node_id and unassigned_only filters.")
     stmt = select(PracticeProblem).where(
         PracticeProblem.course_id == course_id,
         PracticeProblem.is_archived.is_(False),
@@ -91,17 +94,20 @@ async def list_active_problems(
     if coverage_status not in (None, "", "all") and coverage_status not in VALID_COVERAGE_FILTER_STATUSES:
         raise ValidationError(f"Unsupported coverage_status filter '{coverage_status}'.")
 
-    allowed_node_ids = await resolve_allowed_node_ids(
-        db,
-        course_id,
-        content_node_id,
-        include_descendants=include_descendants,
-    )
-    if allowed_node_ids is not None:
-        if len(allowed_node_ids) == 1:
-            stmt = stmt.where(PracticeProblem.content_node_id == next(iter(allowed_node_ids)))
-        else:
-            stmt = stmt.where(PracticeProblem.content_node_id.in_(list(allowed_node_ids)))
+    if unassigned_only:
+        stmt = stmt.where(PracticeProblem.content_node_id.is_(None))
+    else:
+        allowed_node_ids = await resolve_allowed_node_ids(
+            db,
+            course_id,
+            content_node_id,
+            include_descendants=include_descendants,
+        )
+        if allowed_node_ids is not None:
+            if len(allowed_node_ids) == 1:
+                stmt = stmt.where(PracticeProblem.content_node_id == next(iter(allowed_node_ids)))
+            else:
+                stmt = stmt.where(PracticeProblem.content_node_id.in_(list(allowed_node_ids)))
 
     stmt = stmt.order_by(PracticeProblem.order_index)
 
@@ -191,8 +197,10 @@ async def update_problem_fields(
         problem.difficulty_layer = payload.difficulty_layer
 
     if "content_node_id" in fields_set:
+        meta = dict(problem.problem_metadata or {})
         if payload.content_node_id is None:
             problem.content_node_id = None
+            meta["chapter_assignment_source"] = "auto"
         else:
             node_result = await db.execute(
                 select(CourseContentTree.id).where(
@@ -203,6 +211,8 @@ async def update_problem_fields(
             if node_result.scalar_one_or_none() is None:
                 raise ValidationError("Target content_node_id does not belong to this course.")
             problem.content_node_id = payload.content_node_id
+            meta["chapter_assignment_source"] = "manual"
+        problem.problem_metadata = meta
 
     if "options" in fields_set or "correct_answer" in fields_set:
         qtype = problem.question_type
