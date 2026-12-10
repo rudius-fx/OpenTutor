@@ -244,8 +244,20 @@ describe("QuizView Phase 2A features", () => {
 
     fireEvent.click(screen.getByTestId("quiz-import-confirm-btn"));
     await waitFor(() => {
+      // 预览成功后确认导入直接复用结构化 items，不再二次走 LLM
       expect(mockImportQuizProblems).toHaveBeenLastCalledWith(
-        expect.objectContaining({ course_id: "course-1", dry_run: false }),
+        expect.objectContaining({
+          course_id: "course-1",
+          dry_run: false,
+          use_llm_parser: false,
+          items: [
+            expect.objectContaining({
+              question: "可导必连续。",
+              question_type: "tf",
+              correct_answer: "True",
+            }),
+          ],
+        }),
       );
       expect(screen.getByTestId("quiz-question").textContent).toBe("可导必连续。");
     });

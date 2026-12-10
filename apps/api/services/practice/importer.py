@@ -118,18 +118,25 @@ _CSV_HEADER_ALIASES: dict[str, tuple[str, ...]] = {
     "difficulty_layer": ("difficulty_layer", "difficulty", "level", "难度", "难度层级"),
 }
 
-_LLM_SPLIT_PROMPT = """You are a lossless question-bank parser.
-Split the provided raw text into a JSON array of existing practice questions WITHOUT rewriting the wording or inventing new questions.
+_LLM_SPLIT_PROMPT = """You are a precise, lossless question-bank parser that converts raw exam/exercise text into structured JSON.
 
 Strict rules:
-- Preserve each original question stem verbatim (only clean broken line wraps).
-- NEVER invent new questions that are not present in the input.
-- Allowed question_type: mc, select_all, tf, fill_blank, short_answer, matching, coding, free_response.
-- If a question has no explanation in the input, set "explanation": null.
-- If a free_response/coding question has no reference answer in the input, set "correct_answer": null.
-- Extract any explicit knowledge points if mentioned, otherwise [].
-- Output ONLY a valid JSON array of objects with keys:
-  question_type, question, options (dict like {"A": "..."} or null), correct_answer, explanation, knowledge_points (list of strings), difficulty_layer (1|2|3)."""
+1. Extract EVERY real question from the input WITHOUT inventing extra questions.
+2. SKIP section headings/dividers (such as "一、选择题（基础语法与程序阅读）", "二、填空题", "三、编程题", "Part 1"). NEVER output a section heading as a question.
+3. Split all numbering styles cleanly ("1.", "1、", "题型1：", "Q1:", "(1)", etc.). NEVER merge multiple questions into one item.
+4. Keep the original question stem wording faithful; format code snippets inside questions using fenced Markdown code blocks (e.g. ```c ... ```).
+5. SEPARATE answers, reference code, solution steps, and explanations OUT of "question":
+   - If the input writes "答案：C。C语言标识符不能以数字开头。", set "correct_answer": "C" and "explanation": "C语言标识符不能以数字开头。".
+   - For fill-in-the-blank notes written as complete statements under a "填空题" section (e.g. "C语言中，字符串在内存中存储时，末尾会被系统自动加上字符 '\\0' 作为结束标志。"), convert the key answer into a blank "_____" in "question", set "question_type": "fill_blank", put the exact target term in "correct_answer" (e.g. "'\\0'"), and put any reasoning into "explanation".
+   - For programming problems with reference code / solution outline, set "question_type": "coding", put only the problem statement in "question", put the reference code in "correct_answer", and put the solution outline/notes in "explanation".
+   - For code-output reading problems with a concrete output value (e.g. "分析以下代码的输出结果" -> 1), set "question_type": "short_answer", put the exact output in "correct_answer", and put the full trace analysis in "explanation".
+   - If a question truly has no explanation in the input, set "explanation": null.
+6. Allowed question_type: mc, select_all, tf, fill_blank, short_answer, matching, coding, free_response.
+   - For mc/select_all, provide "options" as {"A": "...", "B": "...", ...} and "correct_answer" as option key(s) like "C" or "A,C".
+   - For tf, set "correct_answer" to "True" or "False".
+7. For EACH question, provide 1-3 concise, clean canonical domain concepts in "knowledge_points" (e.g. ["标识符", "命名规则"], ["指针与数组"], ["字符串结束符"], ["while循环"], ["文件操作"]). NEVER put sentence fragments ("有定义", "的值为") or string literals ("%d\\n", "ex16_1.dat") in "knowledge_points".
+8. Preserve the language of the input. Output ONLY a valid JSON array of objects with keys:
+   question_type, question, options, correct_answer, explanation, knowledge_points, difficulty_layer (1|2|3)."""
 
 
 @dataclass
@@ -157,6 +164,7 @@ class ImportParseFailure:
 class ImportResult:
     dry_run: bool
     detected_format: str
+    parser_used: str
     parsed_count: int
     created_count: int
     skipped_duplicates: int
@@ -164,6 +172,7 @@ class ImportResult:
     preview_items: list[dict[str, Any]] = field(default_factory=list)
     created_problems: list[PracticeProblem] = field(default_factory=list)
     coverage_summary: dict[str, int] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
 
 
 def _decode_text_bytes(data: bytes) -> str:
@@ -401,20 +410,50 @@ def _parse_csv_items(raw_text: str) -> list[dict[str, Any]]:
     return items
 
 
+_SECTION_HEADER_RE = re.compile(
+    r"^(?:#{1,4}\s*)?(?:[一二三四五六七八九十百]+[、.．]|Part\s*\d+[:：\.\s]|第[一二三四五六七八九十\d]+[部分章节篇])\s*",
+    flags=re.IGNORECASE,
+)
 _BLOCK_START_RE = re.compile(
-    r"^(?:#{1,4}\s*)?(?:(?:第\s*\d+\s*题)|(?:Q\s*\d+)|(?:\d+))\s*[\.、\)）:：]\s*",
+    r"^(?:#{1,4}\s*)?(?:(?:第\s*\d+\s*题)|(?:题型\s*\d+)|(?:Q\s*\d+)|(?:\d+))\s*[\.、\)）:：]\s*",
     flags=re.IGNORECASE,
 )
 _OPTION_LINE_RE = re.compile(r"^(?:[\(\（]?([A-Ha-h])[\)\）\.、:：])\s*(.+)$")
-_INLINE_OPTION_SPLIT_RE = re.compile(r"(?:^|\s+)(?:[\(\（]?([A-Ha-h])[\)\）\.、:：])\s*")
+_INLINE_OPTION_SPLIT_RE = re.compile(r"(?:^|[\s\u3000]+)(?:[\(\（]?([A-Ha-h])[\)\）\.、:：])\s*")
 _META_FIELD_RE = re.compile(
-    r"^(?:【)?(答案|参考答案|标准答案|Answer|解析|答案解析|详解|Explanation|知识点|考点|Knowledge\s*Points?|题型|Type|难度|Difficulty)(?:】)?\s*[:：]\s*(.*)$",
+    r"^(?:【)?(解析与答案|答案与解析|参考答案|标准答案|答案|Answer|参考代码(?:（[^）]*）|\([^)]*\))?|参考框架(?:（[^）]*）|\([^)]*\))?|解题思路|答案解析|解析|详解|Explanation|知识点|考点|Knowledge\s*Points?|题型|Type|难度|Difficulty)(?:】)?\s*[:：]\s*(.*)$",
     flags=re.IGNORECASE,
+)
+_INLINE_CHOICE_ANSWER_RE = re.compile(
+    r"^([A-Ha-h](?:\s*[,，/;|、]\s*[A-Ha-h])*)\s*[。\.；;，,：:\s]\s*(.+)$",
+    flags=re.DOTALL,
+)
+_INLINE_TF_ANSWER_RE = re.compile(
+    r"^(True|False|正确|错误|对|错|是|否)\s*[。\.；;，,：:\s]\s*(.+)$",
+    flags=re.IGNORECASE | re.DOTALL,
 )
 
 
+def _split_inline_answer_and_explanation(
+    answer_text: str,
+    *,
+    has_options: bool,
+) -> tuple[str, str | None]:
+    """拆分「C。C语言标识符不能以数字开头。」为答案 key 与解析文本。"""
+    cleaned = answer_text.strip()
+    if has_options:
+        m = _INLINE_CHOICE_ANSWER_RE.match(cleaned)
+        if m:
+            return m.group(1).strip(), m.group(2).strip() or None
+    else:
+        m = _INLINE_TF_ANSWER_RE.match(cleaned)
+        if m:
+            return m.group(1).strip(), m.group(2).strip() or None
+    return cleaned, None
+
+
 def _parse_plain_text_items(raw_text: str) -> list[dict[str, Any]]:
-    """确定性规则解析常见题库文本 / Markdown。"""
+    """确定性规则解析常见题库文本 / Markdown（作为无 LLM 时的离线兜底）。"""
     lines = raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     blocks: list[list[str]] = []
     current: list[str] = []
@@ -424,6 +463,12 @@ def _parse_plain_text_items(raw_text: str) -> list[dict[str, Any]]:
         if not stripped:
             if current:
                 current.append("")
+            continue
+        # 跳过纯大题分节标题（如「一、选择题」「二、填空题」「三、编程题」），避免误当成题目或粘入上一题
+        if _SECTION_HEADER_RE.match(stripped) and len(stripped) <= 60:
+            if current:
+                blocks.append(current)
+                current = []
             continue
         if _BLOCK_START_RE.match(stripped):
             if current:
@@ -442,7 +487,7 @@ def _parse_plain_text_items(raw_text: str) -> list[dict[str, Any]]:
         para_blocks = [
             [ln.strip() for ln in chunk.split("\n") if ln.strip()]
             for chunk in re.split(r"\n\s*\n+", raw_text.strip())
-            if chunk.strip()
+            if chunk.strip() and not _SECTION_HEADER_RE.match(chunk.strip())
         ]
         if len(para_blocks) > 1:
             blocks = para_blocks
@@ -465,9 +510,31 @@ def _parse_plain_text_items(raw_text: str) -> list[dict[str, Any]]:
             if meta_m:
                 label = meta_m.group(1).lower()
                 val = meta_m.group(2).strip()
-                if any(k in label for k in ("答案", "answer")):
-                    answer = val
+                if "解析与答案" in label or "答案与解析" in label:
+                    if val:
+                        explanation_lines.append(val)
+                    active_field = "explanation"
+                elif "参考代码" in label or "参考框架" in label:
+                    if not qtype:
+                        qtype = "coding"
+                    if val:
+                        answer = f"{answer}\n{val}".strip() if answer else val
                     active_field = "answer"
+                elif "解题思路" in label:
+                    if val:
+                        explanation_lines.append(val)
+                    active_field = "explanation"
+                elif any(k in label for k in ("答案", "answer")):
+                    split_ans, inline_expl = _split_inline_answer_and_explanation(
+                        val,
+                        has_options=bool(options),
+                    )
+                    answer = split_ans
+                    if inline_expl:
+                        explanation_lines.append(inline_expl)
+                        active_field = "explanation"
+                    else:
+                        active_field = "answer"
                 elif any(k in label for k in ("解析", "详解", "explanation")):
                     if val:
                         explanation_lines.append(val)
@@ -485,7 +552,7 @@ def _parse_plain_text_items(raw_text: str) -> list[dict[str, Any]]:
 
             opt_m = _OPTION_LINE_RE.match(line)
             if opt_m and active_field in {"stem", "options"}:
-                # 处理单行多个选项，如 "A. 1  B. 2  C. 3  D. 4"
+                # 处理单行多个选项（兼容半角/全角空格），如 "A. _abc　　B. abc123"
                 inline_matches = list(_INLINE_OPTION_SPLIT_RE.finditer(line))
                 if len(inline_matches) >= 2:
                     for idx, match in enumerate(inline_matches):
@@ -511,7 +578,6 @@ def _parse_plain_text_items(raw_text: str) -> list[dict[str, Any]]:
                 options[last_key] = f"{options[last_key]} {line}".strip()
 
         question_text = "\n".join(stem_lines).strip()
-        # 至少具备题干 +（选项或答案或明确题号块）才认为是有效题块
         if not question_text:
             continue
         if not options and not answer and not qtype and len(blocks) == 1:
@@ -530,6 +596,31 @@ def _parse_plain_text_items(raw_text: str) -> list[dict[str, Any]]:
     return parsed
 
 
+def _split_text_for_llm_chunks(raw_text: str, max_chars: int = 12000) -> list[str]:
+    """将长文本按段落边界切分为适合单次 LLM 调用的块。"""
+    text = raw_text.strip()
+    if len(text) <= max_chars:
+        return [text]
+    paragraphs = re.split(r"\n\s*\n", text)
+    chunks: list[str] = []
+    buf: list[str] = []
+    buf_len = 0
+    for para in paragraphs:
+        p = para.strip()
+        if not p:
+            continue
+        if buf and buf_len + len(p) + 2 > max_chars:
+            chunks.append("\n\n".join(buf))
+            buf = [p]
+            buf_len = len(p)
+        else:
+            buf.append(p)
+            buf_len += len(p) + 2
+    if buf:
+        chunks.append("\n\n".join(buf))
+    return chunks or [text[:max_chars]]
+
+
 async def _parse_text_with_llm_fallback(raw_text: str) -> list[dict[str, Any]]:
     try:
         client = get_llm_client()
@@ -541,24 +632,34 @@ async def _parse_text_with_llm_fallback(raw_text: str) -> list[dict[str, Any]]:
         raise LLMUnavailableError(
             "Automatic text splitting requires a configured LLM provider, or format input as JSON/CSV/numbered questions."
         )
-    try:
-        raw, _ = await asyncio.wait_for(
-            client.chat(_LLM_SPLIT_PROMPT, raw_text[:24000]),
-            timeout=30.0,
-        )
-    except asyncio.TimeoutError as exc:
-        raise LLMUnavailableError("LLM question parser timed out.") from exc
-    except LLMUnavailableError:
-        raise
-    except Exception as exc:
-        logger.warning("LLM import split failed (%s)", type(exc).__name__)
-        raise LLMUnavailableError("LLM question parser is temporarily unavailable.") from exc
 
     from libs.text_utils import parse_llm_json
-    parsed = parse_llm_json(raw) if isinstance(raw, str) else None
-    if not isinstance(parsed, list):
-        return []
-    return [item for item in parsed if isinstance(item, dict)]
+
+    chunks = _split_text_for_llm_chunks(raw_text)
+    all_items: list[dict[str, Any]] = []
+    for chunk in chunks:
+        try:
+            raw, _ = await asyncio.wait_for(
+                client.chat(_LLM_SPLIT_PROMPT, chunk),
+                timeout=60.0,
+            )
+        except asyncio.TimeoutError as exc:
+            raise LLMUnavailableError("LLM question parser timed out.") from exc
+        except LLMUnavailableError:
+            raise
+        except Exception as exc:
+            logger.warning("LLM import split failed (%s)", type(exc).__name__)
+            raise LLMUnavailableError("LLM question parser is temporarily unavailable.") from exc
+
+        parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+        if isinstance(parsed, dict):
+            for key in ("items", "questions", "problems"):
+                if isinstance(parsed.get(key), list):
+                    parsed = parsed[key]
+                    break
+        if isinstance(parsed, list):
+            all_items.extend(item for item in parsed if isinstance(item, dict))
+    return all_items
 
 
 def _build_safe_dedupe_key(question: str) -> str:
@@ -682,7 +783,7 @@ async def import_practice_problems(
     skip_duplicates: bool = True,
     dry_run: bool = False,
     check_coverage: bool = True,
-    use_llm_parser: bool = False,
+    use_llm_parser: bool = True,
     filename: str | None = None,
 ) -> ImportResult:
     """解析、校验、去重并可选落库原题（不提交事务，由路由统一 commit）。"""
@@ -698,20 +799,38 @@ async def import_practice_problems(
 
     raw_items: list[dict[str, Any]]
     detected_format: str
+    parser_used: str
+    warnings: list[str] = []
 
     if items is not None and len(items) > 0:
         raw_items = list(items)
         detected_format = "items"
+        parser_used = "items"
     elif raw_text and raw_text.strip():
         detected_format = _detect_format(raw_text, input_format)
         if detected_format == "json":
             raw_items = _parse_json_items(raw_text)
+            parser_used = "json"
         elif detected_format == "csv":
             raw_items = _parse_csv_items(raw_text)
+            parser_used = "csv"
         else:
-            raw_items = _parse_plain_text_items(raw_text)
-            if not raw_items and use_llm_parser:
-                raw_items = await _parse_text_with_llm_fallback(raw_text)
+            if use_llm_parser:
+                try:
+                    raw_items = await _parse_text_with_llm_fallback(raw_text)
+                    if raw_items:
+                        parser_used = "llm"
+                    else:
+                        warnings.append("llm_parser_returned_empty_fallback_to_rules")
+                        raw_items = _parse_plain_text_items(raw_text)
+                        parser_used = "rules_fallback"
+                except LLMUnavailableError:
+                    warnings.append("llm_parser_unavailable_fallback_to_rules")
+                    raw_items = _parse_plain_text_items(raw_text)
+                    parser_used = "rules_fallback"
+            else:
+                raw_items = _parse_plain_text_items(raw_text)
+                parser_used = "rules"
     else:
         raise ValidationError("Either 'items' or non-empty 'raw_text' must be provided.")
 
@@ -790,6 +909,7 @@ async def import_practice_problems(
             "question": item.question,
             "options": item.options,
             "correct_answer": item.correct_answer,
+            "explanation": item.explanation,
             "has_explanation": bool(item.explanation),
             "knowledge_points": item.knowledge_points,
             "difficulty_layer": item.difficulty_layer,
@@ -801,6 +921,7 @@ async def import_practice_problems(
         return ImportResult(
             dry_run=True,
             detected_format=detected_format,
+            parser_used=parser_used,
             parsed_count=len(raw_items),
             created_count=0,
             skipped_duplicates=skipped_duplicates,
@@ -808,6 +929,7 @@ async def import_practice_problems(
             preview_items=preview_items,
             created_problems=[],
             coverage_summary={},
+            warnings=warnings,
         )
 
     max_order = (
@@ -878,6 +1000,7 @@ async def import_practice_problems(
     return ImportResult(
         dry_run=False,
         detected_format=detected_format,
+        parser_used=parser_used,
         parsed_count=len(raw_items),
         created_count=len(created_problems),
         skipped_duplicates=skipped_duplicates,
@@ -885,4 +1008,5 @@ async def import_practice_problems(
         preview_items=preview_items,
         created_problems=created_problems,
         coverage_summary=coverage_summary if check_coverage else {},
+        warnings=warnings,
     )

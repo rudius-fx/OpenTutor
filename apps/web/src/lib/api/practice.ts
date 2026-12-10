@@ -261,7 +261,7 @@ export async function importQuizProblems(
   const res = await apiFetch("/quiz/import", {
     method: "POST",
     body: JSON.stringify(payload),
-    timeoutMs: 60_000,
+    timeoutMs: 90_000,
   });
   if (!res.ok) {
     throw await parseApiError(res);
@@ -293,7 +293,7 @@ export async function importQuizFile(
     method: "POST",
     includeJsonContentType: false,
     body: form,
-    timeoutMs: 60_000,
+    timeoutMs: 90_000,
   });
   if (!res.ok) {
     throw await parseApiError(res);
