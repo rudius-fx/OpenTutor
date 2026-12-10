@@ -1,16 +1,16 @@
 # HANDOFF — 自用学习系统（OpenTutor fork）当前进度与交接
 
-> **最新状态快照（2026-12-10，`v0.6.1` 章节三栏工作台 + 测验与闪卡章节作用域及管理全闭环）**：
-> - **已完成 Step 0 & 阶段 1 & `v0.5.0`**：每日宝塔原生 `sqlite3 .backup` 备份（`id=3`）+ `APP_AUTO_SEED_DEMO=false`；Obsidian 同步闭环 + 设备配对令牌 + 今日队列原地连刷；`v0.5.0` 全量 5 项 P0 止血与 4 项 P1 减负（CJK 中文出题/去重、闪卡自动保存与 `flag_modified` FSRS 落库、静音 LECTOR 404、首页/课程/新建/设置页重构）。
-> - **已完成 `v0.6.0` & `v0.6.1`（章节工作台重构 + 测验/闪卡章节作用域与管理）**：
->   1. **章节子树过滤与父节点递归聚合**：抽取共享 `services/content/subtree.py`；测验（`GET /api/quiz/{course_id}`、`POST /api/quiz/extract`）与闪卡（`GET /api/flashcards/{due,lector-order}/{course_id}`、`POST /api/flashcards/generate`）均支持 `content_node_id` + `include_descendants` 子树过滤，父节点无正文或 `<100` 字短前言时自动递归聚合子章节内容（全空子树返回 422）。
->   2. **测验与闪卡单条编辑/软删除/批量归档全链路一致**：测验新增 `/api/quiz/problems/{id}`（GET/PATCH/DELETE）与 `/batch-archive`；闪卡零迁移复用 JSON `is_archived: true` 新增 `/api/flashcards/cards/{batch_id}/{card_index}`（PATCH/DELETE，全链路 `card_index >= 0` 防负下标、保留原数组下标不偏移）与 `/batch-archive`；归档后同步退出题库/闪卡队列、今日队列、错题本/统计/复盘与 Anki 导出。
->   3. **方案 A 三栏独立滚动章节工作台**：`/course/[id]/unit/[nodeId]` 重构为左吸顶目录（子章节 + 页内 H1–H3 局部滚动）+ 中独立滚动长笔记 + 右练习区（共用「仅本章 / 全课」作用域，切「闪卡」Tab 自动隐藏测验难度与出题按钮）；`QuizView` 与 `FlashcardView` 均支持单条改/删与批量清理弹窗（含快捷键防穿透与完成态出口）。
+> **最新状态快照（2026-12-10，`v0.7.0` 架构止血 + 前后端机械守卫 + OpenAPI 类型生成）**：
+> - **已完成 `v0.7.0`（进入阶段 2 前的架构地基加固）**：
+>   1. **后端 Practice / Flashcard 统一领域层与子树公共收口**：新增 `services/spaced_repetition/flashcard_store.py`、`schemas/flashcards.py`、`services/practice/problem_repo.py`；`routers/flashcards.py`、`routers/today.py`、`services/export/anki_export.py`、`routers/quiz_submission.py`、`routers/export.py` 全部改走统一领域入口；`services/content/subtree.py` 收口 `resolve_allowed_node_ids` 与 `select_subtree_content_nodes`，清理死代码 `_datetime_serializer` 与跨包私有函数导入。
+>   2. **前端底层解耦 + 全量响应式 i18n + 机械架构守卫**：切断 `lib/api/client.ts`（合并 `request`/`requestBlob` 重试循环、新增 `silent` 与 `setApiErrorNotifier`）和 `store/`（新增 `lib/ui-events.ts`、`lib/block-system/engagement.ts`）对 UI/Hooks 的逆向依赖；修齐 `components/blocks/`（4 个）与 `components/sections/`（9 个）全部 13 处静态 `t()` 调用；在 `apps/web/eslint.config.mjs` 落盘 3 组 0 豁免边界守卫（含动态 `import()` 拦截）及 `src/__tests__/architecture.test.ts` 自测；后端新增 `tests/test_architecture_guards.py` AST 双向棘轮守卫。
+>   3. **OpenAPI → TypeScript 单一契约源**：新增离线环境隔离导出脚本 `scripts/export_openapi.py` 与前端 `npm run gen:api`（`openapi-typescript` 生成 `apps/web/src/lib/api/schema.d.ts`），并在 `lib/api/practice.ts` 接入闪卡管理端点契约作为首个消费示范。
+> - **已完成 Step 0 & 阶段 1 & `v0.5.0`–`v0.6.1`**：每日宝塔原生 `sqlite3 .backup` 备份（`id=3`）+ `APP_AUTO_SEED_DEMO=false`；Obsidian 同步闭环 + 设备配对令牌 + 今日队列原地连刷；`v0.5.0` 全量 5 项 P0 止血与 4 项 P1 减负；`v0.6.0`/`v0.6.1` 方案 A 三栏独立滚动章节工作台 + 测验/闪卡章节子树作用域与单条编辑/软删/批量归档全链路闭环。
 > - **路线图校准（2026-12-09 与用户确认）**：
 >   - 先在 **PC 端**跑通完整闭环（手机端未来走独立 App，暂不投入移动端适配）；
 >   - **阶段 2（下一阶段）**：题源分级（高权重 `imported` 真题/模拟题 vs 低权重 `ai_generated`）+ 每题一次持久化解析 + 轻量原题录入 + **导入原题 ↔ 笔记覆盖检查**（缺失标出让用户确认「超纲」或「漏记」）+ **新学练熟 vs 知识点级长期复习调度**（每日时间预算、多课配额、同知识点代表题/错题变式、Easy/Suspend 退出阀、错题本重做回写）+ **手写解题图 VLM 逐条步骤判分** + 出题不超纲/覆盖率自检；
 >   - **阶段 3**：本地代码练习插件（题码 + CLI + 并置判分，复用 M2 设备令牌）。
-> - **最新测试基线**：前端 **52 files / 332 passed**、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1336/1336）、`next build` 通过；后端新增 `tests/test_quiz_management.py`（4/4）与 `tests/test_flashcard_management.py`（3/3）全过（全量 **1439 passed**，仅既有 3 条 Windows DNS 环境失败，0 回归）。
+> - **最新测试基线**：前端 **53 files / 343 passed**（含架构守卫自测 8/8）、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1336/1336）、`npm run gen:api` 与 `next build` 通过；后端全量 **1450 passed**（含 `tests/test_domain_repos.py` 5/5 与 `tests/test_architecture_guards.py` 4/4，仅既有 1 条 Windows DNS 环境失败，0 回归）。
 
 ---
 
