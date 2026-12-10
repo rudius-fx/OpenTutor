@@ -90,6 +90,7 @@ def test_flashcard_data_boundary_single_source_of_truth():
     guarded_consumers = [
         "routers/flashcards.py",
         "routers/today.py",
+        "services/review/queue_builder.py",
         "services/export/anki_export.py",
     ]
     for rel in guarded_consumers:
