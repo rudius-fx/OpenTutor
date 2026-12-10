@@ -20,6 +20,12 @@ export function QuizCoverageBanner({
   const t = useT();
   const isImported = problem.source_category === "imported" || problem.source === "imported";
   const coverage = problem.note_coverage ?? null;
+  const displayReason =
+    coverage?.note &&
+    coverage.note !== "no_course_notes" &&
+    coverage.note !== "no_extractable_concepts"
+      ? coverage.note
+      : null;
 
   if (!isImported && !coverage) {
     return null;
@@ -44,7 +50,11 @@ export function QuizCoverageBanner({
             variant="outline"
             className="text-[10px] border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-400"
             data-testid="quiz-coverage-badge"
-            title={coverage.matched_node_titles?.join(", ") || undefined}
+            title={
+              [coverage.matched_node_titles?.join(", "), displayReason]
+                .filter(Boolean)
+                .join(" — ") || undefined
+            }
           >
             <CheckCircle2 className="size-3 mr-1" />
             {t("quiz.coverage.covered")}
@@ -89,6 +99,11 @@ export function QuizCoverageBanner({
               {coverage.missing_concepts && coverage.missing_concepts.length > 0 ? (
                 <p className="text-[11px] text-muted-foreground">
                   {t("quiz.coverage.missingConcepts")}: {coverage.missing_concepts.join("、")}
+                </p>
+              ) : null}
+              {displayReason ? (
+                <p className="text-[11px] text-muted-foreground/90" data-testid="quiz-coverage-reason">
+                  {displayReason}
                 </p>
               ) : null}
             </div>

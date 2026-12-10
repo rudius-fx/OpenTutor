@@ -1,6 +1,7 @@
 # HANDOFF — 自用学习系统（OpenTutor fork）当前进度与交接
 
-> **最新状态快照（2026-12-10，`v0.8.1` 阶段 2A：默认 LLM 智能导入切分 + 题源权重 + Cache-Once 解析 + 笔记覆盖核对 + 拆解 L2 热点 3/4）**：
+> **最新状态快照（2026-12-10，`v0.8.2` 阶段 2A：语义笔记覆盖核对 + 默认 LLM 导入切分 + Cache-Once 解析 + 拆解 L2 热点 3/4）**：
+> - **已完成 `v0.8.2`（语义优先笔记覆盖核对）**：将导入题 ↔ 笔记覆盖核对升级为默认批量 LLM 语义核对（基于课程知识节点原文判断同义表述与代码示例覆盖，短编号 `N1..Nk` 防节点 ID 幻觉，附带一句简洁判定依据并在前端 `QuizCoverageBanner` 展示），离线无 LLM 时降级为词干 + 代码锚点共现增强匹配。
 > - **已完成 `v0.8.1`（原题导入默认 LLM 切分修复）**：纯文本/文档原题导入改为默认优先 LLM 原样结构化切分（跳过章节大标题、分离同行答案与解析、规范化填空/编程题与学科考点词、支持超长文本分块、无 LLM 时自动降级加固规则解析器），前端导入弹窗默认开启 LLM 并在两步预览确认时直接复用结构化结果零二次调用；同步优化无标签覆盖核对的停用词与字面量过滤。
 > - **已完成 `v0.8.0`（阶段 2A 垂直切片 + L2 热点 3 & 热点 4 顺手解耦）**：
 >   1. **题源分级与每题一次持久化解析**：新增 `services/practice/source_policy.py`（`imported` 1.5x vs `ai_generated` 1.0x，兼容历史 `source` 值）与 `services/practice/explanation_service.py`；`POST /api/quiz/submit` 主事务先 `commit` 释放 SQLite 写锁，无解析时以 12s 短超时调用真实 LLM（严禁 `MockLLMClient` 污染缓存）生成一次并独立短事务回写 `PracticeProblem`/`PracticeResult`/`WrongAnswer`；新增按需补全端点 `POST /api/quiz/problems/{id}/explanation`。

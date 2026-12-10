@@ -155,6 +155,7 @@ async def batch_check_note_coverage(
         problem_ids=req.problem_ids,
         only_imported=req.only_imported,
         include_out_of_scope=req.include_out_of_scope,
+        use_llm=req.use_llm,
     )
     if report["checked"] > 0:
         await db.commit()

@@ -3480,6 +3480,11 @@ export interface components {
             only_imported: boolean;
             /** Problem Ids */
             problem_ids?: string[] | null;
+            /**
+             * Use Llm
+             * @default true
+             */
+            use_llm: boolean;
         };
         /** CheckCoverageResponse */
         CheckCoverageResponse: {
