@@ -77,6 +77,7 @@ class ProblemResponse(BaseModel):
     source_category: Literal["imported", "ai_generated"] = "ai_generated"
     source_weight: float = 1.0
     has_explanation: bool = False
+    review_suspended: bool = False
     note_coverage: NoteCoverageResponse | None = None
 
     model_config = {"from_attributes": True}
@@ -92,6 +93,10 @@ class ProblemResponse(BaseModel):
             data.setdefault("source_weight", problem_source_weight(source))
             if "has_explanation" not in data:
                 data["has_explanation"] = bool((data.get("explanation") or "").strip())
+            if "review_suspended" not in data:
+                data["review_suspended"] = (
+                    isinstance(metadata, dict) and metadata.get("review_suspended") is True
+                )
             if "note_coverage" not in data:
                 data["note_coverage"] = extract_note_coverage(metadata)
             return data
@@ -114,6 +119,7 @@ class ProblemResponse(BaseModel):
                 "source_category": problem_source_category(source),
                 "source_weight": problem_source_weight(source),
                 "has_explanation": bool((explanation or "").strip()),
+                "review_suspended": isinstance(metadata, dict) and metadata.get("review_suspended") is True,
                 "note_coverage": extract_note_coverage(metadata),
             }
             # 若目标模型是 ProblemDetailResponse，则补充可编辑详情字段
@@ -279,6 +285,20 @@ class ReconcileChaptersResponse(BaseModel):
     flashcards_still_unassigned: int
     flashcards_unchanged: int
     knowledge_node_count: int
+
+
+class ProblemSrsActionRequest(BaseModel):
+    action: Literal["easy", "suspend", "resume"]
+
+
+class ProblemSrsActionResponse(BaseModel):
+    problem_id: uuid.UUID
+    action: Literal["easy", "suspend", "resume"]
+    review_suspended: bool
+    skipped_same_day: bool = False
+    next_review_at: datetime | None = None
+    fsrs_stability: float | None = None
+    fsrs_state: str | None = None
 
 
 class MasterySnapshotResponse(BaseModel):
