@@ -2443,6 +2443,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/quiz/{course_id}/reconcile-chapters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reconcile chapter assignments for problems and flashcards
+         * @description Assign unassigned or orphaned problems and flashcards to matching course chapters without altering unaffected valid assignments.
+         */
+        post: operations["reconcile_chapters_api_quiz__course_id__reconcile_chapters_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scrape/auth/login": {
         parameters: {
             query?: never;
@@ -3308,6 +3328,12 @@ export interface components {
         /** Body_import_problems_file_api_quiz_import_file_post */
         Body_import_problems_file_api_quiz_import_file_post: {
             /**
+             * Assignment Mode
+             * @default auto
+             * @enum {string}
+             */
+            assignment_mode: "auto" | "fixed";
+            /**
              * Check Coverage
              * @default true
              */
@@ -4043,6 +4069,12 @@ export interface components {
         /** ImportProblemsRequest */
         ImportProblemsRequest: {
             /**
+             * Assignment Mode
+             * @default auto
+             * @enum {string}
+             */
+            assignment_mode: "auto" | "fixed";
+            /**
              * Check Coverage
              * @default true
              */
@@ -4700,6 +4732,37 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** ReconcileChaptersRequest */
+        ReconcileChaptersRequest: {
+            /**
+             * Mode
+             * @default unassigned_only
+             * @enum {string}
+             */
+            mode: "unassigned_only" | "reclassify_auto";
+            /**
+             * Use Llm
+             * @default true
+             */
+            use_llm: boolean;
+        };
+        /** ReconcileChaptersResponse */
+        ReconcileChaptersResponse: {
+            /** Flashcards Assigned */
+            flashcards_assigned: number;
+            /** Flashcards Still Unassigned */
+            flashcards_still_unassigned: number;
+            /** Flashcards Unchanged */
+            flashcards_unchanged: number;
+            /** Knowledge Node Count */
+            knowledge_node_count: number;
+            /** Problems Assigned */
+            problems_assigned: number;
+            /** Problems Still Unassigned */
+            problems_still_unassigned: number;
+            /** Problems Unchanged */
+            problems_unchanged: number;
+        };
         /** RefreshRequest */
         RefreshRequest: {
             /** Refresh Token */
@@ -4792,6 +4855,12 @@ export interface components {
         };
         /** SaveGeneratedFlashcardsRequest */
         SaveGeneratedFlashcardsRequest: {
+            /**
+             * Assignment Mode
+             * @default auto
+             * @enum {string}
+             */
+            assignment_mode: "auto" | "fixed";
             /** Cards */
             cards: {
                 [key: string]: unknown;
@@ -5095,6 +5164,8 @@ export interface components {
         UpdateFlashcardRequest: {
             /** Back */
             back?: string | null;
+            /** Content Node Id */
+            content_node_id?: string | null;
             /** Difficulty */
             difficulty?: ("easy" | "medium" | "hard") | null;
             /** Front */
@@ -8854,6 +8925,7 @@ export interface operations {
             query?: {
                 content_node_id?: string | null;
                 include_descendants?: boolean;
+                unassigned_only?: boolean;
             };
             header?: never;
             path: {
@@ -9153,6 +9225,7 @@ export interface operations {
             query?: {
                 content_node_id?: string | null;
                 include_descendants?: boolean;
+                unassigned_only?: boolean;
             };
             header?: never;
             path: {
@@ -14298,6 +14371,7 @@ export interface operations {
             query?: {
                 content_node_id?: string | null;
                 include_descendants?: boolean;
+                unassigned_only?: boolean;
                 source?: "all" | "imported" | "ai_generated";
                 coverage_status?: "all" | "covered" | "uncovered" | "out_of_scope" | "missing_note" | "unchecked";
                 limit?: number;
@@ -14544,6 +14618,83 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MasterySnapshotResponse"][];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    reconcile_chapters_api_quiz__course_id__reconcile_chapters_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ReconcileChaptersRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconcileChaptersResponse"];
                 };
             };
             /** @description Not authenticated */

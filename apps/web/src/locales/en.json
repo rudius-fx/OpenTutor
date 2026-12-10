@@ -1390,5 +1390,12 @@
   "quiz.import.previewFailed": "{count} failed",
   "quiz.import.previewEmpty": "No new valid problems parsed from this input.",
   "quiz.import.success": "Imported {created} original problems ({covered} covered in notes, {uncovered} need review)",
-  "quiz.import.failed": "Import failed"
+  "quiz.import.failed": "Import failed",
+  "quiz.import.autoAssignChapter": "Auto-assign chapters by knowledge point (recommended; do not force-bind this page)",
+  "quiz.chapter.unassignedFilter": "Unassigned",
+  "quiz.chapter.reconcileAction": "Match Chapters",
+  "quiz.chapter.reconcileDone": "Matched chapters: {problems} problem(s) and {cards} flashcard(s) assigned",
+  "quiz.chapter.reconcileFailed": "Failed to match chapters",
+  "flashcard.chapter.unassignedFilter": "Unassigned",
+  "flashcard.chapter.emptyUnassigned": "No unassigned flashcards right now."
 }

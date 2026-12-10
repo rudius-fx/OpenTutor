@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ListChecks, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { FolderSync, ListChecks, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { useT } from "@/lib/i18n-context";
 import {
   archiveFlashcard,
@@ -9,6 +9,7 @@ import {
   getDueFlashcards,
   getLectorOrderedFlashcards,
   listGeneratedFlashcardBatches,
+  reconcileCourseChapters,
   reviewFlashcard,
   saveGeneratedFlashcards,
   type Flashcard,
@@ -80,6 +81,8 @@ export function FlashcardView({
   const [dueCount, setDueCount] = useState(0);
   const [useLector, setUseLector] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
+  const [unassignedOnly, setUnassignedOnly] = useState(false);
+  const [reconcilingChapters, setReconcilingChapters] = useState(false);
 
   // Edit / Delete / Batch manage states
   const [editOpen, setEditOpen] = useState(false);
@@ -104,12 +107,17 @@ export function FlashcardView({
     setSaveFailed(false);
     setLoadError(null);
     setDueCount(0);
+    setUnassignedOnly(false);
   }, [scopeKey]);
 
   useEffect(() => {
     let cancelled = false;
     const reqId = ++requestIdRef.current;
-    const scopeOpts = contentNodeId ? { contentNodeId, includeDescendants } : undefined;
+    const scopeOpts = contentNodeId
+      ? { contentNodeId, includeDescendants }
+      : unassignedOnly
+        ? { unassignedOnly: true }
+        : undefined;
 
     setLoading(true);
     setLoadError(null);
@@ -177,7 +185,29 @@ export function FlashcardView({
     return () => {
       cancelled = true;
     };
-  }, [courseId, contentNodeId, includeDescendants, refreshKey, retryCount, loadFailedLabel]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [courseId, contentNodeId, includeDescendants, unassignedOnly, refreshKey, retryCount, loadFailedLabel]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleReconcileChapters = useCallback(async () => {
+    if (reconcilingChapters) return;
+    setReconcilingChapters(true);
+    try {
+      const report = await reconcileCourseChapters(courseId, {
+        mode: "unassigned_only",
+        useLlm: true,
+      });
+      toast.success(
+        t("quiz.chapter.reconcileDone")
+          .replace("{problems}", String(report.problems_assigned))
+          .replace("{cards}", String(report.flashcards_assigned)),
+      );
+      restoredRef.current = false;
+      setRetryCount((c) => c + 1);
+    } catch (error) {
+      toast.error((error as Error).message || t("quiz.chapter.reconcileFailed"));
+    } finally {
+      setReconcilingChapters(false);
+    }
+  }, [courseId, reconcilingChapters, t]);
 
   const handleGenerate = useCallback(async () => {
     setLoading(true);
@@ -195,10 +225,11 @@ export function FlashcardView({
             t("flashcard.defaultSetTitle"),
             undefined,
             contentNodeId,
+            "auto",
           );
           nextCards = data.cards.map((card, idx) => ({
             ...card,
-            content_node_id: card.content_node_id ?? contentNodeId ?? null,
+            content_node_id: card.content_node_id ?? null,
             batch_id: saved.batch_id,
             card_index: idx,
           }));
@@ -244,6 +275,7 @@ export function FlashcardView({
         t("flashcard.defaultSetTitle"),
         undefined,
         contentNodeId,
+        "auto",
       );
       let draftIdx = 0;
       setCards((prev) =>
@@ -252,7 +284,7 @@ export function FlashcardView({
           const assignedIndex = draftIdx++;
           return {
             ...card,
-            content_node_id: card.content_node_id ?? contentNodeId ?? null,
+            content_node_id: card.content_node_id ?? null,
             batch_id: saved.batch_id,
             card_index: assignedIndex,
           };
@@ -395,6 +427,53 @@ export function FlashcardView({
   const generateLabel = contentNodeId ? t("flashcard.generateChapter") : t("flashcard.generate");
   const generateShortLabel = contentNodeId ? t("flashcard.generateChapterShort") : t("flashcard.generateMore");
 
+  const courseChapterBar = !contentNodeId ? (
+    <div
+      className="flex flex-wrap items-center gap-1 px-3 py-1.5 border-b border-border/50 bg-muted/15 shrink-0 w-full"
+      data-testid="flashcard-filter-bar"
+    >
+      <button
+        type="button"
+        onClick={() => setUnassignedOnly(false)}
+        className={`h-6 px-2 rounded-md text-[11px] transition-colors ${
+          !unassignedOnly
+            ? "bg-primary text-primary-foreground font-medium"
+            : "text-muted-foreground hover:bg-muted"
+        }`}
+        data-testid="flashcard-filter-all"
+      >
+        {t("quiz.source.all")}
+      </button>
+      <button
+        type="button"
+        onClick={() => setUnassignedOnly(true)}
+        className={`h-6 px-2 rounded-md text-[11px] transition-colors ${
+          unassignedOnly
+            ? "bg-primary text-primary-foreground font-medium"
+            : "text-muted-foreground hover:bg-muted"
+        }`}
+        data-testid="flashcard-filter-unassigned"
+      >
+        {t("flashcard.chapter.unassignedFilter")}
+      </button>
+      <div className="ml-auto flex items-center gap-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+          disabled={reconcilingChapters || submitting}
+          title={t("quiz.chapter.reconcileAction")}
+          data-testid="flashcard-reconcile-chapters-btn"
+          onClick={() => void handleReconcileChapters()}
+        >
+          <FolderSync className={`size-3 mr-1 ${reconcilingChapters ? "animate-spin" : ""}`} />
+          {t("quiz.chapter.reconcileAction")}
+        </Button>
+      </div>
+    </div>
+  ) : null;
+
   if (loading) {
     return (
       <div className="flex-1 flex items-center justify-center p-8" role="status" aria-live="polite">
@@ -405,38 +484,56 @@ export function FlashcardView({
 
   if (cards.length === 0) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-        {dueCount > 0 ? (
-          <Badge variant="destructive" className="mb-3">
-            {t("flashcard.cardsDueToday").replace("{count}", String(dueCount))}
-          </Badge>
-        ) : null}
-        <h3 className="text-sm font-medium mb-1">{t("flashcard.title")}</h3>
-        {loadError ? (
-          <div role="alert" className="text-center space-y-2">
-            <p className="text-sm text-destructive">{loadError}</p>
-            <button
-              type="button"
-              onClick={() => {
-                setLoadError(null);
-                setRetryCount((c) => c + 1);
-              }}
-              className="text-xs text-brand hover:underline"
-            >
-              {t("common.retry")}
-            </button>
-          </div>
-        ) : (
-          <>
-            <p className="text-xs text-muted-foreground max-w-xs">
-              {contentNodeId ? t("flashcard.emptyChapter") : t("flashcard.empty")}
-            </p>
-            {!aiActionsEnabled ? <AiFeatureBlocked compact className="mt-3 w-full max-w-sm text-left" /> : null}
-            <Button className="mt-3" size="sm" onClick={() => void handleGenerate()} disabled={!aiActionsEnabled}>
-              {generateLabel}
-            </Button>
-          </>
-        )}
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        {courseChapterBar}
+        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+          {dueCount > 0 ? (
+            <Badge variant="destructive" className="mb-3">
+              {t("flashcard.cardsDueToday").replace("{count}", String(dueCount))}
+            </Badge>
+          ) : null}
+          <h3 className="text-sm font-medium mb-1">{t("flashcard.title")}</h3>
+          {loadError ? (
+            <div role="alert" className="text-center space-y-2">
+              <p className="text-sm text-destructive">{loadError}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setLoadError(null);
+                  setRetryCount((c) => c + 1);
+                }}
+                className="text-xs text-brand hover:underline"
+              >
+                {t("common.retry")}
+              </button>
+            </div>
+          ) : unassignedOnly && !contentNodeId ? (
+            <>
+              <p className="text-xs text-muted-foreground max-w-xs">
+                {t("flashcard.chapter.emptyUnassigned")}
+              </p>
+              <Button
+                className="mt-3"
+                size="sm"
+                variant="outline"
+                data-testid="flashcard-filter-reset-btn"
+                onClick={() => setUnassignedOnly(false)}
+              >
+                {t("quiz.filter.reset")}
+              </Button>
+            </>
+          ) : (
+            <>
+              <p className="text-xs text-muted-foreground max-w-xs">
+                {contentNodeId ? t("flashcard.emptyChapter") : t("flashcard.empty")}
+              </p>
+              {!aiActionsEnabled ? <AiFeatureBlocked compact className="mt-3 w-full max-w-sm text-left" /> : null}
+              <Button className="mt-3" size="sm" onClick={() => void handleGenerate()} disabled={!aiActionsEnabled}>
+                {generateLabel}
+              </Button>
+            </>
+          )}
+        </div>
       </div>
     );
   }
@@ -490,8 +587,10 @@ export function FlashcardView({
     <div
       role="region"
       aria-label={t("flashcard.title")}
-      className="flex-1 min-h-0 overflow-y-auto scrollbar-thin flex flex-col items-center justify-center gap-5 p-5"
+      className="flex-1 min-h-0 flex flex-col overflow-hidden"
     >
+      {courseChapterBar}
+      <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin flex flex-col items-center justify-center gap-5 p-5">
       <div className="flex w-full max-w-md items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Badge variant="outline">
@@ -618,6 +717,7 @@ export function FlashcardView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      </div>
     </div>
   );
 }

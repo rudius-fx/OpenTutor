@@ -1,7 +1,7 @@
 "use client";
 
 import { type ChangeEvent } from "react";
-import { Eye, ListChecks, Pencil, RefreshCw, Sparkles, Trash2, Upload } from "lucide-react";
+import { Eye, FolderSync, ListChecks, Pencil, RefreshCw, Sparkles, Trash2, Upload } from "lucide-react";
 import { useT } from "@/lib/i18n-context";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -153,8 +153,37 @@ export function QuizView({
       >
         {t("quiz.coverage.filterNeedsReview")}
       </button>
+      {!contentNodeId ? (
+        <button
+          type="button"
+          onClick={() => session.setUnassignedOnly((prev) => !prev)}
+          className={`h-6 px-2 rounded-md text-[11px] transition-colors ${
+            session.unassignedOnly
+              ? "bg-primary text-primary-foreground font-medium"
+              : "text-muted-foreground hover:bg-muted"
+          }`}
+          data-testid="quiz-filter-unassigned"
+        >
+          {t("quiz.chapter.unassignedFilter")}
+        </button>
+      ) : null}
 
       <div className="ml-auto flex items-center gap-1">
+        {!contentNodeId ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+            disabled={session.reconcilingChapters || session.submitting}
+            title={t("quiz.chapter.reconcileAction")}
+            data-testid="quiz-reconcile-chapters-btn"
+            onClick={() => void session.handleReconcileChapters()}
+          >
+            <FolderSync className={`size-3 mr-1 ${session.reconcilingChapters ? "animate-spin" : ""}`} />
+            {t("quiz.chapter.reconcileAction")}
+          </Button>
+        ) : null}
         <Button
           type="button"
           variant="ghost"

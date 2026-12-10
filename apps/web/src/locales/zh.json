@@ -1390,5 +1390,12 @@
   "quiz.import.previewFailed": "解析失败 {count} 条",
   "quiz.import.previewEmpty": "未从当前输入中解析出可导入的新题目。",
   "quiz.import.success": "已导入 {created} 道原题（笔记已覆盖 {covered} 题，待核对 {uncovered} 题）",
-  "quiz.import.failed": "导入原题失败"
+  "quiz.import.failed": "导入原题失败",
+  "quiz.import.autoAssignChapter": "按知识点自动分配章节（推荐，不强制绑定当前页）",
+  "quiz.chapter.unassignedFilter": "未归属章节",
+  "quiz.chapter.reconcileAction": "智能匹配章节",
+  "quiz.chapter.reconcileDone": "章节匹配完成：已归位 {problems} 道题目、{cards} 张闪卡",
+  "quiz.chapter.reconcileFailed": "智能匹配章节失败",
+  "flashcard.chapter.unassignedFilter": "未归属",
+  "flashcard.chapter.emptyUnassigned": "当前没有未归属章节的闪卡。"
 }

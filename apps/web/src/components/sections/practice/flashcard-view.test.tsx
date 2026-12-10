@@ -19,6 +19,7 @@ vi.mock("@/lib/api", () => ({
   updateFlashcard: vi.fn(),
   archiveFlashcard: vi.fn(),
   batchArchiveFlashcards: vi.fn(),
+  reconcileCourseChapters: vi.fn(),
 }));
 
 vi.mock("@/lib/api/practice", () => ({
@@ -325,5 +326,79 @@ describe("FlashcardView", () => {
       expect(api.batchArchiveFlashcards).toHaveBeenCalledWith([{ batch_id: "b1", card_index: 0 }]);
     });
     expect(await screen.findByText("Batch Card 1")).toBeInTheDocument();
+  });
+
+  it("supports unassigned filter and chapter reconcile in course-wide view", async () => {
+    const api = await import("@/lib/api");
+    (api.reconcileCourseChapters as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      problems_assigned: 0,
+      problems_still_unassigned: 0,
+      problems_unchanged: 0,
+      flashcards_assigned: 1,
+      flashcards_still_unassigned: 0,
+      flashcards_unchanged: 1,
+      knowledge_node_count: 2,
+    });
+
+    render(<FlashcardView courseId="test-course" />);
+    await waitFor(() => screen.getByTestId("flashcard-filter-unassigned"));
+
+    fireEvent.click(screen.getByTestId("flashcard-filter-unassigned"));
+    await waitFor(() => {
+      expect(api.getLectorOrderedFlashcards).toHaveBeenLastCalledWith("test-course", {
+        unassignedOnly: true,
+      });
+    });
+
+    fireEvent.click(screen.getByTestId("flashcard-reconcile-chapters-btn"));
+    await waitFor(() => {
+      expect(api.reconcileCourseChapters).toHaveBeenCalledWith("test-course", {
+        mode: "unassigned_only",
+        useLlm: true,
+      });
+    });
+  });
+
+  it("preserves explicit null content_node_id on generated flashcards when saving from chapter scope", async () => {
+    const api = await import("@/lib/api");
+    (api.getLectorOrderedFlashcards as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ cards: [], count: 0 });
+    (api.getDueFlashcards as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ cards: [], due_count: 0 });
+    (api.generateFlashcards as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      cards: [
+        {
+          id: "c-null",
+          front: "Unassigned card",
+          back: "Ans",
+          difficulty: "easy",
+          content_node_id: null,
+          fsrs: { difficulty: 5, stability: 0, reps: 0, lapses: 0, state: "new", due: null },
+        },
+      ],
+      count: 1,
+    });
+
+    render(<FlashcardView courseId="test-course" contentNodeId="node-parent" includeDescendants={true} />);
+    await waitFor(() => screen.getByText("flashcard.generateChapter"));
+    fireEvent.click(screen.getByRole("button", { name: "flashcard.generateChapter" }));
+
+    await waitFor(() => {
+      expect(api.saveGeneratedFlashcards).toHaveBeenCalledWith(
+        "test-course",
+        expect.arrayContaining([expect.objectContaining({ id: "c-null", content_node_id: null })]),
+        "flashcard.defaultSetTitle",
+        undefined,
+        "node-parent",
+        "auto",
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /flashcard\.ariaQuestion/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Rate: flashcard\.good/ }));
+    await waitFor(() => {
+      expect(api.reviewFlashcard).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "c-null", content_node_id: null }),
+        3,
+      );
+    });
   });
 });
