@@ -18,6 +18,7 @@ const mockGetProblemDetail = vi.fn();
 const mockGenerateProblemExplanation = vi.fn();
 const mockCheckCourseNoteCoverage = vi.fn();
 const mockReconcileCourseChapters = vi.fn();
+const mockApplyProblemSrsAction = vi.fn();
 
 vi.mock("@/lib/api", () => ({
   listProblems: (...args: unknown[]) => mockListProblems(...args),
@@ -33,6 +34,7 @@ vi.mock("@/lib/api", () => ({
   updateProblemCoverage: (...args: unknown[]) => mockUpdateProblemCoverage(...args),
   checkCourseNoteCoverage: (...args: unknown[]) => mockCheckCourseNoteCoverage(...args),
   reconcileCourseChapters: (...args: unknown[]) => mockReconcileCourseChapters(...args),
+  applyProblemSrsAction: (...args: unknown[]) => mockApplyProblemSrsAction(...args),
 }));
 
 vi.mock("@/store/workspace", () => ({
@@ -348,6 +350,43 @@ describe("QuizView Phase 2A features", () => {
           assignment_mode: "auto",
         }),
       );
+    });
+  });
+
+  it("shows suspended badge and one-click resume button even for AI-generated problems", async () => {
+    mockListProblems.mockResolvedValueOnce([
+      {
+        id: "p-ai-sus",
+        question_type: "tf",
+        question: "被暂停复习的 AI 题",
+        options: null,
+        order_index: 1,
+        source: "extracted",
+        source_category: "ai_generated",
+        review_suspended: true,
+        note_coverage: null,
+      },
+    ]);
+    mockApplyProblemSrsAction.mockResolvedValueOnce({
+      problem_id: "p-ai-sus",
+      action: "resume",
+      review_suspended: false,
+      skipped_same_day: false,
+      next_review_at: null,
+      fsrs_stability: null,
+      fsrs_state: null,
+    });
+
+    renderQuiz({ courseId: "course-1" });
+    await waitFor(() => {
+      expect(screen.getByTestId("quiz-suspended-badge")).toBeTruthy();
+      expect(screen.getByTestId("quiz-resume-review-btn")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId("quiz-resume-review-btn"));
+    await waitFor(() => {
+      expect(mockApplyProblemSrsAction).toHaveBeenCalledWith("p-ai-sus", "resume");
+      expect(screen.queryByTestId("quiz-suspended-badge")).toBeNull();
     });
   });
 });

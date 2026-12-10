@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n-context";
 import {
+  applyProblemSrsAction,
   archiveProblem,
   checkCourseNoteCoverage,
   extractQuiz,
@@ -16,6 +17,7 @@ import {
   type AnswerResult,
   type CoverageFilterStatus,
   type ProblemSourceCategory,
+  type ProblemSrsAction,
   type QuizProblem,
   type QuizProblemDetail,
   type UserDecidableCoverageStatus,
@@ -99,6 +101,7 @@ export function useQuizSession({
   const [importOpen, setImportOpen] = useState(false);
   const [generatingExplanation, setGeneratingExplanation] = useState(false);
   const [updatingCoverageId, setUpdatingCoverageId] = useState<string | null>(null);
+  const [updatingSrsId, setUpdatingSrsId] = useState<string | null>(null);
   const [checkingCoverage, setCheckingCoverage] = useState(false);
   const [revealedDetail, setRevealedDetail] = useState<QuizProblemDetail | null>(null);
   const [revealingDetail, setRevealingDetail] = useState(false);
@@ -441,6 +444,41 @@ export function useQuizSession({
     }
   };
 
+  const handleProblemSrsAction = async (
+    problemId: string,
+    action: Extract<ProblemSrsAction, "suspend" | "resume">,
+  ) => {
+    if (updatingSrsId) return;
+    setUpdatingSrsId(problemId);
+    try {
+      const res = await applyProblemSrsAction(problemId, action);
+      setProblems((prev) =>
+        prev.map((item) => {
+          if (item.id !== problemId) return item;
+          const nextMeta = { ...(item.problem_metadata ?? {}) };
+          if (res.review_suspended) {
+            nextMeta.review_suspended = true;
+          } else {
+            delete nextMeta.review_suspended;
+            delete nextMeta.suspended_at;
+          }
+          return {
+            ...item,
+            review_suspended: res.review_suspended,
+            problem_metadata: nextMeta,
+          };
+        }),
+      );
+      toast.success(
+        action === "resume" ? t("quiz.srs.resumeSuccess") : t("today.runner.suspendSuccess"),
+      );
+    } catch (error) {
+      toast.error((error as Error).message || t("today.runner.srsActionFailed"));
+    } finally {
+      setUpdatingSrsId(null);
+    }
+  };
+
   const handleBatchRecheckCoverage = async () => {
     if (checkingCoverage) return;
     setCheckingCoverage(true);
@@ -507,6 +545,7 @@ export function useQuizSession({
               difficulty_layer: updated.difficulty_layer,
               content_node_id: updated.content_node_id,
               has_explanation: updated.has_explanation ?? Boolean(updated.explanation?.trim()),
+              review_suspended: updated.review_suspended ?? item.review_suspended,
               problem_metadata: updated.problem_metadata ?? item.problem_metadata,
               note_coverage: updated.note_coverage ?? item.note_coverage,
             }
@@ -617,6 +656,8 @@ export function useQuizSession({
     handleGenerateExplanation,
     updatingCoverageId,
     handleUpdateCoverage,
+    updatingSrsId,
+    handleProblemSrsAction,
     checkingCoverage,
     handleBatchRecheckCoverage,
     revealedDetail,

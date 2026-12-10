@@ -7,12 +7,14 @@ import logging
 import uuid
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
+from libs.datetime_utils import utcnow
 from models.ingestion import WrongAnswer
-from models.practice import PracticeProblem
+from models.practice import PracticeProblem, PracticeResult
 from models.user import User
 from schemas.wrong_answer import (
     DeriveResponse,
@@ -25,6 +27,7 @@ from schemas.wrong_answer import (
 from services.auth.dependency import get_current_user
 from services.course_access import get_course_or_404
 from services.diagnosis.derive import derive_diagnostic
+from services.practice.grading import grade_problem_answer
 from libs.exceptions import NotFoundError
 
 logger = logging.getLogger(__name__)
@@ -95,9 +98,9 @@ async def retry_wrong_answer(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Retry a wrong answer. Updates review count and mastery status."""
+    """Retry a wrong answer. Uses unified grader and writes back PracticeResult + FSRS."""
     result = await db.execute(
-        select(WrongAnswer)
+        select(WrongAnswer, PracticeProblem)
         .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
         .where(
             WrongAnswer.id == wrong_answer_id,
@@ -105,25 +108,71 @@ async def retry_wrong_answer(
             PracticeProblem.is_archived.is_(False),
         )
     )
-    wa = result.scalar_one_or_none()
-    if not wa:
+    row = result.one_or_none()
+    if not row:
         raise NotFoundError("Wrong answer")
 
-    is_correct = False
-    if wa.correct_answer:
-        is_correct = body.user_answer.strip().lower() == wa.correct_answer.strip().lower()
+    wa, problem = row
+    grade_outcome = await grade_problem_answer(
+        problem,
+        body.user_answer,
+        fallback_reference_answer=wa.correct_answer,
+    )
+    is_correct = grade_outcome.is_correct
+    warnings: list[str] = list(grade_outcome.warnings)
+
+    now = utcnow()
+    final_answer = problem.correct_answer or wa.correct_answer
+    final_explanation = problem.explanation or wa.explanation
+
+    db.add(
+        PracticeResult(
+            problem_id=problem.id,
+            user_id=user.id,
+            user_answer=body.user_answer,
+            is_correct=is_correct,
+            ai_explanation=final_explanation,
+            difficulty_layer=problem.difficulty_layer,
+        )
+    )
 
     wa.review_count += 1
-    wa.last_reviewed_at = func.now()
+    wa.last_reviewed_at = now
     if is_correct:
         wa.mastered = True
+        await db.execute(
+            update(WrongAnswer)
+            .where(
+                WrongAnswer.user_id == user.id,
+                WrongAnswer.problem_id == problem.id,
+                WrongAnswer.mastered.is_(False),
+            )
+            .values(mastered=True, last_reviewed_at=now)
+        )
+
+    # Best-effort 回写题目级 problem_srs 与 learning_progress，不阻断错题重做主流程
+    try:
+        from services.progress.tracker import update_quiz_result
+
+        await update_quiz_result(
+            db,
+            user.id,
+            problem.course_id,
+            problem.content_node_id,
+            is_correct=is_correct,
+            problem_id=problem.id,
+        )
+    except (SQLAlchemyError, ValueError, TypeError):
+        logger.exception("Wrong-answer retry progress/SRS update failed (best-effort)")
+        warnings.append("progress_update_failed")
 
     await db.commit()
 
     return RetryResponse(
         is_correct=is_correct,
-        correct_answer=wa.correct_answer,
-        explanation=wa.explanation,
+        correct_answer=final_answer,
+        explanation=final_explanation,
+        warnings=warnings,
     )
 
 

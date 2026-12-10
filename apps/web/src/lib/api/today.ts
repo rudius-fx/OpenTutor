@@ -42,6 +42,11 @@ export interface TodayQueueProblem extends TodayQueueItemBase {
   last_reviewed_at: NullableDateTime;
   total_reviews: number;
   total_correct: number;
+  source_category?: "imported" | "ai_generated";
+  source_weight?: number;
+  review_suspended?: boolean;
+  collapsed_count?: number;
+  concept_label?: string | null;
 }
 
 export interface TodayQueueCardItem extends TodayQueueItemBase {
@@ -93,6 +98,22 @@ export interface TodayQueueCounts {
   cards_held_back: number;
   /** Problems + cards in the `due` list. */
   total_due: number;
+  collapsed_by_concept?: number;
+  deferred_by_budget?: number;
+  suspended_excluded?: number;
+  out_of_scope_excluded?: number;
+  raw_due_total?: number;
+}
+
+export interface TodayQueueBudget {
+  budget_minutes: number | null;
+  max_per_concept: number | null;
+  course_quota: boolean;
+  raw_due_total: number;
+  collapsed_by_concept: number;
+  deferred_by_budget: number;
+  suspended_excluded: number;
+  out_of_scope_excluded: number;
 }
 
 export interface TodayQueueCardPayload extends Flashcard {
@@ -104,6 +125,7 @@ export interface TodayQueueCardPayload extends Flashcard {
 export interface TodayQueue {
   generated_at: string;
   counts: TodayQueueCounts;
+  budget?: TodayQueueBudget;
   est_minutes: number;
   due: TodayQueueItem[];
   upcoming: TodayQueueItem[];
@@ -120,6 +142,12 @@ export interface TodayQueueParams {
   courseId?: string;
   aheadHours?: number;
   newCards?: number;
+  sprint?: boolean;
+  budgetMinutes?: number | null;
+  maxPerConcept?: number | null;
+  courseQuota?: boolean;
+  excludeSuspended?: boolean;
+  excludeOutOfScope?: boolean;
 }
 
 export function getTodayQueue(params: TodayQueueParams = {}): Promise<TodayQueue> {
@@ -128,6 +156,12 @@ export function getTodayQueue(params: TodayQueueParams = {}): Promise<TodayQueue
   if (params.courseId) search.set("course_id", params.courseId);
   if (params.aheadHours != null) search.set("ahead_hours", String(params.aheadHours));
   if (params.newCards != null) search.set("new_cards", String(params.newCards));
+  if (params.sprint !== undefined) search.set("sprint", String(params.sprint));
+  if (params.budgetMinutes != null) search.set("budget_minutes", String(params.budgetMinutes));
+  if (params.maxPerConcept != null) search.set("max_per_concept", String(params.maxPerConcept));
+  if (params.courseQuota !== undefined) search.set("course_quota", String(params.courseQuota));
+  if (params.excludeSuspended !== undefined) search.set("exclude_suspended", String(params.excludeSuspended));
+  if (params.excludeOutOfScope !== undefined) search.set("exclude_out_of_scope", String(params.excludeOutOfScope));
 
   const query = search.toString();
   return request<TodayQueue>(`/today${query ? `?${query}` : ""}`);

@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, BookCheck, BookX, CheckCircle2, FileCheck2 } from "lucide-react";
+import { AlertTriangle, BookCheck, BookX, CheckCircle2, FileCheck2, PauseCircle, PlayCircle } from "lucide-react";
 import { useT } from "@/lib/i18n-context";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,16 +10,21 @@ interface QuizCoverageBannerProps {
   problem: QuizProblem;
   updating: boolean;
   onDecide: (status: UserDecidableCoverageStatus) => void;
+  resumingReview?: boolean;
+  onResumeReview?: () => void;
 }
 
 export function QuizCoverageBanner({
   problem,
   updating,
   onDecide,
+  resumingReview = false,
+  onResumeReview,
 }: QuizCoverageBannerProps) {
   const t = useT();
   const isImported = problem.source_category === "imported" || problem.source === "imported";
   const coverage = problem.note_coverage ?? null;
+  const isSuspended = problem.review_suspended === true;
   const displayReason =
     coverage?.note &&
     coverage.note !== "no_course_notes" &&
@@ -27,7 +32,7 @@ export function QuizCoverageBanner({
       ? coverage.note
       : null;
 
-  if (!isImported && !coverage) {
+  if (!isImported && !coverage && !isSuspended) {
     return null;
   }
 
@@ -82,6 +87,33 @@ export function QuizCoverageBanner({
             <AlertTriangle className="size-3 mr-1" />
             {t("quiz.coverage.missingNote")}
           </Badge>
+        ) : null}
+
+        {isSuspended ? (
+          <>
+            <Badge
+              variant="outline"
+              className="text-[10px] border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+              data-testid="quiz-suspended-badge"
+            >
+              <PauseCircle className="size-3 mr-1" />
+              {t("quiz.srs.suspendedBadge")}
+            </Badge>
+            {onResumeReview ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-5 px-2 text-[10px]"
+                disabled={resumingReview}
+                data-testid="quiz-resume-review-btn"
+                onClick={onResumeReview}
+              >
+                <PlayCircle className="size-3 mr-1" />
+                {t("quiz.srs.resumeAction")}
+              </Button>
+            ) : null}
+          </>
         ) : null}
       </div>
 

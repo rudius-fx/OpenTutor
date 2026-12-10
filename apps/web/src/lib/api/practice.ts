@@ -127,6 +127,7 @@ export interface QuizProblem {
   source_category?: ProblemSourceCategory;
   source_weight?: number;
   has_explanation?: boolean;
+  review_suspended?: boolean;
   note_coverage?: NoteCoverage | null;
 }
 
@@ -144,6 +145,8 @@ export type UpdateCoverageResult = components["schemas"]["UpdateCoverageResponse
 export type CheckCoverageResult = components["schemas"]["CheckCoverageResponse"];
 export type ChapterAssignmentMode = "auto" | "fixed";
 export type ReconcileChaptersResult = components["schemas"]["ReconcileChaptersResponse"];
+export type ProblemSrsAction = "easy" | "suspend" | "resume";
+export type ProblemSrsActionResult = components["schemas"]["ProblemSrsActionResponse"];
 
 export interface UpdateProblemPayload {
   question?: string;
@@ -327,6 +330,16 @@ export async function updateProblemCoverage(
   return request(`/quiz/problems/${problemId}/coverage`, {
     method: "PATCH",
     body: JSON.stringify({ status, note }),
+  });
+}
+
+export async function applyProblemSrsAction(
+  problemId: string,
+  action: ProblemSrsAction,
+): Promise<ProblemSrsActionResult> {
+  return request(`/quiz/problems/${problemId}/srs-action`, {
+    method: "POST",
+    body: JSON.stringify({ action }),
   });
 }
 

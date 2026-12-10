@@ -167,6 +167,8 @@ async def _apply_problem_fsrs_review(
     problem_id: uuid.UUID,
     is_correct: bool,
     now: datetime | None = None,
+    *,
+    rating: int | None = None,
 ) -> None:
     """题目级 FSRS 复习（本 fork 新增，见 docs/HANDOFF.md §4 / D12）。
 
@@ -179,7 +181,7 @@ async def _apply_problem_fsrs_review(
 
     尽力而为：查询/计算异常只记日志，不抛出，不让答题主流程 500。
     """
-    rating = 3 if is_correct else 1
+    effective_rating = rating if rating in (1, 2, 3, 4) else (3 if is_correct else 1)
     now = now or _utcnow()
     try:
         from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -234,7 +236,7 @@ async def _apply_problem_fsrs_review(
             due=srs.next_review_at,
             state=srs.fsrs_state,
         )
-        updated, _log = review_card(problem_card, rating, now)
+        updated, _log = review_card(problem_card, effective_rating, now)
 
         srs.fsrs_difficulty = updated.difficulty
         srs.fsrs_stability = updated.stability
@@ -243,12 +245,16 @@ async def _apply_problem_fsrs_review(
         srs.fsrs_state = updated.state
         srs.next_review_at = updated.due
         srs.last_reviewed_at = now
-        srs.last_rating = rating
+        srs.last_rating = effective_rating
         srs.total_reviews = (srs.total_reviews or 0) + 1
         if is_correct:
             srs.total_correct = (srs.total_correct or 0) + 1
     except (SQLAlchemyError, ValueError, TypeError):
         logger.exception("Per-problem FSRS update failed (best-effort)")
+
+
+# 公开别名：供 services.practice.srs_actions 等跨包调用方复用，避免跨包私有导入
+apply_problem_fsrs_review = _apply_problem_fsrs_review
 
 
 def _apply_fsrs_review(progress: LearningProgress, is_correct: bool) -> None:

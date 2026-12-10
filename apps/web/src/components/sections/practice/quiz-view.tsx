@@ -444,6 +444,8 @@ export function QuizView({
           problem={problem}
           updating={session.updatingCoverageId === problem.id}
           onDecide={(status) => void session.handleUpdateCoverage(problem.id, status)}
+          resumingReview={session.updatingSrsId === problem.id}
+          onResumeReview={() => void session.handleProblemSrsAction(problem.id, "resume")}
         />
 
         <p id="quiz-question-text" className="text-sm font-medium leading-relaxed whitespace-pre-wrap" data-testid="quiz-question">

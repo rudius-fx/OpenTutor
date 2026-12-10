@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { reviewFlashcard, submitAnswer } from "@/lib/api/practice";
+import {
+  applyProblemSrsAction,
+  generateProblemExplanation,
+  reviewFlashcard,
+  submitAnswer,
+} from "@/lib/api/practice";
 import type { TodayQueueCardItem, TodayQueueCardPayload, TodayQueueProblem } from "@/lib/api/today";
 import { TodaySessionRunner } from "./today-session-runner";
 
@@ -12,13 +17,21 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn() }),
 }));
 
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+}));
+
 vi.mock("@/lib/api/practice", () => ({
   submitAnswer: vi.fn(),
   reviewFlashcard: vi.fn(),
+  applyProblemSrsAction: vi.fn(),
+  generateProblemExplanation: vi.fn(),
 }));
 
 const mockSubmitAnswer = vi.mocked(submitAnswer);
 const mockReviewFlashcard = vi.mocked(reviewFlashcard);
+const mockApplyProblemSrsAction = vi.mocked(applyProblemSrsAction);
+const mockGenerateProblemExplanation = vi.mocked(generateProblemExplanation);
 
 const mcProblem: TodayQueueProblem = {
   kind: "problem",
@@ -150,5 +163,78 @@ describe("TodaySessionRunner", () => {
 
     fireEvent.click(screen.getByText("today.runner.backToQueue"));
     expect(onCompleted).toHaveBeenCalledTimes(1);
+  });
+
+  it("exposes Easy and Suspend before submit, and only Suspend after submit", async () => {
+    mockApplyProblemSrsAction
+      .mockResolvedValueOnce({
+        problem_id: "p1",
+        action: "easy",
+        review_suspended: false,
+        skipped_same_day: false,
+        next_review_at: "2026-12-20T00:00:00Z",
+        fsrs_stability: 10.5,
+        fsrs_state: "review",
+      })
+      .mockResolvedValueOnce({
+        problem_id: "p3",
+        action: "suspend",
+        review_suspended: true,
+        skipped_same_day: false,
+        next_review_at: null,
+        fsrs_stability: null,
+        fsrs_state: null,
+      });
+    mockSubmitAnswer.mockResolvedValueOnce({
+      is_correct: true,
+      correct_answer: "A",
+      explanation: null,
+    });
+    mockGenerateProblemExplanation.mockResolvedValueOnce({
+      problem_id: "p3",
+      explanation: "On-demand explanation",
+      cached: false,
+      source: "ai_cached",
+    });
+
+    const secondProblem: TodayQueueProblem = {
+      ...mcProblem,
+      problem_id: "p3",
+      question: "Second question",
+    };
+
+    render(
+      <TodaySessionRunner
+        items={[mcProblem, secondProblem]}
+        cards={[]}
+        startIndex={0}
+        onExit={vi.fn()}
+        onCompleted={vi.fn()}
+      />,
+    );
+
+    // 作答前同时展示太简单与暂停复习，点击太简单直接推进到下一题
+    expect(screen.getByTestId("today-runner-easy-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("today-runner-suspend-btn")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("today-runner-easy-btn"));
+
+    await waitFor(() => {
+      expect(mockApplyProblemSrsAction).toHaveBeenCalledWith("p1", "easy");
+    });
+    expect(await screen.findByText("Second question")).toBeInTheDocument();
+
+    // 提交答案后，不再展示 Easy（规避 FSRS-5 同日复习），仅保留暂停复习与按需生成解析
+    fireEvent.click(screen.getByTestId("quiz-option-A"));
+    await waitFor(() => {
+      expect(mockSubmitAnswer).toHaveBeenCalledWith("p3", "A", expect.any(Number));
+    });
+    expect(screen.queryByTestId("today-runner-easy-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("today-runner-suspend-btn")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("today-runner-suspend-btn"));
+    await waitFor(() => {
+      expect(mockApplyProblemSrsAction).toHaveBeenCalledWith("p3", "suspend");
+    });
+    expect(await screen.findByTestId("today-runner-complete")).toBeInTheDocument();
   });
 });
