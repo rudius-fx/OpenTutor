@@ -135,6 +135,7 @@ function deferred<T>() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
 });
 
 // ── A5: the scheduling badge has three states, not two ──
@@ -320,5 +321,69 @@ describe("TodayQueueSection — out-of-order responses", () => {
     });
 
     expect(await screen.findByText(/boom/)).toBeInTheDocument();
+  });
+});
+
+// ── Phase 2B: budget controls, anti-avalanche toggles, and transparent summary ──
+
+describe("TodayQueueSection — Phase 2B review strategy controls", () => {
+  it("sends default strategy params, allows switching budget/toggles, and renders collapse summary", async () => {
+    mockGetTodayQueue.mockResolvedValue(
+      queue({
+        counts: {
+          due: 1,
+          overdue: 0,
+          upcoming: 0,
+          cards_due: 0,
+          cards_new: 0,
+          cards_held_back: 0,
+          total_due: 1,
+          collapsed_by_concept: 4,
+          deferred_by_budget: 2,
+          suspended_excluded: 1,
+          out_of_scope_excluded: 0,
+          raw_due_total: 7,
+        },
+        due: [
+          problem({
+            source_category: "imported",
+            collapsed_count: 4,
+          }),
+        ],
+      }),
+    );
+
+    render(<TodayQueueSection />);
+
+    await waitFor(() => {
+      expect(mockGetTodayQueue).toHaveBeenCalledWith({
+        limit: 200,
+        budgetMinutes: 30,
+        maxPerConcept: 1,
+        courseQuota: true,
+      });
+    });
+
+    expect(await screen.findByTestId("today-row-imported")).toBeInTheDocument();
+    expect(screen.getByTestId("today-row-collapsed")).toBeInTheDocument();
+    expect(screen.getByTestId("today-budget-summary")).toBeInTheDocument();
+
+    // 切换预算为“不限”并关闭“按知识点防雪崩”
+    fireEvent.click(screen.getByTestId("today-budget-unlimited"));
+    await waitFor(() => {
+      expect(mockGetTodayQueue).toHaveBeenLastCalledWith({
+        limit: 200,
+        maxPerConcept: 1,
+        courseQuota: true,
+      });
+    });
+
+    fireEvent.click(screen.getByTestId("today-toggle-collapse"));
+    await waitFor(() => {
+      expect(mockGetTodayQueue).toHaveBeenLastCalledWith({
+        limit: 200,
+        courseQuota: true,
+      });
+    });
   });
 });

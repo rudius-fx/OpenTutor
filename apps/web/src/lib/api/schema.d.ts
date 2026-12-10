@@ -2323,6 +2323,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/quiz/problems/{problem_id}/srs-action": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply review exit action (easy / suspend / resume)
+         * @description Push review interval with Easy rating, suspend problem from today's queue, or resume suspended review.
+         */
+        post: operations["problem_srs_action_api_quiz_problems__problem_id__srs_action_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/quiz/save-generated": {
         parameters: {
             query?: never;
@@ -2736,7 +2756,7 @@ export interface paths {
         };
         /**
          * Get today's review queue
-         * @description Return every problem (from `problem_srs`) and every flashcard (from the FSRS state inside `generated_assets` JSON) that is due now, merged into one list ordered by due time. Includes an estimated duration and a per-course breakdown.
+         * @description Return every problem (from `problem_srs`) and every flashcard (from the FSRS state inside `generated_assets` JSON) that is due now, merged into one list ordered by due time. Supports anti-avalanche concept collapsing, multi-course fair quota, and daily time budget clipping (100% read-only).
          */
         get: operations["get_today_queue_api_today_get"];
         put?: never;
@@ -3012,7 +3032,7 @@ export interface paths {
         put?: never;
         /**
          * Retry Wrong Answer
-         * @description Retry a wrong answer. Updates review count and mastery status.
+         * @description Retry a wrong answer. Uses unified grader and writes back PracticeResult + FSRS.
          */
         post: operations["retry_wrong_answer_api_wrong_answers__wrong_answer_id__retry_post"];
         delete?: never;
@@ -4640,6 +4660,11 @@ export interface components {
             question: string;
             /** Question Type */
             question_type: string;
+            /**
+             * Review Suspended
+             * @default false
+             */
+            review_suspended: boolean;
             /** Source */
             source?: string | null;
             /**
@@ -4685,6 +4710,11 @@ export interface components {
             question: string;
             /** Question Type */
             question_type: string;
+            /**
+             * Review Suspended
+             * @default false
+             */
+            review_suspended: boolean;
             /** Source */
             source?: string | null;
             /**
@@ -4698,6 +4728,40 @@ export interface components {
              * @default 1
              */
             source_weight: number;
+        };
+        /** ProblemSrsActionRequest */
+        ProblemSrsActionRequest: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "easy" | "suspend" | "resume";
+        };
+        /** ProblemSrsActionResponse */
+        ProblemSrsActionResponse: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "easy" | "suspend" | "resume";
+            /** Fsrs Stability */
+            fsrs_stability?: number | null;
+            /** Fsrs State */
+            fsrs_state?: string | null;
+            /** Next Review At */
+            next_review_at?: string | null;
+            /**
+             * Problem Id
+             * Format: uuid
+             */
+            problem_id: string;
+            /** Review Suspended */
+            review_suspended: boolean;
+            /**
+             * Skipped Same Day
+             * @default false
+             */
+            skipped_same_day: boolean;
         };
         /** ProblemUpdateRequest */
         ProblemUpdateRequest: {
@@ -4826,6 +4890,8 @@ export interface components {
             explanation: string | null;
             /** Is Correct */
             is_correct: boolean;
+            /** Warnings */
+            warnings?: string[];
         };
         /** ReviewRatingRequest */
         ReviewRatingRequest: {
@@ -14216,6 +14282,83 @@ export interface operations {
             };
         };
     };
+    problem_srs_action_api_quiz_problems__problem_id__srs_action_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                problem_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProblemSrsActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemSrsActionResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     save_generated_quiz_api_quiz_save_generated_post: {
         parameters: {
             query?: never;
@@ -15919,7 +16062,7 @@ export interface operations {
     get_today_queue_api_today_get: {
         parameters: {
             query?: {
-                /** @description Maximum number of problems to return. */
+                /** @description Maximum number of items/problems to return. */
                 limit?: number;
                 /** @description Restrict the queue to one course. */
                 course_id?: string | null;
@@ -15929,6 +16072,16 @@ export interface operations {
                 new_cards?: number;
                 /** @description Apply the exam sprint overlay (re-ranks only; never rewrites a schedule). */
                 sprint?: boolean;
+                /** @description Optional daily time budget in minutes (keeps at least 1 due item). */
+                budget_minutes?: number | null;
+                /** @description Optional cap of due problems per concept bucket per course to prevent review avalanche. */
+                max_per_concept?: number | null;
+                /** @description Interleave due items across courses via weighted round-robin (2:1 sprint vs normal). */
+                course_quota?: boolean;
+                /** @description Exclude problems marked as review_suspended. */
+                exclude_suspended?: boolean;
+                /** @description Exclude problems marked as out_of_scope in note_coverage. */
+                exclude_out_of_scope?: boolean;
             };
             header?: never;
             path?: never;

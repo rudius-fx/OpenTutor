@@ -10,9 +10,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n-context";
 import {
+  applyProblemSrsAction,
+  generateProblemExplanation,
   reviewFlashcard,
   submitAnswer,
   type AnswerResult,
@@ -71,6 +74,8 @@ export function TodaySessionRunner({
   const [selectedOptions, setSelectedOptions] = useState<string[]>([]);
   const [answerInput, setAnswerInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [srsActionLoading, setSrsActionLoading] = useState(false);
+  const [generatingExplanation, setGeneratingExplanation] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [result, setResult] = useState<AnswerResult | null>(null);
   const startTimeRef = useRef<number>(Date.now());
@@ -94,6 +99,8 @@ export function TodaySessionRunner({
     setSelectedOptions([]);
     setAnswerInput("");
     setSubmitting(false);
+    setSrsActionLoading(false);
+    setGeneratingExplanation(false);
     setSubmitError(null);
     setResult(null);
     setFlipped(false);
@@ -137,6 +144,54 @@ export function TodaySessionRunner({
     },
     [currentItem, result, submitting, t],
   );
+
+  const handleProblemSrsAction = useCallback(
+    async (action: "easy" | "suspend") => {
+      if (!currentItem || currentItem.kind !== "problem" || submitting || srsActionLoading) return;
+      setSrsActionLoading(true);
+      try {
+        const res = await applyProblemSrsAction(currentItem.problem_id, action);
+        if (action === "easy") {
+          toast.success(
+            res.skipped_same_day
+              ? t("today.runner.easySkippedSameDay")
+              : t("today.runner.easySuccess"),
+          );
+          advance({ completed: 1, correct: 1 });
+        } else {
+          toast.success(t("today.runner.suspendSuccess"));
+          advance({ skipped: 1 });
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : t("today.runner.srsActionFailed"));
+      } finally {
+        setSrsActionLoading(false);
+      }
+    },
+    [advance, currentItem, srsActionLoading, submitting, t],
+  );
+
+  const handleGenerateExplanation = useCallback(async () => {
+    if (!currentItem || currentItem.kind !== "problem" || generatingExplanation) return;
+    setGeneratingExplanation(true);
+    try {
+      const res = await generateProblemExplanation(currentItem.problem_id, false);
+      setResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              explanation: res.explanation,
+              explanation_cached: res.cached,
+            }
+          : prev,
+      );
+      toast.success(t("quiz.explanationGenerated"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("quiz.explanationGenerateFailed"));
+    } finally {
+      setGeneratingExplanation(false);
+    }
+  }, [currentItem, generatingExplanation, t]);
 
   const handleOptionClick = useCallback(
     (key: string) => {
@@ -295,6 +350,8 @@ export function TodaySessionRunner({
           answerInput={answerInput}
           onAnswerInputChange={setAnswerInput}
           submitting={submitting}
+          srsActionLoading={srsActionLoading}
+          generatingExplanation={generatingExplanation}
           submitError={submitError}
           result={result}
           onOptionClick={handleOptionClick}
@@ -315,6 +372,9 @@ export function TodaySessionRunner({
             })
           }
           onSkip={() => advance({ skipped: 1 })}
+          onEasy={() => void handleProblemSrsAction("easy")}
+          onSuspend={() => void handleProblemSrsAction("suspend")}
+          onGenerateExplanation={() => void handleGenerateExplanation()}
           onOpenCourse={() => openInCoursePage(currentItem)}
           t={t}
         />
@@ -383,6 +443,8 @@ function ProblemStep({
   answerInput,
   onAnswerInputChange,
   submitting,
+  srsActionLoading,
+  generatingExplanation,
   submitError,
   result,
   onOptionClick,
@@ -390,6 +452,9 @@ function ProblemStep({
   onSubmitText,
   onNext,
   onSkip,
+  onEasy,
+  onSuspend,
+  onGenerateExplanation,
   onOpenCourse,
   t,
 }: {
@@ -399,6 +464,8 @@ function ProblemStep({
   answerInput: string;
   onAnswerInputChange: (v: string) => void;
   submitting: boolean;
+  srsActionLoading: boolean;
+  generatingExplanation: boolean;
   submitError: string | null;
   result: AnswerResult | null;
   onOptionClick: (key: string) => void;
@@ -406,6 +473,9 @@ function ProblemStep({
   onSubmitText: () => void;
   onNext: () => void;
   onSkip: () => void;
+  onEasy: () => void;
+  onSuspend: () => void;
+  onGenerateExplanation: () => void;
   onOpenCourse: () => void;
   t: (key: string) => string;
 }) {
@@ -432,7 +502,25 @@ function ProblemStep({
             <Button variant="outline" size="sm" onClick={onOpenCourse}>
               {t("today.runner.openInCourse")}
             </Button>
-            <Button size="sm" onClick={onSkip}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={srsActionLoading}
+              data-testid="today-runner-easy-btn"
+              onClick={onEasy}
+            >
+              {t("today.runner.easyAction")}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={srsActionLoading}
+              data-testid="today-runner-suspend-btn"
+              onClick={onSuspend}
+            >
+              {t("today.runner.suspendAction")}
+            </Button>
+            <Button size="sm" onClick={onSkip} disabled={srsActionLoading}>
               {t("today.runner.skip")}
             </Button>
           </div>
@@ -489,19 +577,54 @@ function ProblemStep({
         </p>
       )}
 
-      {result && <QuizResult result={result} />}
+      {result && (
+        <QuizResult
+          result={result}
+          aiActionsEnabled={true}
+          generatingExplanation={generatingExplanation}
+          onGenerateExplanation={onGenerateExplanation}
+        />
+      )}
 
       {!isFreeResponse && (
-        <div className="flex items-center justify-between pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           {!result ? (
-            <Button variant="ghost" size="sm" onClick={onSkip} disabled={submitting}>
-              {t("today.runner.skip")}
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button variant="ghost" size="sm" onClick={onSkip} disabled={submitting || srsActionLoading}>
+                {t("today.runner.skip")}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onEasy}
+                disabled={submitting || srsActionLoading}
+                data-testid="today-runner-easy-btn"
+              >
+                {t("today.runner.easyAction")}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={onSuspend}
+                disabled={submitting || srsActionLoading}
+                data-testid="today-runner-suspend-btn"
+              >
+                {t("today.runner.suspendAction")}
+              </Button>
+            </div>
           ) : (
-            <span />
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={onSuspend}
+              disabled={srsActionLoading}
+              data-testid="today-runner-suspend-btn"
+            >
+              {t("today.runner.suspendAction")}
+            </Button>
           )}
           {result && (
-            <Button size="sm" onClick={onNext}>
+            <Button size="sm" onClick={onNext} disabled={srsActionLoading}>
               {t("today.runner.next")}
             </Button>
           )}

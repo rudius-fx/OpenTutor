@@ -757,7 +757,8 @@ scripts/release.sh <tag>
 | 填空 / 简答题判分（非数值） | `services/diagnosis/text_grader.py`、`routers/quiz_submission.py` | **已落地（`v0.8.3`）**：精确相等/数值相等 0 延迟快速判对；未命中时调轻量 LLM 语义等价判别，Mock/异常优雅降级 |
 | 上传文件自动分类 | `services/ingestion/classification.py` | **已修误判（`v0.8.3`）**：移除裸 `test` 误命中 `exam_schedule`；未命中高置信文件名正则时继续走内置 Step 3 LLM 分类 |
 | 题目 / 闪卡动态章节归属与变动增量同步 | `services/content/chapter_assignment.py`、`services/spaced_repetition/flashcard_store.py`、`services/ingestion/dispatch.py`、`routers/upload.py` | **已落地（`v0.8.4`）**：导入/生成按知识点动态匹配最深知识叶子节点（未覆盖保持 `None`）；章节变动按唯一标题无损回挂，原有有效归属严格不动，仅对未归属与失效孤儿自动寻家 |
-| 错题本重做判分 | `routers/wrong_answers.py` | **待落地（阶段 2B/2C）**：当前仍为手写 `.strip().lower() ==`，需收口到统一判分器（含语义判分与 `problem_srs` 回写） |
+| 错题本重做判分与 FSRS 回写 | `services/practice/grading.py`、`routers/wrong_answers.py`、`routers/quiz_submission.py` | **已落地（`v0.9.0`）**：抽取统一判分器（支持多选、代码与填空/简答语义判分），错题重做写入 `PracticeResult` 并 best-effort 回写 `problem_srs` 与 `learning_progress` |
+| 今日复习防雪崩调度、多课配额与退场阀 | `services/review/queue_builder.py`、`routers/today.py`、`services/practice/srs_actions.py` | **已落地（`v0.9.0`）**：拆分 `routers/today.py`（L2 热点 2），实现同知识点代表题折叠、多课加权轮转、每日时间预算（纯只读 D3）、Easy/Suspend/Resume 退场阀（含 FSRS-5 同日防护） |
 | 聊天意图路由 | `services/agent/router.py` | **按需优化**：当前为全英文正则且无 LLM 兜底，中文消息一律落 `GENERAL`；需要 AI 聊天操控布局/计划时补双语规则 + fast-LLM 兜底 |
 | 截止日期提取 / 偏好提示词 | `services/ingestion/deadline_extractor.py`、`services/preference/extractor.py` | **低优先**：已有内置 LLM 层，仅中文触发正则偏少，按需补充 |
 

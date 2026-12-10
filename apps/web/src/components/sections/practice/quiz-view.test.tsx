@@ -24,6 +24,7 @@ vi.mock("@/lib/api", () => ({
   archiveProblem: vi.fn(),
   batchArchiveProblems: vi.fn(),
   reconcileCourseChapters: vi.fn(),
+  applyProblemSrsAction: vi.fn(),
 }));
 
 vi.mock("@/lib/i18n-context", () => {
