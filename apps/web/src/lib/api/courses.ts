@@ -161,13 +161,18 @@ export async function restructureNotes(
   contentNodeId: string,
   formatOverride?: string,
 ): Promise<RestructuredNotes> {
-  return request("/notes/restructure", {
+  const res = await apiFetch("/notes/restructure", {
     method: "POST",
     body: JSON.stringify({
       content_node_id: contentNodeId,
       format_override: formatOverride,
     }),
+    timeoutMs: 120_000,
   });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
 }
 
 export async function saveGeneratedNotes(

@@ -7,7 +7,8 @@ from pathlib import Path
 
 _QUIZ_RE = re.compile(
     r"(quiz|exercise|test\s+me|practice|generate\s+(quiz|question|problem)|"
-    r"give\s+me\s+(a\s+)?question|flashcard)", re.IGNORECASE,
+    r"give\s+me\s+(a\s+)?question|flashcard|"
+    r"出题|练习题|习题|测验|考考我|来点题|刷题|闪卡|记忆卡)", re.IGNORECASE,
 )
 _REVIEW_RE = re.compile(
     r"(wrong|mistake|error\s+analysis|review\s+my|what\s+did\s+I\s+get\s+wrong|"
@@ -79,8 +80,9 @@ Layer 2 (Standard): Applied knowledge, moderate complexity. Bloom's: apply, anal
 Layer 3 (Advanced): Traps, distractors, edge cases. Bloom's: evaluate, create
 
 For EACH question, generate ALL fields in one shot (never omit answer or explanation):
-- question_type, question, options, correct_answer, explanation (self-contained, explaining why the answer is right and key pitfalls), knowledge_points (1-3 concise concept tags)
-- difficulty_layer, core_concept, bloom_level, potential_traps
+- question_type (use ONLY `mc`, `tf`, `short_answer`, `fill_blank`, or `coding`; NEVER `free_response`), question, options, correct_answer, explanation (self-contained, explaining why the answer is right and key pitfalls), knowledge_points (1-3 concise concept tags with the source note's core concept FIRST)
+- difficulty_layer, core_concept (anchored to the source topic), bloom_level, potential_traps
+- Anti-parroting & transfer: NEVER blindly copy concrete example identifiers/numbers from the user's notes; use fresh equivalent scenarios to test transfer, debugging, and traps. Correct any rough-note typos gently instead of treating them as right. Keep extensions to immediately adjacent nuances of the SAME topic (tag with `[延伸]` / `[Extension]`) and never jump to unrelated chapters.
 
 If the user asks for a practice set, output valid JSON. Otherwise present in readable markdown.
 """
@@ -185,8 +187,8 @@ _MODE_INSTRUCTIONS: dict[str, str] = {
         "The student is following a structured course. Stick closely to the syllabus order. "
         "Reference specific lectures, chapters, and upcoming deadlines. "
         "Encourage sequential progress and connect new material to previous lessons.\n"
-        "When generating quizzes, follow syllabus order strictly — test only concepts covered so far. "
-        "When suggesting flashcards, align them with the current lecture/chapter.\n"
+        "When generating quizzes, stay anchored to syllabus concepts covered so far and their immediately adjacent pitfalls/nuances (do not jump to unrelated future chapters), while STILL using fresh transfer scenarios rather than parroting literal examples from the notes. "
+        "When suggesting flashcards, align them with the current lecture/chapter using fresh transfer examples.\n"
     ),
     "self_paced": (
         "\n## Learning Mode: Self-Paced Exploration\n"
@@ -210,7 +212,7 @@ _MODE_INSTRUCTIONS: dict[str, str] = {
         "The student has completed initial learning and is maintaining knowledge. "
         "Focus on spaced repetition, reviewing weak concepts, and interleaving topics. "
         "Keep sessions short and focused. Celebrate retention and gently re-teach forgotten material.\n"
-        "When generating quizzes, only test previously-seen concepts — do NOT introduce new material. "
+        "When generating quizzes, stay anchored to previously-seen core concepts (do NOT jump to unrelated new chapters), while using fresh transfer scenarios and pitfall checks rather than repeating verbatim source examples. "
         "Focus on retention metrics and decaying concepts. Reduce new content suggestions.\n"
     ),
 }

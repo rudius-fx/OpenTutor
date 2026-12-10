@@ -46,7 +46,7 @@ async def auto_generate_notes(
                         node.title,
                         note_format="bullet_point",
                     ),
-                    timeout=20,
+                    timeout=45,
                 )
                 if ai_content and len(ai_content) > 50:
                     return (node, ai_content)

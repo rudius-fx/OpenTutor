@@ -39,18 +39,18 @@ Output as JSON array:
 ]
 
 Rules:
-- Focus on key concepts and definitions
-- Avoid trivial questions
-- Make questions specific enough to have one clear answer
-- Include a mix of recall, understanding, and application questions
-- Set `source_node_ref` to the MOST SPECIFIC section ref (N1, N2, ...) where the concept is explained
+- Focus on generalizable principles, syntax templates, contrasts, pitfalls, and applied transfer — treat concrete examples/identifiers in the source material (e.g. a specific struct/variable name or number) ONLY as teaching vehicles, NOT the tested target itself
+- Anti-parroting: NEVER copy the source's concrete example variable/type names repeatedly across cards; whenever a card includes a code snippet or scenario, invent a FRESH equivalent scenario from a different domain (e.g. Student, Point, Book, Product, Rectangle) to test real transfer
+- Aim for a balanced mix across cards: (1) core syntax/concept principle, (2) common pitfall / comparison / syntax bug check (if the source note contains a subtle syntax or conceptual typo, turn it into a pitfall/correction card rather than repeating the bug as correct), (3) fresh-scenario micro-application, and (4) at most 20%-30% immediately adjacent practical extensions of the SAME topic, clearly prefixed with `[延伸]` (or `[Extension]` for English notes) on the back — NEVER drift into unrelated chapters
+- Avoid trivial questions and make each front specific enough to have one clear answer
+- Anchor metadata strictly to the source topic: ALWAYS set `source_node_ref` to the MOST SPECIFIC anchor section ref (N1, N2, ...) that triggered the card — EVEN for pitfall or `[延伸]` cards (never leave `source_node_ref` empty or null); put the source note's core concept FIRST in `knowledge_points` (e.g. core topic first, then optional adjacent sub-concept, never only the fresh example's domain noun)
 - Match the primary language of the provided content for `front`, `back`, and `knowledge_points` (e.g., write Chinese flashcards for Chinese notes, keeping code/technical terms as-is), while keeping `difficulty` as `easy`, `medium`, or `hard`"""
 
 _MODE_FLASHCARD_HINTS: dict[str, str] = {
-    "exam_prep": "\nMode: EXAM PREP — Prefer cloze-deletion style and application questions. Bias toward harder difficulty.",
-    "maintenance": "\nMode: MAINTENANCE — Only cover previously-seen core concepts. Focus on retention, not new material.",
-    "self_paced": "\nMode: SELF-PACED — Include exploratory, open-ended questions. Encourage cross-topic connections.",
-    "course_following": "\nMode: COURSE FOLLOWING — Follow the syllabus order. Only test concepts from the provided content.",
+    "exam_prep": "\nMode: EXAM PREP — Prefer cloze-deletion style, pitfall contrasts, and fresh-scenario application cards. Bias toward harder difficulty.",
+    "maintenance": "\nMode: MAINTENANCE — Focus on retaining previously-seen core concepts and pitfalls using fresh transfer scenarios rather than verbatim source examples.",
+    "self_paced": "\nMode: SELF-PACED — Include deeper why/how questions and adjacent practical connections within the topic.",
+    "course_following": "\nMode: COURSE FOLLOWING — Stay anchored to the current chapter's core concepts and immediately adjacent pitfalls/extensions (do not jump to unrelated chapters), while STILL using fresh scenarios instead of parroting the note's literal examples.",
 }
 
 

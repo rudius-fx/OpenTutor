@@ -1,6 +1,10 @@
 # HANDOFF — 自用学习系统（OpenTutor fork）当前进度与交接
 
-> **最新状态快照（2026-12-10，`v0.9.1` 批量一次性生成答案解析 + `v0.9.0` 阶段 2B 防雪崩复习调度 + `v0.8.4` 动态章节归属）**：
+> **最新状态快照（2026-12-10，`v0.9.2` 举一反三生成升级 + `v0.9.1` 批量答案解析 + `v0.9.0` 阶段 2B 防雪崩复习调度）**：
+> - **已完成 `v0.9.2`（题目、闪卡与 AI 笔记「举一反三 + 勘误避坑 + 紧邻延伸」）**：
+>   1. **AI 笔记增强重构**（`services/parser/notes.py`、`auto_generation/notes.py`）：抽离 `build_notes_system_prompt(note_format, visual_preference)`，移除 `Do NOT add information` 禁令，升级为「通用原理抽象 + 全新场景举一反三 + 易错点与勘误 + 同一主题 `[延伸]` 紧邻延伸（<=30%）」，`summary` 采用紧凑版、`visual_preference="none"` 不强插 Mermaid、所有 `mindmap`/`graph TD` 节点禁代码与符号；后台自动生成单节点超时由 20s 提至 45s。
+>   2. **闪卡与出题反照搬迁移**（`services/spaced_repetition/flashcards.py`、`services/parser/quiz.py`、`services/agent/agents/prompts.py`）：强制把原笔记示例视作载体而非考点本身，禁止照搬原文变量名/例题，改用全新等价场景考理解、排错与陷阱，并温和纠偏原笔记笔误；强制 `source_node_ref`、`knowledge_points[0]` 与 `core_concept` 锚定原笔记主题防章节归属失配；对齐 `validate_question_payload`（禁 `free_response`、单题型 <=60%、明确 `difficulty_layer` ↔ `bloom_level`）；扩充 `_QUIZ_RE` 兼容中文出题/闪卡触发词，并同步对齐 `_MODE_*` 与 `_REPAIR_PROMPT`/`_BATCH_REPAIR_PROMPT`。
+>   3. **前端长生成接口防重试放大**（`apps/web/src/lib/api/courses.ts`、`practice.ts`）：`restructureNotes`、`extractQuiz`、`generateFlashcards`、`saveGeneratedQuiz`、`saveGeneratedFlashcards` 统一改为 `apiFetch(..., { timeoutMs: 120_000 })` 单次长超时，彻底杜绝 30s 超时触发最多 5 次非幂等重试落库。
 > - **已完成 `v0.9.1`（出题与导入一次性批量生成答案和解析）**：
 >   1. **共享批量答案/解析引擎**：`services/practice/explanation_service.py` 新增 `batch_complete_solutions`（每批 10 题、最多 3 并发、并发前 `MockLLMClient` 短路、按题型强校验答案且保留 `0`/`False` 与数值校验、严格绝不覆写原文自带答案/解析）与两阶段无锁 `complete_course_missing_solutions`（默认单次上限 100 题 + `remaining_missing`，0 缺漏 0 调用）；`annotation.py` 公开共享 `normalize_select_all_answer`、修复多选答案截断、白名单透传 `answer_source`/`explanation_source` 与 `knowledge_points`；`problem_repo.py` 编辑答案时对称维护 `answer_source`。
 >   2. **AI 出题一次性输出 + 单次批量修复**：强化 `EXTRACTION_PROMPT` / `_QUIZ_INSTRUCTIONS` 一次生成 `correct_answer`/`explanation`/`knowledge_points`；`_prepare_question_batch` 将逐题循环修复重构为单次 `_repair_questions_batch`；`save_generated_quiz` 对缺漏项做 1 次批量补齐而非静默丢弃。
@@ -28,7 +32,7 @@
 >   - 先在 **PC 端**跑通完整闭环（手机端未来走独立 App，暂不投入移动端适配）；
 >   - **阶段 2 剩余切片**：**2C（`v0.10.0`）** 手写解题图 VLM 逐条步骤判分 + 出题不超纲/覆盖率自检（并顺手拆 `problem_repo`/`quiz_submission` 判分策略）；
 >   - **阶段 3**：本地代码练习插件（题码 + CLI + 并置判分，复用 M2 设备令牌）。
-> - **最新测试基线**：前端 **55 files / 357 passed**（含架构守卫自测 10/10）、`madge --circular` **0 循环**、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1428/1428）、`npm run gen:api` 与 `next build` 通过；后端全量 **1479 passed, 10 skipped**（含 `tests/test_batch_solutions.py` 7/7、`tests/test_quiz_import_and_coverage.py`、`tests/test_problem_explanation.py`、`tests/test_architecture_guards.py` 5/5，仅既有 3 条 Windows DNS 环境失败，0 回归）。
+> - **最新测试基线**：前端 **55 files / 357 passed**（含架构守卫自测 10/10）、`madge --circular` **0 循环**、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1428/1428）、`npm run gen:api` 与 `next build` 通过；后端全量 **1497 passed, 10 skipped**（含 `tests/test_generation_transfer_prompts.py` 18/18、`tests/test_batch_solutions.py` 7/7、`tests/test_architecture_guards.py` 5/5，仅既有 3 条 Windows DNS 环境失败，0 回归）。
 
 ---
 
