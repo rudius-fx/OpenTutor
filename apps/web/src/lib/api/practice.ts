@@ -184,6 +184,7 @@ export interface AnswerResult {
   correct_answer: string | null;
   explanation: string | null;
   explanation_cached?: boolean | null;
+  grading_feedback?: string | null;
   prerequisite_gaps?: PrerequisiteGap[] | null;
   warnings?: string[];
 }

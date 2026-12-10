@@ -39,4 +39,42 @@ describe("MarkdownRenderer dependency compatibility", () => {
 
     expect(container.querySelector('a[href^="javascript:"]')).toBeNull();
   });
+
+  it("inline mode downgrades block and interactive elements safely for button nesting", () => {
+    const content = [
+      "# Title",
+      "",
+      "Visit [link](https://example.com) with `struct Book`",
+      "",
+      "> Quote text",
+      "",
+      "- item 1",
+      "",
+      "```mermaid",
+      "graph TD",
+      "  A --> B",
+      "```",
+    ].join("\n");
+
+    const { container } = render(<MarkdownRenderer content={content} inline />);
+
+    expect(container.querySelector("div, p, a, h1, ul, li, blockquote, pre, table")).toBeNull();
+    expect(container.querySelector('[role="article"]')).toBeNull();
+    expect(container.querySelector("code")?.className).toContain("font-mono");
+  });
+
+  it("renders fenced code without double pre nesting and respects disableLinks in compact mode", () => {
+    const { container } = render(
+      <MarkdownRenderer
+        content={"Line 1\nLine 2\n\n```\nint x = 1;\n```\n\n[docs](https://example.com)"}
+        compact
+        disableLinks
+      />,
+    );
+
+    expect(container.querySelectorAll("pre")).toHaveLength(1);
+    expect(container.querySelector("pre pre")).toBeNull();
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("p")?.className).toContain("whitespace-pre-line");
+  });
 });
