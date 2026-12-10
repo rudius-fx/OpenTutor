@@ -303,14 +303,38 @@ async def submit_answer(
             normalize_question_options(problem.options),
         )
     elif problem.correct_answer:
-        is_correct = grade_text_answer(
-            body.user_answer, problem.correct_answer,
-            numeric=(
-                problem.question_type in {"short_answer", "fill_blank"}
-                and isinstance(problem.problem_metadata, dict)
-                and problem.problem_metadata.get("answer_type") == "number"
-            ),
+        is_numeric_text = (
+            problem.question_type in {"short_answer", "fill_blank"}
+            and isinstance(problem.problem_metadata, dict)
+            and problem.problem_metadata.get("answer_type") == "number"
         )
+        is_correct = grade_text_answer(
+            body.user_answer,
+            problem.correct_answer,
+            numeric=is_numeric_text,
+        )
+        # 填空/简答非数值题：精确匹配未命中时，在开 SQLite 写事务前调用轻量 LLM 做语义等价判别
+        if (
+            not is_correct
+            and not is_numeric_text
+            and problem.question_type in {"short_answer", "fill_blank"}
+            and body.user_answer.strip()
+        ):
+            try:
+                from services.diagnosis.text_grader import grade_text_answer_semantic
+
+                semantic_verdict = await grade_text_answer_semantic(
+                    question=problem.question,
+                    reference_answer=problem.correct_answer,
+                    user_answer=body.user_answer,
+                    question_type=problem.question_type,
+                )
+                is_correct = semantic_verdict["is_correct"]
+            except LLMUnavailableError:
+                warnings.append("semantic_grading_unavailable")
+            except Exception:
+                logger.warning("Semantic text grading failed (fallback to exact match)", exc_info=True)
+                warnings.append("semantic_grading_unavailable")
 
     pr = PracticeResult(
         problem_id=problem.id,

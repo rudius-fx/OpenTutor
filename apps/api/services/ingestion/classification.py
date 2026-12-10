@@ -19,7 +19,7 @@ FILENAME_PATTERNS = {
     r"(?i)lecture|slides|ppt|lec\d|class.?note|presentation": "lecture_slides",
     r"(?i)chapter|textbook|reading|book|reference|manual|guide": "textbook",
     r"(?i)hw|homework|assignment|problem.?set|ps\d|worksheet|exercise|lab\b|project\b": "assignment",
-    r"(?i)exam|midterm|final|test|quiz|assessment": "exam_schedule",
+    r"(?i)exam|midterm|final|quiz|assessment": "exam_schedule",
     r"(?i)syllabus|schedule|outline|grading|course.?info|catalog": "syllabus",
     r"(?i)notes?|summary|review|cheat.?sheet|study.?guide|recap": "notes",
 }
