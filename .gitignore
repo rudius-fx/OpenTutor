@@ -78,3 +78,4 @@ deploy/selfhost/services.env
 # release.sh build archives (staging dir + archived previous builds)
 apps/web/.next-old-*
 apps/web/.next-new
+/w
