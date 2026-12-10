@@ -1,10 +1,15 @@
 # HANDOFF — 自用学习系统（OpenTutor fork）当前进度与交接
 
-> **最新状态快照（2026-12-10，`v0.7.1` L1 外科断环 + 前端 0 循环依赖）**：
+> **最新状态快照（2026-12-10，`v0.8.0` 阶段 2A：题源权重 + Cache-Once 解析 + 轻量原题导入 + 笔记覆盖核对 + 拆解 L2 热点 3/4）**：
+> - **已完成 `v0.8.0`（阶段 2A 垂直切片 + L2 热点 3 & 热点 4 顺手解耦）**：
+>   1. **题源分级与每题一次持久化解析**：新增 `services/practice/source_policy.py`（`imported` 1.5x vs `ai_generated` 1.0x，兼容历史 `source` 值）与 `services/practice/explanation_service.py`；`POST /api/quiz/submit` 主事务先 `commit` 释放 SQLite 写锁，无解析时以 12s 短超时调用真实 LLM（严禁 `MockLLMClient` 污染缓存）生成一次并独立短事务回写 `PracticeProblem`/`PracticeResult`/`WrongAnswer`；新增按需补全端点 `POST /api/quiz/problems/{id}/explanation`。
+>   2. **安全轻量原题导入 + Obsidian 同步保护**：新增 `services/practice/importer.py` 与 `routers/quiz_import.py`（`POST /api/quiz/import`、`POST /api/quiz/import-file`），支持结构化 `items` / `JSON` / `CSV`（含 UTF-8 BOM 与中文表头）/ 编号文本与 `.docx`/`.pdf` 内存安全提取（10MB 流式截断、magic bytes、`.docx` zip-bomb 防护、`pypdf` 页数上限，两步 `dry_run` 预览确认，库内+批内双去重，写入 `source="imported"` / `locked=True`）；修复 `services/ingestion/dispatch.py::replace_markdown_content_nodes`，开启 `archive_old_problems=True` 时自动保护 `imported`/`locked` 原题不归档并按唯一标题回挂。
+>   3. **导入原题 ↔ 笔记覆盖核对（超纲 / 漏记闭环）**：新增 `services/practice/note_coverage.py`（排除考纲/日程 `INFO_CATEGORIES`，离线确定性匹配课程知识笔记）与 `PATCH /api/quiz/problems/{id}/coverage`（一键标「超纲」/「漏记」/「已覆盖」）、`POST /api/quiz/{course_id}/check-note-coverage`（补写笔记后批量复检并保留人工超纲裁决）；`GET /api/quiz/{course_id}` 支持 `source`（SQL 下推）与 `coverage_status`（排序过滤后切片防分页截断）。
+>   4. **前端 L2 热点 3/4 同步拆解**：新建 `components/shell/course-subpage-shell.tsx` 合并 6 个 `/course/[id]/*` 子页并修复切课串课隐患；`QuizView` 抽离 `use-quiz-session.ts`、`quiz-import-dialog.tsx`、`quiz-coverage-banner.tsx`，接入常驻题源/覆盖筛选条、导入两步预览、`free_response` 按需查看参考答案与持久化解析生成；同步 `npm run gen:api` 与双语 i18n（1388/1388）。
 > - **已完成 `v0.7.1`（L1 外科断环，为进入阶段 2 扫清前后端最大结构环）**：
 >   1. **前端循环依赖清零（25 文件 / 10 包 → 0 环）**：将 `lib/block-system/registry.ts` 中 12 个 `React.lazy(() => import("@/components/blocks/blocks/*"))` 拆离至 `components/blocks/block-components.ts`，`registry.ts` 回归纯元数据；`block-wrapper.tsx` 从 `block-components.ts` 读取渲染器。`eslint.config.mjs` 新增 `opentutor/block-system-boundary` 零豁免守卫（含动态 `import()` 拦截）与 2 条自测。
 >   2. **后端消除 `database ↔ models` 28 文件环（80 → 52 文件环）**：移除 `apps/api/database.py` 内反向 `import models`，将显式模型注册下沉到 `services/sqlite_migrations.py`、`services/app_lifecycle.py` 和 `tests/conftest.py`，清理空目录残存文件 `services/onboarding/__init__.py`，并在 `tests/test_architecture_guards.py` 增加 `test_database_does_not_import_models` AST 防复发守卫。
->   3. **阶段 2 顺带拆解 4 个 L2 热点（已定策略）**：`problem_repo`/`quiz_submission` 判分策略、`routers/today.py` 队列构造、`QuizView` 拆分、`CourseSubpageShell` 抽取均随对应阶段 2 功能自然解耦，不做无业务价值的纯搬家。
+>   3. **阶段 2 剩余 2 个 L2 热点策略**：2B（`v0.9.0` 防雪崩复习调度）顺手拆 `routers/today.py`；2C（`v0.10.0` VLM 手写步骤判分）顺手拆 `problem_repo`/`quiz_submission` 判分策略。
 > - **已完成 `v0.7.0`（进入阶段 2 前的架构地基加固）**：
 >   1. **后端 Practice / Flashcard 统一领域层与子树公共收口**：新增 `services/spaced_repetition/flashcard_store.py`、`schemas/flashcards.py`、`services/practice/problem_repo.py`；`routers/flashcards.py`、`routers/today.py`、`services/export/anki_export.py`、`routers/quiz_submission.py`、`routers/export.py` 全部改走统一领域入口；`services/content/subtree.py` 收口 `resolve_allowed_node_ids` 与 `select_subtree_content_nodes`，清理死代码 `_datetime_serializer` 与跨包私有函数导入。
 >   2. **前端底层解耦 + 全量响应式 i18n + 机械架构守卫**：切断 `lib/api/client.ts`（合并 `request`/`requestBlob` 重试循环、新增 `silent` 与 `setApiErrorNotifier`）和 `store/`（新增 `lib/ui-events.ts`、`lib/block-system/engagement.ts`）对 UI/Hooks 的逆向依赖；修齐 `components/blocks/`（4 个）与 `components/sections/`（9 个）全部 13 处静态 `t()` 调用；在 `apps/web/eslint.config.mjs` 落盘 3 组 0 豁免边界守卫（含动态 `import()` 拦截）及 `src/__tests__/architecture.test.ts` 自测；后端新增 `tests/test_architecture_guards.py` AST 双向棘轮守卫。
@@ -12,9 +17,9 @@
 > - **已完成 Step 0 & 阶段 1 & `v0.5.0`–`v0.6.1`**：每日宝塔原生 `sqlite3 .backup` 备份（`id=3`）+ `APP_AUTO_SEED_DEMO=false`；Obsidian 同步闭环 + 设备配对令牌 + 今日队列原地连刷；`v0.5.0` 全量 5 项 P0 止血与 4 项 P1 减负；`v0.6.0`/`v0.6.1` 方案 A 三栏独立滚动章节工作台 + 测验/闪卡章节子树作用域与单条编辑/软删/批量归档全链路闭环。
 > - **路线图校准（2026-12-09 与用户确认）**：
 >   - 先在 **PC 端**跑通完整闭环（手机端未来走独立 App，暂不投入移动端适配）；
->   - **阶段 2（下一阶段）**：题源分级（高权重 `imported` 真题/模拟题 vs 低权重 `ai_generated`）+ 每题一次持久化解析 + 轻量原题录入 + **导入原题 ↔ 笔记覆盖检查**（缺失标出让用户确认「超纲」或「漏记」）+ **新学练熟 vs 知识点级长期复习调度**（每日时间预算、多课配额、同知识点代表题/错题变式、Easy/Suspend 退出阀、错题本重做回写）+ **手写解题图 VLM 逐条步骤判分** + 出题不超纲/覆盖率自检；
+>   - **阶段 2 剩余切片**：**2B（`v0.9.0`）** 防雪崩知识点级长期复习调度（每日时间预算、多课配额、同知识点代表题/错题变式、`source_weight` 加权排序、Easy/Suspend 退出阀、错题本重做统一判分回写）+ **2C（`v0.10.0`）** 手写解题图 VLM 逐条步骤判分 + 出题不超纲/覆盖率自检；
 >   - **阶段 3**：本地代码练习插件（题码 + CLI + 并置判分，复用 M2 设备令牌）。
-> - **最新测试基线**：前端 **53 files / 345 passed**（含架构守卫自测 10/10）、`madge --circular` **0 循环**、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1336/1336）、`npm run gen:api` 与 `next build` 通过；后端全量 **1449 passed, 10 skipped**（含 `tests/test_domain_repos.py` 5/5 与 `tests/test_architecture_guards.py` 5/5，仅既有 3 条 Windows DNS 环境失败，0 回归；AST 循环文件数 80 → 52）。
+> - **最新测试基线**：前端 **55 files / 350 passed**（含架构守卫自测 10/10）、`madge --circular` **0 循环**、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1388/1388）、`npm run gen:api` 与 `next build` 通过；后端全量 **1458 passed, 10 skipped**（含 `tests/test_quiz_import_and_coverage.py` 6/6、`tests/test_problem_explanation.py` 3/3、`tests/test_architecture_guards.py` 5/5，仅既有 3 条 Windows DNS 环境失败，0 回归）。
 
 ---
 
