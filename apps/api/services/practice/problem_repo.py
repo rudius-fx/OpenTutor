@@ -8,7 +8,7 @@ import re
 import uuid
 from collections.abc import Sequence
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from libs.exceptions import NotFoundError, ValidationError
@@ -22,6 +22,12 @@ from services.practice.annotation import (
     normalize_mc_answer,
     normalize_question_options,
     normalize_tf_answer,
+)
+from services.practice.source_policy import (
+    SOURCE_AI_GENERATED,
+    SOURCE_IMPORTED,
+    VALID_COVERAGE_FILTER_STATUSES,
+    problem_coverage_status,
 )
 
 
@@ -58,10 +64,12 @@ async def list_active_problems(
     include_descendants: bool = True,
     include_diagnostic: bool = False,
     batch_id: uuid.UUID | None = None,
+    source_category: str | None = None,
+    coverage_status: str | None = None,
     limit: int | None = None,
     offset: int = 0,
 ) -> list[PracticeProblem]:
-    """查询课程下未归档的练习题，支持按章节子树与批次过滤。"""
+    """查询课程下未归档的练习题，支持按章节子树、批次、题源与笔记覆盖状态过滤。"""
     stmt = select(PracticeProblem).where(
         PracticeProblem.course_id == course_id,
         PracticeProblem.is_archived.is_(False),
@@ -70,6 +78,18 @@ async def list_active_problems(
         stmt = stmt.where(PracticeProblem.is_diagnostic.is_(False))
     if batch_id is not None:
         stmt = stmt.where(PracticeProblem.source_batch_id == batch_id)
+
+    if source_category == SOURCE_IMPORTED:
+        stmt = stmt.where(PracticeProblem.source == SOURCE_IMPORTED)
+    elif source_category == SOURCE_AI_GENERATED:
+        stmt = stmt.where(
+            or_(PracticeProblem.source.is_(None), PracticeProblem.source != SOURCE_IMPORTED)
+        )
+    elif source_category not in (None, "", "all"):
+        raise ValidationError(f"Unsupported source filter '{source_category}'.")
+
+    if coverage_status not in (None, "", "all") and coverage_status not in VALID_COVERAGE_FILTER_STATUSES:
+        raise ValidationError(f"Unsupported coverage_status filter '{coverage_status}'.")
 
     allowed_node_ids = await resolve_allowed_node_ids(
         db,
@@ -84,6 +104,21 @@ async def list_active_problems(
             stmt = stmt.where(PracticeProblem.content_node_id.in_(list(allowed_node_ids)))
 
     stmt = stmt.order_by(PracticeProblem.order_index)
+
+    # 覆盖状态存储在 JSON 字段中：需要过滤时先取全量有序行在内存过滤后再切片，避免 SQL 分页截断
+    if coverage_status and coverage_status != "all":
+        result = await db.execute(stmt)
+        filtered = [
+            problem
+            for problem in result.scalars().all()
+            if problem_coverage_status(problem.problem_metadata) == coverage_status
+        ]
+        if offset:
+            filtered = filtered[offset:]
+        if limit is not None:
+            filtered = filtered[:limit]
+        return filtered
+
     if offset:
         stmt = stmt.offset(offset)
     if limit is not None:
@@ -140,7 +175,15 @@ async def update_problem_fields(
         problem.question = cleaned_question
 
     if "explanation" in fields_set:
-        problem.explanation = payload.explanation.strip() if payload.explanation is not None else None
+        cleaned_explanation = payload.explanation.strip() if payload.explanation is not None else ""
+        meta = dict(problem.problem_metadata or {})
+        if cleaned_explanation:
+            problem.explanation = cleaned_explanation
+            meta["explanation_source"] = "provided"
+        else:
+            problem.explanation = None
+            meta.pop("explanation_source", None)
+        problem.problem_metadata = meta
 
     if "difficulty_layer" in fields_set:
         if payload.difficulty_layer is None:

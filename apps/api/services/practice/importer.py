@@ -1,0 +1,883 @@
+"""轻量原题导入服务（确定性优先、安全内存解析、原样入库）。
+
+特点：
+1. 绝不走 ``document_loader.extract_content``（避免触发 Crawl4AI/Marker 与破坏 CSV 原始文本）；
+2. 全程在 ``io.BytesIO`` 内存中读取与解析，零磁盘临时文件，带 10MB 体积上限、magic bytes 校验、
+   ``.docx`` zip-bomb 防护（条目数 <= 500、总未压缩体积 <= 50MB）与 ``.pdf`` 页数上限（<= 200）；
+3. 支持结构化 ``items``、``json``、``csv``（含中英文表头与 UTF-8 BOM）与 ``text``/``markdown`` 规则切分，
+   仅在纯文本规则切出 0 题且显式 ``use_llm_parser=True`` 时调用真实 LLM 做「原样切分、禁止改写」；
+4. 同课程既有题 + 批内双去重，写入 ``source="imported"``、``source_owner="user"``、``locked=True``，
+   并在正式入库时默认自动执行笔记覆盖核对。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import csv
+import io
+import json
+import logging
+from pathlib import Path
+import re
+from typing import Any
+import uuid
+import zipfile
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from libs.exceptions import LLMUnavailableError, ValidationError
+from models.content import CourseContentTree
+from models.practice import PracticeProblem
+from services.llm.router import get_llm_client
+from services.practice.annotation import (
+    VALID_QUESTION_TYPES,
+    build_question_dedupe_key,
+    normalize_mc_answer,
+    normalize_question_options,
+    normalize_tf_answer,
+)
+from services.practice.note_coverage import (
+    apply_note_coverage,
+    evaluate_note_coverage,
+    load_course_knowledge_nodes,
+)
+from services.practice.source_policy import SOURCE_IMPORTED
+
+logger = logging.getLogger(__name__)
+
+MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_IMPORT_PROBLEMS = 200
+MAX_PDF_PAGES = 200
+MAX_DOCX_ENTRIES = 500
+MAX_DOCX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB
+
+SUPPORTED_IMPORT_EXTENSIONS: frozenset[str] = frozenset(
+    {".txt", ".md", ".markdown", ".json", ".csv", ".docx", ".pdf"}
+)
+
+_QUESTION_TYPE_ALIASES: dict[str, str] = {
+    "mc": "mc",
+    "mcq": "mc",
+    "single_choice": "mc",
+    "multiple_choice": "mc",
+    "choice": "mc",
+    "单选": "mc",
+    "单选题": "mc",
+    "选择题": "mc",
+    "select_all": "select_all",
+    "multi_choice": "select_all",
+    "multi_select": "select_all",
+    "多选": "select_all",
+    "多选题": "select_all",
+    "tf": "tf",
+    "true_false": "tf",
+    "boolean": "tf",
+    "判断": "tf",
+    "判断题": "tf",
+    "fill_blank": "fill_blank",
+    "fill_in_the_blank": "fill_blank",
+    "blank": "fill_blank",
+    "填空": "fill_blank",
+    "填空题": "fill_blank",
+    "short_answer": "short_answer",
+    "简答": "short_answer",
+    "简答题": "short_answer",
+    "matching": "matching",
+    "配对": "matching",
+    "连线": "matching",
+    "coding": "coding",
+    "code": "coding",
+    "编程": "coding",
+    "编程题": "coding",
+    "代码": "coding",
+    "free_response": "free_response",
+    "open": "free_response",
+    "essay": "free_response",
+    "calculation": "free_response",
+    "proof": "free_response",
+    "解答": "free_response",
+    "解答题": "free_response",
+    "计算": "free_response",
+    "计算题": "free_response",
+    "证明": "free_response",
+    "证明题": "free_response",
+    "主观题": "free_response",
+    "大题": "free_response",
+}
+
+_CSV_HEADER_ALIASES: dict[str, tuple[str, ...]] = {
+    "question": ("question", "stem", "prompt", "题干", "题目", "问题"),
+    "question_type": ("question_type", "type", "qtype", "题型", "类型"),
+    "options": ("options", "choices", "选项"),
+    "correct_answer": ("correct_answer", "answer", "key", "答案", "参考答案", "标准答案"),
+    "explanation": ("explanation", "analysis", "solution", "解析", "答案解析", "详解"),
+    "knowledge_points": ("knowledge_points", "concepts", "tags", "kp", "知识点", "考点"),
+    "difficulty_layer": ("difficulty_layer", "difficulty", "level", "难度", "难度层级"),
+}
+
+_LLM_SPLIT_PROMPT = """You are a lossless question-bank parser.
+Split the provided raw text into a JSON array of existing practice questions WITHOUT rewriting the wording or inventing new questions.
+
+Strict rules:
+- Preserve each original question stem verbatim (only clean broken line wraps).
+- NEVER invent new questions that are not present in the input.
+- Allowed question_type: mc, select_all, tf, fill_blank, short_answer, matching, coding, free_response.
+- If a question has no explanation in the input, set "explanation": null.
+- If a free_response/coding question has no reference answer in the input, set "correct_answer": null.
+- Extract any explicit knowledge points if mentioned, otherwise [].
+- Output ONLY a valid JSON array of objects with keys:
+  question_type, question, options (dict like {"A": "..."} or null), correct_answer, explanation, knowledge_points (list of strings), difficulty_layer (1|2|3)."""
+
+
+@dataclass
+class NormalizedImportItem:
+    index: int
+    question_type: str
+    question: str
+    options: dict[str, str] | None
+    correct_answer: str | None
+    explanation: str | None
+    knowledge_points: list[str]
+    difficulty_layer: int
+    content_node_id: uuid.UUID | None
+    dedupe_key: str
+
+
+@dataclass
+class ImportParseFailure:
+    index: int
+    reason: str
+    snippet: str = ""
+
+
+@dataclass
+class ImportResult:
+    dry_run: bool
+    detected_format: str
+    parsed_count: int
+    created_count: int
+    skipped_duplicates: int
+    failed_items: list[ImportParseFailure] = field(default_factory=list)
+    preview_items: list[dict[str, Any]] = field(default_factory=list)
+    created_problems: list[PracticeProblem] = field(default_factory=list)
+    coverage_summary: dict[str, int] = field(default_factory=dict)
+
+
+def _decode_text_bytes(data: bytes) -> str:
+    for encoding in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    raise ValidationError("Unable to decode text file. Please use UTF-8 or GB18030 encoding.")
+
+
+def _extract_docx_text_sync(data: bytes) -> str:
+    if not data.startswith(b"PK"):
+        raise ValidationError("Invalid .docx file signature.")
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_DOCX_ENTRIES:
+                raise ValidationError(f".docx archive contains too many entries (max {MAX_DOCX_ENTRIES}).")
+            total_uncompressed = sum(info.file_size for info in infos)
+            if total_uncompressed > MAX_DOCX_UNCOMPRESSED_BYTES:
+                raise ValidationError(".docx uncompressed size exceeds safety limit (50MB).")
+            if not any(info.filename.startswith("word/") for info in infos):
+                raise ValidationError("Invalid .docx structure: missing word/ directory.")
+    except zipfile.BadZipFile as exc:
+        raise ValidationError("Corrupted .docx archive.") from exc
+
+    try:
+        from docx import Document  # type: ignore[import-untyped]
+    except ImportError as exc:
+        raise ValidationError("python-docx is not installed on the server.") from exc
+
+    doc = Document(io.BytesIO(data))
+    lines: list[str] = []
+    for para in doc.paragraphs:
+        text = para.text.strip()
+        if text:
+            lines.append(text)
+    for table in doc.tables:
+        for row in table.rows:
+            cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+            if cells:
+                lines.append(" | ".join(cells))
+    return "\n".join(lines)
+
+
+def _extract_pdf_text_sync(data: bytes) -> str:
+    if not data.startswith(b"%PDF"):
+        raise ValidationError("Invalid .pdf file signature.")
+    try:
+        from pypdf import PdfReader  # type: ignore[import-untyped]
+    except ImportError as exc:
+        raise ValidationError("pypdf is not installed on the server.") from exc
+
+    try:
+        reader = PdfReader(io.BytesIO(data))
+    except Exception as exc:
+        raise ValidationError("Failed to read .pdf file.") from exc
+
+    if len(reader.pages) > MAX_PDF_PAGES:
+        raise ValidationError(f"PDF exceeds page limit (max {MAX_PDF_PAGES} pages).")
+
+    chunks: list[str] = []
+    for page in reader.pages:
+        page_text = (page.extract_text() or "").strip()
+        if page_text:
+            chunks.append(page_text)
+    return "\n\n".join(chunks)
+
+
+async def extract_text_from_upload_bytes(
+    filename: str | None,
+    data: bytes,
+) -> tuple[str, str]:
+    """将上传文件的内存字节安全解码/提取为纯文本，返回 ``(raw_text, format_hint)``。"""
+    if not data:
+        raise ValidationError("Uploaded file is empty.")
+    if len(data) > MAX_IMPORT_FILE_BYTES:
+        raise ValidationError(f"Uploaded file exceeds size limit ({MAX_IMPORT_FILE_BYTES // (1024 * 1024)}MB).")
+
+    ext = Path(filename or "upload.txt").suffix.lower()
+    if ext not in SUPPORTED_IMPORT_EXTENSIONS:
+        raise ValidationError(
+            f"Unsupported file type '{ext or '(none)'}'. Supported: {', '.join(sorted(SUPPORTED_IMPORT_EXTENSIONS))}."
+        )
+
+    if ext in {".txt", ".md", ".markdown"}:
+        return _decode_text_bytes(data), "text"
+    if ext == ".json":
+        return _decode_text_bytes(data), "json"
+    if ext == ".csv":
+        return _decode_text_bytes(data), "csv"
+    if ext == ".docx":
+        text = await asyncio.to_thread(_extract_docx_text_sync, data)
+        return text, "text"
+    if ext == ".pdf":
+        text = await asyncio.to_thread(_extract_pdf_text_sync, data)
+        return text, "text"
+    raise ValidationError(f"Unsupported file type '{ext}'.")
+
+
+def _canonical_question_type(raw: Any, *, options: dict[str, str] | None, answer: str | None, question: str) -> str:
+    key = re.sub(r"\s+", "_", str(raw or "").strip().lower())
+    if key in _QUESTION_TYPE_ALIASES:
+        return _QUESTION_TYPE_ALIASES[key]
+    if key in VALID_QUESTION_TYPES:
+        return key
+
+    # 无显式题型时按选项与答案自动推断
+    ans = (answer or "").strip()
+    if options and len(options) >= 2:
+        letters = [p.strip().upper() for p in re.split(r"[,/;|、\s]+", ans) if p.strip()]
+        if len(letters) == 1 and len(letters[0]) > 1 and all(ch in options for ch in letters[0]):
+            return "select_all"
+        if len(letters) >= 2 and all(ch in options for ch in letters):
+            return "select_all"
+        return "mc"
+    if ans and normalize_tf_answer(ans) in {"True", "False"} and ans.lower() in {
+        "true", "false", "t", "f", "yes", "no", "对", "错", "正确", "错误", "是", "否", "真", "假"
+    }:
+        return "tf"
+    if re.search(r"_{3,}|（\s*）|\(\s*\)", question) and ans and len(ans) <= 80:
+        return "fill_blank"
+    if not ans or len(ans) > 80 or re.search(r"(证明|计算|求解|推导|试述|论述|编写|设计)", question):
+        return "free_response"
+    return "short_answer"
+
+
+def _parse_knowledge_points(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        items = [str(x).strip() for x in raw if str(x or "").strip()]
+    elif isinstance(raw, str):
+        items = [part.strip() for part in re.split(r"[,，;；、|]+", raw) if part.strip()]
+    else:
+        return []
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in items:
+        low = item.lower()
+        if low not in seen:
+            seen.add(low)
+            result.append(item[:120])
+    return result[:10]
+
+
+def _parse_difficulty_layer(raw: Any) -> int:
+    if isinstance(raw, int) and raw in (1, 2, 3):
+        return raw
+    text = str(raw or "").strip().lower()
+    if text in {"1", "easy", "基础", "简单"}:
+        return 1
+    if text in {"3", "hard", "困难", "拔高", "压轴"}:
+        return 3
+    return 2
+
+
+def _parse_json_items(raw_text: str) -> list[dict[str, Any]]:
+    try:
+        parsed = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise ValidationError(f"Invalid JSON payload: {exc.msg}") from exc
+    if isinstance(parsed, dict):
+        for container_key in ("items", "questions", "problems"):
+            if isinstance(parsed.get(container_key), list):
+                parsed = parsed[container_key]
+                break
+        else:
+            parsed = [parsed]
+    if not isinstance(parsed, list):
+        raise ValidationError("JSON import expects a list of question objects.")
+    return [item for item in parsed if isinstance(item, dict)]
+
+
+def _parse_csv_items(raw_text: str) -> list[dict[str, Any]]:
+    reader = csv.DictReader(io.StringIO(raw_text))
+    if not reader.fieldnames:
+        raise ValidationError("CSV file is missing a header row.")
+
+    normalized_headers = {h.strip().lower(): h for h in reader.fieldnames if h}
+
+    def _pick(row: dict[str, Any], canonical: str) -> str | None:
+        for alias in _CSV_HEADER_ALIASES[canonical]:
+            orig = normalized_headers.get(alias.lower())
+            if orig is not None:
+                val = row.get(orig)
+                if val is not None and str(val).strip():
+                    return str(val).strip()
+        return None
+
+    items: list[dict[str, Any]] = []
+    for row in reader:
+        if not any(str(v or "").strip() for v in row.values()):
+            continue
+        options_raw: Any = _pick(row, "options")
+        options_map: dict[str, str] | None = None
+        if options_raw:
+            if options_raw.startswith("{") or options_raw.startswith("["):
+                try:
+                    options_map = normalize_question_options(json.loads(options_raw))
+                except json.JSONDecodeError:
+                    options_map = None
+            if options_map is None:
+                # 支持 "A: xxx | B: yyy" 或换行分隔
+                parts = re.split(r"\s*[|\n;；]\s*", options_raw)
+                parsed_opts: dict[str, str] = {}
+                for part in parts:
+                    m = re.match(r"^([A-Ha-h])[.、:：)\]]\s*(.+)$", part.strip())
+                    if m:
+                        parsed_opts[m.group(1).upper()] = m.group(2).strip()
+                options_map = parsed_opts or None
+        else:
+            # 支持独立列 A / B / C / D 或 选项A / option_a
+            col_opts: dict[str, str] = {}
+            for letter in ("A", "B", "C", "D", "E", "F"):
+                for alias in (letter, f"option_{letter}", f"option {letter}", f"选项{letter}"):
+                    orig = normalized_headers.get(alias.lower())
+                    if orig is not None and str(row.get(orig) or "").strip():
+                        col_opts[letter] = str(row[orig]).strip()
+                        break
+            options_map = col_opts or None
+
+        items.append(
+            {
+                "question": _pick(row, "question") or "",
+                "question_type": _pick(row, "question_type"),
+                "options": options_map,
+                "correct_answer": _pick(row, "correct_answer"),
+                "explanation": _pick(row, "explanation"),
+                "knowledge_points": _pick(row, "knowledge_points"),
+                "difficulty_layer": _pick(row, "difficulty_layer"),
+            }
+        )
+    return items
+
+
+_BLOCK_START_RE = re.compile(
+    r"^(?:#{1,4}\s*)?(?:(?:第\s*\d+\s*题)|(?:Q\s*\d+)|(?:\d+))\s*[\.、\)）:：]\s*",
+    flags=re.IGNORECASE,
+)
+_OPTION_LINE_RE = re.compile(r"^(?:[\(\（]?([A-Ha-h])[\)\）\.、:：])\s*(.+)$")
+_INLINE_OPTION_SPLIT_RE = re.compile(r"(?:^|\s+)(?:[\(\（]?([A-Ha-h])[\)\）\.、:：])\s*")
+_META_FIELD_RE = re.compile(
+    r"^(?:【)?(答案|参考答案|标准答案|Answer|解析|答案解析|详解|Explanation|知识点|考点|Knowledge\s*Points?|题型|Type|难度|Difficulty)(?:】)?\s*[:：]\s*(.*)$",
+    flags=re.IGNORECASE,
+)
+
+
+def _parse_plain_text_items(raw_text: str) -> list[dict[str, Any]]:
+    """确定性规则解析常见题库文本 / Markdown。"""
+    lines = raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    blocks: list[list[str]] = []
+    current: list[str] = []
+
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if not stripped:
+            if current:
+                current.append("")
+            continue
+        if _BLOCK_START_RE.match(stripped):
+            if current:
+                blocks.append(current)
+            current = [_BLOCK_START_RE.sub("", stripped, count=1).strip()]
+        else:
+            if not current:
+                current = [stripped]
+            else:
+                current.append(stripped)
+    if current:
+        blocks.append(current)
+
+    # 若整个文档没有任何题号分隔，按双空行切块尝试
+    if len(blocks) == 1:
+        para_blocks = [
+            [ln.strip() for ln in chunk.split("\n") if ln.strip()]
+            for chunk in re.split(r"\n\s*\n+", raw_text.strip())
+            if chunk.strip()
+        ]
+        if len(para_blocks) > 1:
+            blocks = para_blocks
+
+    parsed: list[dict[str, Any]] = []
+    for block in blocks:
+        stem_lines: list[str] = []
+        options: dict[str, str] = {}
+        answer: str | None = None
+        explanation_lines: list[str] = []
+        knowledge_points: str | None = None
+        qtype: str | None = None
+        difficulty: str | None = None
+        active_field: str = "stem"
+
+        for line in block:
+            if not line:
+                continue
+            meta_m = _META_FIELD_RE.match(line)
+            if meta_m:
+                label = meta_m.group(1).lower()
+                val = meta_m.group(2).strip()
+                if any(k in label for k in ("答案", "answer")):
+                    answer = val
+                    active_field = "answer"
+                elif any(k in label for k in ("解析", "详解", "explanation")):
+                    if val:
+                        explanation_lines.append(val)
+                    active_field = "explanation"
+                elif any(k in label for k in ("知识点", "考点", "knowledge")):
+                    knowledge_points = val
+                    active_field = "kp"
+                elif any(k in label for k in ("题型", "type")):
+                    qtype = val
+                    active_field = "other"
+                elif any(k in label for k in ("难度", "difficulty")):
+                    difficulty = val
+                    active_field = "other"
+                continue
+
+            opt_m = _OPTION_LINE_RE.match(line)
+            if opt_m and active_field in {"stem", "options"}:
+                # 处理单行多个选项，如 "A. 1  B. 2  C. 3  D. 4"
+                inline_matches = list(_INLINE_OPTION_SPLIT_RE.finditer(line))
+                if len(inline_matches) >= 2:
+                    for idx, match in enumerate(inline_matches):
+                        key = match.group(1).upper()
+                        start = match.end()
+                        end = inline_matches[idx + 1].start() if idx + 1 < len(inline_matches) else len(line)
+                        val = line[start:end].strip()
+                        if val:
+                            options[key] = val
+                else:
+                    options[opt_m.group(1).upper()] = opt_m.group(2).strip()
+                active_field = "options"
+                continue
+
+            if active_field == "explanation":
+                explanation_lines.append(line)
+            elif active_field == "answer":
+                answer = f"{answer}\n{line}".strip() if answer else line
+            elif active_field == "stem":
+                stem_lines.append(line)
+            elif active_field == "options" and options:
+                last_key = next(reversed(options))
+                options[last_key] = f"{options[last_key]} {line}".strip()
+
+        question_text = "\n".join(stem_lines).strip()
+        # 至少具备题干 +（选项或答案或明确题号块）才认为是有效题块
+        if not question_text:
+            continue
+        if not options and not answer and not qtype and len(blocks) == 1:
+            continue
+        parsed.append(
+            {
+                "question": question_text,
+                "question_type": qtype,
+                "options": options or None,
+                "correct_answer": answer,
+                "explanation": "\n".join(explanation_lines).strip() or None,
+                "knowledge_points": knowledge_points,
+                "difficulty_layer": difficulty,
+            }
+        )
+    return parsed
+
+
+async def _parse_text_with_llm_fallback(raw_text: str) -> list[dict[str, Any]]:
+    client = get_llm_client()
+    if getattr(client, "provider_name", None) == "mock":
+        raise LLMUnavailableError(
+            "Automatic text splitting requires a configured LLM provider, or format input as JSON/CSV/numbered questions."
+        )
+    try:
+        raw, _ = await asyncio.wait_for(
+            client.chat(_LLM_SPLIT_PROMPT, raw_text[:24000]),
+            timeout=30.0,
+        )
+    except asyncio.TimeoutError as exc:
+        raise LLMUnavailableError("LLM question parser timed out.") from exc
+    except LLMUnavailableError:
+        raise
+    except Exception as exc:
+        logger.warning("LLM import split failed (%s)", type(exc).__name__)
+        raise LLMUnavailableError("LLM question parser is temporarily unavailable.") from exc
+
+    from libs.text_utils import parse_llm_json
+    parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+    if not isinstance(parsed, list):
+        return []
+    return [item for item in parsed if isinstance(item, dict)]
+
+
+def _build_safe_dedupe_key(question: str) -> str:
+    key = build_question_dedupe_key(question)
+    if key:
+        return key
+    return re.sub(r"\s+", " ", question.strip().lower())
+
+
+def _normalize_single_item(
+    raw: dict[str, Any],
+    *,
+    index: int,
+    default_node_id: uuid.UUID | None,
+) -> tuple[NormalizedImportItem | None, ImportParseFailure | None]:
+    question = str(raw.get("question") or "").strip()
+    snippet = question[:80]
+    if len(question) < 2:
+        return None, ImportParseFailure(index=index, reason="Question text is empty.", snippet=snippet)
+    if len(question) > 5000:
+        return None, ImportParseFailure(index=index, reason="Question text exceeds 5000 characters.", snippet=snippet)
+
+    options = normalize_question_options(raw.get("options"))
+    raw_answer = raw.get("correct_answer")
+    answer = str(raw_answer).strip() if raw_answer is not None and str(raw_answer).strip() else None
+    raw_expl = raw.get("explanation")
+    explanation = str(raw_expl).strip() if raw_expl is not None and str(raw_expl).strip() else None
+
+    qtype = _canonical_question_type(
+        raw.get("question_type"),
+        options=options,
+        answer=answer,
+        question=question,
+    )
+
+    if qtype == "mc":
+        if not options or len(options) < 2:
+            return None, ImportParseFailure(index=index, reason="Multiple-choice question requires at least 2 options.", snippet=snippet)
+        normalized_mc = normalize_mc_answer(answer, options)
+        if not normalized_mc or normalized_mc not in options:
+            return None, ImportParseFailure(index=index, reason="Multiple-choice correct_answer must match an option key.", snippet=snippet)
+        answer = normalized_mc
+    elif qtype == "select_all":
+        if not options or len(options) < 2:
+            return None, ImportParseFailure(index=index, reason="Select-all question requires at least 2 options.", snippet=snippet)
+        if not answer:
+            return None, ImportParseFailure(index=index, reason="Select-all question requires correct_answer.", snippet=snippet)
+        key_lookup = {k.lower(): k for k in options}
+        parts = [p.strip() for p in re.split(r"[,/;|、\s]+", answer) if p.strip()]
+        if len(parts) == 1 and len(parts[0]) > 1 and all(ch.lower() in key_lookup for ch in parts[0]):
+            parts = list(parts[0])
+        resolved: list[str] = []
+        for part in parts:
+            matched = key_lookup.get(part.lower())
+            if not matched:
+                return None, ImportParseFailure(index=index, reason=f"Unknown select_all option key '{part}'.", snippet=snippet)
+            if matched not in resolved:
+                resolved.append(matched)
+        if not resolved:
+            return None, ImportParseFailure(index=index, reason="Select-all question requires at least one valid option.", snippet=snippet)
+        answer = ",".join(resolved)
+    elif qtype == "tf":
+        normalized_tf = normalize_tf_answer(answer)
+        if normalized_tf not in {"True", "False"}:
+            return None, ImportParseFailure(index=index, reason="True/false question requires True or False answer.", snippet=snippet)
+        answer = normalized_tf
+    elif qtype in {"short_answer", "fill_blank", "matching"}:
+        if not answer:
+            return None, ImportParseFailure(index=index, reason=f"{qtype} question requires correct_answer.", snippet=snippet)
+        if qtype == "matching" and (not options or len(options) < 2):
+            return None, ImportParseFailure(index=index, reason="Matching question requires at least 2 options.", snippet=snippet)
+    # free_response / coding 允许 correct_answer 为空，待 2C 步骤判分或用户后补
+
+    item_node_id = default_node_id
+    if raw.get("content_node_id"):
+        try:
+            item_node_id = uuid.UUID(str(raw["content_node_id"]))
+        except (ValueError, TypeError):
+            return None, ImportParseFailure(index=index, reason="Invalid content_node_id UUID.", snippet=snippet)
+
+    return (
+        NormalizedImportItem(
+            index=index,
+            question_type=qtype,
+            question=question,
+            options=options,
+            correct_answer=answer,
+            explanation=explanation,
+            knowledge_points=_parse_knowledge_points(raw.get("knowledge_points")),
+            difficulty_layer=_parse_difficulty_layer(raw.get("difficulty_layer")),
+            content_node_id=item_node_id,
+            dedupe_key=_build_safe_dedupe_key(question),
+        ),
+        None,
+    )
+
+
+def _detect_format(raw_text: str, requested_format: str) -> str:
+    if requested_format in {"json", "csv", "text"}:
+        return requested_format
+    stripped = raw_text.lstrip()
+    if stripped.startswith("[") or stripped.startswith("{"):
+        return "json"
+    first_line = stripped.splitlines()[0] if stripped else ""
+    if "," in first_line:
+        cols = {c.strip().lower() for c in first_line.split(",")}
+        known = {alias.lower() for aliases in _CSV_HEADER_ALIASES.values() for alias in aliases}
+        if cols & known and len(cols) >= 2:
+            return "csv"
+    return "text"
+
+
+async def import_practice_problems(
+    db: AsyncSession,
+    *,
+    course_id: uuid.UUID,
+    items: list[dict[str, Any]] | None = None,
+    raw_text: str | None = None,
+    input_format: str = "auto",
+    content_node_id: uuid.UUID | None = None,
+    skip_duplicates: bool = True,
+    dry_run: bool = False,
+    check_coverage: bool = True,
+    use_llm_parser: bool = False,
+    filename: str | None = None,
+) -> ImportResult:
+    """解析、校验、去重并可选落库原题（不提交事务，由路由统一 commit）。"""
+    if content_node_id is not None:
+        node_check = await db.execute(
+            select(CourseContentTree.id).where(
+                CourseContentTree.id == content_node_id,
+                CourseContentTree.course_id == course_id,
+            )
+        )
+        if node_check.scalar_one_or_none() is None:
+            raise ValidationError("Target content_node_id does not belong to this course.")
+
+    raw_items: list[dict[str, Any]]
+    detected_format: str
+
+    if items is not None and len(items) > 0:
+        raw_items = list(items)
+        detected_format = "items"
+    elif raw_text and raw_text.strip():
+        detected_format = _detect_format(raw_text, input_format)
+        if detected_format == "json":
+            raw_items = _parse_json_items(raw_text)
+        elif detected_format == "csv":
+            raw_items = _parse_csv_items(raw_text)
+        else:
+            raw_items = _parse_plain_text_items(raw_text)
+            if not raw_items and use_llm_parser:
+                raw_items = await _parse_text_with_llm_fallback(raw_text)
+    else:
+        raise ValidationError("Either 'items' or non-empty 'raw_text' must be provided.")
+
+    if len(raw_items) > MAX_IMPORT_PROBLEMS:
+        raise ValidationError(f"Too many problems in a single import (max {MAX_IMPORT_PROBLEMS}).")
+
+    # 读取同课程未归档题目去重键集合
+    existing_keys: set[str] = set()
+    if skip_duplicates:
+        existing_rows = (
+            await db.execute(
+                select(PracticeProblem.question).where(
+                    PracticeProblem.course_id == course_id,
+                    PracticeProblem.is_archived.is_(False),
+                    PracticeProblem.is_diagnostic.is_(False),
+                )
+            )
+        ).scalars().all()
+        existing_keys = {_build_safe_dedupe_key(q) for q in existing_rows if q}
+
+    # 校验单条自定义 content_node_id 归属本课程
+    valid_node_ids: set[uuid.UUID] | None = None
+    custom_node_ids = {
+        raw.get("content_node_id")
+        for raw in raw_items
+        if isinstance(raw, dict) and raw.get("content_node_id")
+    }
+    if custom_node_ids:
+        course_nodes = (
+            await db.execute(
+                select(CourseContentTree.id).where(CourseContentTree.course_id == course_id)
+            )
+        ).scalars().all()
+        valid_node_ids = set(course_nodes)
+
+    accepted: list[NormalizedImportItem] = []
+    failures: list[ImportParseFailure] = []
+    skipped_duplicates = 0
+    seen_batch_keys: set[str] = set()
+
+    for idx, raw_item in enumerate(raw_items, start=1):
+        if not isinstance(raw_item, dict):
+            failures.append(ImportParseFailure(index=idx, reason="Entry must be a JSON object."))
+            continue
+        norm, failure = _normalize_single_item(
+            raw_item,
+            index=idx,
+            default_node_id=content_node_id,
+        )
+        if failure is not None or norm is None:
+            failures.append(failure or ImportParseFailure(index=idx, reason="Invalid question entry."))
+            continue
+        if (
+            valid_node_ids is not None
+            and norm.content_node_id is not None
+            and norm.content_node_id not in valid_node_ids
+        ):
+            failures.append(
+                ImportParseFailure(
+                    index=idx,
+                    reason="Item content_node_id does not belong to this course.",
+                    snippet=norm.question[:80],
+                )
+            )
+            continue
+        if skip_duplicates and (norm.dedupe_key in existing_keys or norm.dedupe_key in seen_batch_keys):
+            skipped_duplicates += 1
+            continue
+        seen_batch_keys.add(norm.dedupe_key)
+        accepted.append(norm)
+
+    preview_items = [
+        {
+            "index": item.index,
+            "question_type": item.question_type,
+            "question": item.question,
+            "options": item.options,
+            "correct_answer": item.correct_answer,
+            "has_explanation": bool(item.explanation),
+            "knowledge_points": item.knowledge_points,
+            "difficulty_layer": item.difficulty_layer,
+        }
+        for item in accepted
+    ]
+
+    if dry_run:
+        return ImportResult(
+            dry_run=True,
+            detected_format=detected_format,
+            parsed_count=len(raw_items),
+            created_count=0,
+            skipped_duplicates=skipped_duplicates,
+            failed_items=failures,
+            preview_items=preview_items,
+            created_problems=[],
+            coverage_summary={},
+        )
+
+    max_order = (
+        await db.execute(
+            select(func.max(PracticeProblem.order_index)).where(
+                PracticeProblem.course_id == course_id,
+                PracticeProblem.is_diagnostic.is_(False),
+                PracticeProblem.is_archived.is_(False),
+            )
+        )
+    ).scalar() or 0
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    batch_id = uuid.uuid4()
+    knowledge_nodes = await load_course_knowledge_nodes(db, course_id) if check_coverage else []
+
+    created_problems: list[PracticeProblem] = []
+    coverage_summary = {"covered": 0, "uncovered": 0}
+
+    for offset, item in enumerate(accepted, start=1):
+        meta: dict[str, Any] = {
+            "question_type": item.question_type,
+            "import_meta": {
+                "format": detected_format,
+                "filename": filename,
+                "imported_at": now_iso,
+            },
+        }
+        if item.knowledge_points:
+            meta["core_concept"] = item.knowledge_points[0]
+        if item.explanation:
+            meta["explanation_source"] = "provided"
+
+        problem = PracticeProblem(
+            course_id=course_id,
+            content_node_id=item.content_node_id,
+            question_type=item.question_type,
+            question=item.question,
+            options=item.options,
+            correct_answer=item.correct_answer,
+            explanation=item.explanation,
+            order_index=max_order + offset,
+            knowledge_points=item.knowledge_points or None,
+            source=SOURCE_IMPORTED,
+            difficulty_layer=item.difficulty_layer,
+            problem_metadata=meta,
+            source_batch_id=batch_id,
+            source_version=1,
+            is_archived=False,
+            source_owner="user",
+            locked=True,
+        )
+
+        if check_coverage:
+            cov = evaluate_note_coverage(problem, knowledge_nodes, checked_at=now_iso)
+            apply_note_coverage(problem, cov)
+            if cov["status"] == "covered":
+                coverage_summary["covered"] += 1
+            else:
+                coverage_summary["uncovered"] += 1
+
+        db.add(problem)
+        created_problems.append(problem)
+
+    if created_problems:
+        await db.flush()
+
+    return ImportResult(
+        dry_run=False,
+        detected_format=detected_format,
+        parsed_count=len(raw_items),
+        created_count=len(created_problems),
+        skipped_duplicates=skipped_duplicates,
+        failed_items=failures,
+        preview_items=preview_items,
+        created_problems=created_problems,
+        coverage_summary=coverage_summary if check_coverage else {},
+    )
