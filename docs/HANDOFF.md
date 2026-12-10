@@ -1,6 +1,7 @@
 # HANDOFF — 自用学习系统（OpenTutor fork）当前进度与交接
 
-> **最新状态快照（2026-12-10，`v0.8.2` 阶段 2A：语义笔记覆盖核对 + 默认 LLM 导入切分 + Cache-Once 解析 + 拆解 L2 热点 3/4）**：
+> **最新状态快照（2026-12-10，`v0.8.3` 阶段 2A：填空/简答语义判分 + 文件分类防误判 + 语义覆盖核对 + 默认 LLM 导入切分）**：
+> - **已完成 `v0.8.3`（规则→LLM 混合止血）**：新增 `services/diagnosis/text_grader.py`，为 `fill_blank`/`short_answer`（非数值题）提供「精确快速路径 + LLM 语义等价判分」（兼容同义表述与括号备选答案如 `假（或 0）`，Mock/不可用时优雅降级不阻断离线作答）；移除 `services/ingestion/classification.py` 文件名正则中的裸 `test`，避免 `test*.md` 被误判为 `exam_schedule` 信息页；在本文 §12 完整沉淀全系统「规则匹配 vs LLM 边界决策清单」。
 > - **已完成 `v0.8.2`（语义优先笔记覆盖核对）**：将导入题 ↔ 笔记覆盖核对升级为默认批量 LLM 语义核对（基于课程知识节点原文判断同义表述与代码示例覆盖，短编号 `N1..Nk` 防节点 ID 幻觉，附带一句简洁判定依据并在前端 `QuizCoverageBanner` 展示），离线无 LLM 时降级为词干 + 代码锚点共现增强匹配。
 > - **已完成 `v0.8.1`（原题导入默认 LLM 切分修复）**：纯文本/文档原题导入改为默认优先 LLM 原样结构化切分（跳过章节大标题、分离同行答案与解析、规范化填空/编程题与学科考点词、支持超长文本分块、无 LLM 时自动降级加固规则解析器），前端导入弹窗默认开启 LLM 并在两步预览确认时直接复用结构化结果零二次调用；同步优化无标签覆盖核对的停用词与字面量过滤。
 > - **已完成 `v0.8.0`（阶段 2A 垂直切片 + L2 热点 3 & 热点 4 顺手解耦）**：
@@ -740,3 +741,39 @@ scripts/release.sh <tag>
 - [ ] 两个进程还是**会话级托管任务**，会话一断就死 → 需要 tmux / systemd（这是长期运行的唯一缺口）
 - [ ] `next build` 因 `esbuild` 二进制缺失大概率失败（M10-4）→ 生产构建前要补
 - [ ] 前端至今只在**本机**做过视觉验证，服务器上只有 HTTP 200
+
+---
+
+## 12. 规则匹配 vs LLM 混合策略边界清单（2026-12-10 盘点）
+
+为避免今后重复踩「纯字面规则在中文真实学习场景下过死/误判」或「把本该确定性的安全与公式逻辑错交给 LLM」两类坑，将全仓库核心业务层的规则匹配点与已定策略固化于此：
+
+### 12.1 已升级或规划升级为「规则快速路径 + LLM 语义层」
+
+| 领域 | 代码位置 | 策略与状态 |
+|---|---|---|
+| 原题导入切分（文本 / docx / pdf） | `services/practice/importer.py` | **已落地（`v0.8.1`）**：纯文本/文档默认优先 LLM 原样切分，无 LLM 时降级加固规则；JSON/CSV 保持确定性解析 |
+| 导入原题 ↔ 笔记覆盖核对 | `services/practice/note_coverage.py` | **已落地（`v0.8.2`）**：默认批量 LLM 语义核对（短索引防幻觉 + 一句依据），无 LLM 时降级词干 + 代码锚点共现 |
+| 填空 / 简答题判分（非数值） | `services/diagnosis/text_grader.py`、`routers/quiz_submission.py` | **已落地（`v0.8.3`）**：精确相等/数值相等 0 延迟快速判对；未命中时调轻量 LLM 语义等价判别，Mock/异常优雅降级 |
+| 上传文件自动分类 | `services/ingestion/classification.py` | **已修误判（`v0.8.3`）**：移除裸 `test` 误命中 `exam_schedule`；未命中高置信文件名正则时继续走内置 Step 3 LLM 分类 |
+| 错题本重做判分 | `routers/wrong_answers.py` | **待落地（阶段 2B/2C）**：当前仍为手写 `.strip().lower() ==`，需收口到统一判分器（含语义判分与 `problem_srs` 回写） |
+| 聊天意图路由 | `services/agent/router.py` | **按需优化**：当前为全英文正则且无 LLM 兜底，中文消息一律落 `GENERAL`；需要 AI 聊天操控布局/计划时补双语规则 + fast-LLM 兜底 |
+| 截止日期提取 / 偏好提示词 | `services/ingestion/deadline_extractor.py`、`services/preference/extractor.py` | **低优先**：已有内置 LLM 层，仅中文触发正则偏少，按需补充 |
+
+### 12.2 暂不动或另行架构解决
+
+| 领域 | 代码位置 | 决策说明 |
+|---|---|---|
+| 站内笔记搜索 | `services/search/scoring.py` | CJK 2/3-gram + RRF 规则检索；未来提语义检索应接轻量 embedding provider（P3），不直接用对话 LLM 扫全文 |
+| LOOM 概念混淆检测 | `services/loom_confusion.py` | 线上 `ENABLE_EXPERIMENTAL_LOOM=false`，暂不启用 |
+
+### 12.3 必须永久保留确定性规则（严禁改 LLM）
+
+| 领域 | 代码位置 | 原因 |
+|---|---|---|
+| 客观题判分（单选 / 多选 / 判断 / 精确数值） | `services/practice/answers.py` | 100% 确定、0 延迟、0 误差 |
+| JSON / CSV 解析与文件安全校验 | `services/practice/importer.py` | 10MB 流式截断、magic bytes、`.docx` zip-bomb、`.pdf` 页数上限必须严格确定 |
+| 题干去重与元数据合法性校验 | `services/practice/annotation.py` | 防脏数据落库与重复题 |
+| Obsidian Markdown 标题切树与题目回挂 | `services/ingestion/dispatch.py` | 同步必须幂等且毫秒级，改 LLM 会导致目录树漂移与进度断挂 |
+| SSE 流式协议标记解析 | `services/agent/marker_parser.py` | `[TOOL_START:]`/`[ACTION:]` 内部协议帧 |
+| FSRS 间隔公式与冲刺排序 | `services/spaced_repetition/fsrs.py`、`services/sprint.py` | 决策 D3 明确禁止破坏 FSRS 数学确定性 |
