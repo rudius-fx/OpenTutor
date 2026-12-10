@@ -18,6 +18,8 @@ async def _maybe_create_tables() -> None:
     if not settings.app_auto_create_tables:
         return
 
+    import models  # noqa: F401  # 显式注册全部 ORM 模型，避免 database.py 与 models 形成循环依赖
+
     if engine.dialect.name == "sqlite":
         from services.sqlite_migrations import upgrade_sqlite
 

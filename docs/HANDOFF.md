@@ -1,6 +1,10 @@
 # HANDOFF — 自用学习系统（OpenTutor fork）当前进度与交接
 
-> **最新状态快照（2026-12-10，`v0.7.0` 架构止血 + 前后端机械守卫 + OpenAPI 类型生成）**：
+> **最新状态快照（2026-12-10，`v0.7.1` L1 外科断环 + 前端 0 循环依赖）**：
+> - **已完成 `v0.7.1`（L1 外科断环，为进入阶段 2 扫清前后端最大结构环）**：
+>   1. **前端循环依赖清零（25 文件 / 10 包 → 0 环）**：将 `lib/block-system/registry.ts` 中 12 个 `React.lazy(() => import("@/components/blocks/blocks/*"))` 拆离至 `components/blocks/block-components.ts`，`registry.ts` 回归纯元数据；`block-wrapper.tsx` 从 `block-components.ts` 读取渲染器。`eslint.config.mjs` 新增 `opentutor/block-system-boundary` 零豁免守卫（含动态 `import()` 拦截）与 2 条自测。
+>   2. **后端消除 `database ↔ models` 28 文件环（80 → 52 文件环）**：移除 `apps/api/database.py` 内反向 `import models`，将显式模型注册下沉到 `services/sqlite_migrations.py`、`services/app_lifecycle.py` 和 `tests/conftest.py`，清理空目录残存文件 `services/onboarding/__init__.py`，并在 `tests/test_architecture_guards.py` 增加 `test_database_does_not_import_models` AST 防复发守卫。
+>   3. **阶段 2 顺带拆解 4 个 L2 热点（已定策略）**：`problem_repo`/`quiz_submission` 判分策略、`routers/today.py` 队列构造、`QuizView` 拆分、`CourseSubpageShell` 抽取均随对应阶段 2 功能自然解耦，不做无业务价值的纯搬家。
 > - **已完成 `v0.7.0`（进入阶段 2 前的架构地基加固）**：
 >   1. **后端 Practice / Flashcard 统一领域层与子树公共收口**：新增 `services/spaced_repetition/flashcard_store.py`、`schemas/flashcards.py`、`services/practice/problem_repo.py`；`routers/flashcards.py`、`routers/today.py`、`services/export/anki_export.py`、`routers/quiz_submission.py`、`routers/export.py` 全部改走统一领域入口；`services/content/subtree.py` 收口 `resolve_allowed_node_ids` 与 `select_subtree_content_nodes`，清理死代码 `_datetime_serializer` 与跨包私有函数导入。
 >   2. **前端底层解耦 + 全量响应式 i18n + 机械架构守卫**：切断 `lib/api/client.ts`（合并 `request`/`requestBlob` 重试循环、新增 `silent` 与 `setApiErrorNotifier`）和 `store/`（新增 `lib/ui-events.ts`、`lib/block-system/engagement.ts`）对 UI/Hooks 的逆向依赖；修齐 `components/blocks/`（4 个）与 `components/sections/`（9 个）全部 13 处静态 `t()` 调用；在 `apps/web/eslint.config.mjs` 落盘 3 组 0 豁免边界守卫（含动态 `import()` 拦截）及 `src/__tests__/architecture.test.ts` 自测；后端新增 `tests/test_architecture_guards.py` AST 双向棘轮守卫。
@@ -10,7 +14,7 @@
 >   - 先在 **PC 端**跑通完整闭环（手机端未来走独立 App，暂不投入移动端适配）；
 >   - **阶段 2（下一阶段）**：题源分级（高权重 `imported` 真题/模拟题 vs 低权重 `ai_generated`）+ 每题一次持久化解析 + 轻量原题录入 + **导入原题 ↔ 笔记覆盖检查**（缺失标出让用户确认「超纲」或「漏记」）+ **新学练熟 vs 知识点级长期复习调度**（每日时间预算、多课配额、同知识点代表题/错题变式、Easy/Suspend 退出阀、错题本重做回写）+ **手写解题图 VLM 逐条步骤判分** + 出题不超纲/覆盖率自检；
 >   - **阶段 3**：本地代码练习插件（题码 + CLI + 并置判分，复用 M2 设备令牌）。
-> - **最新测试基线**：前端 **53 files / 343 passed**（含架构守卫自测 8/8）、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1336/1336）、`npm run gen:api` 与 `next build` 通过；后端全量 **1450 passed**（含 `tests/test_domain_repos.py` 5/5 与 `tests/test_architecture_guards.py` 4/4，仅既有 1 条 Windows DNS 环境失败，0 回归）。
+> - **最新测试基线**：前端 **53 files / 345 passed**（含架构守卫自测 10/10）、`madge --circular` **0 循环**、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1336/1336）、`npm run gen:api` 与 `next build` 通过；后端全量 **1449 passed, 10 skipped**（含 `tests/test_domain_repos.py` 5/5 与 `tests/test_architecture_guards.py` 5/5，仅既有 3 条 Windows DNS 环境失败，0 回归；AST 循环文件数 80 → 52）。
 
 ---
 

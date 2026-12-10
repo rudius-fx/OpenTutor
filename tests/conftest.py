@@ -12,6 +12,9 @@ API_DIR = os.path.join(ROOT_DIR, "apps", "api")
 if API_DIR not in sys.path:
     sys.path.insert(0, API_DIR)
 
+# 统一在测试会话启动时注册全部 ORM 模型到 Base.metadata（database.py 不再反向导入 models）
+import models  # noqa: E402,F401
+
 
 
 @pytest.fixture
