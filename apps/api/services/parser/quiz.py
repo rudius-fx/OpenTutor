@@ -51,10 +51,11 @@ Given the content below, design original, transfer-oriented practice questions g
 3. Pitfall correction & adjacent extension boundary:
    - NEVER treat a syntax typo or conceptual mistake in rough source notes as correct; you may design a `tf` or `mc` bug-spotting question (marking flawed syntax as `"False"` / incorrect) and gently explain the standard rule in `explanation`.
    - You may include immediately adjacent practical nuances/pitfalls of the SAME topic (e.g. default zero-initialization of omitted designated fields, pointer arrow `->`, `typedef`, shallow copy with pointer members) and tag those notes with `[延伸]` (or `[Extension]` in English) inside `explanation`, while NEVER jumping to unrelated chapters.
-4. For multiple choice (`mc`), always provide exactly 4 options (A, B, C, D).
-5. For EVERY question, include BOTH the exact `correct_answer` AND a complete, self-contained `explanation` in one shot (explain why the correct answer is right, key reasoning steps, and common pitfalls — never leave explanation empty or stubbed).
-6. Generate 3-8 questions depending on content length and complexity.
-7. For EACH question, anchor metadata to the source topic and follow exact validator mappings:
+4. For multiple choice (`mc`), always provide exactly 4 strictly distinct options (A, B, C, D — never duplicate option text).
+5. Markdown formatting: wrap inline code/identifiers/syntax snippets in backticks (e.g. `` `struct Book` ``), wrap multi-line code in fenced blocks (e.g. ```c ... ```), and wrap mathematical formulas in `$...$` or `$$...$$`.
+6. For EVERY question, include BOTH the exact `correct_answer` AND a complete, self-contained `explanation` in one shot (explain why the correct answer is right, key reasoning steps, and common pitfalls — never leave explanation empty or stubbed).
+7. Generate 3-8 questions depending on content length and complexity.
+8. For EACH question, anchor metadata to the source topic and follow exact validator mappings:
    - `knowledge_points`: 1-3 concise domain concept tags; put the source note's core concept FIRST (never only the fresh example's domain noun like "book management") so chapter auto-assignment stays anchored
    - `difficulty_layer` & valid `bloom_level` pairing:
      - Layer 1 (basic): `remember` | `understand` | `apply`
@@ -65,7 +66,7 @@ Given the content below, design original, transfer-oriented practice questions g
    - `layer_justification`: one short reason for the difficulty_layer choice
    - `skill_focus`: what ability is being tested (for example recall, comparison, derivation, interpretation, debugging)
    - `source_section`: the section title if obvious from context
-8. Language rule: Match the primary language of the provided source material. When the source material is in Chinese (or another non-English language), write `question`, `options` text, `explanation`, `core_concept`, `potential_traps`, `layer_justification`, and `source_section` in that same language (keep technical terms/code identifiers as written in the source). Always keep protocol enum/key fields in English: `question_type`, `bloom_level`, `mc` option keys (`A`/`B`/`C`/`D`), and `tf` `correct_answer` (`"True"` or `"False"`).
+9. Language rule: Match the primary language of the provided source material. When the source material is in Chinese (or another non-English language), write `question`, `options` text, `explanation`, `core_concept`, `potential_traps`, `layer_justification`, and `source_section` in that same language (keep technical terms/code identifiers as written in the source). Always keep protocol enum/key fields in English: `question_type`, `bloom_level`, `mc` option keys (`A`/`B`/`C`/`D`), and `tf` `correct_answer` (`"True"` or `"False"`).
 
 Output ONLY a valid JSON array with this structure:
 ```json
@@ -179,7 +180,7 @@ Return ONLY one valid JSON object using the shared schema:
 Rules:
 - Fix only the validation issues called out below.
 - Keep the question anchored to the topic of the provided source excerpt while preserving fresh transfer scenarios, standard correct syntax (do NOT revert valid corrections back to typos in the excerpt), and adjacent-topic `[延伸]` boundaries.
-- For `mc`, provide exactly 4 options and ensure `correct_answer` is one option label.
+- For `mc`, provide exactly 4 distinct options and ensure `correct_answer` is one option label.
 - For `tf`, use `True` or `False`.
 - Always provide a non-empty `correct_answer` and `explanation`.
 - Match the primary language of the provided source excerpt for natural-language fields (`question`, `options` text, `explanation`, `core_concept`, `potential_traps`, `layer_justification`, `source_section`) while keeping protocol enum/key values in English.
@@ -382,7 +383,7 @@ Return ONLY a valid JSON array where each object preserves its `id` and uses the
 Rules:
 - Fix ONLY the validation issues listed in `errors` for each item and preserve its `id`.
 - Keep every question anchored to the topic of `source_excerpt` while preserving fresh transfer scenarios, standard correct syntax (do NOT revert valid corrections back to typos in the excerpt), and adjacent-topic `[延伸]` boundaries.
-- For `mc`, provide exactly 4 options and ensure `correct_answer` matches one option key.
+- For `mc`, provide exactly 4 distinct options and ensure `correct_answer` matches one option key.
 - For `tf`, use `"True"` or `"False"`.
 - Always provide a non-empty `correct_answer` and an informative, self-contained `explanation` (>= 12 chars).
 - Match the primary language of the provided source excerpt for natural-language fields while keeping protocol enum/key values in English.

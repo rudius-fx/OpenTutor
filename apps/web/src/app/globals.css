@@ -335,10 +335,12 @@
 
 .flashcard-face {
   backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
 }
 
 .flashcard-back {
   backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
   transform: rotateY(180deg);
 }
 

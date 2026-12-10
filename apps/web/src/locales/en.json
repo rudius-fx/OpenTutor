@@ -230,6 +230,8 @@
   "quiz.of": "of",
   "quiz.overall": "Overall",
   "quiz.correct": "correct",
+  "quiz.incorrect": "Incorrect",
+  "quiz.gradingFeedbackLabel": "Grading feedback:",
   "quiz.prev": "Prev",
   "quiz.next": "Next",
   "quiz.explanation": "Explanation:",

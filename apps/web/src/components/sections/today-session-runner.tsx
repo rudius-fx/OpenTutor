@@ -29,6 +29,8 @@ import type {
 import { QuizOptions } from "./practice/quiz-options";
 import { QuizResult } from "./practice/quiz-result";
 import { FlashcardCard } from "./practice/flashcard-card";
+import { recordCourseQuizAnswer } from "./practice/use-quiz-persistence";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 
 interface TodaySessionRunnerProps {
   items: TodayQueueItem[];
@@ -134,6 +136,7 @@ export function TodaySessionRunner({
       try {
         const elapsed = Date.now() - startTimeRef.current;
         const res = await submitAnswer(currentItem.problem_id, answer, elapsed);
+        recordCourseQuizAnswer(currentItem.course_id, currentItem.problem_id, answer, res.is_correct);
         setResult(res);
       } catch (err) {
         setSelectedOption(null);
@@ -491,9 +494,9 @@ function ProblemStep({
 
   return (
     <div className="flex flex-col gap-4">
-      <p id="quiz-question-text" className="text-sm font-medium text-foreground whitespace-pre-wrap leading-relaxed">
-        {item.question}
-      </p>
+      <div id="quiz-question-text" className="text-sm font-medium text-foreground leading-relaxed">
+        <MarkdownRenderer content={item.question} compact />
+      </div>
 
       {isFreeResponse ? (
         <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-2">

@@ -127,7 +127,7 @@ export function useQuizSession({
   const activeCourseIdRef = useRef(courseId);
   activeCourseIdRef.current = courseId;
   const savedUnfilteredIdxRef = useRef(0);
-  const { save, load } = useQuizPersistence(scopeKey);
+  const { save, load, clearProblemAnswers } = useQuizPersistence(scopeKey, courseId);
 
   const hasActiveFilter =
     sourceFilter !== "all" || coverageFilter !== "all" || (!contentNodeId && unassignedOnly);
@@ -216,9 +216,19 @@ export function useQuizSession({
           : -1;
         const saved = load();
         if (saved) {
-          setScore(saved.score);
-          setAnsweredMap(saved.answeredMap);
-          setAnsweredResults(saved.answeredResults ?? {});
+          // 仅投影当前章节/作用域内题目的作答状态，既实现跨子/父章节状态流转又不串入无关章节计数
+          const itemIds = new Set(items.map((item) => item.id));
+          const scopedAnswered: Record<string, string> = {};
+          for (const [pid, ans] of Object.entries(saved.answeredMap ?? {})) {
+            if (itemIds.has(pid)) scopedAnswered[pid] = ans;
+          }
+          const scopedResults: Record<string, boolean> = {};
+          for (const [pid, ok] of Object.entries(saved.answeredResults ?? {})) {
+            if (itemIds.has(pid)) scopedResults[pid] = ok;
+          }
+          setAnsweredMap(scopedAnswered);
+          setAnsweredResults(scopedResults);
+          setScore(recomputeScore(scopedAnswered, scopedResults, saved.score));
           consecutiveWrongRef.current = saved.consecutiveWrong;
           savedUnfilteredIdxRef.current = saved.currentIdx;
         }
@@ -609,6 +619,7 @@ export function useQuizSession({
       setAnswerInput("");
       setSubmitError(null);
     }
+    clearProblemAnswers?.([updated.id]);
     persistProgress(currentIdx, nextScore, nextAnswered, nextResults);
   };
 
@@ -632,6 +643,7 @@ export function useQuizSession({
     setAnsweredMap(nextAnswered);
     setAnsweredResults(nextResults);
     setScore(nextScore);
+    clearProblemAnswers?.(removedIds);
     persistProgress(nextIdx, nextScore, nextAnswered, nextResults);
   };
 

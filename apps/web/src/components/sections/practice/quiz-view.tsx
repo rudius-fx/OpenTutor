@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { AiFeatureBlocked } from "@/components/shared/ai-feature-blocked";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { SkeletonCard } from "@/components/ui/skeleton";
 import { QuizOptions, parseChoiceAnswer } from "./quiz-options";
 import { QuizResult } from "./quiz-result";
@@ -467,9 +468,13 @@ export function QuizView({
           onResumeReview={() => void session.handleProblemSrsAction(problem.id, "resume")}
         />
 
-        <p id="quiz-question-text" className="text-sm font-medium leading-relaxed whitespace-pre-wrap" data-testid="quiz-question">
-          {problem.question}
-        </p>
+        <div
+          id="quiz-question-text"
+          className="text-sm font-medium leading-relaxed"
+          data-testid="quiz-question"
+        >
+          <MarkdownRenderer content={problem.question} compact />
+        </div>
 
         {usesTextInput ? (
           <div className="space-y-2">
@@ -548,16 +553,26 @@ export function QuizView({
               <div className="space-y-2 pt-1 border-t border-border/50" data-testid="quiz-revealed-detail">
                 <div className="text-xs space-y-1">
                   <p className="font-medium text-foreground">{t("quiz.correctAnswerLabel")}</p>
-                  <p className="text-muted-foreground whitespace-pre-wrap">
-                    {session.revealedDetail.correct_answer || t("quiz.freeResponse.noReference")}
-                  </p>
+                  {session.revealedDetail.correct_answer ? (
+                    <MarkdownRenderer
+                      content={session.revealedDetail.correct_answer}
+                      compact
+                      className="text-muted-foreground leading-relaxed"
+                    />
+                  ) : (
+                    <p className="text-muted-foreground whitespace-pre-wrap">
+                      {t("quiz.freeResponse.noReference")}
+                    </p>
+                  )}
                 </div>
                 {session.revealedDetail.explanation ? (
                   <div className="text-xs space-y-1">
                     <p className="font-medium text-foreground">{t("quiz.explanation")}</p>
-                    <p className="text-muted-foreground whitespace-pre-wrap leading-relaxed">
-                      {session.revealedDetail.explanation}
-                    </p>
+                    <MarkdownRenderer
+                      content={session.revealedDetail.explanation}
+                      compact
+                      className="text-muted-foreground leading-relaxed"
+                    />
                   </div>
                 ) : (
                   <Button

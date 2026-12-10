@@ -4,6 +4,7 @@ import { Sparkles } from "lucide-react";
 import { useT } from "@/lib/i18n-context";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import type { AnswerResult } from "@/lib/api";
 
 interface QuizResultProps {
@@ -13,6 +14,13 @@ interface QuizResultProps {
   onGenerateExplanation?: () => void;
 }
 
+/** 只有简短选项/判断/单词答案适合塞进徽章转大写；长简答与代码答案绝不强转大写。 */
+function isShortChoiceBadgeAnswer(answer: string | null | undefined): boolean {
+  const trimmed = (answer || "").trim();
+  if (!trimmed || trimmed.length > 16) return false;
+  return !/[\s`$\n]/.test(trimmed);
+}
+
 export function QuizResult({
   result,
   aiActionsEnabled = true,
@@ -20,24 +28,69 @@ export function QuizResult({
   onGenerateExplanation,
 }: QuizResultProps) {
   const t = useT();
+  const hasShortBadgeAnswer = isShortChoiceBadgeAnswer(result.correct_answer);
   const badgeText = result.is_correct
     ? t("quiz.correct")
-    : result.correct_answer?.toUpperCase() || t("quiz.answerRecorded");
+    : hasShortBadgeAnswer && result.correct_answer
+      ? result.correct_answer.toUpperCase()
+      : result.correct_answer
+        ? t("quiz.incorrect")
+        : t("quiz.answerRecorded");
+
+  const showDetailedReference = !result.is_correct && Boolean(result.correct_answer) && !hasShortBadgeAnswer;
+
   const fallbackCopy = result.is_correct
     ? t("quiz.answerRecorded")
     : result.correct_answer
-      ? `${t("quiz.correctAnswerLabel")} ${result.correct_answer.toUpperCase()}`
+      ? `${t("quiz.correctAnswerLabel")} ${hasShortBadgeAnswer ? result.correct_answer.toUpperCase() : result.correct_answer}`
       : t("quiz.feedbackUnavailable");
 
   return (
     <>
-      <div className="space-y-1.5 pt-1" aria-live="assertive">
+      <div className="space-y-2 pt-1" aria-live="assertive">
         <Badge variant={result.is_correct ? "default" : "destructive"}>
           {badgeText}
         </Badge>
-        <p className="text-xs text-muted-foreground leading-relaxed whitespace-pre-wrap">
-          {result.explanation ? `${t("quiz.explanation")} ${result.explanation}` : fallbackCopy}
-        </p>
+
+        {result.grading_feedback ? (
+          <div
+            className={`rounded-xl border px-3 py-2 text-xs leading-relaxed ${
+              result.is_correct
+                ? "border-green-500/30 bg-green-500/5 text-foreground"
+                : "border-destructive/30 bg-destructive/5 text-foreground"
+            }`}
+            data-testid="quiz-grading-feedback"
+          >
+            <span className="font-medium mr-1">{t("quiz.gradingFeedbackLabel")}</span>
+            <MarkdownRenderer content={result.grading_feedback} inline />
+          </div>
+        ) : null}
+
+        {showDetailedReference && result.correct_answer ? (
+          <div
+            className="rounded-xl border border-border/60 bg-muted/25 px-3 py-2 text-xs space-y-1"
+            data-testid="quiz-reference-answer"
+          >
+            <p className="font-medium text-foreground">{t("quiz.correctAnswerLabel")}</p>
+            <MarkdownRenderer
+              content={result.correct_answer}
+              compact
+              className="text-muted-foreground leading-relaxed"
+            />
+          </div>
+        ) : null}
+
+        {result.explanation ? (
+          <div className="text-xs text-muted-foreground leading-relaxed space-y-1">
+            <span className="font-medium text-foreground">{t("quiz.explanation")}</span>
+            <MarkdownRenderer content={result.explanation} compact />
+          </div>
+        ) : !showDetailedReference ? (
+          <p className="text-xs text-muted-foreground leading-relaxed whitespace-pre-wrap">
+            {fallbackCopy}
+          </p>
+        ) : null}
+
         {!result.explanation && onGenerateExplanation ? (
           <Button
             type="button"

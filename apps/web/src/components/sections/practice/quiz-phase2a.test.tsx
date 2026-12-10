@@ -12,6 +12,7 @@ function renderQuiz(props: Parameters<typeof QuizView>[0]) {
 }
 
 const mockListProblems = vi.fn();
+const mockSubmitAnswer = vi.fn();
 const mockImportQuizProblems = vi.fn();
 const mockUpdateProblemCoverage = vi.fn();
 const mockGetProblemDetail = vi.fn();
@@ -24,7 +25,7 @@ const mockApplyProblemSrsAction = vi.fn();
 vi.mock("@/lib/api", () => ({
   listProblems: (...args: unknown[]) => mockListProblems(...args),
   extractQuiz: vi.fn(),
-  submitAnswer: vi.fn(),
+  submitAnswer: (...args: unknown[]) => mockSubmitAnswer(...args),
   getProblemDetail: (...args: unknown[]) => mockGetProblemDetail(...args),
   updateProblem: vi.fn(),
   archiveProblem: vi.fn(),
@@ -65,6 +66,7 @@ describe("QuizView Phase 2A features", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sessionStorage.clear();
+    localStorage.clear();
   });
 
   it("renders imported badge, uncovered alert and lets user mark out_of_scope", async () => {
@@ -476,6 +478,125 @@ describe("QuizView Phase 2A features", () => {
       expect((screen.getByTestId("quiz-import-textarea") as HTMLTextAreaElement).value).toBe(
         "1. 无答案题\nA. 一\nB. 二",
       );
+    });
+  });
+
+  it("renders bare code options in monospace, preserves > 0, and shows grading_feedback without uppercasing long reference answers", async () => {
+    mockListProblems.mockResolvedValueOnce([
+      {
+        id: "p-code-opt",
+        question_type: "mc",
+        question: "下面哪条 `struct Book` 声明合法？",
+        options: {
+          A: "struct Book { int id; double price; };",
+          B: "struct Book { int id, double price; };",
+          C: "> 0",
+          D: "使用 `typedef` 别名",
+        },
+        order_index: 1,
+        source: "extracted",
+      },
+    ]);
+    mockSubmitAnswer.mockResolvedValueOnce({
+      is_correct: false,
+      correct_answer: "同类型结构变量可整体赋值 `b = a;`，数组需用 `memcpy` 复制。",
+      explanation: "注意 `b = a;` 为值复制。",
+      grading_feedback: "数组在声明时也不能直接赋值指针。",
+    });
+
+    renderQuiz({ courseId: "course-1" });
+    await waitFor(() => expect(screen.getByTestId("quiz-option-A")).toBeTruthy());
+
+    // 裸代码选项自动走 font-mono
+    expect(screen.getByTestId("quiz-option-A").querySelector(".font-mono")?.textContent).toBe(
+      "struct Book { int id; double price; };",
+    );
+    // `> 0` 必须原样保留 `>`，不得被 CommonMark 吞成 blockquote
+    expect(screen.getByTestId("quiz-option-C").textContent).toContain("> 0");
+    // 带反引号的选项走 inline Markdown 渲染成 <code>
+    expect(screen.getByTestId("quiz-option-D").querySelector("code")?.textContent).toBe("typedef");
+
+    // 提交答错后展示判分说明，且长参考答案不强转大写（保留小写 `b = a;` / `memcpy`）
+    fireEvent.click(screen.getByTestId("quiz-option-B"));
+    await waitFor(() => {
+      expect(screen.getByTestId("quiz-grading-feedback").textContent).toContain(
+        "数组在声明时也不能直接赋值指针。",
+      );
+      const refBox = screen.getByTestId("quiz-reference-answer");
+      expect(refBox.textContent).toContain("b = a;");
+      expect(refBox.textContent).toContain("memcpy");
+      expect(refBox.textContent).not.toContain("MEMCPY");
+    });
+  });
+
+  it("propagates answered status from sub-chapter back to parent chapter without leaking to unrelated chapters", async () => {
+    const childProblem = {
+      id: "p-sub-1",
+      content_node_id: "node-sub",
+      question_type: "tf",
+      question: "子章节里的结构体判断题",
+      options: null,
+      order_index: 1,
+      source: "extracted",
+    };
+    const parentExtra = {
+      id: "p-parent-0",
+      content_node_id: "node-parent",
+      question_type: "tf",
+      question: "父章节自带判断题",
+      options: null,
+      order_index: 0,
+      source: "extracted",
+    };
+    const otherChapterProblem = {
+      id: "p-other-9",
+      content_node_id: "node-other",
+      question_type: "tf",
+      question: "无关章节判断题",
+      options: null,
+      order_index: 2,
+      source: "extracted",
+    };
+
+    mockListProblems
+      .mockResolvedValueOnce([childProblem])
+      .mockResolvedValueOnce([childProblem, parentExtra])
+      .mockResolvedValueOnce([otherChapterProblem]);
+
+    mockSubmitAnswer.mockResolvedValueOnce({
+      is_correct: true,
+      correct_answer: "True",
+      explanation: "正确。",
+    });
+
+    const { rerender } = renderQuiz({ courseId: "course-flow", contentNodeId: "node-sub" });
+    await waitFor(() => expect(screen.getByTestId("quiz-option-True")).toBeTruthy());
+
+    // 1. 在子章节做完 p-sub-1
+    fireEvent.click(screen.getByTestId("quiz-option-True"));
+    await waitFor(() => expect(mockSubmitAnswer).toHaveBeenCalledWith("p-sub-1", "True", expect.any(Number)));
+
+    // 2. 切回父章节（包含 p-sub-1 与 p-parent-0）：p-sub-1 仍保留已作答锁定状态
+    rerender(
+      <LocaleProvider>
+        <QuizView courseId="course-flow" contentNodeId="node-parent" />
+      </LocaleProvider>,
+    );
+    await waitFor(() => {
+      const trueBtn = screen.getByTestId("quiz-option-True") as HTMLButtonElement;
+      expect(trueBtn.disabled).toBe(true);
+      expect(trueBtn.getAttribute("aria-checked")).toBe("true");
+    });
+
+    // 3. 切到无关兄弟章节（仅含 p-other-9）：未被已作答状态污染
+    rerender(
+      <LocaleProvider>
+        <QuizView courseId="course-flow" contentNodeId="node-other" />
+      </LocaleProvider>,
+    );
+    await waitFor(() => {
+      const trueBtn = screen.getByTestId("quiz-option-True") as HTMLButtonElement;
+      expect(trueBtn.disabled).toBe(false);
     });
   });
 });

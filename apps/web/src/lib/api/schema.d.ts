@@ -3246,6 +3246,8 @@ export interface components {
             explanation: string | null;
             /** Explanation Cached */
             explanation_cached?: boolean | null;
+            /** Grading Feedback */
+            grading_feedback?: string | null;
             /** Is Correct */
             is_correct: boolean;
             /** Prerequisite Gaps */
