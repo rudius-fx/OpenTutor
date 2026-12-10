@@ -42,8 +42,10 @@ from services.practice.annotation import (
     build_question_dedupe_key,
     normalize_mc_answer,
     normalize_question_options,
+    normalize_select_all_answer,
     normalize_tf_answer,
 )
+from services.practice.explanation_service import SolutionTarget, batch_complete_solutions
 from services.practice.note_coverage import (
     apply_note_coverage,
     evaluate_problems_note_coverage,
@@ -157,6 +159,8 @@ class NormalizedImportItem:
     content_node_id: uuid.UUID | None
     dedupe_key: str
     explicit_node: bool = False
+    answer_provided: bool = False
+    explanation_provided: bool = False
 
 
 @dataclass
@@ -178,6 +182,7 @@ class ImportResult:
     preview_items: list[dict[str, Any]] = field(default_factory=list)
     created_problems: list[PracticeProblem] = field(default_factory=list)
     coverage_summary: dict[str, int] = field(default_factory=dict)
+    solutions_completed: dict[str, int] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -300,9 +305,9 @@ def _canonical_question_type(raw: Any, *, options: dict[str, str] | None, answer
         "true", "false", "t", "f", "yes", "no", "对", "错", "正确", "错误", "是", "否", "真", "假"
     }:
         return "tf"
-    if re.search(r"_{3,}|（\s*）|\(\s*\)", question) and ans and len(ans) <= 80:
+    if re.search(r"_{3,}|（\s*）|\(\s*\)", question) and (not ans or len(ans) <= 80):
         return "fill_blank"
-    if not ans or len(ans) > 80 or re.search(r"(证明|计算|求解|推导|试述|论述|编写|设计)", question):
+    if len(ans) > 80 or re.search(r"(证明|计算|求解|推导|试述|论述|编写|设计)", question):
         return "free_response"
     return "short_answer"
 
@@ -675,11 +680,17 @@ def _build_safe_dedupe_key(question: str) -> str:
     return re.sub(r"\s+", " ", question.strip().lower())
 
 
+_OBJECTIVE_REQUIRED_ANSWER_TYPES: frozenset[str] = frozenset(
+    {"mc", "select_all", "tf", "short_answer", "fill_blank", "matching"}
+)
+
+
 def _normalize_single_item(
     raw: dict[str, Any],
     *,
     index: int,
     default_node_id: uuid.UUID | None,
+    allow_missing_answer: bool = False,
 ) -> tuple[NormalizedImportItem | None, ImportParseFailure | None]:
     question = str(raw.get("question") or "").strip()
     snippet = question[:80]
@@ -704,40 +715,40 @@ def _normalize_single_item(
     if qtype == "mc":
         if not options or len(options) < 2:
             return None, ImportParseFailure(index=index, reason="Multiple-choice question requires at least 2 options.", snippet=snippet)
-        normalized_mc = normalize_mc_answer(answer, options)
-        if not normalized_mc or normalized_mc not in options:
-            return None, ImportParseFailure(index=index, reason="Multiple-choice correct_answer must match an option key.", snippet=snippet)
-        answer = normalized_mc
+        if answer is None:
+            if not allow_missing_answer:
+                return None, ImportParseFailure(index=index, reason="Multiple-choice correct_answer must match an option key.", snippet=snippet)
+        else:
+            normalized_mc = normalize_mc_answer(answer, options)
+            if not normalized_mc or normalized_mc not in options:
+                return None, ImportParseFailure(index=index, reason="Multiple-choice correct_answer must match an option key.", snippet=snippet)
+            answer = normalized_mc
     elif qtype == "select_all":
         if not options or len(options) < 2:
             return None, ImportParseFailure(index=index, reason="Select-all question requires at least 2 options.", snippet=snippet)
-        if not answer:
-            return None, ImportParseFailure(index=index, reason="Select-all question requires correct_answer.", snippet=snippet)
-        key_lookup = {k.lower(): k for k in options}
-        parts = [p.strip() for p in re.split(r"[,/;|、\s]+", answer) if p.strip()]
-        if len(parts) == 1 and len(parts[0]) > 1 and all(ch.lower() in key_lookup for ch in parts[0]):
-            parts = list(parts[0])
-        resolved: list[str] = []
-        for part in parts:
-            matched = key_lookup.get(part.lower())
-            if not matched:
-                return None, ImportParseFailure(index=index, reason=f"Unknown select_all option key '{part}'.", snippet=snippet)
-            if matched not in resolved:
-                resolved.append(matched)
-        if not resolved:
-            return None, ImportParseFailure(index=index, reason="Select-all question requires at least one valid option.", snippet=snippet)
-        answer = ",".join(resolved)
+        if answer is None:
+            if not allow_missing_answer:
+                return None, ImportParseFailure(index=index, reason="Select-all question requires correct_answer.", snippet=snippet)
+        else:
+            normalized_select = normalize_select_all_answer(answer, options, min_labels=1)
+            if not normalized_select:
+                return None, ImportParseFailure(index=index, reason=f"Invalid select_all option key in '{answer}'.", snippet=snippet)
+            answer = normalized_select
     elif qtype == "tf":
-        normalized_tf = normalize_tf_answer(answer)
-        if normalized_tf not in {"True", "False"}:
-            return None, ImportParseFailure(index=index, reason="True/false question requires True or False answer.", snippet=snippet)
-        answer = normalized_tf
+        if answer is None:
+            if not allow_missing_answer:
+                return None, ImportParseFailure(index=index, reason="True/false question requires True or False answer.", snippet=snippet)
+        else:
+            normalized_tf = normalize_tf_answer(answer)
+            if normalized_tf not in {"True", "False"}:
+                return None, ImportParseFailure(index=index, reason="True/false question requires True or False answer.", snippet=snippet)
+            answer = normalized_tf
     elif qtype in {"short_answer", "fill_blank", "matching"}:
-        if not answer:
-            return None, ImportParseFailure(index=index, reason=f"{qtype} question requires correct_answer.", snippet=snippet)
         if qtype == "matching" and (not options or len(options) < 2):
             return None, ImportParseFailure(index=index, reason="Matching question requires at least 2 options.", snippet=snippet)
-    # free_response / coding 允许 correct_answer 为空，待 2C 步骤判分或用户后补
+        if answer is None and not allow_missing_answer:
+            return None, ImportParseFailure(index=index, reason=f"{qtype} question requires correct_answer.", snippet=snippet)
+    # free_response / coding 允许 correct_answer 为空，待自动补全或用户后补
 
     item_node_id = default_node_id
     explicit_node = default_node_id is not None
@@ -761,9 +772,29 @@ def _normalize_single_item(
             content_node_id=item_node_id,
             dedupe_key=_build_safe_dedupe_key(question),
             explicit_node=explicit_node,
+            answer_provided=bool(answer),
+            explanation_provided=bool(explanation),
         ),
         None,
     )
+
+
+def _build_preview_items(items: list[NormalizedImportItem]) -> list[dict[str, Any]]:
+    return [
+        {
+            "index": item.index,
+            "question_type": item.question_type,
+            "question": item.question,
+            "options": item.options,
+            "correct_answer": item.correct_answer,
+            "explanation": item.explanation,
+            "has_explanation": bool(item.explanation),
+            "missing_answer": not bool(item.correct_answer),
+            "knowledge_points": item.knowledge_points,
+            "difficulty_layer": item.difficulty_layer,
+        }
+        for item in items
+    ]
 
 
 def _detect_format(raw_text: str, requested_format: str) -> str:
@@ -794,6 +825,7 @@ async def import_practice_problems(
     dry_run: bool = False,
     check_coverage: bool = True,
     use_llm_parser: bool = True,
+    auto_complete_solutions: bool = True,
     filename: str | None = None,
 ) -> ImportResult:
     """解析、校验、去重并可选落库原题（不提交事务，由路由统一 commit）。"""
@@ -882,6 +914,7 @@ async def import_practice_problems(
     seen_batch_keys: set[str] = set()
 
     effective_default_node_id = content_node_id if assignment_mode == "fixed" else None
+    allow_missing_answer = bool(auto_complete_solutions)
 
     for idx, raw_item in enumerate(raw_items, start=1):
         if not isinstance(raw_item, dict):
@@ -891,6 +924,7 @@ async def import_practice_problems(
             raw_item,
             index=idx,
             default_node_id=effective_default_node_id,
+            allow_missing_answer=allow_missing_answer,
         )
         if failure is not None or norm is None:
             failures.append(failure or ImportParseFailure(index=idx, reason="Invalid question entry."))
@@ -914,21 +948,6 @@ async def import_practice_problems(
         seen_batch_keys.add(norm.dedupe_key)
         accepted.append(norm)
 
-    preview_items = [
-        {
-            "index": item.index,
-            "question_type": item.question_type,
-            "question": item.question,
-            "options": item.options,
-            "correct_answer": item.correct_answer,
-            "explanation": item.explanation,
-            "has_explanation": bool(item.explanation),
-            "knowledge_points": item.knowledge_points,
-            "difficulty_layer": item.difficulty_layer,
-        }
-        for item in accepted
-    ]
-
     if dry_run:
         return ImportResult(
             dry_run=True,
@@ -938,9 +957,10 @@ async def import_practice_problems(
             created_count=0,
             skipped_duplicates=skipped_duplicates,
             failed_items=failures,
-            preview_items=preview_items,
+            preview_items=_build_preview_items(accepted),
             created_problems=[],
             coverage_summary={},
+            solutions_completed={},
             warnings=warnings,
         )
 
@@ -958,15 +978,80 @@ async def import_practice_problems(
     batch_id = uuid.uuid4()
     knowledge_nodes = (
         await load_course_knowledge_nodes(db, course_id)
-        if (check_coverage or assignment_mode == "auto")
+        if (check_coverage or assignment_mode == "auto" or auto_complete_solutions)
         else []
     )
+
+    # 正式导入无写锁阶段：先一次性按批补全缺失答案与解析，绝不覆写原文自带字段
+    if auto_complete_solutions and accepted:
+        targets = [
+            SolutionTarget(
+                item_id=str(item.index),
+                question_type=item.question_type,
+                question=item.question,
+                options=item.options,
+                correct_answer=item.correct_answer,
+                explanation=item.explanation,
+                knowledge_points=item.knowledge_points,
+                need_answer=not item.answer_provided,
+                need_explanation=not item.explanation_provided,
+            )
+            for item in accepted
+            if (not item.answer_provided) or (not item.explanation_provided)
+        ]
+        if targets:
+            course_context = (
+                "Course outline: "
+                + " | ".join(str(n.title).strip() for n in knowledge_nodes[:40] if n.title and str(n.title).strip())
+                if knowledge_nodes
+                else None
+            )
+            batch_outcome = await batch_complete_solutions(
+                targets,
+                course_context=course_context,
+                raise_on_unavailable=False,
+            )
+            warnings.extend(batch_outcome.warnings)
+            for item in accepted:
+                patch = batch_outcome.patches.get(str(item.index))
+                if patch is None:
+                    continue
+                if not item.answer_provided and patch.correct_answer is not None:
+                    item.correct_answer = patch.correct_answer
+                if not item.explanation_provided and patch.explanation is not None:
+                    item.explanation = patch.explanation
+
+    # 最终客观题完整性复检：仍缺答案的客观题移入 failed_items，绝不落库不可判分脏题
+    final_accepted: list[NormalizedImportItem] = []
+    filled_answers_count = 0
+    filled_explanations_count = 0
+    for item in accepted:
+        if item.question_type in _OBJECTIVE_REQUIRED_ANSWER_TYPES and not (item.correct_answer or "").strip():
+            failures.append(
+                ImportParseFailure(
+                    index=item.index,
+                    reason=f"{item.question_type} question is missing correct_answer and could not be auto-completed.",
+                    snippet=item.question[:80],
+                )
+            )
+            continue
+        if not item.answer_provided and (item.correct_answer or "").strip():
+            filled_answers_count += 1
+        if not item.explanation_provided and (item.explanation or "").strip():
+            filled_explanations_count += 1
+        final_accepted.append(item)
+
+    solutions_completed = {
+        "answers": filled_answers_count,
+        "explanations": filled_explanations_count,
+    }
+    final_preview_items = _build_preview_items(final_accepted)
 
     created_problems: list[PracticeProblem] = []
     auto_assign_problem_ids: set[uuid.UUID] = set()
     coverage_summary = {"covered": 0, "uncovered": 0}
 
-    for offset, item in enumerate(accepted, start=1):
+    for offset, item in enumerate(final_accepted, start=1):
         meta: dict[str, Any] = {
             "question_type": item.question_type,
             "chapter_assignment_source": "manual" if item.explicit_node else "auto",
@@ -978,8 +1063,10 @@ async def import_practice_problems(
         }
         if item.knowledge_points:
             meta["core_concept"] = item.knowledge_points[0]
+        if item.correct_answer:
+            meta["answer_source"] = "provided" if item.answer_provided else "ai_generated"
         if item.explanation:
-            meta["explanation_source"] = "provided"
+            meta["explanation_source"] = "provided" if item.explanation_provided else "ai_cached"
 
         problem = PracticeProblem(
             id=uuid.uuid4(),
@@ -1059,8 +1146,9 @@ async def import_practice_problems(
         created_count=len(created_problems),
         skipped_duplicates=skipped_duplicates,
         failed_items=failures,
-        preview_items=preview_items,
+        preview_items=final_preview_items,
         created_problems=created_problems,
         coverage_summary=coverage_summary if check_coverage else {},
+        solutions_completed=solutions_completed,
         warnings=warnings,
     )

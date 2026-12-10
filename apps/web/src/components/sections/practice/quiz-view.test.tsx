@@ -24,6 +24,7 @@ vi.mock("@/lib/api", () => ({
   archiveProblem: vi.fn(),
   batchArchiveProblems: vi.fn(),
   reconcileCourseChapters: vi.fn(),
+  batchCompleteCourseSolutions: vi.fn(),
   applyProblemSrsAction: vi.fn(),
 }));
 

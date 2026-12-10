@@ -78,8 +78,8 @@ Layer 1 (Basic): Direct concept recall/comprehension. Bloom's: remember, underst
 Layer 2 (Standard): Applied knowledge, moderate complexity. Bloom's: apply, analyze
 Layer 3 (Advanced): Traps, distractors, edge cases. Bloom's: evaluate, create
 
-For EACH question, include structured metadata:
-- question_type, question, options, correct_answer, explanation
+For EACH question, generate ALL fields in one shot (never omit answer or explanation):
+- question_type, question, options, correct_answer, explanation (self-contained, explaining why the answer is right and key pitfalls), knowledge_points (1-3 concise concept tags)
 - difficulty_layer, core_concept, bloom_level, potential_traps
 
 If the user asks for a practice set, output valid JSON. Otherwise present in readable markdown.

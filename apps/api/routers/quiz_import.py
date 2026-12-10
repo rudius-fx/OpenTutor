@@ -12,6 +12,8 @@ from database import get_db
 from libs.exceptions import ValidationError
 from models.user import User
 from schemas.quiz import (
+    BatchCompleteSolutionsRequest,
+    BatchCompleteSolutionsResponse,
     CheckCoverageItemResponse,
     CheckCoverageRequest,
     CheckCoverageResponse,
@@ -26,6 +28,7 @@ from schemas.quiz import (
 from services.auth.dependency import get_current_user
 from services.content.chapter_assignment import reconcile_course_chapters
 from services.course_access import get_course_or_404
+from services.practice.explanation_service import complete_course_missing_solutions
 from services.practice.importer import (
     MAX_IMPORT_FILE_BYTES,
     ImportResult,
@@ -54,6 +57,7 @@ def _serialize_import_result(res: ImportResult) -> ImportProblemsResponse:
         preview_items=[ImportPreviewItem(**item) for item in res.preview_items],
         problems=[ProblemResponse.model_validate(p) for p in res.created_problems],
         coverage_summary=res.coverage_summary,
+        solutions_completed=res.solutions_completed,
         warnings=res.warnings,
     )
 
@@ -97,6 +101,7 @@ async def import_problems(
         dry_run=body.dry_run,
         check_coverage=body.check_coverage,
         use_llm_parser=body.use_llm_parser,
+        auto_complete_solutions=body.auto_complete_solutions,
     )
     if not body.dry_run and result.created_count > 0:
         await db.commit()
@@ -118,6 +123,7 @@ async def import_problems_file(
     dry_run: bool = Form(default=False),
     check_coverage: bool = Form(default=True),
     use_llm_parser: bool = Form(default=True),
+    auto_complete_solutions: bool = Form(default=True),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -135,6 +141,7 @@ async def import_problems_file(
         dry_run=dry_run,
         check_coverage=check_coverage,
         use_llm_parser=use_llm_parser,
+        auto_complete_solutions=auto_complete_solutions,
         filename=file.filename,
     )
     if not dry_run and result.created_count > 0:
@@ -199,3 +206,40 @@ async def reconcile_chapters(
     )
     await db.commit()
     return ReconcileChaptersResponse(**report)
+
+
+@router.post(
+    "/{course_id}/batch-complete-solutions",
+    response_model=BatchCompleteSolutionsResponse,
+    summary="Batch complete missing answers and explanations",
+    description="Complete missing reference answers and explanations for existing problems in batches to avoid per-problem LLM calls.",
+)
+async def batch_complete_course_solutions(
+    course_id: uuid.UUID,
+    body: BatchCompleteSolutionsRequest | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_or_404(db, course_id, user_id=user.id)
+    req = body or BatchCompleteSolutionsRequest()
+    outcome = await complete_course_missing_solutions(
+        db,
+        course_id,
+        problem_ids=req.problem_ids,
+        only_imported=req.only_imported,
+        max_problems=req.max_problems,
+    )
+    if outcome.updated_problems > 0:
+        await db.commit()
+    return BatchCompleteSolutionsResponse(
+        missing_found=outcome.missing_found,
+        checked=outcome.checked,
+        updated_problems=outcome.updated_problems,
+        filled_answers=outcome.filled_answers,
+        filled_explanations=outcome.filled_explanations,
+        skipped_complete=outcome.skipped_complete,
+        failed=outcome.failed,
+        remaining_missing=outcome.remaining_missing,
+        llm_calls=outcome.llm_calls,
+        warnings=outcome.warnings,
+    )

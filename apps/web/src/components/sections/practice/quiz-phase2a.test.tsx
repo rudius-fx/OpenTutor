@@ -18,6 +18,7 @@ const mockGetProblemDetail = vi.fn();
 const mockGenerateProblemExplanation = vi.fn();
 const mockCheckCourseNoteCoverage = vi.fn();
 const mockReconcileCourseChapters = vi.fn();
+const mockBatchCompleteCourseSolutions = vi.fn();
 const mockApplyProblemSrsAction = vi.fn();
 
 vi.mock("@/lib/api", () => ({
@@ -34,6 +35,7 @@ vi.mock("@/lib/api", () => ({
   updateProblemCoverage: (...args: unknown[]) => mockUpdateProblemCoverage(...args),
   checkCourseNoteCoverage: (...args: unknown[]) => mockCheckCourseNoteCoverage(...args),
   reconcileCourseChapters: (...args: unknown[]) => mockReconcileCourseChapters(...args),
+  batchCompleteCourseSolutions: (...args: unknown[]) => mockBatchCompleteCourseSolutions(...args),
   applyProblemSrsAction: (...args: unknown[]) => mockApplyProblemSrsAction(...args),
 }));
 
@@ -387,6 +389,93 @@ describe("QuizView Phase 2A features", () => {
     await waitFor(() => {
       expect(mockApplyProblemSrsAction).toHaveBeenCalledWith("p-ai-sus", "resume");
       expect(screen.queryByTestId("quiz-suspended-badge")).toBeNull();
+    });
+  });
+
+  it("supports toolbar batch complete solutions and preserves dialog input when import fails all items", async () => {
+    mockListProblems.mockResolvedValue([
+      {
+        id: "p-free-1",
+        question_type: "free_response",
+        question: "请简述快速排序平均时间复杂度推导。",
+        options: null,
+        order_index: 1,
+        source: "imported",
+        source_category: "imported",
+        has_explanation: false,
+      },
+    ]);
+    mockGetProblemDetail.mockResolvedValue({
+      id: "p-free-1",
+      question_type: "free_response",
+      question: "请简述快速排序平均时间复杂度推导。",
+      options: null,
+      order_index: 1,
+      correct_answer: null,
+      explanation: null,
+    });
+    mockBatchCompleteCourseSolutions.mockResolvedValueOnce({
+      missing_found: 1,
+      checked: 1,
+      updated_problems: 1,
+      filled_answers: 1,
+      filled_explanations: 1,
+      skipped_complete: 0,
+      failed: 0,
+      remaining_missing: 0,
+      llm_calls: 1,
+      warnings: [],
+    });
+
+    renderQuiz({ courseId: "course-1", aiActionsEnabled: true });
+    await waitFor(() => expect(screen.getByTestId("quiz-reveal-reference-btn")).toBeTruthy());
+
+    // 先展开陈旧大题详情，点击批量补全后必须清掉陈旧 revealedDetail 并刷新题库
+    fireEvent.click(screen.getByTestId("quiz-reveal-reference-btn"));
+    await waitFor(() => expect(screen.getByTestId("quiz-revealed-detail")).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId("quiz-batch-complete-solutions-btn"));
+    await waitFor(() => {
+      expect(mockBatchCompleteCourseSolutions).toHaveBeenCalledWith("course-1");
+      expect(screen.queryByTestId("quiz-revealed-detail")).toBeNull();
+    });
+
+    // 打开导入弹窗：默认勾选 auto_complete_solutions，若全部失败则保留输入且不关闭弹窗
+    mockImportQuizProblems.mockResolvedValueOnce({
+      dry_run: false,
+      detected_format: "text",
+      parser_used: "rules",
+      parsed_count: 1,
+      created_count: 0,
+      skipped_duplicates: 0,
+      failed_items: [{ index: 1, reason: "mc question is missing correct_answer", snippet: "1. 无答案题" }],
+      preview_items: [],
+      problems: [],
+      coverage_summary: {},
+      solutions_completed: { answers: 0, explanations: 0 },
+      warnings: ["batch_solutions_llm_unavailable"],
+    });
+
+    fireEvent.click(screen.getByTestId("quiz-import-btn"));
+    const autoCompleteBox = (await screen.findByTestId("quiz-import-auto-complete-checkbox")) as HTMLInputElement;
+    expect(autoCompleteBox.checked).toBe(true);
+
+    const textarea = screen.getByTestId("quiz-import-textarea") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "1. 无答案题\nA. 一\nB. 二" } });
+    fireEvent.click(screen.getByTestId("quiz-import-confirm-btn"));
+
+    await waitFor(() => {
+      expect(mockImportQuizProblems).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          course_id: "course-1",
+          auto_complete_solutions: true,
+        }),
+      );
+      expect(screen.getByTestId("quiz-import-error")).toBeTruthy();
+      expect(screen.getByTestId("quiz-import-dialog")).toBeTruthy();
+      expect((screen.getByTestId("quiz-import-textarea") as HTMLTextAreaElement).value).toBe(
+        "1. 无答案题\nA. 一\nB. 二",
+      );
     });
   });
 });

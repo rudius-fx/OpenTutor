@@ -1,6 +1,12 @@
 # HANDOFF — 自用学习系统（OpenTutor fork）当前进度与交接
 
-> **最新状态快照（2026-12-10，`v0.8.3` 阶段 2A：填空/简答语义判分 + 文件分类防误判 + 语义覆盖核对 + 默认 LLM 导入切分）**：
+> **最新状态快照（2026-12-10，`v0.9.1` 批量一次性生成答案解析 + `v0.9.0` 阶段 2B 防雪崩复习调度 + `v0.8.4` 动态章节归属）**：
+> - **已完成 `v0.9.1`（出题与导入一次性批量生成答案和解析）**：
+>   1. **共享批量答案/解析引擎**：`services/practice/explanation_service.py` 新增 `batch_complete_solutions`（每批 10 题、最多 3 并发、并发前 `MockLLMClient` 短路、按题型强校验答案且保留 `0`/`False` 与数值校验、严格绝不覆写原文自带答案/解析）与两阶段无锁 `complete_course_missing_solutions`（默认单次上限 100 题 + `remaining_missing`，0 缺漏 0 调用）；`annotation.py` 公开共享 `normalize_select_all_answer`、修复多选答案截断、白名单透传 `answer_source`/`explanation_source` 与 `knowledge_points`；`problem_repo.py` 编辑答案时对称维护 `answer_source`。
+>   2. **AI 出题一次性输出 + 单次批量修复**：强化 `EXTRACTION_PROMPT` / `_QUIZ_INSTRUCTIONS` 一次生成 `correct_answer`/`explanation`/`knowledge_points`；`_prepare_question_batch` 将逐题循环修复重构为单次 `_repair_questions_batch`；`save_generated_quiz` 对缺漏项做 1 次批量补齐而非静默丢弃。
+>   3. **导入与存量题库批量补全**：`importer.py` 修复无答案填空题（`fill_blank`）误判，新增 `auto_complete_solutions=True`（预览标注「待补答案/待补解析」不调补全 LLM，确认导入无写锁阶段先批量补全再做客观题复检、笔记覆盖与章节归属）；新增 `POST /api/quiz/{course_id}/batch-complete-solutions` 与前端题库工具栏「补全答案/解析」按钮、导入全失败保留输入保护及双语 i18n（1428/1428）。
+> - **已完成 `v0.9.0`（阶段 2B 防雪崩复习调度 + `routers/today.py` 解耦）**：抽离 `services/review/queue_builder.py` 实现 7 步只读防雪崩队列（跳过已暂停/超纲、同考点折叠优先错题/原题、跨课 2:1 配额、每日时间预算裁剪）；新增 `services/practice/srs_actions.py` 与 `POST /api/quiz/problems/{id}/srs-action`（Easy/Suspend/Resume 退出阀）；抽离 `services/practice/grading.py` 统一答题与错题重做判分并回写 FSRS。
+> - **已完成 `v0.8.4`（测验与闪卡动态章节归属与增量重算）**：新增 `services/content/chapter_assignment.py` 与 `POST /api/quiz/{course_id}/reconcile-chapters`，支持按知识点/内容动态归属最具体章节、章节变动时只重算受影响/未归属项，前端新增「未归属章节」筛选与一键「智能匹配章节」。
 > - **已完成 `v0.8.3`（规则→LLM 混合止血）**：新增 `services/diagnosis/text_grader.py`，为 `fill_blank`/`short_answer`（非数值题）提供「精确快速路径 + LLM 语义等价判分」（兼容同义表述与括号备选答案如 `假（或 0）`，Mock/不可用时优雅降级不阻断离线作答）；移除 `services/ingestion/classification.py` 文件名正则中的裸 `test`，避免 `test*.md` 被误判为 `exam_schedule` 信息页；在本文 §12 完整沉淀全系统「规则匹配 vs LLM 边界决策清单」。
 > - **已完成 `v0.8.2`（语义优先笔记覆盖核对）**：将导入题 ↔ 笔记覆盖核对升级为默认批量 LLM 语义核对（基于课程知识节点原文判断同义表述与代码示例覆盖，短编号 `N1..Nk` 防节点 ID 幻觉，附带一句简洁判定依据并在前端 `QuizCoverageBanner` 展示），离线无 LLM 时降级为词干 + 代码锚点共现增强匹配。
 > - **已完成 `v0.8.1`（原题导入默认 LLM 切分修复）**：纯文本/文档原题导入改为默认优先 LLM 原样结构化切分（跳过章节大标题、分离同行答案与解析、规范化填空/编程题与学科考点词、支持超长文本分块、无 LLM 时自动降级加固规则解析器），前端导入弹窗默认开启 LLM 并在两步预览确认时直接复用结构化结果零二次调用；同步优化无标签覆盖核对的停用词与字面量过滤。
@@ -20,9 +26,9 @@
 > - **已完成 Step 0 & 阶段 1 & `v0.5.0`–`v0.6.1`**：每日宝塔原生 `sqlite3 .backup` 备份（`id=3`）+ `APP_AUTO_SEED_DEMO=false`；Obsidian 同步闭环 + 设备配对令牌 + 今日队列原地连刷；`v0.5.0` 全量 5 项 P0 止血与 4 项 P1 减负；`v0.6.0`/`v0.6.1` 方案 A 三栏独立滚动章节工作台 + 测验/闪卡章节子树作用域与单条编辑/软删/批量归档全链路闭环。
 > - **路线图校准（2026-12-09 与用户确认）**：
 >   - 先在 **PC 端**跑通完整闭环（手机端未来走独立 App，暂不投入移动端适配）；
->   - **阶段 2 剩余切片**：**2B（`v0.9.0`）** 防雪崩知识点级长期复习调度（每日时间预算、多课配额、同知识点代表题/错题变式、`source_weight` 加权排序、Easy/Suspend 退出阀、错题本重做统一判分回写）+ **2C（`v0.10.0`）** 手写解题图 VLM 逐条步骤判分 + 出题不超纲/覆盖率自检；
+>   - **阶段 2 剩余切片**：**2C（`v0.10.0`）** 手写解题图 VLM 逐条步骤判分 + 出题不超纲/覆盖率自检（并顺手拆 `problem_repo`/`quiz_submission` 判分策略）；
 >   - **阶段 3**：本地代码练习插件（题码 + CLI + 并置判分，复用 M2 设备令牌）。
-> - **最新测试基线**：前端 **55 files / 350 passed**（含架构守卫自测 10/10）、`madge --circular` **0 循环**、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1388/1388）、`npm run gen:api` 与 `next build` 通过；后端全量 **1458 passed, 10 skipped**（含 `tests/test_quiz_import_and_coverage.py` 6/6、`tests/test_problem_explanation.py` 3/3、`tests/test_architecture_guards.py` 5/5，仅既有 3 条 Windows DNS 环境失败，0 回归）。
+> - **最新测试基线**：前端 **55 files / 357 passed**（含架构守卫自测 10/10）、`madge --circular` **0 循环**、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1428/1428）、`npm run gen:api` 与 `next build` 通过；后端全量 **1479 passed, 10 skipped**（含 `tests/test_batch_solutions.py` 7/7、`tests/test_quiz_import_and_coverage.py`、`tests/test_problem_explanation.py`、`tests/test_architecture_guards.py` 5/5，仅既有 3 条 Windows DNS 环境失败，0 回归）。
 
 ---
 

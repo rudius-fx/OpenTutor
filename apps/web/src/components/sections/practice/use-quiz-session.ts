@@ -6,6 +6,7 @@ import { useT } from "@/lib/i18n-context";
 import {
   applyProblemSrsAction,
   archiveProblem,
+  batchCompleteCourseSolutions,
   checkCourseNoteCoverage,
   extractQuiz,
   generateProblemExplanation,
@@ -103,6 +104,7 @@ export function useQuizSession({
   const [updatingCoverageId, setUpdatingCoverageId] = useState<string | null>(null);
   const [updatingSrsId, setUpdatingSrsId] = useState<string | null>(null);
   const [checkingCoverage, setCheckingCoverage] = useState(false);
+  const [completingSolutions, setCompletingSolutions] = useState(false);
   const [revealedDetail, setRevealedDetail] = useState<QuizProblemDetail | null>(null);
   const [revealingDetail, setRevealingDetail] = useState(false);
 
@@ -122,6 +124,8 @@ export function useQuizSession({
   const pendingFocusNewestRef = useRef(false);
   const lastFocusTriggerRef = useRef(focusNewestTrigger);
   const prevScopeKeyRef = useRef(scopeKey);
+  const activeCourseIdRef = useRef(courseId);
+  activeCourseIdRef.current = courseId;
   const savedUnfilteredIdxRef = useRef(0);
   const { save, load } = useQuizPersistence(scopeKey);
 
@@ -519,6 +523,43 @@ export function useQuizSession({
     }
   };
 
+  const handleBatchCompleteSolutions = async () => {
+    if (completingSolutions) return;
+    const requestedCourseId = courseId;
+    setCompletingSolutions(true);
+    try {
+      const report = await batchCompleteCourseSolutions(requestedCourseId);
+      // 切课后忽略过期异步回调，防止跨课程污染状态
+      if (activeCourseIdRef.current !== requestedCourseId) return;
+      if (report.missing_found === 0) {
+        toast.success(t("quiz.solutions.batchAllComplete"));
+        return;
+      }
+      let msg = t("quiz.solutions.batchDone")
+        .replace("{updated}", String(report.updated_problems))
+        .replace("{answers}", String(report.filled_answers))
+        .replace("{explanations}", String(report.filled_explanations));
+      if ((report.remaining_missing ?? 0) > 0) {
+        msg += t("quiz.solutions.batchRemainingSuffix").replace(
+          "{remaining}",
+          String(report.remaining_missing),
+        );
+      }
+      toast.success(msg);
+      if (report.updated_problems > 0) {
+        setRevealedDetail(null);
+        await fetchData();
+      }
+    } catch (error) {
+      if (activeCourseIdRef.current !== requestedCourseId) return;
+      toast.error((error as Error).message || t("quiz.solutions.batchFailed"));
+    } finally {
+      if (activeCourseIdRef.current === requestedCourseId) {
+        setCompletingSolutions(false);
+      }
+    }
+  };
+
   const handleOpenEdit = async (problemId: string) => {
     setEditOpen(true);
     setEditLoading(true);
@@ -660,6 +701,8 @@ export function useQuizSession({
     handleProblemSrsAction,
     checkingCoverage,
     handleBatchRecheckCoverage,
+    completingSolutions,
+    handleBatchCompleteSolutions,
     revealedDetail,
     revealingDetail,
     handleRevealFreeResponse,

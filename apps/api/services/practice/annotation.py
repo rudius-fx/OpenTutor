@@ -187,6 +187,66 @@ def normalize_mc_answer(value: Any, options: dict[str, str] | None) -> str | Non
     return candidate
 
 
+def normalize_select_all_answer(
+    value: Any,
+    options: dict[str, str] | None,
+    *,
+    min_labels: int = 1,
+) -> str | None:
+    """规范化多选题答案（支持逗号/顿号/斜杠/空格、连写如 'AC' 及列表），任一未知键均返回 None。"""
+    if not options or value is None:
+        return None
+
+    key_lookup = {key.lower(): key for key in options}
+    parts: list[str] = []
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            cleaned = _clean_string(item)
+            if cleaned:
+                parts.append(cleaned)
+    else:
+        raw = _clean_string(value)
+        if not raw:
+            return None
+        parts = [p.strip() for p in re.split(r"[,/;|、\s]+", raw) if p.strip()]
+        if len(parts) == 1 and len(parts[0]) > 1 and all(ch.lower() in key_lookup for ch in parts[0]):
+            parts = list(parts[0])
+
+    resolved: list[str] = []
+    for part in parts:
+        matched = key_lookup.get(part.lower())
+        if not matched:
+            return None
+        if matched not in resolved:
+            resolved.append(matched)
+
+    if len(resolved) < min_labels:
+        return None
+    return ",".join(resolved)
+
+
+def _normalize_knowledge_points(raw: Any) -> list[str]:
+    """清洗并去重考点标签列表，上限 8 项。"""
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        items = [_clean_string(x) for x in raw]
+    elif isinstance(raw, str):
+        items = [part.strip() for part in re.split(r"[,，;；、|]+", raw) if part.strip()]
+    else:
+        return []
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in items:
+        if not item:
+            continue
+        low = item.lower()
+        if low not in seen:
+            seen.add(low)
+            result.append(item[:120])
+    return result[:8]
+
+
 def normalize_tf_answer(value: Any) -> str | None:
     candidate = _clean_string(value).lower()
     if candidate in {"true", "t", "yes", "正确", "对", "是", "真"}:
@@ -322,8 +382,13 @@ def normalize_problem_annotation(
     normalized_options = normalize_question_options(question.get("options"))
     if question_type == "tf":
         normalized_answer = _normalize_tf_answer(question.get("correct_answer"))
-    elif question_type in {"mc", "select_all"}:
+    elif question_type == "mc":
         normalized_answer = _normalize_mc_answer(question.get("correct_answer"), normalized_options)
+    elif question_type == "select_all":
+        normalized_answer = (
+            normalize_select_all_answer(question.get("correct_answer"), normalized_options, min_labels=1)
+            or _normalize_text_answer(question.get("correct_answer"))
+        )
     else:
         normalized_answer = _normalize_text_answer(question.get("correct_answer"))
 
@@ -349,11 +414,16 @@ def normalize_problem_annotation(
     }
     if "answer_type" in metadata:
         normalized_metadata["answer_type"] = metadata["answer_type"]
+    if metadata.get("answer_source") in {"provided", "ai_generated"}:
+        normalized_metadata["answer_source"] = metadata["answer_source"]
+    if metadata.get("explanation_source") in {"provided", "ai_cached"}:
+        normalized_metadata["explanation_source"] = metadata["explanation_source"]
     if source:
         normalized_metadata["source_kind"] = source
     if extra_metadata:
         normalized_metadata.update(extra_metadata)
 
+    normalized_kps = _normalize_knowledge_points(question.get("knowledge_points"))
     return {
         "question_type": question_type,
         "question": normalized_question,
@@ -362,6 +432,7 @@ def normalize_problem_annotation(
         "explanation": _normalize_text_answer(question.get("explanation")),
         "difficulty_layer": difficulty_layer,
         "problem_metadata": normalized_metadata,
+        "knowledge_points": normalized_kps or None,
     }
 
 
@@ -478,6 +549,8 @@ def build_practice_problem(
         extra_metadata=extra_metadata,
     )
 
+    resolved_kps = knowledge_points if knowledge_points is not None else normalized.get("knowledge_points")
+
     return PracticeProblem(
         course_id=course_id,
         content_node_id=content_node_id,
@@ -487,7 +560,7 @@ def build_practice_problem(
         correct_answer=normalized["correct_answer"],
         explanation=normalized["explanation"],
         order_index=order_index,
-        knowledge_points=knowledge_points,
+        knowledge_points=resolved_kps or None,
         source=source,
         difficulty_layer=normalized["difficulty_layer"],
         problem_metadata=normalized["problem_metadata"],

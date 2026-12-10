@@ -28,7 +28,10 @@ from services.practice.importer import MAX_IMPORT_FILE_BYTES, extract_text_from_
 
 
 @pytest_asyncio.fixture
-async def quiz_env():
+async def quiz_env(monkeypatch):
+    from services.llm.providers.mock_client import MockLLMClient
+
+    monkeypatch.setattr("services.practice.explanation_service.get_llm_client", lambda: MockLLMClient())
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
 
     @event.listens_for(engine.sync_engine, "connect")
