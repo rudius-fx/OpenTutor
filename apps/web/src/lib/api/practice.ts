@@ -328,16 +328,23 @@ export async function checkCourseNoteCoverage(
     problemIds?: string[];
     onlyImported?: boolean;
     includeOutOfScope?: boolean;
+    useLlm?: boolean;
   },
 ): Promise<CheckCoverageResult> {
-  return request(`/quiz/${courseId}/check-note-coverage`, {
+  const res = await apiFetch(`/quiz/${courseId}/check-note-coverage`, {
     method: "POST",
     body: JSON.stringify({
       problem_ids: options?.problemIds,
       only_imported: options?.onlyImported ?? true,
       include_out_of_scope: options?.includeOutOfScope ?? false,
+      use_llm: options?.useLlm ?? true,
     }),
+    timeoutMs: 90_000,
   });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
 }
 
 export async function getProblemDetail(problemId: string): Promise<QuizProblemDetail> {
