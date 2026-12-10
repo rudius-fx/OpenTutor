@@ -11,8 +11,9 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.content import CourseContentTree
+from models.content import CourseContentTree, INFO_CATEGORIES
 from models.progress import LearningProgress
+from services.content.chapter_assignment import AssignableItem, match_items_to_chapters
 from services.content.subtree import select_subtree_content_nodes
 from services.llm.router import get_llm_client
 from services.spaced_repetition.fsrs import FSRSCard, review_card
@@ -28,10 +29,12 @@ Create {count} flashcards. Each flashcard should have:
 - A clear, specific question (front)
 - A concise, accurate answer (back)
 - A difficulty tag: easy, medium, or hard
+- `knowledge_points`: 1-3 concise core concepts tested by this card
+- `source_node_ref`: the exact section ref (e.g. "N1", "N2") from the content above that teaches this card's concept
 
 Output as JSON array:
 [
-  {{"front": "question", "back": "answer", "difficulty": "medium"}},
+  {{"front": "question", "back": "answer", "difficulty": "medium", "knowledge_points": ["concept"], "source_node_ref": "N1"}},
   ...
 ]
 
@@ -40,7 +43,8 @@ Rules:
 - Avoid trivial questions
 - Make questions specific enough to have one clear answer
 - Include a mix of recall, understanding, and application questions
-- Match the primary language of the provided content for `front` and `back` (e.g., write Chinese flashcards for Chinese notes, keeping code/technical terms as-is), while keeping `difficulty` as `easy`, `medium`, or `hard`"""
+- Set `source_node_ref` to the MOST SPECIFIC section ref (N1, N2, ...) where the concept is explained
+- Match the primary language of the provided content for `front`, `back`, and `knowledge_points` (e.g., write Chinese flashcards for Chinese notes, keeping code/technical terms as-is), while keeping `difficulty` as `easy`, `medium`, or `hard`"""
 
 _MODE_FLASHCARD_HINTS: dict[str, str] = {
     "exam_prep": "\nMode: EXAM PREP — Prefer cloze-deletion style and application questions. Bias toward harder difficulty.",
@@ -70,15 +74,28 @@ async def generate_flashcards(
             select(CourseContentTree)
             .where(CourseContentTree.course_id == course_id)
             .order_by(CourseContentTree.created_at.desc())
-            .limit(5)
         )
-        nodes = list(result.scalars().all())
+        all_nodes = list(result.scalars().all())
+        nodes = [
+            n
+            for n in all_nodes
+            if (n.content_category or "") not in INFO_CATEGORIES and (n.content or "").strip()
+        ][:5]
+        if not nodes:
+            nodes = [
+                n
+                for n in all_nodes
+                if (n.content_category or "") not in INFO_CATEGORIES and (n.title or "").strip()
+            ][:5]
         if not nodes:
             return []
 
+    ref_map: dict[str, CourseContentTree] = {
+        f"N{idx}": node for idx, node in enumerate(nodes, start=1)
+    }
     content = "\n\n".join(
-        f"## {n.title}\n{n.content or ''}"
-        for n in nodes
+        f"[{ref}] ## {n.title}\n{n.content or ''}"
+        for ref, n in ref_map.items()
     )[:5000]  # Limit context size
 
     client = get_llm_client()
@@ -93,16 +110,52 @@ async def generate_flashcards(
     # Parse response
     from libs.text_utils import parse_llm_json
 
-    flashcards = parse_llm_json(response, default=[])
-    if not isinstance(flashcards, list):
+    raw_flashcards = parse_llm_json(response, default=[])
+    if not isinstance(raw_flashcards, list):
         logger.warning("Failed to parse flashcard JSON, returning empty")
-        flashcards = []
+        raw_flashcards = []
 
-    # Add metadata
+    flashcards = [c for c in raw_flashcards if isinstance(c, dict)]
+
+    # 按 source_node_ref 映射真实节点；多节点且未填时收集待动态匹配
+    unresolved_indices: list[int] = []
+    assignable_items: list[AssignableItem] = []
+
     for i, card in enumerate(flashcards):
         card["id"] = str(uuid.uuid4())
         card["course_id"] = str(course_id)
-        card["content_node_id"] = str(content_node_id) if content_node_id is not None else None
+        raw_ref = card.pop("source_node_ref", None)
+        ref_key = str(raw_ref or "").strip().upper()
+        matched_node = ref_map.get(ref_key) if ref_key else None
+
+        raw_kps = card.get("knowledge_points")
+        if isinstance(raw_kps, list):
+            cleaned_kps = [str(k).strip() for k in raw_kps if str(k or "").strip()][:8]
+            if cleaned_kps:
+                card["knowledge_points"] = cleaned_kps
+            else:
+                card.pop("knowledge_points", None)
+        else:
+            cleaned_kps = []
+
+        if matched_node is not None:
+            card["content_node_id"] = str(matched_node.id)
+            card["chapter_assignment_source"] = "auto"
+        elif len(nodes) == 1:
+            card["content_node_id"] = str(nodes[0].id)
+            card["chapter_assignment_source"] = "auto"
+        else:
+            unresolved_indices.append(i)
+            assignable_items.append(
+                AssignableItem(
+                    item_id=str(i),
+                    kind="flashcard",
+                    text=str(card.get("front") or ""),
+                    answer=str(card.get("back") or ""),
+                    knowledge_points=cleaned_kps,
+                )
+            )
+
         card["fsrs"] = {
             "difficulty": 5.0,
             "stability": 0.0,
@@ -111,6 +164,13 @@ async def generate_flashcards(
             "state": "new",
             "due": None,
         }
+
+    if unresolved_indices:
+        matched_map = await match_items_to_chapters(assignable_items, nodes, use_llm=True)
+        for i in unresolved_indices:
+            nid = matched_map.get(str(i))
+            flashcards[i]["content_node_id"] = str(nid) if nid is not None else None
+            flashcards[i]["chapter_assignment_source"] = "auto"
 
     return flashcards
 

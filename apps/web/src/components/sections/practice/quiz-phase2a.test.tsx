@@ -17,6 +17,7 @@ const mockUpdateProblemCoverage = vi.fn();
 const mockGetProblemDetail = vi.fn();
 const mockGenerateProblemExplanation = vi.fn();
 const mockCheckCourseNoteCoverage = vi.fn();
+const mockReconcileCourseChapters = vi.fn();
 
 vi.mock("@/lib/api", () => ({
   listProblems: (...args: unknown[]) => mockListProblems(...args),
@@ -31,6 +32,7 @@ vi.mock("@/lib/api", () => ({
   generateProblemExplanation: (...args: unknown[]) => mockGenerateProblemExplanation(...args),
   updateProblemCoverage: (...args: unknown[]) => mockUpdateProblemCoverage(...args),
   checkCourseNoteCoverage: (...args: unknown[]) => mockCheckCourseNoteCoverage(...args),
+  reconcileCourseChapters: (...args: unknown[]) => mockReconcileCourseChapters(...args),
 }));
 
 vi.mock("@/store/workspace", () => ({
@@ -260,6 +262,92 @@ describe("QuizView Phase 2A features", () => {
         }),
       );
       expect(screen.getByTestId("quiz-question").textContent).toBe("可导必连续。");
+    });
+  });
+
+  it("supports unassigned filter, chapter reconcile, and auto-assign toggle on chapter import", async () => {
+    mockListProblems.mockResolvedValue([
+      {
+        id: "p-unassigned-1",
+        content_node_id: null,
+        question_type: "tf",
+        question: "未归属题示例",
+        options: null,
+        order_index: 1,
+        source: "imported",
+        source_category: "imported",
+      },
+    ]);
+    mockReconcileCourseChapters.mockResolvedValue({
+      problems_assigned: 1,
+      problems_still_unassigned: 0,
+      problems_unchanged: 0,
+      flashcards_assigned: 0,
+      flashcards_still_unassigned: 0,
+      flashcards_unchanged: 0,
+      knowledge_node_count: 3,
+    });
+
+    const { rerender } = renderQuiz({ courseId: "course-1" });
+    await waitFor(() => expect(screen.getByTestId("quiz-filter-unassigned")).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId("quiz-filter-unassigned"));
+    await waitFor(() => {
+      expect(mockListProblems).toHaveBeenLastCalledWith(
+        "course-1",
+        expect.objectContaining({ unassignedOnly: true }),
+      );
+    });
+
+    fireEvent.click(screen.getByTestId("quiz-reconcile-chapters-btn"));
+    await waitFor(() => {
+      expect(mockReconcileCourseChapters).toHaveBeenCalledWith("course-1", {
+        mode: "unassigned_only",
+        useLlm: true,
+      });
+    });
+
+    // 切到章节作用域：自动重置 unassignedOnly，导入弹窗默认勾选“按知识点自动分配章节”
+    mockImportQuizProblems.mockResolvedValue({
+      dry_run: false,
+      detected_format: "text",
+      parsed_count: 1,
+      created_count: 1,
+      skipped_duplicates: 0,
+      failed_items: [],
+      preview_items: [],
+      problems: [],
+      coverage_summary: { covered: 1, uncovered: 0 },
+    });
+    rerender(
+      <LocaleProvider>
+        <QuizView courseId="course-1" contentNodeId="node-a" />
+      </LocaleProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("quiz-filter-unassigned")).toBeNull();
+      expect(mockListProblems).toHaveBeenLastCalledWith("course-1", {
+        limit: 200,
+        contentNodeId: "node-a",
+        includeDescendants: true,
+      });
+    });
+
+    fireEvent.click(screen.getByTestId("quiz-import-btn"));
+    const checkbox = (await screen.findByTestId("quiz-import-auto-assign-checkbox")) as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    fireEvent.change(screen.getByTestId("quiz-import-textarea"), {
+      target: { value: "1. 章节页测试题\n答案：对" },
+    });
+    fireEvent.click(screen.getByTestId("quiz-import-confirm-btn"));
+    await waitFor(() => {
+      expect(mockImportQuizProblems).toHaveBeenCalledWith(
+        expect.objectContaining({
+          course_id: "course-1",
+          content_node_id: "node-a",
+          assignment_mode: "auto",
+        }),
+      );
     });
   });
 });

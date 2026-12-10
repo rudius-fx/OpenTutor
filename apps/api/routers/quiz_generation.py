@@ -22,6 +22,7 @@ from schemas.quiz import (
     SaveGeneratedRequest,
 )
 from services.auth.dependency import get_current_user
+from services.content.chapter_assignment import AssignableItem, match_items_to_chapters
 from services.content.subtree import select_subtree_content_nodes
 from services.course_access import get_course_or_404
 from services.llm.readiness import ensure_llm_ready
@@ -93,6 +94,36 @@ async def save_generated_quiz(
         detail = prepared.errors[0] if prepared.errors else "No valid question set found in assistant response"
         raise ValidationError(detail)
 
+    # 先在纯读阶段按知识点动态匹配章节，避免在修改 prior_problems 后持写锁等待 LLM
+    nodes_result = await db.execute(
+        select(CourseContentTree)
+        .where(CourseContentTree.course_id == body.course_id)
+        .order_by(CourseContentTree.level, CourseContentTree.order_index, CourseContentTree.created_at)
+    )
+    course_nodes = list(nodes_result.scalars().all())
+    assignable_items: list[AssignableItem] = []
+    for idx, q in enumerate(prepared.questions):
+        raw_kps = q.get("knowledge_points")
+        if isinstance(raw_kps, list):
+            kps = [str(k) for k in raw_kps if str(k or "").strip()]
+        elif isinstance(raw_kps, str) and raw_kps.strip():
+            kps = [raw_kps.strip()]
+        else:
+            kps = []
+        meta = q.get("problem_metadata") if isinstance(q.get("problem_metadata"), dict) else {}
+        if meta.get("core_concept") and str(meta["core_concept"]) not in kps:
+            kps.append(str(meta["core_concept"]))
+        assignable_items.append(
+            AssignableItem(
+                item_id=str(idx),
+                kind="problem",
+                text=str(q.get("question") or ""),
+                answer=str(q.get("correct_answer") or "") or None,
+                knowledge_points=kps,
+            )
+        )
+    matched_node_map = await match_items_to_chapters(assignable_items, course_nodes, use_llm=True)
+
     replace_batch_id = body.replace_batch_id
     next_version = 1
     if replace_batch_id:
@@ -126,13 +157,14 @@ async def save_generated_quiz(
     for index, question in enumerate(prepared.questions):
         problem = build_practice_problem(
             course_id=body.course_id,
-            content_node_id=None,
+            content_node_id=matched_node_map.get(str(index)),
             title=title,
             question=question,
             order_index=start_order + index,
             source="generated",
             source_batch_id=replace_batch_id,
             source_version=next_version,
+            extra_metadata={"chapter_assignment_source": "auto"},
         )
         db.add(problem)
         created.append(problem)
@@ -268,6 +300,9 @@ async def extract_quiz(body: ExtractRequest, user: User = Depends(get_current_us
     next_order = (max_order_result.scalar() or 0) + 1
     for index, problem in enumerate(outcome.problems, start=next_order):
         problem.order_index = index
+        meta = dict(problem.problem_metadata or {})
+        meta.setdefault("chapter_assignment_source", "auto")
+        problem.problem_metadata = meta
         db.add(problem)
     await db.commit()
 

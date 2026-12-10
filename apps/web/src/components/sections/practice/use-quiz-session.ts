@@ -10,6 +10,7 @@ import {
   generateProblemExplanation,
   getProblemDetail,
   listProblems,
+  reconcileCourseChapters,
   submitAnswer,
   updateProblemCoverage,
   type AnswerResult,
@@ -90,9 +91,11 @@ export function useQuizSession({
   const [answeredMap, setAnsweredMap] = useState<Record<string, string>>({});
   const [answeredResults, setAnsweredResults] = useState<Record<string, boolean>>({});
 
-  // Phase 2A: 题源筛选、覆盖筛选、按需解析、大题参考答案展开与导入弹窗
+  // Phase 2A / v0.8.4: 题源筛选、覆盖筛选、未归属筛选、章节智能匹配、按需解析、大题参考答案展开与导入弹窗
   const [sourceFilter, setSourceFilter] = useState<QuizSourceFilter>("all");
   const [coverageFilter, setCoverageFilter] = useState<QuizCoverageFilter>("all");
+  const [unassignedOnly, setUnassignedOnly] = useState(false);
+  const [reconcilingChapters, setReconcilingChapters] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [generatingExplanation, setGeneratingExplanation] = useState(false);
   const [updatingCoverageId, setUpdatingCoverageId] = useState<string | null>(null);
@@ -119,7 +122,8 @@ export function useQuizSession({
   const savedUnfilteredIdxRef = useRef(0);
   const { save, load } = useQuizPersistence(scopeKey);
 
-  const hasActiveFilter = sourceFilter !== "all" || coverageFilter !== "all";
+  const hasActiveFilter =
+    sourceFilter !== "all" || coverageFilter !== "all" || (!contentNodeId && unassignedOnly);
 
   if (focusNewestTrigger !== lastFocusTriggerRef.current) {
     lastFocusTriggerRef.current = focusNewestTrigger;
@@ -137,6 +141,7 @@ export function useQuizSession({
     setCurrentIdx(0);
     setSourceFilter("all");
     setCoverageFilter("all");
+    setUnassignedOnly(false);
     setScore({ correct: 0, total: 0 });
     setAnsweredMap({});
     setAnsweredResults({});
@@ -180,6 +185,9 @@ export function useQuizSession({
       const listOpts: Parameters<typeof listProblems>[1] = contentNodeId
         ? { limit: 200, contentNodeId, includeDescendants }
         : { limit: 200 };
+      if (!contentNodeId && unassignedOnly) {
+        listOpts.unassignedOnly = true;
+      }
       if (sourceFilter !== "all") {
         listOpts.source = sourceFilter;
       }
@@ -244,6 +252,7 @@ export function useQuizSession({
     initialProblemId,
     sourceFilter,
     coverageFilter,
+    unassignedOnly,
     hasActiveFilter,
     load,
     t,
@@ -451,6 +460,27 @@ export function useQuizSession({
     }
   };
 
+  const handleReconcileChapters = async () => {
+    if (reconcilingChapters) return;
+    setReconcilingChapters(true);
+    try {
+      const report = await reconcileCourseChapters(courseId, {
+        mode: "unassigned_only",
+        useLlm: true,
+      });
+      toast.success(
+        t("quiz.chapter.reconcileDone")
+          .replace("{problems}", String(report.problems_assigned))
+          .replace("{cards}", String(report.flashcards_assigned)),
+      );
+      await fetchData();
+    } catch (error) {
+      toast.error((error as Error).message || t("quiz.chapter.reconcileFailed"));
+    } finally {
+      setReconcilingChapters(false);
+    }
+  };
+
   const handleOpenEdit = async (problemId: string) => {
     setEditOpen(true);
     setEditLoading(true);
@@ -543,6 +573,7 @@ export function useQuizSession({
   const handleResetFilters = () => {
     setSourceFilter("all");
     setCoverageFilter("all");
+    setUnassignedOnly(false);
   };
 
   const handleImported = async () => {
@@ -573,6 +604,10 @@ export function useQuizSession({
     setSourceFilter,
     coverageFilter,
     setCoverageFilter,
+    unassignedOnly,
+    setUnassignedOnly,
+    reconcilingChapters,
+    handleReconcileChapters,
     hasActiveFilter,
     handleResetFilters,
     importOpen,

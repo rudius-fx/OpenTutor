@@ -26,12 +26,14 @@ class SaveGeneratedFlashcardsRequest(BaseModel):
     title: str | None = None
     replace_batch_id: uuid.UUID | None = None
     content_node_id: uuid.UUID | None = None
+    assignment_mode: Literal["auto", "fixed"] = "auto"
 
 
 class UpdateFlashcardRequest(BaseModel):
     front: str | None = Field(default=None, max_length=5000)
     back: str | None = Field(default=None, max_length=5000)
     difficulty: Literal["easy", "medium", "hard"] | None = None
+    content_node_id: uuid.UUID | None = None
 
 
 class CardRef(BaseModel):

@@ -194,7 +194,7 @@ async def test_generate_flashcards_aggregates_parent_subtree_and_handles_empty(f
         patch("routers.flashcards.ensure_llm_ready", new=AsyncMock()),
         patch("services.spaced_repetition.flashcards.get_llm_client", return_value=mock_client),
     ):
-        # 短前言父节点聚合子章节内容生成，并打上 content_node_id
+        # 短前言父节点聚合子章节内容生成，按知识点归属到具体叶子子章节而非强绑父节点
         res = await client.post(
             "/api/flashcards/generate",
             json={"course_id": str(cid), "content_node_id": str(flashcard_mgmt_env["root_node_id"]), "count": 2},
@@ -202,7 +202,10 @@ async def test_generate_flashcards_aggregates_parent_subtree_and_handles_empty(f
         assert res.status_code == 200
         body = res.json()
         assert body["count"] == 1
-        assert body["cards"][0]["content_node_id"] == str(flashcard_mgmt_env["root_node_id"])
+        assert body["cards"][0]["content_node_id"] in {
+            str(flashcard_mgmt_env["child_a_id"]),
+            str(flashcard_mgmt_env["child_b_id"]),
+        }
         sent_prompt = mock_client.chat.await_args.args[1]
         assert "1. 指针" in sent_prompt and "2. 数组" in sent_prompt
 
