@@ -430,3 +430,84 @@ async def test_obsidian_markdown_replace_preserves_and_relinks_imported_problems
         new_node = await db.get(CourseContentTree, imported_row.content_node_id)
         assert new_node is not None
         assert new_node.title == "第3章 微分中值定理"
+
+
+@pytest.mark.asyncio
+async def test_plain_text_import_defaults_to_llm_and_falls_back_cleanly_to_rules(quiz_env, monkeypatch):
+    import json
+    from services.llm.providers.mock_client import MockLLMClient
+
+    client: AsyncClient = quiz_env["client"]
+    course = quiz_env["course"]
+
+    sample_text = (
+        "一、选择题（基础语法与程序阅读）\n"
+        "1. 标识符与基础概念\n"
+        "以下选项中不合法的用户标识符是（ ）。\n"
+        "A. _abc　　B. abc123　　C. 123abc　　D. Abc\n\n"
+        "答案：C。C语言标识符不能以数字开头。\n\n"
+        "三、编程题（算法与综合应用）\n"
+        "题型1：循环与递归（基础算法）\n"
+        "题目：求 1 到 100 的累加和。\n"
+        "参考代码（循环）：\n"
+        "int main() { return 0; }\n"
+    )
+
+    # 1. 真实 LLM 可用时，纯文本导入默认优先走 LLM，完整提取解析与考点
+    class _StubImportLLM:
+        provider_name = "deepseek"
+
+        async def chat(self, _sys: str, _user: str, images=None):
+            return json.dumps(
+                [
+                    {
+                        "question_type": "mc",
+                        "question": "以下选项中不合法的用户标识符是（ ）。",
+                        "options": {"A": "_abc", "B": "abc123", "C": "123abc", "D": "Abc"},
+                        "correct_answer": "C",
+                        "explanation": "C语言标识符不能以数字开头。",
+                        "knowledge_points": ["标识符"],
+                        "difficulty_layer": 1,
+                    },
+                    {
+                        "question_type": "coding",
+                        "question": "求 1 到 100 的累加和。",
+                        "options": None,
+                        "correct_answer": "int main() { return 0; }",
+                        "explanation": "使用 for 循环遍历累加。",
+                        "knowledge_points": ["循环与递归"],
+                        "difficulty_layer": 1,
+                    },
+                ],
+                ensure_ascii=False,
+            ), {"input_tokens": 50, "output_tokens": 80}
+
+    monkeypatch.setattr("services.practice.importer.get_llm_client", lambda: _StubImportLLM())
+    res_llm = await client.post(
+        "/api/quiz/import",
+        json={"course_id": str(course.id), "raw_text": sample_text, "dry_run": True},
+    )
+    assert res_llm.status_code == 200
+    body_llm = res_llm.json()
+    assert body_llm["parser_used"] == "llm"
+    assert len(body_llm["preview_items"]) == 2
+    assert body_llm["preview_items"][0]["correct_answer"] == "C"
+    assert body_llm["preview_items"][0]["explanation"] == "C语言标识符不能以数字开头。"
+    assert body_llm["preview_items"][0]["knowledge_points"] == ["标识符"]
+    assert body_llm["preview_items"][1]["question_type"] == "coding"
+
+    # 2. LLM 为 Mock 时，自动降级到加固后的规则切分器：不把「一、选择题」当题，正确拆出解析与题型1
+    monkeypatch.setattr("services.practice.importer.get_llm_client", lambda: MockLLMClient())
+    res_fallback = await client.post(
+        "/api/quiz/import",
+        json={"course_id": str(course.id), "raw_text": sample_text, "dry_run": True},
+    )
+    assert res_fallback.status_code == 200
+    body_fb = res_fallback.json()
+    assert body_fb["parser_used"] == "rules_fallback"
+    assert "llm_parser_unavailable_fallback_to_rules" in body_fb["warnings"]
+    assert len(body_fb["preview_items"]) == 2
+    assert all("一、选择题" not in item["question"] for item in body_fb["preview_items"])
+    assert body_fb["preview_items"][0]["correct_answer"] == "C"
+    assert body_fb["preview_items"][0]["explanation"] == "C语言标识符不能以数字开头。"
+    assert body_fb["preview_items"][1]["question_type"] == "coding"

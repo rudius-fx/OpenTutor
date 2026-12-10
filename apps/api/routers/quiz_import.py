@@ -39,6 +39,7 @@ def _serialize_import_result(res: ImportResult) -> ImportProblemsResponse:
     return ImportProblemsResponse(
         dry_run=res.dry_run,
         detected_format=res.detected_format,
+        parser_used=res.parser_used,
         parsed_count=res.parsed_count,
         created_count=res.created_count,
         skipped_duplicates=res.skipped_duplicates,
@@ -49,6 +50,7 @@ def _serialize_import_result(res: ImportResult) -> ImportProblemsResponse:
         preview_items=[ImportPreviewItem(**item) for item in res.preview_items],
         problems=[ProblemResponse.model_validate(p) for p in res.created_problems],
         coverage_summary=res.coverage_summary,
+        warnings=res.warnings,
     )
 
 
@@ -109,7 +111,7 @@ async def import_problems_file(
     skip_duplicates: bool = Form(default=True),
     dry_run: bool = Form(default=False),
     check_coverage: bool = Form(default=True),
-    use_llm_parser: bool = Form(default=False),
+    use_llm_parser: bool = Form(default=True),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):

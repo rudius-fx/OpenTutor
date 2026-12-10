@@ -38,14 +38,17 @@ _EN_STOPWORDS = frozenset(
 )
 
 _ZH_SPLIT_PATTERN = re.compile(
-    r"(?:下列|以下|关于|说法|正确的是|错误的是|不正确的是|哪一项|哪个|哪些|请问|"
-    r"已知|设|若|则|求|计算|证明|判断|简述|试述|分析|说明|比较|属于|不是|的是|中|"
+    r"(?:下列|以下|关于|说法|正确的是|错误的是|不正确的是|哪一项|哪个|哪些|请问|选项|"
+    r"已知|若有定义|有定义|已定义为|执行语句|程序段|的值为|的结果为|输出结果|"
+    r"设|若|则|求|计算|证明|判断|简述|试述|分析|说明|比较|属于|不是|的是|中|"
+    r"只有在|作为结束标志|才结束循环|存储时|进阶|基础概念|"
     r"[，。！？；：、（）()【】\[\]《》“”\"'`\s\d\+\-\*/=<>%]+)"
 )
 
 _QUOTED_TERM_PATTERN = re.compile(r"[《「『\"`']([^《》「」『』\"`'\n]{2,32})[》」』\"`']")
 _EN_TERM_PATTERN = re.compile(r"\b[A-Za-z][A-Za-z0-9_+#\-]{2,30}\b")
 _ZH_TERM_PATTERN = re.compile(r"[\u4e00-\u9fff]{2,12}")
+_NOISE_LITERAL_RE = re.compile(r"(?:%[dfscx]|\\n|\.(?:dat|txt|csv|log|out)\b|cannot\s+open|enter\s+a\s+)", re.IGNORECASE)
 _PLACEHOLDER_CONCEPTS = frozenset(
     {"", "n/a", "na", "none", "null", "unknown", "general concept", "concept", "topic"}
 )
@@ -99,7 +102,8 @@ def extract_candidate_concepts(problem: PracticeProblem) -> tuple[list[str], boo
     qtext = problem.question or ""
 
     for match in _QUOTED_TERM_PATTERN.findall(qtext):
-        _add(match, inferred)
+        if not _NOISE_LITERAL_RE.search(match):
+            _add(match, inferred)
 
     for match in _EN_TERM_PATTERN.findall(qtext):
         if match.lower() not in _EN_STOPWORDS:

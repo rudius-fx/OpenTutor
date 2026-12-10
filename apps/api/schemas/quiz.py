@@ -188,7 +188,7 @@ class ImportProblemsRequest(BaseModel):
     skip_duplicates: bool = True
     dry_run: bool = False
     check_coverage: bool = True
-    use_llm_parser: bool = False
+    use_llm_parser: bool = True
 
 
 class ImportFailureResponse(BaseModel):
@@ -203,6 +203,7 @@ class ImportPreviewItem(BaseModel):
     question: str
     options: dict[str, str] | None = None
     correct_answer: str | None = None
+    explanation: str | None = None
     has_explanation: bool = False
     knowledge_points: list[str] = Field(default_factory=list)
     difficulty_layer: int = 2
@@ -211,6 +212,7 @@ class ImportPreviewItem(BaseModel):
 class ImportProblemsResponse(BaseModel):
     dry_run: bool
     detected_format: str
+    parser_used: str = "deterministic"
     parsed_count: int
     created_count: int
     skipped_duplicates: int
@@ -218,6 +220,7 @@ class ImportProblemsResponse(BaseModel):
     preview_items: list[ImportPreviewItem] = Field(default_factory=list)
     problems: list[ProblemResponse] = Field(default_factory=list)
     coverage_summary: dict[str, int] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class GenerateExplanationRequest(BaseModel):
