@@ -2403,6 +2403,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/quiz/{course_id}/batch-complete-solutions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Batch complete missing answers and explanations
+         * @description Complete missing reference answers and explanations for existing problems in batches to avoid per-problem LLM calls.
+         */
+        post: operations["batch_complete_course_solutions_api_quiz__course_id__batch_complete_solutions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/quiz/{course_id}/check-note-coverage": {
         parameters: {
             query?: never;
@@ -3326,6 +3346,50 @@ export interface components {
             /** Problem Ids */
             problem_ids: string[];
         };
+        /** BatchCompleteSolutionsRequest */
+        BatchCompleteSolutionsRequest: {
+            /**
+             * Max Problems
+             * @default 100
+             */
+            max_problems: number;
+            /**
+             * Only Imported
+             * @default false
+             */
+            only_imported: boolean;
+            /** Problem Ids */
+            problem_ids?: string[] | null;
+        };
+        /** BatchCompleteSolutionsResponse */
+        BatchCompleteSolutionsResponse: {
+            /** Checked */
+            checked: number;
+            /** Failed */
+            failed: number;
+            /** Filled Answers */
+            filled_answers: number;
+            /** Filled Explanations */
+            filled_explanations: number;
+            /**
+             * Llm Calls
+             * @default 0
+             */
+            llm_calls: number;
+            /** Missing Found */
+            missing_found: number;
+            /**
+             * Remaining Missing
+             * @default 0
+             */
+            remaining_missing: number;
+            /** Skipped Complete */
+            skipped_complete: number;
+            /** Updated Problems */
+            updated_problems: number;
+            /** Warnings */
+            warnings?: string[];
+        };
         /** BlockEvent */
         BlockEvent: {
             /** Block Type */
@@ -3353,6 +3417,11 @@ export interface components {
              * @enum {string}
              */
             assignment_mode: "auto" | "fixed";
+            /**
+             * Auto Complete Solutions
+             * @default true
+             */
+            auto_complete_solutions: boolean;
             /**
              * Check Coverage
              * @default true
@@ -4056,6 +4125,11 @@ export interface components {
             index: number;
             /** Knowledge Points */
             knowledge_points?: string[];
+            /**
+             * Missing Answer
+             * @default false
+             */
+            missing_answer: boolean;
             /** Options */
             options?: {
                 [key: string]: string;
@@ -4094,6 +4168,11 @@ export interface components {
              * @enum {string}
              */
             assignment_mode: "auto" | "fixed";
+            /**
+             * Auto Complete Solutions
+             * @default true
+             */
+            auto_complete_solutions: boolean;
             /**
              * Check Coverage
              * @default true
@@ -4159,6 +4238,10 @@ export interface components {
             problems?: components["schemas"]["ProblemResponse"][];
             /** Skipped Duplicates */
             skipped_duplicates: number;
+            /** Solutions Completed */
+            solutions_completed?: {
+                [key: string]: number;
+            };
             /** Warnings */
             warnings?: string[];
         };
@@ -14535,6 +14618,83 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProblemResponse"][];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    batch_complete_course_solutions_api_quiz__course_id__batch_complete_solutions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["BatchCompleteSolutionsRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchCompleteSolutionsResponse"];
                 };
             };
             /** @description Not authenticated */

@@ -44,6 +44,7 @@ export function QuizImportDialog({
   const [skipDuplicates, setSkipDuplicates] = useState(true);
   const [checkCoverage, setCheckCoverage] = useState(true);
   const [useLlmParser, setUseLlmParser] = useState(true);
+  const [autoCompleteSolutions, setAutoCompleteSolutions] = useState(true);
   const [autoAssignChapter, setAutoAssignChapter] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [preview, setPreview] = useState<ImportProblemsResult | null>(null);
@@ -93,6 +94,7 @@ export function QuizImportDialog({
     }
 
     const assignmentMode = contentNodeId && !autoAssignChapter ? "fixed" : "auto";
+    const effectiveAutoComplete = aiActionsEnabled && autoCompleteSolutions;
 
     setSubmitting(true);
     try {
@@ -115,6 +117,7 @@ export function QuizImportDialog({
             dry_run: false,
             check_coverage: checkCoverage,
             use_llm_parser: false,
+            auto_complete_solutions: effectiveAutoComplete,
           })
         : mode === "file" && selectedFile
           ? await importQuizFile(courseId, selectedFile, {
@@ -124,6 +127,7 @@ export function QuizImportDialog({
               dryRun,
               checkCoverage,
               useLlmParser: aiActionsEnabled && useLlmParser,
+              autoCompleteSolutions: effectiveAutoComplete,
             })
           : await importQuizProblems({
               course_id: courseId,
@@ -135,19 +139,36 @@ export function QuizImportDialog({
               dry_run: dryRun,
               check_coverage: checkCoverage,
               use_llm_parser: aiActionsEnabled && useLlmParser,
+              auto_complete_solutions: effectiveAutoComplete,
             });
 
       if (dryRun) {
         setPreview(res);
+      } else if (res.created_count === 0 && (res.failed_items?.length ?? 0) > 0) {
+        // 全部失败时绝不清空输入或关闭弹窗，展示具体失败原因供用户排查
+        setPreview(res);
+        setError(
+          t("quiz.import.allFailed").replace("{count}", String(res.failed_items?.length ?? 0)),
+        );
       } else {
         const covered = res.coverage_summary?.covered ?? 0;
         const uncovered = res.coverage_summary?.uncovered ?? 0;
-        toast.success(
-          t("quiz.import.success")
-            .replace("{created}", String(res.created_count))
-            .replace("{covered}", String(covered))
-            .replace("{uncovered}", String(uncovered)),
-        );
+        const filledAnswers = res.solutions_completed?.answers ?? 0;
+        const filledExplanations = res.solutions_completed?.explanations ?? 0;
+        const failedCount = res.failed_items?.length ?? 0;
+        let msg = t("quiz.import.success")
+          .replace("{created}", String(res.created_count))
+          .replace("{covered}", String(covered))
+          .replace("{uncovered}", String(uncovered));
+        if (filledAnswers > 0 || filledExplanations > 0) {
+          msg += t("quiz.import.solutionsCompletedSuffix")
+            .replace("{answers}", String(filledAnswers))
+            .replace("{explanations}", String(filledExplanations));
+        }
+        if (failedCount > 0) {
+          msg += t("quiz.import.partialFailedSuffix").replace("{count}", String(failedCount));
+        }
+        toast.success(msg);
         setRawText("");
         setSelectedFile(null);
         resetState();
@@ -245,17 +266,31 @@ export function QuizImportDialog({
               {t("quiz.import.checkCoverage")}
             </label>
             {aiActionsEnabled ? (
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={useLlmParser}
-                  onChange={(e) => {
-                    setUseLlmParser(e.target.checked);
-                    if (preview) setPreview(null);
-                  }}
-                />
-                {t("quiz.import.useLlmFallback")}
-              </label>
+              <>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={useLlmParser}
+                    onChange={(e) => {
+                      setUseLlmParser(e.target.checked);
+                      if (preview) setPreview(null);
+                    }}
+                  />
+                  {t("quiz.import.useLlmFallback")}
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoCompleteSolutions}
+                    onChange={(e) => {
+                      setAutoCompleteSolutions(e.target.checked);
+                      if (preview) setPreview(null);
+                    }}
+                    data-testid="quiz-import-auto-complete-checkbox"
+                  />
+                  {t("quiz.import.autoCompleteSolutions")}
+                </label>
+              </>
             ) : null}
             {contentNodeId ? (
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -317,6 +352,15 @@ export function QuizImportDialog({
                         {item.has_explanation ? (
                           <Badge variant="outline" className="text-[10px] text-green-700 dark:text-green-400 border-green-500/30">
                             {t("quiz.import.hasExplanation")}
+                          </Badge>
+                        ) : aiActionsEnabled && autoCompleteSolutions ? (
+                          <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                            {t("quiz.import.missingExplanation")}
+                          </Badge>
+                        ) : null}
+                        {item.missing_answer && aiActionsEnabled && autoCompleteSolutions ? (
+                          <Badge variant="outline" className="text-[10px] text-amber-700 dark:text-amber-400 border-amber-500/40">
+                            {t("quiz.import.missingAnswer")}
                           </Badge>
                         ) : null}
                         {item.knowledge_points && item.knowledge_points.length > 0 ? (

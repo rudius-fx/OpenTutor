@@ -145,6 +145,7 @@ export type UpdateCoverageResult = components["schemas"]["UpdateCoverageResponse
 export type CheckCoverageResult = components["schemas"]["CheckCoverageResponse"];
 export type ChapterAssignmentMode = "auto" | "fixed";
 export type ReconcileChaptersResult = components["schemas"]["ReconcileChaptersResponse"];
+export type BatchCompleteSolutionsResult = components["schemas"]["BatchCompleteSolutionsResponse"];
 export type ProblemSrsAction = "easy" | "suspend" | "resume";
 export type ProblemSrsActionResult = components["schemas"]["ProblemSrsActionResponse"];
 
@@ -270,7 +271,7 @@ export async function importQuizProblems(
   const res = await apiFetch("/quiz/import", {
     method: "POST",
     body: JSON.stringify(payload),
-    timeoutMs: 90_000,
+    timeoutMs: 120_000,
   });
   if (!res.ok) {
     throw await parseApiError(res);
@@ -288,6 +289,7 @@ export async function importQuizFile(
     dryRun?: boolean;
     checkCoverage?: boolean;
     useLlmParser?: boolean;
+    autoCompleteSolutions?: boolean;
   },
 ): Promise<ImportProblemsResult> {
   const form = new FormData();
@@ -299,12 +301,15 @@ export async function importQuizFile(
   if (options?.dryRun !== undefined) form.append("dry_run", String(options.dryRun));
   if (options?.checkCoverage !== undefined) form.append("check_coverage", String(options.checkCoverage));
   if (options?.useLlmParser !== undefined) form.append("use_llm_parser", String(options.useLlmParser));
+  if (options?.autoCompleteSolutions !== undefined) {
+    form.append("auto_complete_solutions", String(options.autoCompleteSolutions));
+  }
 
   const res = await apiFetch("/quiz/import-file", {
     method: "POST",
     includeJsonContentType: false,
     body: form,
-    timeoutMs: 90_000,
+    timeoutMs: 120_000,
   });
   if (!res.ok) {
     throw await parseApiError(res);
@@ -382,6 +387,29 @@ export async function reconcileCourseChapters(
       use_llm: options?.useLlm ?? true,
     }),
     timeoutMs: 90_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export async function batchCompleteCourseSolutions(
+  courseId: string,
+  options?: {
+    problemIds?: string[];
+    onlyImported?: boolean;
+    maxProblems?: number;
+  },
+): Promise<BatchCompleteSolutionsResult> {
+  const res = await apiFetch(`/quiz/${courseId}/batch-complete-solutions`, {
+    method: "POST",
+    body: JSON.stringify({
+      problem_ids: options?.problemIds,
+      only_imported: options?.onlyImported ?? false,
+      max_problems: options?.maxProblems ?? 100,
+    }),
+    timeoutMs: 120_000,
   });
   if (!res.ok) {
     throw await parseApiError(res);

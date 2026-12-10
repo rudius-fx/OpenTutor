@@ -276,6 +276,13 @@ async def update_problem_fields(
             problem.options = final_options
         if "correct_answer" in fields_set or qtype in {"mc", "select_all"}:
             problem.correct_answer = final_answer
+        if "correct_answer" in fields_set:
+            meta = dict(problem.problem_metadata or {})
+            if final_answer:
+                meta["answer_source"] = "provided"
+            else:
+                meta.pop("answer_source", None)
+            problem.problem_metadata = meta
 
     if getattr(problem, "source_owner", None) == "ai":
         problem.source_owner = "ai+user_edited"

@@ -8,6 +8,7 @@ tracking. The metadata schema is generic learning analytics, not domain-specific
 """
 
 from dataclasses import dataclass, field
+import json
 import logging
 import math
 import re
@@ -17,12 +18,15 @@ import uuid
 from models.practice import PracticeProblem
 from services.llm.router import get_llm_client
 from services.practice.annotation import (
+    UNGRADABLE_QUESTION_TYPES,
     build_practice_problem,
     build_question_dedupe_key,
     normalize_problem_annotation,
+    normalize_question_options,
     parse_question_array,
     validate_question_payload,
 )
+from services.practice.explanation_service import SolutionTarget, batch_complete_solutions
 
 logger = logging.getLogger(__name__)
 
@@ -45,9 +49,9 @@ Given the content below, extract or generate practice questions. Follow these ru
 1. Generate a mix of question types: mc (multiple choice), tf (true/false), short_answer, fill_blank, and coding (for programming/technical content)
 2. Each question should test understanding, not just recall
 3. For multiple choice, always provide exactly 4 options (A, B, C, D)
-4. Include the correct answer and a brief explanation
+4. For EVERY question, include BOTH the exact `correct_answer` AND a complete, self-contained `explanation` in one shot (explain why the correct answer is right, key reasoning steps, and common pitfalls — never leave explanation empty or stubbed)
 5. Generate 3-8 questions depending on content length and complexity
-6. For EACH question, provide structured learning metadata:
+6. For EACH question, include `knowledge_points` (1-3 concise domain concept tags) and structured learning metadata:
    - difficulty_layer: 1 basic understanding, 2 standard application, 3 advanced/tricky transfer
    - core_concept: the main concept being tested
    - bloom_level: remember | understand | apply | analyze | evaluate | create
@@ -66,6 +70,7 @@ Output ONLY a valid JSON array with this structure:
     "options": {"A": "Option 1", "B": "Option 2", "C": "Option 3", "D": "Option 4"},
     "correct_answer": "B",
     "explanation": "Option B is correct because...",
+    "knowledge_points": ["main idea", "related concept"],
     "difficulty_layer": 2,
     "problem_metadata": {
       "core_concept": "main idea",
@@ -342,6 +347,98 @@ async def _repair_question(
     return None
 
 
+_BATCH_REPAIR_PROMPT = """You are batch-repairing invalid practice questions so they can be safely saved in ONE pass.
+
+Input: A JSON object containing `title`, `source_excerpt`, and `invalid_questions` (each entry has `id`, `errors`, and `question`).
+
+Return ONLY a valid JSON array where each object preserves its `id` and uses the shared question schema:
+[
+  {
+    "id": 0,
+    "question_type": "...",
+    "question": "...",
+    "options": {"A": "...", "B": "...", "C": "...", "D": "..."} | null,
+    "correct_answer": "...",
+    "explanation": "...",
+    "knowledge_points": ["..."],
+    "difficulty_layer": 1 | 2 | 3,
+    "problem_metadata": {
+      "core_concept": "...",
+      "bloom_level": "remember|understand|apply|analyze|evaluate|create",
+      "potential_traps": [],
+      "layer_justification": "...",
+      "skill_focus": "...",
+      "source_section": "..."
+    }
+  }
+]
+
+Rules:
+- Fix ONLY the validation issues listed in `errors` for each item and preserve its `id`.
+- Keep every question grounded in `source_excerpt`.
+- For `mc`, provide exactly 4 options and ensure `correct_answer` matches one option key.
+- For `tf`, use `"True"` or `"False"`.
+- Always provide a non-empty `correct_answer` and an informative, self-contained `explanation` (>= 12 chars).
+- Match the primary language of the provided source excerpt for natural-language fields while keeping protocol enum/key values in English.
+- Output ONLY the JSON array with no surrounding commentary."""
+
+
+async def _repair_questions_batch(
+    *,
+    client: Any,
+    invalid_entries: list[tuple[int, dict[str, Any], list[str]]],
+    title: str,
+    content: str,
+) -> tuple[dict[int, dict[str, Any]], list[str]]:
+    """一次性批量修复同批校验失败的题目，避免逐题串行调用 LLM。"""
+    if not invalid_entries or client is None:
+        return {}, []
+
+    payload = {
+        "title": title,
+        "source_excerpt": content[:3000],
+        "invalid_questions": [
+            {
+                "id": entry_idx,
+                "errors": errors[:6],
+                "question": question,
+            }
+            for entry_idx, question, errors in invalid_entries
+        ],
+    }
+    user_msg = json.dumps(payload, ensure_ascii=False)
+    try:
+        repaired_raw, _ = await client.chat(_BATCH_REPAIR_PROMPT, user_msg)
+    except (ConnectionError, TimeoutError, ValueError, RuntimeError) as exc:
+        logger.warning("Batch quiz repair call failed for %s: %s", title, exc)
+        return {}, [f"{title}: batch quiz repair failed."]
+    except Exception as exc:
+        logger.warning("Unexpected batch quiz repair failure for %s (%s)", title, type(exc).__name__)
+        return {}, [f"{title}: batch quiz repair failed."]
+
+    repaired_list = parse_question_array(repaired_raw)
+    if not repaired_list:
+        return {}, [f"{title}: batch quiz repair returned no parsable questions."]
+
+    expected_ids = {entry_idx for entry_idx, _, _ in invalid_entries}
+    mapped: dict[int, dict[str, Any]] = {}
+    for item in repaired_list:
+        raw_id = item.get("id")
+        if isinstance(raw_id, int) and raw_id in expected_ids:
+            mapped[raw_id] = item
+        elif isinstance(raw_id, str) and raw_id.strip().isdigit():
+            parsed_id = int(raw_id.strip())
+            if parsed_id in expected_ids:
+                mapped[parsed_id] = item
+
+    # 模型未返回 id 且数量与待修复数完全一致时按顺序兜底映射
+    if not mapped and len(repaired_list) == len(invalid_entries):
+        for (entry_idx, _, _), item in zip(invalid_entries, repaired_list):
+            mapped[entry_idx] = item
+
+    return mapped, []
+
+
 async def _prepare_question_batch(
     *,
     questions: list[dict[str, Any]],
@@ -353,30 +450,46 @@ async def _prepare_question_batch(
     prepared = _PreparedQuestionBatch()
     seen_questions: set[str] = set()
 
-    for question in questions:
+    # 第一阶段：全量初检，保序收集通过项与待修复项
+    slot_results: list[tuple[dict[str, Any] | None, list[str], bool]] = []
+    invalid_entries: list[tuple[int, dict[str, Any], list[str]]] = []
+
+    for idx, question in enumerate(questions):
         validation = validate_question_payload(question, title=title, source="extracted")
         normalized = validation.question
         errors = list(validation.errors)
-        repaired = False
+        if errors or normalized is None:
+            slot_results.append((None, errors, False))
+            invalid_entries.append((idx, question, errors))
+        else:
+            slot_results.append((normalized, [], False))
 
-        if errors and allow_repair:
-            repaired_question = await _repair_question(
-                client=client,
-                question=question,
+    # 第二阶段：存在不合格项时仅发起 1 次批量修复调用（不再逐题循环）
+    if invalid_entries and allow_repair and client is not None:
+        repaired_map, repair_warnings = await _repair_questions_batch(
+            client=client,
+            invalid_entries=invalid_entries,
+            title=title,
+            content=content,
+        )
+        prepared.warnings.extend(repair_warnings)
+        for idx, _, original_errors in invalid_entries:
+            repaired_question = repaired_map.get(idx)
+            if repaired_question is None:
+                continue
+            repaired_validation = validate_question_payload(
+                repaired_question,
                 title=title,
-                content=content,
-                errors=errors,
+                source="extracted",
             )
-            if repaired_question is not None:
-                repaired_validation = validate_question_payload(
-                    repaired_question,
-                    title=title,
-                    source="extracted",
-                )
-                normalized = repaired_validation.question
-                errors = list(repaired_validation.errors)
-                repaired = len(errors) == 0
+            repaired_errors = list(repaired_validation.errors)
+            if not repaired_errors and repaired_validation.question is not None:
+                slot_results[idx] = (repaired_validation.question, [], True)
+            else:
+                slot_results[idx] = (None, repaired_errors or original_errors, False)
 
+    # 第三阶段：按原顺序汇总、去重与题型均衡
+    for normalized, errors, repaired in slot_results:
         if errors or normalized is None:
             prepared.discarded_count += 1
             prepared.errors.append("; ".join(errors[:3]) if errors else "question: validation failed")
@@ -414,16 +527,91 @@ async def prepare_generated_questions(
     *,
     raw_content: str,
     title: str,
+    auto_complete_solutions: bool = False,
 ) -> _PreparedQuestionBatch:
     """Validate a raw assistant quiz payload before saving a generated set."""
     questions = parse_question_array(raw_content)
     if not questions:
         return _PreparedQuestionBatch(errors=["payload: no valid question array found"])
 
-    prepared = _PreparedQuestionBatch()
+    working_questions: list[dict[str, Any]] = [dict(q) for q in questions]
+    answer_provided_flags: list[bool] = []
+    explanation_provided_flags: list[bool] = []
+    completion_targets: list[SolutionTarget] = []
+
+    for idx, q in enumerate(working_questions):
+        qtype = str(q.get("question_type") or "mc").strip().lower()
+        stem = str(q.get("question") or "").strip()
+        raw_ans = q.get("correct_answer")
+        has_answer = raw_ans is not None and bool(str(raw_ans).strip())
+        raw_expl = q.get("explanation")
+        cleaned_expl = str(raw_expl).strip() if raw_expl is not None else ""
+        has_explanation = len(cleaned_expl) >= 6
+        answer_provided_flags.append(has_answer)
+        explanation_provided_flags.append(has_explanation)
+
+        if not auto_complete_solutions:
+            continue
+        if qtype in UNGRADABLE_QUESTION_TYPES or len(stem) < 8:
+            continue
+        options = normalize_question_options(q.get("options"))
+        if qtype == "mc" and (not options or len(options) != 4):
+            continue
+        if qtype == "select_all" and (not options or len(options) < 4):
+            continue
+        if qtype == "matching" and (not options or len(options) < 2):
+            continue
+        if has_answer and has_explanation:
+            continue
+
+        meta = q.get("problem_metadata") if isinstance(q.get("problem_metadata"), dict) else {}
+        raw_kps = q.get("knowledge_points")
+        kps = [str(k).strip() for k in raw_kps if k and str(k).strip()] if isinstance(raw_kps, list) else []
+        completion_targets.append(
+            SolutionTarget(
+                item_id=str(idx),
+                question_type=qtype,
+                question=stem,
+                options=options,
+                correct_answer=str(raw_ans).strip() if has_answer else None,
+                explanation=cleaned_expl or None,
+                knowledge_points=kps,
+                need_answer=not has_answer,
+                need_explanation=not has_explanation,
+                answer_type=str(meta["answer_type"]) if meta.get("answer_type") else None,
+            )
+        )
+
+    completion_warnings: list[str] = []
+    if auto_complete_solutions and completion_targets:
+        outcome = await batch_complete_solutions(
+            completion_targets,
+            course_context=f"Section: {title}",
+            raise_on_unavailable=False,
+        )
+        completion_warnings.extend(outcome.warnings)
+        for idx, q in enumerate(working_questions):
+            patch = outcome.patches.get(str(idx))
+            if patch is None:
+                continue
+            if not answer_provided_flags[idx] and patch.correct_answer is not None:
+                q["correct_answer"] = patch.correct_answer
+            if not explanation_provided_flags[idx] and patch.explanation is not None:
+                q["explanation"] = patch.explanation
+
+    prepared = _PreparedQuestionBatch(warnings=completion_warnings)
     seen_questions: set[str] = set()
-    for question in questions:
-        validation = validate_question_payload(question, title=title, source="generated")
+    for idx, question in enumerate(working_questions):
+        extra_meta = {
+            "answer_source": "ai_generated",
+            "explanation_source": "ai_cached",
+        }
+        validation = validate_question_payload(
+            question,
+            title=title,
+            source="generated",
+            extra_metadata=extra_meta,
+        )
         normalized = validation.question
         if validation.errors or normalized is None:
             prepared.discarded_count += 1
@@ -564,6 +752,10 @@ async def extract_questions(
             question=question,
             order_index=i,
             source="extracted",
+            extra_metadata={
+                "answer_source": "ai_generated",
+                "explanation_source": "ai_cached",
+            },
         )
         problems.append(problem)
 

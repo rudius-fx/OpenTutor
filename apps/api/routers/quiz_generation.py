@@ -89,7 +89,11 @@ async def save_generated_quiz(
     course = await get_course_or_404(db, body.course_id, user_id=user.id)
     title = body.title or course.name
 
-    prepared = await prepare_generated_questions(raw_content=body.raw_content, title=title)
+    prepared = await prepare_generated_questions(
+        raw_content=body.raw_content,
+        title=title,
+        auto_complete_solutions=True,
+    )
     if not prepared.questions:
         detail = prepared.errors[0] if prepared.errors else "No valid question set found in assistant response"
         raise ValidationError(detail)
