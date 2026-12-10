@@ -111,7 +111,12 @@ async def generate_explanation_text(
     timeout_seconds: float = DEFAULT_EXPLANATION_TIMEOUT_SECONDS,
 ) -> str:
     """只读加载上下文并在无写锁状态下调用真实 LLM 生成解析文本（不落库）。"""
-    client = get_llm_client()
+    try:
+        client = get_llm_client()
+    except Exception as exc:
+        raise LLMUnavailableError(
+            "Explanation generation requires a configured LLM provider."
+        ) from exc
     if getattr(client, "provider_name", None) == "mock":
         raise LLMUnavailableError(
             "Explanation generation requires a real LLM provider. Configure an LLM provider first."

@@ -531,7 +531,12 @@ def _parse_plain_text_items(raw_text: str) -> list[dict[str, Any]]:
 
 
 async def _parse_text_with_llm_fallback(raw_text: str) -> list[dict[str, Any]]:
-    client = get_llm_client()
+    try:
+        client = get_llm_client()
+    except Exception as exc:
+        raise LLMUnavailableError(
+            "Automatic text splitting requires a configured LLM provider, or format input as JSON/CSV/numbered questions."
+        ) from exc
     if getattr(client, "provider_name", None) == "mock":
         raise LLMUnavailableError(
             "Automatic text splitting requires a configured LLM provider, or format input as JSON/CSV/numbered questions."
