@@ -106,6 +106,32 @@ describe("架构守卫：ESLint 分层与响应式 i18n 边界", () => {
     });
   });
 
+  describe("opentutor/block-system-boundary", () => {
+    it("拦截 lib/block-system 静态或动态导入 components", async () => {
+      const messages = await lintAt(
+        "src/lib/block-system/probe.ts",
+        [
+          'import { BlockWrapper } from "@/components/blocks/block-wrapper";',
+          "export async function load() {",
+          '  const mod = await import("@/components/blocks/blocks/quiz-block");',
+          "  return [BlockWrapper, mod];",
+          "}",
+        ].join("\n"),
+      );
+
+      expect(messages.filter((m) => m.ruleId === "no-restricted-imports")).toHaveLength(1);
+      expect(messages.filter((m) => m.ruleId === "no-restricted-syntax")).toHaveLength(1);
+    });
+
+    it("放行 lib/block-system 内部纯元数据导入", async () => {
+      const messages = await lintAt(
+        "src/lib/block-system/probe.ts",
+        'import type { BlockType } from "./types";\nexport const sample: BlockType = "quiz";\n',
+      );
+      expect(messages.filter((m) => m.ruleId?.startsWith("no-restricted-"))).toEqual([]);
+    });
+  });
+
   describe("opentutor/reactive-i18n-in-ui", () => {
     it("拦截 blocks/ 与 sections/ 导入静态 t()", async () => {
       for (const path of [

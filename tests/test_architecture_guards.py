@@ -165,3 +165,16 @@ def test_no_duplicate_utc_helpers_in_cleaned_modules():
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in forbidden_names:
                 raise AssertionError(f"{rel} 不得重新定义 {node.name}，请复用 libs.datetime_utils.as_utc")
+
+
+def test_database_does_not_import_models():
+    """database.py 保持底层基座职责，不得反向导入 models 形成 28 文件循环依赖。"""
+    tree = _parse_ast(API_ROOT / "database.py", "database.py")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "models" or alias.name.startswith("models."):
+                    raise AssertionError("database.py 不得导入 models，请在 app_lifecycle / sqlite_migrations 按需注册")
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module == "models" or node.module.startswith("models."):
+                raise AssertionError("database.py 不得导入 models，请在 app_lifecycle / sqlite_migrations 按需注册")
