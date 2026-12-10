@@ -2,11 +2,16 @@
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from services.practice.annotation import normalize_question_options
+from services.practice.source_policy import (
+    extract_note_coverage,
+    problem_source_category,
+    problem_source_weight,
+)
 
 
 class ExtractRequest(BaseModel):
@@ -48,6 +53,17 @@ class ExtractResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class NoteCoverageResponse(BaseModel):
+    status: Literal["covered", "uncovered", "out_of_scope", "missing_note"]
+    matched_node_ids: list[str] = Field(default_factory=list)
+    matched_node_titles: list[str] = Field(default_factory=list)
+    matched_keywords: list[str] = Field(default_factory=list)
+    missing_concepts: list[str] = Field(default_factory=list)
+    checked_at: str | None = None
+    user_confirmed_at: str | None = None
+    note: str | None = None
+
+
 class ProblemResponse(BaseModel):
     id: uuid.UUID
     content_node_id: uuid.UUID | None = None
@@ -57,8 +73,56 @@ class ProblemResponse(BaseModel):
     order_index: int
     difficulty_layer: int | None = None
     problem_metadata: dict[str, Any] | None = None
+    source: str | None = None
+    source_category: Literal["imported", "ai_generated"] = "ai_generated"
+    source_weight: float = 1.0
+    has_explanation: bool = False
+    note_coverage: NoteCoverageResponse | None = None
 
     model_config = {"from_attributes": True}
+
+    @model_validator(mode="before")
+    @classmethod
+    def populate_derived_fields(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            data = dict(value)
+            source = data.get("source")
+            metadata = data.get("problem_metadata")
+            data.setdefault("source_category", problem_source_category(source))
+            data.setdefault("source_weight", problem_source_weight(source))
+            if "has_explanation" not in data:
+                data["has_explanation"] = bool((data.get("explanation") or "").strip())
+            if "note_coverage" not in data:
+                data["note_coverage"] = extract_note_coverage(metadata)
+            return data
+
+        # ORM PracticeProblem 对象：只显式映射允许暴露的字段，绝不泄漏 explanation/correct_answer
+        if hasattr(value, "id") and hasattr(value, "question"):
+            source = getattr(value, "source", None)
+            metadata = getattr(value, "problem_metadata", None)
+            explanation = getattr(value, "explanation", None)
+            base: dict[str, Any] = {
+                "id": value.id,
+                "content_node_id": getattr(value, "content_node_id", None),
+                "question_type": value.question_type,
+                "question": value.question,
+                "options": getattr(value, "options", None),
+                "order_index": getattr(value, "order_index", 0),
+                "difficulty_layer": getattr(value, "difficulty_layer", None),
+                "problem_metadata": metadata,
+                "source": source,
+                "source_category": problem_source_category(source),
+                "source_weight": problem_source_weight(source),
+                "has_explanation": bool((explanation or "").strip()),
+                "note_coverage": extract_note_coverage(metadata),
+            }
+            # 若目标模型是 ProblemDetailResponse，则补充可编辑详情字段
+            if "correct_answer" in cls.model_fields:
+                base["correct_answer"] = getattr(value, "correct_answer", None)
+                base["explanation"] = explanation
+                base["knowledge_points"] = getattr(value, "knowledge_points", None)
+            return base
+        return value
 
     @field_validator("options", mode="before")
     @classmethod
@@ -96,8 +160,105 @@ class AnswerResponse(BaseModel):
     is_correct: bool
     correct_answer: str | None
     explanation: str | None
+    explanation_cached: bool | None = None
     prerequisite_gaps: list[PrerequisiteGap] | None = None
     warnings: list[str] = Field(default_factory=list)
+
+
+# ── Phase 2A: Import, Cached Explanation & Note Coverage ──
+
+
+class ImportProblemItem(BaseModel):
+    question: str = Field(..., min_length=2, max_length=5000)
+    question_type: str | None = Field(default=None, max_length=40)
+    options: dict[str, str] | list[str] | None = None
+    correct_answer: str | None = Field(default=None, max_length=5000)
+    explanation: str | None = Field(default=None, max_length=10000)
+    knowledge_points: list[str] | str | None = None
+    difficulty_layer: int | None = Field(default=None, ge=1, le=3)
+    content_node_id: uuid.UUID | None = None
+
+
+class ImportProblemsRequest(BaseModel):
+    course_id: uuid.UUID
+    content_node_id: uuid.UUID | None = None
+    items: list[ImportProblemItem] | None = Field(default=None, max_length=200)
+    raw_text: str | None = Field(default=None, max_length=200000)
+    format: Literal["auto", "json", "csv", "text"] = "auto"
+    skip_duplicates: bool = True
+    dry_run: bool = False
+    check_coverage: bool = True
+    use_llm_parser: bool = False
+
+
+class ImportFailureResponse(BaseModel):
+    index: int
+    reason: str
+    snippet: str = ""
+
+
+class ImportPreviewItem(BaseModel):
+    index: int
+    question_type: str
+    question: str
+    options: dict[str, str] | None = None
+    correct_answer: str | None = None
+    has_explanation: bool = False
+    knowledge_points: list[str] = Field(default_factory=list)
+    difficulty_layer: int = 2
+
+
+class ImportProblemsResponse(BaseModel):
+    dry_run: bool
+    detected_format: str
+    parsed_count: int
+    created_count: int
+    skipped_duplicates: int
+    failed_items: list[ImportFailureResponse] = Field(default_factory=list)
+    preview_items: list[ImportPreviewItem] = Field(default_factory=list)
+    problems: list[ProblemResponse] = Field(default_factory=list)
+    coverage_summary: dict[str, int] = Field(default_factory=dict)
+
+
+class GenerateExplanationRequest(BaseModel):
+    force: bool = False
+
+
+class GenerateExplanationResponse(BaseModel):
+    problem_id: uuid.UUID
+    explanation: str
+    cached: bool
+    source: Literal["provided", "ai_cached"]
+
+
+class UpdateCoverageRequest(BaseModel):
+    status: Literal["covered", "out_of_scope", "missing_note"]
+    note: str | None = Field(default=None, max_length=500)
+
+
+class UpdateCoverageResponse(BaseModel):
+    problem_id: uuid.UUID
+    note_coverage: NoteCoverageResponse
+
+
+class CheckCoverageRequest(BaseModel):
+    problem_ids: list[uuid.UUID] | None = Field(default=None, max_length=200)
+    only_imported: bool = True
+    include_out_of_scope: bool = False
+
+
+class CheckCoverageItemResponse(BaseModel):
+    problem_id: str
+    note_coverage: NoteCoverageResponse
+
+
+class CheckCoverageResponse(BaseModel):
+    checked: int
+    covered: int
+    uncovered: int
+    skipped_out_of_scope: int
+    knowledge_node_count: int
+    items: list[CheckCoverageItemResponse] = Field(default_factory=list)
 
 
 class MasterySnapshotResponse(BaseModel):

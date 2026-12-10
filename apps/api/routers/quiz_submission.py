@@ -5,28 +5,40 @@ import uuid
 
 logger = logging.getLogger(__name__)
 
+from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import async_session, get_db
-from libs.exceptions import ValidationError
+from libs.exceptions import AppError, LLMUnavailableError, ValidationError
 from models.practice import PracticeProblem, PracticeResult
 from models.user import User
 from schemas.quiz import (
     AnswerResponse,
     BatchArchiveRequest,
+    GenerateExplanationRequest,
+    GenerateExplanationResponse,
     MasterySnapshotResponse,
     ProblemDetailResponse,
     ProblemResponse,
     ProblemUpdateRequest,
     SubmitAnswerRequest,
+    UpdateCoverageRequest,
+    UpdateCoverageResponse,
 )
 from services.auth.dependency import get_current_user
 from services.course_access import get_course_or_404
 from services.practice.answers import grade_select_all_answer, grade_text_answer
 from services.practice.annotation import normalize_question_options
+from services.practice.explanation_service import (
+    DEFAULT_EXPLANATION_TIMEOUT_SECONDS,
+    apply_cached_explanation,
+    ensure_problem_explanation,
+    generate_explanation_text,
+)
+from services.practice.note_coverage import set_problem_coverage_status
 from services.practice.problem_repo import (
     archive_problem,
     batch_archive_problems as batch_archive_problems_repo,
@@ -114,11 +126,56 @@ async def delete_problem(
     return {"archived": True, "problem_id": str(problem.id)}
 
 
-@router.get("/{course_id}", response_model=list[ProblemResponse], summary="List practice problems", description="Return paginated practice problems for a course, optionally scoped to a content node subtree.")
+@router.post(
+    "/problems/{problem_id}/explanation",
+    response_model=GenerateExplanationResponse,
+    summary="Get or generate cached problem explanation",
+    description="Return existing explanation if cached, or generate once via LLM and persist it.",
+)
+async def generate_problem_explanation(
+    problem_id: uuid.UUID,
+    body: GenerateExplanationRequest | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    force = bool(body.force) if body is not None else False
+    problem = await get_owned_problem_or_404(db, problem_id, user.id, include_archived=False)
+    outcome = await ensure_problem_explanation(db, problem, force=force)
+    if not outcome.cached:
+        await db.commit()
+    return GenerateExplanationResponse(
+        problem_id=problem.id,
+        explanation=outcome.explanation,
+        cached=outcome.cached,
+        source=outcome.source,  # type: ignore[arg-type]
+    )
+
+
+@router.patch(
+    "/problems/{problem_id}/coverage",
+    response_model=UpdateCoverageResponse,
+    summary="Confirm note coverage decision",
+    description="Mark an imported problem as out_of_scope, missing_note, or covered.",
+)
+async def update_problem_coverage(
+    problem_id: uuid.UUID,
+    body: UpdateCoverageRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    problem = await get_owned_problem_or_404(db, problem_id, user.id, include_archived=False)
+    updated = set_problem_coverage_status(problem, status=body.status, note=body.note)
+    await db.commit()
+    return UpdateCoverageResponse(problem_id=problem.id, note_coverage=updated)
+
+
+@router.get("/{course_id}", response_model=list[ProblemResponse], summary="List practice problems", description="Return paginated practice problems for a course, optionally scoped to a content node subtree, source category, or note coverage status.")
 async def list_problems(
     course_id: uuid.UUID,
     content_node_id: uuid.UUID | None = Query(default=None),
     include_descendants: bool = Query(default=True),
+    source: Literal["all", "imported", "ai_generated"] = Query(default="all"),
+    coverage_status: Literal["all", "covered", "uncovered", "out_of_scope", "missing_note", "unchecked"] = Query(default="all"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     user: User = Depends(get_current_user),
@@ -132,6 +189,8 @@ async def list_problems(
         content_node_id=content_node_id,
         include_descendants=include_descendants,
         include_diagnostic=False,
+        source_category=None if source == "all" else source,
+        coverage_status=None if coverage_status == "all" else coverage_status,
         limit=limit,
         offset=offset,
     )
@@ -347,6 +406,38 @@ async def submit_answer(
 
     await db.commit()
 
+    # Cache-Once 解析：主事务已提交释放 SQLite 写锁；若该题尚无持久化解析，则以短超时生成一次并独立短事务回写
+    final_explanation = (problem.explanation or "").strip() or None
+    explanation_cached: bool | None = True if final_explanation else None
+    if not final_explanation:
+        try:
+            generated_explanation = await generate_explanation_text(
+                db,
+                problem,
+                timeout_seconds=DEFAULT_EXPLANATION_TIMEOUT_SECONDS,
+            )
+            apply_cached_explanation(problem, generated_explanation)
+            pr.ai_explanation = generated_explanation
+            if wa is not None:
+                wa.explanation = generated_explanation
+            await db.commit()
+            final_explanation = generated_explanation
+            explanation_cached = False
+        except (
+            AppError,
+            LLMUnavailableError,
+            SQLAlchemyError,
+            TimeoutError,
+            RuntimeError,
+            OSError,
+            ValueError,
+        ):
+            logger.warning("Auto explanation generation failed (best-effort) for problem %s", problem.id)
+            warnings.append("explanation_generation_failed")
+        except Exception:
+            logger.exception("Unexpected error during auto explanation generation for problem %s", problem.id)
+            warnings.append("explanation_generation_failed")
+
     if not is_correct and wa:
         background_tasks.add_task(_auto_derive_diagnostic, wa.id, user.id)
         # Auto-detect confusion pairs from accumulated wrong answers
@@ -376,7 +467,8 @@ async def submit_answer(
     return AnswerResponse(
         is_correct=is_correct,
         correct_answer=problem.correct_answer,
-        explanation=problem.explanation,
+        explanation=final_explanation,
+        explanation_cached=explanation_cached,
         prerequisite_gaps=prerequisite_gaps,
         warnings=warnings,
     )

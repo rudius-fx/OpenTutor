@@ -71,14 +71,25 @@ async def replace_markdown_content_nodes(
     if old_ids:
         prob_rows = (
             await db.execute(
-                select(PracticeProblem.id, PracticeProblem.content_node_id, PracticeProblem.is_archived).where(
-                    PracticeProblem.content_node_id.in_(old_ids)
-                )
+                select(
+                    PracticeProblem.id,
+                    PracticeProblem.content_node_id,
+                    PracticeProblem.is_archived,
+                    PracticeProblem.locked,
+                    PracticeProblem.source,
+                ).where(PracticeProblem.content_node_id.in_(old_ids))
             )
         ).all()
-        active_problem_ids = [r.id for r in prob_rows if not r.is_archived]
+        # 关键保护：用户导入原题（source=="imported"）或显式锁定的题目绝不在同步笔记时自动归档
+        archivable_problem_ids = [
+            r.id
+            for r in prob_rows
+            if not r.is_archived and not r.locked and r.source != "imported"
+        ]
+        archivable_set = set(archivable_problem_ids)
         for r in prob_rows:
-            if not r.is_archived and r.content_node_id in old_id_to_title:
+            will_archive = archive_old_problems and (r.id in archivable_set)
+            if not r.is_archived and not will_archive and r.content_node_id in old_id_to_title:
                 problem_old_titles[r.id] = old_id_to_title[r.content_node_id]
 
         prog_rows = (
@@ -105,14 +116,14 @@ async def replace_markdown_content_nodes(
             if r.content_node_id in old_id_to_title:
                 knowledge_old_titles[r.id] = old_id_to_title[r.content_node_id]
 
-        # 解除 PracticeProblem 外键（仅显式要求时才归档未归档旧题）
-        if archive_old_problems and active_problem_ids:
+        # 解除 PracticeProblem 外键（仅显式要求时才归档可归档旧题，跳过 locked/imported 原题）
+        if archive_old_problems and archivable_problem_ids:
             await db.execute(
                 PracticeProblem.__table__.update()
-                .where(PracticeProblem.id.in_(active_problem_ids))
+                .where(PracticeProblem.id.in_(archivable_problem_ids))
                 .values(is_archived=True, content_node_id=None)
             )
-            archived_problems = len(active_problem_ids)
+            archived_problems = len(archivable_problem_ids)
         await db.execute(
             PracticeProblem.__table__.update()
             .where(PracticeProblem.content_node_id.in_(old_ids))
@@ -189,7 +200,7 @@ async def replace_markdown_content_nodes(
     root_node_id = next((n.id for n in nodes if n.parent_id is None), nodes[0].id)
 
     relinked_problems = 0
-    if not archive_old_problems and problem_old_titles:
+    if problem_old_titles:
         for pid, old_title in problem_old_titles.items():
             target_id = unique_title_to_id.get(old_title)
             if target_id is not None:

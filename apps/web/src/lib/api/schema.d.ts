@@ -2155,6 +2155,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/quiz/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import original practice problems
+         * @description Import existing problems verbatim from structured items, JSON, CSV, or numbered text/Markdown with optional dry-run preview and note coverage audit.
+         */
+        post: operations["import_problems_api_quiz_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/quiz/import-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import original practice problems from file
+         * @description Upload .txt, .md, .json, .csv, .docx, or .pdf to parse and import original problems verbatim.
+         */
+        post: operations["import_problems_file_api_quiz_import_file_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/quiz/pretest/answer": {
         parameters: {
             query?: never;
@@ -2243,6 +2283,46 @@ export interface paths {
         patch: operations["update_problem_api_quiz_problems__problem_id__patch"];
         trace?: never;
     };
+    "/api/quiz/problems/{problem_id}/coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Confirm note coverage decision
+         * @description Mark an imported problem as out_of_scope, missing_note, or covered.
+         */
+        patch: operations["update_problem_coverage_api_quiz_problems__problem_id__coverage_patch"];
+        trace?: never;
+    };
+    "/api/quiz/problems/{problem_id}/explanation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Get or generate cached problem explanation
+         * @description Return existing explanation if cached, or generate once via LLM and persist it.
+         */
+        post: operations["generate_problem_explanation_api_quiz_problems__problem_id__explanation_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/quiz/save-generated": {
         parameters: {
             query?: never;
@@ -2292,11 +2372,31 @@ export interface paths {
         };
         /**
          * List practice problems
-         * @description Return paginated practice problems for a course, optionally scoped to a content node subtree.
+         * @description Return paginated practice problems for a course, optionally scoped to a content node subtree, source category, or note coverage status.
          */
         get: operations["list_problems_api_quiz__course_id__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/quiz/{course_id}/check-note-coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Batch check note coverage for imported problems
+         * @description Re-evaluate whether imported problems' knowledge points appear in current course notes.
+         */
+        post: operations["batch_check_note_coverage_api_quiz__course_id__check_note_coverage_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3084,6 +3184,8 @@ export interface components {
             correct_answer: string | null;
             /** Explanation */
             explanation: string | null;
+            /** Explanation Cached */
+            explanation_cached?: boolean | null;
             /** Is Correct */
             is_correct: boolean;
             /** Prerequisite Gaps */
@@ -3202,6 +3304,38 @@ export interface components {
         BlockEventsRequest: {
             /** Events */
             events?: components["schemas"]["BlockEvent"][];
+        };
+        /** Body_import_problems_file_api_quiz_import_file_post */
+        Body_import_problems_file_api_quiz_import_file_post: {
+            /**
+             * Check Coverage
+             * @default true
+             */
+            check_coverage: boolean;
+            /** Content Node Id */
+            content_node_id?: string | null;
+            /**
+             * Course Id
+             * Format: uuid
+             */
+            course_id: string;
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+            /** File */
+            file: string;
+            /**
+             * Skip Duplicates
+             * @default true
+             */
+            skip_duplicates: boolean;
+            /**
+             * Use Llm Parser
+             * @default false
+             */
+            use_llm_parser: boolean;
         };
         /** Body_scrape_url_api_content_url_post */
         Body_scrape_url_api_content_url_post: {
@@ -3325,6 +3459,42 @@ export interface components {
             tab_context?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** CheckCoverageItemResponse */
+        CheckCoverageItemResponse: {
+            note_coverage: components["schemas"]["NoteCoverageResponse"];
+            /** Problem Id */
+            problem_id: string;
+        };
+        /** CheckCoverageRequest */
+        CheckCoverageRequest: {
+            /**
+             * Include Out Of Scope
+             * @default false
+             */
+            include_out_of_scope: boolean;
+            /**
+             * Only Imported
+             * @default true
+             */
+            only_imported: boolean;
+            /** Problem Ids */
+            problem_ids?: string[] | null;
+        };
+        /** CheckCoverageResponse */
+        CheckCoverageResponse: {
+            /** Checked */
+            checked: number;
+            /** Covered */
+            covered: number;
+            /** Items */
+            items?: components["schemas"]["CheckCoverageItemResponse"][];
+            /** Knowledge Node Count */
+            knowledge_node_count: number;
+            /** Skipped Out Of Scope */
+            skipped_out_of_scope: number;
+            /** Uncovered */
+            uncovered: number;
         };
         /** ContentNodeResponse */
         ContentNodeResponse: {
@@ -3741,6 +3911,31 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** GenerateExplanationRequest */
+        GenerateExplanationRequest: {
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+        };
+        /** GenerateExplanationResponse */
+        GenerateExplanationResponse: {
+            /** Cached */
+            cached: boolean;
+            /** Explanation */
+            explanation: string;
+            /**
+             * Problem Id
+             * Format: uuid
+             */
+            problem_id: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "provided" | "ai_cached";
+        };
         /** GenerateRequest */
         GenerateRequest: {
             /** Content Node Id */
@@ -3777,6 +3972,129 @@ export interface components {
              * @default image/png
              */
             media_type: string;
+        };
+        /** ImportFailureResponse */
+        ImportFailureResponse: {
+            /** Index */
+            index: number;
+            /** Reason */
+            reason: string;
+            /**
+             * Snippet
+             * @default
+             */
+            snippet: string;
+        };
+        /** ImportPreviewItem */
+        ImportPreviewItem: {
+            /** Correct Answer */
+            correct_answer?: string | null;
+            /**
+             * Difficulty Layer
+             * @default 2
+             */
+            difficulty_layer: number;
+            /**
+             * Has Explanation
+             * @default false
+             */
+            has_explanation: boolean;
+            /** Index */
+            index: number;
+            /** Knowledge Points */
+            knowledge_points?: string[];
+            /** Options */
+            options?: {
+                [key: string]: string;
+            } | null;
+            /** Question */
+            question: string;
+            /** Question Type */
+            question_type: string;
+        };
+        /** ImportProblemItem */
+        ImportProblemItem: {
+            /** Content Node Id */
+            content_node_id?: string | null;
+            /** Correct Answer */
+            correct_answer?: string | null;
+            /** Difficulty Layer */
+            difficulty_layer?: number | null;
+            /** Explanation */
+            explanation?: string | null;
+            /** Knowledge Points */
+            knowledge_points?: string[] | string | null;
+            /** Options */
+            options?: {
+                [key: string]: string;
+            } | string[] | null;
+            /** Question */
+            question: string;
+            /** Question Type */
+            question_type?: string | null;
+        };
+        /** ImportProblemsRequest */
+        ImportProblemsRequest: {
+            /**
+             * Check Coverage
+             * @default true
+             */
+            check_coverage: boolean;
+            /** Content Node Id */
+            content_node_id?: string | null;
+            /**
+             * Course Id
+             * Format: uuid
+             */
+            course_id: string;
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+            /**
+             * Format
+             * @default auto
+             * @enum {string}
+             */
+            format: "auto" | "json" | "csv" | "text";
+            /** Items */
+            items?: components["schemas"]["ImportProblemItem"][] | null;
+            /** Raw Text */
+            raw_text?: string | null;
+            /**
+             * Skip Duplicates
+             * @default true
+             */
+            skip_duplicates: boolean;
+            /**
+             * Use Llm Parser
+             * @default false
+             */
+            use_llm_parser: boolean;
+        };
+        /** ImportProblemsResponse */
+        ImportProblemsResponse: {
+            /** Coverage Summary */
+            coverage_summary?: {
+                [key: string]: number;
+            };
+            /** Created Count */
+            created_count: number;
+            /** Detected Format */
+            detected_format: string;
+            /** Dry Run */
+            dry_run: boolean;
+            /** Failed Items */
+            failed_items?: components["schemas"]["ImportFailureResponse"][];
+            /** Parsed Count */
+            parsed_count: number;
+            /** Preview Items */
+            preview_items?: components["schemas"]["ImportPreviewItem"][];
+            /** Problems */
+            problems?: components["schemas"]["ProblemResponse"][];
+            /** Skipped Duplicates */
+            skipped_duplicates: number;
         };
         /** InterventionFeedback */
         InterventionFeedback: {
@@ -4029,6 +4347,28 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** NoteCoverageResponse */
+        NoteCoverageResponse: {
+            /** Checked At */
+            checked_at?: string | null;
+            /** Matched Keywords */
+            matched_keywords?: string[];
+            /** Matched Node Ids */
+            matched_node_ids?: string[];
+            /** Matched Node Titles */
+            matched_node_titles?: string[];
+            /** Missing Concepts */
+            missing_concepts?: string[];
+            /** Note */
+            note?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "covered" | "uncovered" | "out_of_scope" | "missing_note";
+            /** User Confirmed At */
+            user_confirmed_at?: string | null;
+        };
         /**
          * NotificationResponse
          * @description Single notification item returned by the list endpoint.
@@ -4228,12 +4568,18 @@ export interface components {
             /** Explanation */
             explanation?: string | null;
             /**
+             * Has Explanation
+             * @default false
+             */
+            has_explanation: boolean;
+            /**
              * Id
              * Format: uuid
              */
             id: string;
             /** Knowledge Points */
             knowledge_points?: string[] | null;
+            note_coverage?: components["schemas"]["NoteCoverageResponse"] | null;
             /** Options */
             options: {
                 [key: string]: string;
@@ -4248,6 +4594,19 @@ export interface components {
             question: string;
             /** Question Type */
             question_type: string;
+            /** Source */
+            source?: string | null;
+            /**
+             * Source Category
+             * @default ai_generated
+             * @enum {string}
+             */
+            source_category: "imported" | "ai_generated";
+            /**
+             * Source Weight
+             * @default 1
+             */
+            source_weight: number;
         };
         /** ProblemResponse */
         ProblemResponse: {
@@ -4256,10 +4615,16 @@ export interface components {
             /** Difficulty Layer */
             difficulty_layer?: number | null;
             /**
+             * Has Explanation
+             * @default false
+             */
+            has_explanation: boolean;
+            /**
              * Id
              * Format: uuid
              */
             id: string;
+            note_coverage?: components["schemas"]["NoteCoverageResponse"] | null;
             /** Options */
             options: {
                 [key: string]: string;
@@ -4274,6 +4639,19 @@ export interface components {
             question: string;
             /** Question Type */
             question_type: string;
+            /** Source */
+            source?: string | null;
+            /**
+             * Source Category
+             * @default ai_generated
+             * @enum {string}
+             */
+            source_category: "imported" | "ai_generated";
+            /**
+             * Source Weight
+             * @default 1
+             */
+            source_weight: number;
         };
         /** ProblemUpdateRequest */
         ProblemUpdateRequest: {
@@ -4679,6 +5057,25 @@ export interface components {
              * @default bearer
              */
             token_type: string;
+        };
+        /** UpdateCoverageRequest */
+        UpdateCoverageRequest: {
+            /** Note */
+            note?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "covered" | "out_of_scope" | "missing_note";
+        };
+        /** UpdateCoverageResponse */
+        UpdateCoverageResponse: {
+            note_coverage: components["schemas"]["NoteCoverageResponse"];
+            /**
+             * Problem Id
+             * Format: uuid
+             */
+            problem_id: string;
         };
         /** UpdateFlashcardRequest */
         UpdateFlashcardRequest: {
@@ -12980,6 +13377,156 @@ export interface operations {
             };
         };
     };
+    import_problems_api_quiz_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportProblemsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportProblemsResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    import_problems_file_api_quiz_import_file_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_import_problems_file_api_quiz_import_file_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportProblemsResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     pretest_answer_api_quiz_pretest_answer_post: {
         parameters: {
             query?: never;
@@ -13428,6 +13975,160 @@ export interface operations {
             };
         };
     };
+    update_problem_coverage_api_quiz_problems__problem_id__coverage_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                problem_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCoverageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateCoverageResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    generate_problem_explanation_api_quiz_problems__problem_id__explanation_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                problem_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["GenerateExplanationRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenerateExplanationResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     save_generated_quiz_api_quiz_save_generated_post: {
         parameters: {
             query?: never;
@@ -13583,6 +14284,8 @@ export interface operations {
             query?: {
                 content_node_id?: string | null;
                 include_descendants?: boolean;
+                source?: "all" | "imported" | "ai_generated";
+                coverage_status?: "all" | "covered" | "uncovered" | "out_of_scope" | "missing_note" | "unchecked";
                 limit?: number;
                 offset?: number;
             };
@@ -13601,6 +14304,83 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProblemResponse"][];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    batch_check_note_coverage_api_quiz__course_id__check_note_coverage_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CheckCoverageRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckCoverageResponse"];
                 };
             };
             /** @description Not authenticated */

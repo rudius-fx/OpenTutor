@@ -1,0 +1,166 @@
+"""原题轻量导入与课程笔记覆盖批量复检路由。"""
+
+from __future__ import annotations
+
+import uuid
+
+from fastapi import APIRouter, Depends, File, Form, UploadFile
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from database import get_db
+from libs.exceptions import ValidationError
+from models.user import User
+from schemas.quiz import (
+    CheckCoverageItemResponse,
+    CheckCoverageRequest,
+    CheckCoverageResponse,
+    ImportFailureResponse,
+    ImportPreviewItem,
+    ImportProblemsRequest,
+    ImportProblemsResponse,
+    ProblemResponse,
+)
+from services.auth.dependency import get_current_user
+from services.course_access import get_course_or_404
+from services.practice.importer import (
+    MAX_IMPORT_FILE_BYTES,
+    ImportResult,
+    extract_text_from_upload_bytes,
+    import_practice_problems,
+)
+from services.practice.note_coverage import check_course_note_coverage
+
+router = APIRouter()
+
+_UPLOAD_CHUNK_BYTES = 256 * 1024  # 256 KB
+
+
+def _serialize_import_result(res: ImportResult) -> ImportProblemsResponse:
+    return ImportProblemsResponse(
+        dry_run=res.dry_run,
+        detected_format=res.detected_format,
+        parsed_count=res.parsed_count,
+        created_count=res.created_count,
+        skipped_duplicates=res.skipped_duplicates,
+        failed_items=[
+            ImportFailureResponse(index=f.index, reason=f.reason, snippet=f.snippet)
+            for f in res.failed_items
+        ],
+        preview_items=[ImportPreviewItem(**item) for item in res.preview_items],
+        problems=[ProblemResponse.model_validate(p) for p in res.created_problems],
+        coverage_summary=res.coverage_summary,
+    )
+
+
+async def _read_upload_bounded(file: UploadFile, max_bytes: int = MAX_IMPORT_FILE_BYTES) -> bytes:
+    """分块流式读取上传文件，超限时立即中止避免无界内存消耗。"""
+    buffer = bytearray()
+    while True:
+        chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        buffer.extend(chunk)
+        if len(buffer) > max_bytes:
+            raise ValidationError(
+                f"Uploaded file exceeds size limit ({max_bytes // (1024 * 1024)}MB)."
+            )
+    return bytes(buffer)
+
+
+@router.post(
+    "/import",
+    response_model=ImportProblemsResponse,
+    summary="Import original practice problems",
+    description="Import existing problems verbatim from structured items, JSON, CSV, or numbered text/Markdown with optional dry-run preview and note coverage audit.",
+)
+async def import_problems(
+    body: ImportProblemsRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_or_404(db, body.course_id, user_id=user.id)
+    result = await import_practice_problems(
+        db,
+        course_id=body.course_id,
+        items=[item.model_dump() for item in body.items] if body.items is not None else None,
+        raw_text=body.raw_text,
+        input_format=body.format,
+        content_node_id=body.content_node_id,
+        skip_duplicates=body.skip_duplicates,
+        dry_run=body.dry_run,
+        check_coverage=body.check_coverage,
+        use_llm_parser=body.use_llm_parser,
+    )
+    if not body.dry_run and result.created_count > 0:
+        await db.commit()
+    return _serialize_import_result(result)
+
+
+@router.post(
+    "/import-file",
+    response_model=ImportProblemsResponse,
+    summary="Import original practice problems from file",
+    description="Upload .txt, .md, .json, .csv, .docx, or .pdf to parse and import original problems verbatim.",
+)
+async def import_problems_file(
+    course_id: uuid.UUID = Form(...),
+    file: UploadFile = File(...),
+    content_node_id: uuid.UUID | None = Form(default=None),
+    skip_duplicates: bool = Form(default=True),
+    dry_run: bool = Form(default=False),
+    check_coverage: bool = Form(default=True),
+    use_llm_parser: bool = Form(default=False),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_or_404(db, course_id, user_id=user.id)
+    data = await _read_upload_bounded(file)
+    raw_text, format_hint = await extract_text_from_upload_bytes(file.filename, data)
+    result = await import_practice_problems(
+        db,
+        course_id=course_id,
+        raw_text=raw_text,
+        input_format=format_hint,
+        content_node_id=content_node_id,
+        skip_duplicates=skip_duplicates,
+        dry_run=dry_run,
+        check_coverage=check_coverage,
+        use_llm_parser=use_llm_parser,
+        filename=file.filename,
+    )
+    if not dry_run and result.created_count > 0:
+        await db.commit()
+    return _serialize_import_result(result)
+
+
+@router.post(
+    "/{course_id}/check-note-coverage",
+    response_model=CheckCoverageResponse,
+    summary="Batch check note coverage for imported problems",
+    description="Re-evaluate whether imported problems' knowledge points appear in current course notes.",
+)
+async def batch_check_note_coverage(
+    course_id: uuid.UUID,
+    body: CheckCoverageRequest | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_or_404(db, course_id, user_id=user.id)
+    req = body or CheckCoverageRequest()
+    report = await check_course_note_coverage(
+        db,
+        course_id,
+        problem_ids=req.problem_ids,
+        only_imported=req.only_imported,
+        include_out_of_scope=req.include_out_of_scope,
+    )
+    if report["checked"] > 0:
+        await db.commit()
+    return CheckCoverageResponse(
+        checked=report["checked"],
+        covered=report["covered"],
+        uncovered=report["uncovered"],
+        skipped_out_of_scope=report["skipped_out_of_scope"],
+        knowledge_node_count=report["knowledge_node_count"],
+        items=[CheckCoverageItemResponse(**item) for item in report["items"]],
+    )
