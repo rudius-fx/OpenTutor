@@ -4,6 +4,7 @@ import { Suspense, useMemo } from "react";
 import Link from "next/link";
 import { X, Check, Sparkles, Maximize2, AlertTriangle, Lock } from "lucide-react";
 import { ErrorBoundary } from "@/components/shared/error-boundary";
+import { BLOCK_COMPONENTS } from "./block-components";
 import { BLOCK_REGISTRY, blockLabel } from "@/lib/block-system/registry";
 import type { BlockInstance, BlockType, LearningMode } from "@/lib/block-system/types";
 import { updateUnlockContext, isBlockUnlocked, getUnlockContext } from "@/lib/block-system/feature-unlock";
@@ -58,9 +59,8 @@ export function BlockWrapper({ block, courseId, aiActionsEnabled }: BlockWrapper
   }, [block.type, courseId, courses.length, currentMode]);
 
   const entry = BLOCK_REGISTRY[block.type];
-  if (!entry) return null;
-
-  const Component = entry.component;
+  const Component = BLOCK_COMPONENTS[block.type];
+  if (!entry || !Component) return null;
   const isAgent = block.source === "agent";
   const needsApproval = isAgent && block.agentMeta?.needsApproval;
   const insightType = block.type === "agent_insight" ? (block.config.insightType as string | undefined) : undefined;
