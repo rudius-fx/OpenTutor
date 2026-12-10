@@ -1,0 +1,75 @@
+"""闪卡接口请求与响应 Pydantic 模型。"""
+
+import uuid
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class GenerateRequest(BaseModel):
+    course_id: uuid.UUID
+    content_node_id: uuid.UUID | None = None
+    count: int = 5
+    mode: str | None = None  # learning mode: course_following, self_paced, exam_prep, maintenance
+
+
+class ReviewRequest(BaseModel):
+    card: dict
+    rating: int = Field(ge=1, le=4)  # 1=Again, 2=Hard, 3=Good, 4=Easy
+    batch_id: uuid.UUID | None = None
+    card_index: int | None = Field(default=None, ge=0)
+
+
+class SaveGeneratedFlashcardsRequest(BaseModel):
+    course_id: uuid.UUID
+    cards: list[dict]
+    title: str | None = None
+    replace_batch_id: uuid.UUID | None = None
+    content_node_id: uuid.UUID | None = None
+
+
+class UpdateFlashcardRequest(BaseModel):
+    front: str | None = Field(default=None, max_length=5000)
+    back: str | None = Field(default=None, max_length=5000)
+    difficulty: Literal["easy", "medium", "hard"] | None = None
+
+
+class CardRef(BaseModel):
+    batch_id: uuid.UUID
+    card_index: int = Field(ge=0)
+
+
+class BatchArchiveCardsRequest(BaseModel):
+    items: list[CardRef] = Field(min_length=1, max_length=200)
+
+
+class FlashcardArchiveResponse(BaseModel):
+    archived: bool
+    batch_id: str
+    card_index: int
+
+
+class BatchArchiveCardItem(BaseModel):
+    batch_id: str
+    card_index: int
+
+
+class BatchArchiveCardsResponse(BaseModel):
+    archived_count: int
+    items: list[BatchArchiveCardItem]
+
+
+class FlashcardMutationResponse(BaseModel):
+    """单卡编辑返回值：允许透传卡片原有扩展字段（如 knowledge_points/concepts）。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str | None = None
+    front: str
+    back: str
+    difficulty: str | None = None
+    fsrs: dict[str, Any] | None = None
+    course_id: str | None = None
+    content_node_id: str | None = None
+    batch_id: str
+    card_index: int

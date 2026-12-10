@@ -44,7 +44,7 @@ def _extract_frontend_api_paths() -> list[tuple[str, str]]:
 
     extracted: set[tuple[str, str]] = set()
     for ts_file in _frontend_api_client_dir().glob("*.ts"):
-        if ts_file.name.endswith(".test.ts"):
+        if ts_file.name.endswith(".test.ts") or ts_file.name.endswith(".d.ts"):
             continue
         text = ts_file.read_text(encoding="utf-8")
 

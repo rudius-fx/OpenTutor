@@ -1,12 +1,11 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
 import { useCallback, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useWorkspaceStore } from "@/store/workspace";
 import { useRovingTabindex } from "@/hooks/use-roving-tabindex";
 import { BLOCK_REGISTRY, blockLabel as registryLabel } from "@/lib/block-system/registry";
-import { useLocale } from "@/lib/i18n-context";
+import { useLocale, useT } from "@/lib/i18n-context";
 import { BlockWrapper } from "./block-wrapper";
 import { BlockPalette } from "./block-palette";
 import { cn } from "@/lib/utils";
@@ -18,6 +17,7 @@ interface BlockGridProps {
 
 export function BlockGrid({ courseId, aiActionsEnabled }: BlockGridProps) {
   const { locale } = useLocale();
+  const t = useT();
   const blocks = useWorkspaceStore((s) => s.spaceLayout.blocks);
   const columns = useWorkspaceStore((s) => s.spaceLayout.columns);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -47,7 +47,7 @@ export function BlockGrid({ courseId, aiActionsEnabled }: BlockGridProps) {
       <div
         ref={gridRef}
         role="list"
-        aria-label={translate("a11y.workspaceBlocks")}
+        aria-label={t("a11y.workspaceBlocks")}
         className="grid gap-5 max-sm:!grid-cols-1"
         style={{
           gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,

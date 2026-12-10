@@ -1,6 +1,5 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
 import { useCallback, useEffect, useState } from "react";
 import { useT } from "@/lib/i18n-context";
 import {
@@ -191,7 +190,7 @@ export function GraphView({ courseId, focusTerms, maxNodes = 20 }: GraphViewProp
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         className="w-full h-full min-h-0 bg-background"
         role="img"
-        aria-label={translate("a11y.knowledgeGraph")}
+        aria-label={t("a11y.knowledgeGraph")}
       >
         {edges.map((edge) => {
           const source = nodeById.get(edge.source);

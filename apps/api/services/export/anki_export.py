@@ -33,25 +33,22 @@ async def export_flashcards_to_anki(
     """
     import genanki
 
-    from models.generated_asset import GeneratedAsset
     from models.course import Course
+    from services.spaced_repetition.flashcard_store import (
+        iter_active_cards,
+        list_active_flashcard_batches,
+    )
 
     # Get course name for deck title and tags
     course = (await db.execute(select(Course).where(Course.id == course_id))).scalar_one_or_none()
     course_name = course.name if course else "OpenTutor"
 
-    # Fetch flashcard batches
-    stmt = select(GeneratedAsset).where(
-        GeneratedAsset.user_id == user_id,
-        GeneratedAsset.course_id == course_id,
-        GeneratedAsset.asset_type.in_(("flashcards", "flashcard")),
-        GeneratedAsset.is_archived.is_(False),
+    batches = await list_active_flashcard_batches(
+        db,
+        user_id=user_id,
+        course_id=course_id,
+        batch_id=batch_id,
     )
-    if batch_id:
-        stmt = stmt.where(GeneratedAsset.batch_id == batch_id)
-
-    result = await db.execute(stmt)
-    batches = result.scalars().all()
 
     # Build genanki model with stable IDs
     model_id = _stable_id(f"opentutor-model-{course_id}")
@@ -75,12 +72,9 @@ async def export_flashcards_to_anki(
 
     card_count = 0
     for batch in batches:
-        cards = (batch.content or {}).get("cards", [])
-        for card in cards:
-            if not isinstance(card, dict) or card.get("is_archived") is True:
-                continue
-            front = card.get("front", "").strip()
-            back = card.get("back", "").strip()
+        for _, card in iter_active_cards(batch):
+            front = (card.get("front") or "").strip()
+            back = (card.get("back") or "").strip()
             if front and back:
                 note = genanki.Note(model=model, fields=[front, back], tags=[tag])
                 deck.add_note(note)

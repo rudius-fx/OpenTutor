@@ -1,6 +1,6 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n-context";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { listStudyGoals, type StudyGoal } from "@/lib/api";
@@ -24,6 +24,7 @@ const MONTH_NAMES = [
 const DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 export function CalendarView({ courseId }: CalendarViewProps) {
+  const t = useT();
   const [goals, setGoals] = useState<StudyGoal[]>([]);
   const [currentMonth, setCurrentMonth] = useState(() => {
     const now = new Date();
@@ -159,7 +160,7 @@ export function CalendarView({ courseId }: CalendarViewProps) {
       {/* Upcoming list below calendar */}
       {goals.filter((g) => g.target_date).length > 0 && (
         <div className="mt-4 border-t border-border/60 pt-3 space-y-1.5">
-          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">{translate("analytics.upcoming")}</h4>
+          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">{t("analytics.upcoming")}</h4>
           {goals
             .filter((g) => g.target_date)
             .sort((a, b) => new Date(a.target_date!).getTime() - new Date(b.target_date!).getTime())

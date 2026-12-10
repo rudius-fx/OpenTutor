@@ -1,18 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { useChatStore } from "./chat";
-import { toast } from "sonner";
+import { subscribeUiEvents } from "@/lib/ui-events";
 
 // Mock API functions
 vi.mock("@/lib/api", () => ({
   getChatSessionMessages: vi.fn(),
   listChatSessions: vi.fn(),
   streamChat: vi.fn(),
-}));
-
-vi.mock("sonner", () => ({
-  toast: {
-    warning: vi.fn(),
-  },
 }));
 
 vi.mock("@/lib/cache", () => ({
@@ -171,7 +165,12 @@ describe("useChatStore", () => {
       expect(useChatStore.getState().errorCategory).toBeNull();
     });
 
-    it("shows a toast when the stream emits a warning", async () => {
+    it("emits a warning UI event when the stream emits a warning", async () => {
+      const received: string[] = [];
+      const unsubscribe = subscribeUiEvents((event) => {
+        if (event.type === "warning") received.push(event.message);
+      });
+
       mockStreamChat.mockReturnValueOnce((async function* () {
         yield {
           type: "warning" as const,
@@ -185,9 +184,12 @@ describe("useChatStore", () => {
         };
       })());
 
-      await useChatStore.getState().sendMessage("c1", "help me understand recursion");
-
-      expect(toast.warning).toHaveBeenCalledWith("Advanced adaptation is temporarily unavailable.");
+      try {
+        await useChatStore.getState().sendMessage("c1", "help me understand recursion");
+        expect(received).toEqual(["Advanced adaptation is temporarily unavailable."]);
+      } finally {
+        unsubscribe();
+      }
     });
 
     it("detects a generated quiz draft only after the stream completes", async () => {

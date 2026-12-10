@@ -1,11 +1,12 @@
-"""Shared content-tree traversal utilities."""
+"""共享内容树子树遍历与有效内容节点筛选工具。"""
 
 import uuid
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.content import CourseContentTree
+from libs.exceptions import NotFoundError, ValidationError
+from models.content import CourseContentTree, INFO_CATEGORIES
 
 
 async def collect_subtree_nodes(
@@ -45,3 +46,59 @@ async def collect_subtree_nodes(
 
     _walk(root)
     return ordered
+
+
+async def resolve_allowed_node_ids(
+    db: AsyncSession,
+    course_id: uuid.UUID,
+    content_node_id: uuid.UUID | None,
+    *,
+    include_descendants: bool = True,
+) -> set[uuid.UUID] | None:
+    """解析节点作用域对应的允许节点 UUID 集合；节点不存在时抛 NotFoundError。"""
+    if content_node_id is None:
+        return None
+    subtree = await collect_subtree_nodes(db, course_id, content_node_id)
+    if subtree is None:
+        raise NotFoundError("Content node not found")
+    if include_descendants:
+        return {node.id for node in subtree}
+    return {content_node_id}
+
+
+async def select_subtree_content_nodes(
+    db: AsyncSession,
+    course_id: uuid.UUID,
+    content_node_id: uuid.UUID,
+    *,
+    min_root_chars: int = 100,
+) -> tuple[list[CourseContentTree], bool]:
+    """选择可用于出题/出卡的内容节点集合。
+
+    返回 ``(nodes, is_root_only)``：
+    - 当根节点自身有足够正文（>= ``min_root_chars``）或无非信息类有正文后代时，仅返回根节点；
+    - 否则返回整棵子树中全部非 ``INFO_CATEGORIES`` 且有正文的节点；
+    - 节点不存在抛 ``NotFoundError``，整棵子树无可出内容抛 ``ValidationError``。
+    """
+    subtree = await collect_subtree_nodes(db, course_id, content_node_id)
+    if subtree is None:
+        raise NotFoundError("Content node not found")
+
+    root_node = subtree[0]
+    root_text = (root_node.content or "").strip()
+    descendant_candidates = [
+        node
+        for node in subtree[1:]
+        if (node.content or "").strip() and node.content_category not in INFO_CATEGORIES
+    ]
+    if root_text and (len(root_text) >= min_root_chars or not descendant_candidates):
+        return [root_node], True
+
+    all_candidates = [
+        node
+        for node in subtree
+        if (node.content or "").strip() and node.content_category not in INFO_CATEGORIES
+    ]
+    if not all_candidates:
+        raise ValidationError("This section and its subsections have no readable content yet.")
+    return all_candidates, False

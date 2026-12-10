@@ -5,6 +5,7 @@
 import type { ChatAction, ChatMessageMetadata, ClarifyOption, PlanProgressEvent, BlockUpdateOp, CognitiveState } from "@/lib/api";
 import type { BlockType, BlockSize } from "@/lib/block-system/types";
 import { BLOCK_REGISTRY } from "@/lib/block-system/registry";
+import { emitAdaptationToast } from "@/lib/ui-events";
 
 function isValidBlockType(type: string): type is BlockType {
   return type in BLOCK_REGISTRY;
@@ -89,14 +90,9 @@ export async function applyBlockDecisions(
     if (batchOps.length > 0) {
       ws.batchUpdateBlocks(batchOps);
 
-      // Show adaptation toast with undo support
-      try {
-        const { showAdaptationToast } = await import("@/components/shared/adaptation-toast");
-        if (!isCurrent()) return;
-        showAdaptationToast(result.explanation, result.operations, () => ws.undoLayout(), result.interventionIds);
-      } catch (e) {
-        console.warn("[BlockDecisions] Toast notification failed:", e);
-      }
+      // 通过 UI 事件总线派发适配提示，避免 Store 反向依赖 React 组件
+      if (!isCurrent()) return;
+      emitAdaptationToast(result.explanation, result.operations, () => ws.undoLayout(), result.interventionIds);
     }
   } catch (e) {
     console.error("[BlockDecisions] Failed to apply block decisions:", e);

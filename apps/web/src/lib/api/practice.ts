@@ -1,6 +1,7 @@
 import { request } from "./client";
 
 import type { GeneratedBatchSummaryBase, JsonObject, SavedGeneratedAsset } from "./client";
+import type { components } from "./schema";
 
 // ── Wrong Answers ──
 
@@ -322,16 +323,11 @@ export interface Flashcard {
   is_archived?: boolean;
 }
 
-export interface UpdateFlashcardPayload {
-  front?: string;
-  back?: string;
-  difficulty?: "easy" | "medium" | "hard";
-}
-
-export interface FlashcardRef {
-  batch_id: string;
-  card_index: number;
-}
+// 以下闪卡管理契约直接由 FastAPI OpenAPI（src/lib/api/schema.d.ts）衍生
+export type UpdateFlashcardPayload = components["schemas"]["UpdateFlashcardRequest"];
+export type FlashcardRef = components["schemas"]["CardRef"];
+export type ArchiveFlashcardResponse = components["schemas"]["FlashcardArchiveResponse"];
+export type BatchArchiveFlashcardsResponse = components["schemas"]["BatchArchiveCardsResponse"];
 
 export async function generateFlashcards(
   courseId: string,
@@ -445,7 +441,7 @@ export async function updateFlashcard(
 export async function archiveFlashcard(
   batchId: string,
   cardIndex: number,
-): Promise<{ archived: boolean; batch_id: string; card_index: number }> {
+): Promise<ArchiveFlashcardResponse> {
   return request(`/flashcards/cards/${batchId}/${cardIndex}`, {
     method: "DELETE",
   });
@@ -453,7 +449,7 @@ export async function archiveFlashcard(
 
 export async function batchArchiveFlashcards(
   items: FlashcardRef[],
-): Promise<{ archived_count: number; items: FlashcardRef[] }> {
+): Promise<BatchArchiveFlashcardsResponse> {
   return request("/flashcards/cards/batch-archive", {
     method: "POST",
     body: JSON.stringify({ items }),

@@ -1,6 +1,6 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n-context";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import type { WrongAnswer } from "@/lib/api";
@@ -37,6 +37,7 @@ export function WrongAnswerCard({
   onDerive,
   onDiagnosticAnswer,
 }: WrongAnswerCardProps) {
+  const t = useT();
   const optionKeys = Object.keys(draft?.options ?? {}).sort();
 
   return (
@@ -58,7 +59,7 @@ export function WrongAnswerCard({
           <Button
             size="sm"
             variant="ghost"
-            aria-label={translate("a11y.markMastered")}
+            aria-label={t("a11y.markMastered")}
             onClick={() => void onMarkMastered(item)}
             disabled={markingId === item.id || !item.correct_answer}
           >
@@ -68,7 +69,7 @@ export function WrongAnswerCard({
             data-testid={`derive-${item.id}`}
             size="sm"
             variant="outline"
-            aria-label={translate("a11y.deriveQuestion")}
+            aria-label={t("a11y.deriveQuestion")}
             onClick={() => void onDerive(item.id)}
             disabled={!aiActionsEnabled || derivingId === item.id}
           >

@@ -15,7 +15,6 @@ Sprint overlay (D3) lives in ``services/sprint.py``. It may only re-rank this
 queue — it never rewrites a stored interval.
 """
 
-import json
 import math
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -26,12 +25,19 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
+from libs.datetime_utils import as_utc
 from models.course import Course
 from models.generated_asset import GeneratedAsset
 from models.practice import PracticeProblem
 from models.problem_srs import ProblemSRS
 from models.user import User
 from services.auth.dependency import get_current_user
+from services.spaced_repetition.flashcard_store import (
+    FLASHCARD_ASSET_TYPES,
+    iter_active_cards,
+    parse_card_due,
+    parse_flashcard_asset,
+)
 from services.sprint import SprintInfo, rank_key, sprint_info
 
 router = APIRouter()
@@ -52,12 +58,6 @@ _TIME_BUDGET = {
 _DEFAULT_BUDGET = 60
 CARD_BUDGET_SECONDS = 25
 
-# Readers everywhere else filter on the plural "flashcards"; the demo seeder
-# used to write the singular "flashcard", which made seeded cards invisible to
-# every flashcard endpoint (fixed in services/templates/demo_course.py). Rows
-# written before that fix still exist, so accept both spellings.
-FLASHCARD_ASSET_TYPES = ("flashcards", "flashcard")
-
 # A problem counts as "overdue" (not merely due) once it has been waiting
 # more than a day past its scheduled review.
 OVERDUE_THRESHOLD = timedelta(hours=24)
@@ -66,34 +66,6 @@ OVERDUE_THRESHOLD = timedelta(hours=24)
 # moment they are generated. Cap how many enter one day's queue; the rest are
 # reported in ``counts.cards_held_back`` rather than silently dropped.
 DEFAULT_NEW_CARD_LIMIT = 20
-
-
-def _as_aware(value: datetime | None) -> datetime | None:
-    """SQLite returns naive datetimes even for ``DateTime(timezone=True)``.
-
-    Everything in this app is stored as UTC, so attach UTC when the tzinfo was
-    dropped on the way out of the database.
-    """
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
-
-
-def _parse_iso(value: Any) -> datetime | None:
-    """Parse an ISO-8601 timestamp out of JSON (card FSRS state).
-
-    Returns None for anything unusable: a malformed card schedule makes the
-    card look new rather than crashing the whole queue.
-    """
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except (ValueError, TypeError):
-        return None
-    return _as_aware(parsed)
 
 
 def _lateness(next_review: datetime | None, now: datetime) -> tuple[bool, float]:
@@ -110,7 +82,7 @@ def _serialize_problem(
     course: Course,
     now: datetime,
 ) -> dict[str, Any]:
-    next_review = _as_aware(srs.next_review_at)
+    next_review = as_utc(srs.next_review_at) if srs.next_review_at else None
     overdue, overdue_days = _lateness(next_review, now)
 
     reviews = srs.total_reviews or 0
@@ -134,7 +106,7 @@ def _serialize_problem(
         "fsrs_lapses": srs.fsrs_lapses,
         "due_at": next_review.isoformat() if next_review else None,
         "last_reviewed_at": (
-            _as_aware(srs.last_reviewed_at).isoformat() if srs.last_reviewed_at else None
+            as_utc(srs.last_reviewed_at).isoformat() if srs.last_reviewed_at else None
         ),
         "overdue": overdue,
         "overdue_days": round(overdue_days, 2),
@@ -337,7 +309,7 @@ async def get_today_queue(
         item = _serialize_problem(srs, problem, course, now)
         item["sprint"] = info.active
         item["days_to_exam"] = info.days_left
-        next_review = _as_aware(srs.next_review_at)
+        next_review = as_utc(srs.next_review_at) if srs.next_review_at else None
         bucket = "upcoming" if (next_review is not None and next_review > now) else "due"
         item["bucket"] = bucket
         admit(item, next_review or now, 0, item["fsrs_stability"], info)
@@ -347,30 +319,14 @@ async def get_today_queue(
             entry["overdue"] += 1
 
     for asset, course in asset_rows:
-        content = asset.content
-        if isinstance(content, str):
-            try:
-                content = json.loads(content)
-            except (ValueError, TypeError):
-                continue
-        # A non-dict document has no cards in it at all — skip the asset rather
-        # than pretending its cards are new.
-        if not isinstance(content, dict):
-            continue
-        raw_cards = content.get("cards") or []
-        if not isinstance(raw_cards, list):
+        # 非有效闪卡结构的资产直接跳过，不触发 sprint 注册
+        if parse_flashcard_asset(asset) is None:
             continue
 
         info = sprint_of(course)
 
-        for index, card in enumerate(raw_cards):
-            if not isinstance(card, dict) or card.get("is_archived") is True:
-                continue
-            fsrs = card.get("fsrs")
-            if not isinstance(fsrs, dict):
-                # Malformed schedule: treat the card as never reviewed.
-                fsrs = {}
-            due_at = _parse_iso(fsrs.get("due"))
+        for index, card in iter_active_cards(asset):
+            due_at = parse_card_due(card)
             if due_at is not None and due_at > horizon:
                 continue
 

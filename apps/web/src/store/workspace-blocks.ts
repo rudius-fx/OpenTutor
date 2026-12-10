@@ -17,7 +17,7 @@ import type {
 import { buildLayoutFromTemplate, buildLayoutFromMode } from "@/lib/block-system/templates";
 import { createBlockId, normalizeSpaceLayout, parseSpaceLayout } from "@/lib/block-system/layout-storage";
 import { BLOCK_REGISTRY } from "@/lib/block-system/registry";
-import { recordBlockEvent } from "@/hooks/use-block-engagement";
+import { recordBlockEvent } from "@/lib/block-system/engagement";
 
 function nextBlockId(): string {
   return createBlockId();

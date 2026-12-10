@@ -11,10 +11,9 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from libs.exceptions import NotFoundError, ValidationError
-from models.content import CourseContentTree, INFO_CATEGORIES
+from models.content import CourseContentTree
 from models.progress import LearningProgress
-from services.content.subtree import collect_subtree_nodes
+from services.content.subtree import select_subtree_content_nodes
 from services.llm.router import get_llm_client
 from services.spaced_repetition.fsrs import FSRSCard, review_card
 
@@ -65,26 +64,7 @@ async def generate_flashcards(
     """
     # Get content
     if content_node_id is not None:
-        subtree = await collect_subtree_nodes(db, course_id, content_node_id)
-        if subtree is None:
-            raise NotFoundError("Content node not found")
-
-        root_node = subtree[0]
-        root_text = (root_node.content or "").strip()
-        descendant_candidates = [
-            n for n in subtree[1:]
-            if (n.content or "").strip() and n.content_category not in INFO_CATEGORIES
-        ]
-        if root_text and (len(root_text) >= 100 or not descendant_candidates):
-            nodes = [root_node]
-        else:
-            all_candidates = [
-                n for n in subtree
-                if (n.content or "").strip() and n.content_category not in INFO_CATEGORIES
-            ]
-            if not all_candidates:
-                raise ValidationError("This section and its subsections have no readable content yet.")
-            nodes = all_candidates
+        nodes, _ = await select_subtree_content_nodes(db, course_id, content_node_id)
     else:
         result = await db.execute(
             select(CourseContentTree)

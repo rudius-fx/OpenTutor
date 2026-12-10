@@ -14,11 +14,11 @@ from database import get_db
 from models.chat_message import ChatMessageLog
 from models.chat_session import ChatSession
 from models.course import Course
-from models.practice import PracticeProblem
 from models.study_goal import StudyGoal
 from models.user import User
 from services.auth.dependency import get_current_user
 from services.course_access import get_course_or_404
+from services.practice.problem_repo import list_active_problems
 
 router = APIRouter()
 
@@ -84,19 +84,12 @@ async def export_anki(
     """Export practice problems as Anki-compatible tab-separated file."""
     await get_course_or_404(db, course_id, user_id=user.id)
 
-    query = (
-        select(PracticeProblem)
-        .where(
-            PracticeProblem.course_id == course_id,
-            PracticeProblem.is_archived == False,  # noqa: E712
-        )
-        .order_by(PracticeProblem.order_index)
+    problems = await list_active_problems(
+        db,
+        course_id,
+        include_diagnostic=True,
+        batch_id=batch_id,
     )
-    if batch_id:
-        query = query.where(PracticeProblem.source_batch_id == batch_id)
-
-    result = await db.execute(query)
-    problems = result.scalars().all()
 
     output = io.StringIO()
     for p in problems:

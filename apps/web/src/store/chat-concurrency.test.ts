@@ -4,7 +4,6 @@ import { getChatSessionMessages, listChatSessions, streamChat } from '@/lib/api'
 vi.mock('@/lib/api', () => ({ getChatSessionMessages: vi.fn(), listChatSessions: vi.fn(), streamChat: vi.fn() }));
 vi.mock('@/lib/cache', () => ({ ttlCache: { get: vi.fn(), set: vi.fn(), invalidate: vi.fn() } }));
 vi.mock('@/store/workspace', () => ({ useWorkspaceStore: { getState: () => ({ spaceLayout: { mode: 'course_following', blocks: [] } }) } }));
-vi.mock('sonner', () => ({ toast: { warning: vi.fn() } }));
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 beforeEach(() => { vi.clearAllMocks(); useChatStore.setState(useChatStore.getInitialState(), true); vi.mocked(listChatSessions).mockResolvedValue([]); });
 describe('chat request ownership', () => {
