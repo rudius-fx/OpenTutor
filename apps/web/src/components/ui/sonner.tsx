@@ -1,5 +1,6 @@
 "use client"
 
+import { useEffect } from "react"
 import {
   CircleCheckIcon,
   InfoIcon,
@@ -8,10 +9,43 @@ import {
   TriangleAlertIcon,
 } from "lucide-react"
 import { useTheme } from "next-themes"
-import { Toaster as Sonner, type ToasterProps } from "sonner"
+import { Toaster as Sonner, toast, type ToasterProps } from "sonner"
+import { setApiErrorNotifier, type ApiError } from "@/lib/api/client"
+import { subscribeUiEvents } from "@/lib/ui-events"
+import { showAdaptationToast } from "@/components/shared/adaptation-toast"
+
+function showApiErrorToast(err: ApiError): void {
+  const description =
+    err.status === 429
+      ? "Rate limit reached. Please wait a moment."
+      : err.status === 503
+        ? "Service temporarily unavailable."
+        : err.detail || err.message
+  toast.error("Request failed", { description, duration: 5000 })
+}
 
 const Toaster = ({ ...props }: ToasterProps) => {
   const { theme = "system" } = useTheme()
+
+  useEffect(() => {
+    const unregisterApiNotifier = setApiErrorNotifier(showApiErrorToast)
+    const unsubscribeEvents = subscribeUiEvents((event) => {
+      if (event.type === "warning") {
+        toast.warning(event.message)
+      } else if (event.type === "adaptation") {
+        showAdaptationToast(
+          event.explanation,
+          event.operations,
+          event.onUndo,
+          event.interventionIds,
+        )
+      }
+    })
+    return () => {
+      unregisterApiNotifier()
+      unsubscribeEvents()
+    }
+  }, [])
 
   return (
     <Sonner

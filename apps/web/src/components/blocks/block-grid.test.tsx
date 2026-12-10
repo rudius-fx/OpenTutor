@@ -4,6 +4,8 @@ import { BlockGrid } from "./block-grid";
 
 vi.mock("@/lib/i18n-context", () => ({
   useLocale: () => ({ locale: "en", setLocale: () => {} }),
+  useT: () => (key: string) =>
+    key === "a11y.workspaceBlocks" ? "Workspace blocks" : key,
 }));
 
 vi.mock("@/hooks/use-roving-tabindex", () => ({

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
-import { request, requestBlob, ApiError, parseApiError, API_BASE } from "./client";
+import { request, requestBlob, ApiError, parseApiError, API_BASE, setApiErrorNotifier } from "./client";
 
 // Mock fetch globally
 const mockFetch = vi.fn();
@@ -196,5 +196,43 @@ describe("requestBlob", () => {
     await requestBlob("/export/session");
 
     expect(mockBuildAuthHeaders).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry non-network TypeError in requestBlob", async () => {
+    mockFetch.mockRejectedValueOnce(new TypeError("Cannot read properties of undefined"));
+
+    await expect(requestBlob("/export/session")).rejects.toThrow(TypeError);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("API error notifier", () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it("invokes registered notifier on failure unless silent is true", async () => {
+    const notifier = vi.fn();
+    const unregister = setApiErrorNotifier(notifier);
+
+    try {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ detail: "Bad request" }, 400));
+      await expect(request("/courses")).rejects.toThrow(ApiError);
+      expect(notifier).toHaveBeenCalledTimes(1);
+
+      mockFetch.mockResolvedValueOnce(jsonResponse({ detail: "Bad request" }, 400));
+      await expect(request("/courses", { silent: true })).rejects.toThrow(ApiError);
+      expect(notifier).toHaveBeenCalledTimes(1);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("strips silent before forwarding options to fetch", async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ ok: true }));
+    await request("/courses", { silent: true });
+
+    const forwardedInit = mockFetch.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(forwardedInit).not.toHaveProperty("silent");
   });
 });

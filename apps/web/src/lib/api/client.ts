@@ -1,28 +1,43 @@
 /**
  * Core API client for OpenTutor backend.
  *
- * Simple fetch-based client. Phase 1 may upgrade to tRPC or orpc.
+ * 保持纯传输层职责：不直接依赖任何 UI 组件库（如 sonner），
+ * 由应用根组件通过 `setApiErrorNotifier` 注入错误提示回调。
  */
-
-import { toast } from "sonner";
 
 import { apiFetch, API_BASE, buildApiHeaders } from "./fetch";
 
 export { API_BASE };
 
-/** Show a toast for API errors (non-chat requests). */
-function showApiErrorToast(err: ApiError): void {
-  if (typeof window === "undefined") return;
-  const description = err.status === 429
-    ? "Rate limit reached. Please wait a moment."
-    : err.status === 503
-      ? "Service temporarily unavailable."
-      : err.detail || err.message;
-  toast.error("Request failed", { description, duration: 5000 });
+export type ApiErrorNotifier = (err: ApiError) => void;
+
+let apiErrorNotifier: ApiErrorNotifier | null = null;
+
+/**
+ * 注册全局 API 错误通知回调，返回注销函数。
+ * 注销时按引用比对，安全兼容 React StrictMode 双次挂载/卸载。
+ */
+export function setApiErrorNotifier(fn: ApiErrorNotifier | null): () => void {
+  apiErrorNotifier = fn;
+  return () => {
+    if (apiErrorNotifier === fn) {
+      apiErrorNotifier = null;
+    }
+  };
+}
+
+function notifyApiError(err: ApiError, silent?: boolean): void {
+  if (silent || typeof window === "undefined") return;
+  apiErrorNotifier?.(err);
 }
 
 export type JsonObject = Record<string, unknown>;
 export type NullableDateTime = string | null;
+
+export interface ApiRequestOptions extends RequestInit {
+  /** 为 true 时跳过全局错误提示回调，由调用方自行处理错误。 */
+  silent?: boolean;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -82,6 +97,15 @@ function isRetryable(status: number): boolean {
   return status >= 500 || status === 429;
 }
 
+function isNetworkTypeError(err: TypeError): boolean {
+  return (
+    err.message.includes("fetch") ||
+    err.message.includes("network") ||
+    err.message === "Failed to fetch" ||
+    err.message.includes("NetworkError")
+  );
+}
+
 function retryDelay(attempt: number, retryAfterHeader?: string | null): number {
   if (retryAfterHeader) {
     const seconds = Number(retryAfterHeader);
@@ -118,7 +142,12 @@ function parseFilenameFromDisposition(contentDisposition: string | null): string
   return simpleMatch?.[1] ?? null;
 }
 
-export async function request<T>(path: string, options?: RequestInit): Promise<T> {
+async function fetchWithRetry(
+  path: string,
+  options: ApiRequestOptions | undefined,
+  includeJsonContentType: boolean,
+): Promise<Response> {
+  const { silent, ...fetchOptions } = options ?? {};
   let lastError: Error | undefined;
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
@@ -126,8 +155,8 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
       // Built per attempt on purpose: `apiFetch` may have refreshed the token
       // in between, and headers created once outside the loop would be stale.
       const res = await apiFetch(path, {
-        ...(options ?? {}),
-        includeJsonContentType: true,
+        ...fetchOptions,
+        includeJsonContentType,
       });
 
       if (!res.ok) {
@@ -140,16 +169,11 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
           );
           continue;
         }
-        showApiErrorToast(err);
+        notifyApiError(err, silent);
         throw err;
       }
 
-      if (res.status === 204) {
-        return undefined as T;
-      }
-
-      const text = await res.text();
-      return text ? (JSON.parse(text) as T) : (undefined as T);
+      return res;
     } catch (err) {
       // Abort errors are retryable (request timed out)
       if (err instanceof DOMException && err.name === "AbortError" && attempt < MAX_RETRIES) {
@@ -159,11 +183,7 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
       }
       // Network errors (fetch throws TypeError for network failures).
       // Only retry genuine network errors, not JSON.parse or other TypeErrors.
-      if (
-        err instanceof TypeError &&
-        attempt < MAX_RETRIES &&
-        (err.message.includes("fetch") || err.message.includes("network") || err.message === "Failed to fetch" || err.message.includes("NetworkError"))
-      ) {
+      if (err instanceof TypeError && attempt < MAX_RETRIES && isNetworkTypeError(err)) {
         lastError = err;
         await new Promise((r) => setTimeout(r, retryDelay(attempt)));
         continue;
@@ -173,6 +193,17 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
   }
 
   throw lastError!;
+}
+
+export async function request<T>(path: string, options?: ApiRequestOptions): Promise<T> {
+  const res = await fetchWithRetry(path, options, true);
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await res.text();
+  return text ? (JSON.parse(text) as T) : (undefined as T);
 }
 
 export interface BinaryResponse {
@@ -181,53 +212,16 @@ export interface BinaryResponse {
   contentType: string;
 }
 
-export async function requestBlob(path: string, options?: RequestInit): Promise<BinaryResponse> {
-  let lastError: Error | undefined;
-
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    try {
-      // `apiFetch` gives this the same 401 → refresh → retry path as JSON
-      // requests, which an export download needs as much as anything else.
-      const res = await apiFetch(path, {
-        ...(options ?? {}),
-        includeJsonContentType: false,
-      });
-
-      if (!res.ok) {
-        const err = await parseApiError(res);
-        const maxAttempts = res.status === 429 ? MAX_429_RETRIES : MAX_RETRIES;
-        if (attempt < maxAttempts && isRetryable(res.status)) {
-          lastError = err;
-          await new Promise((r) =>
-            setTimeout(r, retryDelay(attempt, res.headers.get("Retry-After"))),
-          );
-          continue;
-        }
-        showApiErrorToast(err);
-        throw err;
-      }
-
-      const blob = await res.blob();
-      const fileName = parseFilenameFromDisposition(res.headers.get("Content-Disposition"));
-      return {
-        blob,
-        fileName,
-        contentType: res.headers.get("Content-Type") || "application/octet-stream",
-      };
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError" && attempt < MAX_RETRIES) {
-        lastError = new TypeError("Request timed out");
-        await new Promise((r) => setTimeout(r, retryDelay(attempt)));
-        continue;
-      }
-      if (err instanceof TypeError && attempt < MAX_RETRIES) {
-        lastError = err;
-        await new Promise((r) => setTimeout(r, retryDelay(attempt)));
-        continue;
-      }
-      throw err;
-    }
-  }
-
-  throw lastError!;
+export async function requestBlob(
+  path: string,
+  options?: ApiRequestOptions,
+): Promise<BinaryResponse> {
+  const res = await fetchWithRetry(path, options, false);
+  const blob = await res.blob();
+  const fileName = parseFilenameFromDisposition(res.headers.get("Content-Disposition"));
+  return {
+    blob,
+    fileName,
+    contentType: res.headers.get("Content-Type") || "application/octet-stream",
+  };
 }

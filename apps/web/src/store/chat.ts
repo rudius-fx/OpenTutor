@@ -14,6 +14,7 @@ import {
 } from "@/lib/api";
 import { ttlCache } from "@/lib/cache";
 import { detectGeneratedQuizDraft, type GeneratedQuizDraft } from "@/lib/quiz-detection";
+import { emitWarningToast } from "@/lib/ui-events";
 import { useWorkspaceStore } from "@/store/workspace";
 import { applyBlockDecisions, categorizeError } from "./chat-stream";
 import { getDismissHistory } from "./workspace-blocks";
@@ -575,10 +576,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
             return { messagesByCourse: nextMBC, ...deriveActive({ ...s, messagesByCourse: nextMBC }) };
           });
         } else if (event.type === "warning") {
-          // Show SSE warnings (e.g. persistence failure) as toast
-          const { toast } = await import("sonner");
+          // 通过纯 TS UI 事件总线派发警告，避免 Store 反向依赖 sonner
           if (!isCurrent()) return;
-          toast.warning(event.message);
+          emitWarningToast(event.message);
           set({ latestWarning: { type: event.warningType, message: event.message } });
         } else if (event.type === "done") {
           // Detect mock LLM usage from done envelope metadata

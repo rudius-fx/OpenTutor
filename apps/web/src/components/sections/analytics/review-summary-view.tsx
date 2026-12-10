@@ -1,6 +1,6 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n-context";
 import { useEffect, useState } from "react";
 import { getReviewSession, type ReviewItem } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
@@ -40,6 +40,7 @@ function MasteryBar({ value }: { value: number }) {
 }
 
 export function ReviewSummaryView({ courseId }: ReviewSummaryViewProps) {
+  const t = useT();
   const [sessionsByCourse, setSessionsByCourse] = useState<Record<string, ReviewItem[]>>({});
   const [emptyByCourse, setEmptyByCourse] = useState<Record<string, boolean>>({});
   const [failedByCourse, setFailedByCourse] = useState<Record<string, boolean>>({});
@@ -77,7 +78,7 @@ export function ReviewSummaryView({ courseId }: ReviewSummaryViewProps) {
   if (empty) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-8 text-center" data-testid="review-summary-panel">
-        <h3 className="text-sm font-medium mb-1">{translate("analytics.smartReview")}</h3>
+        <h3 className="text-sm font-medium mb-1">{t("analytics.smartReview")}</h3>
         <p className="text-xs text-muted-foreground max-w-xs">
           No concepts need review right now. Keep learning!
         </p>
@@ -91,7 +92,7 @@ export function ReviewSummaryView({ courseId }: ReviewSummaryViewProps) {
   return (
     <div role="region" aria-label="Smart review queue" className="flex-1 flex flex-col overflow-hidden" data-testid="review-summary-panel">
       <div className="px-3 py-2 border-b border-border/60 flex items-center justify-between">
-        <span className="text-xs font-medium">{translate("analytics.lectorReview")}</span>
+        <span className="text-xs font-medium">{t("analytics.lectorReview")}</span>
         <div className="flex gap-1.5">
           {urgentCount > 0 && (
             <Badge variant="outline" className="text-[10px] bg-red-500/10 text-red-600 border-red-200">

@@ -1,6 +1,6 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n-context";
 import { useEffect, useState } from "react";
 import { TrendingUp, BarChart3 } from "lucide-react";
 import { getForgettingForecast, getCourseProgress } from "@/lib/api";
@@ -28,6 +28,7 @@ interface ForecastData {
 }
 
 export default function ForecastBlock({ courseId }: BlockComponentProps) {
+  const t = useT();
   const [data, setData] = useState<ForecastData | null>(null);
   const [progress, setProgress] = useState<{ mastery_pct?: number; total_concepts?: number } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -133,7 +134,7 @@ export default function ForecastBlock({ courseId }: BlockComponentProps) {
       {/* At-risk concepts */}
       {riskPredictions.length > 0 && (
         <div>
-          <p className="text-xs font-medium text-muted-foreground mb-2">{translate("analytics.atRisk")}</p>
+          <p className="text-xs font-medium text-muted-foreground mb-2">{t("analytics.atRisk")}</p>
           <div className="space-y-1.5">
             {riskPredictions.slice(0, 5).map((p, i) => (
               <div key={p.content_node_id ?? i} className="flex items-center gap-2 text-xs rounded-xl bg-muted/30 p-3.5">

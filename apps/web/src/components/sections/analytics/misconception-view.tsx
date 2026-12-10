@@ -1,6 +1,6 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n-context";
 import { useEffect, useState } from "react";
 import { getMisconceptionDashboard, type MisconceptionDashboard, type MisconceptionItem } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
@@ -115,6 +115,7 @@ function MisconceptionCard({ item, rank }: { item: MisconceptionItem; rank: numb
 }
 
 export function MisconceptionView({ courseId }: MisconceptionViewProps) {
+  const t = useT();
   const [data, setData] = useState<MisconceptionDashboard | null>(null);
   const [error, setError] = useState(false);
 
@@ -177,7 +178,7 @@ export function MisconceptionView({ courseId }: MisconceptionViewProps) {
   return (
     <div
       role="region"
-      aria-label={translate("a11y.misconceptionAnalysis")}
+      aria-label={t("a11y.misconceptionAnalysis")}
       className="flex-1 flex flex-col gap-4 p-4 overflow-y-auto"
       data-testid="misconception-panel"
     >
@@ -193,15 +194,15 @@ export function MisconceptionView({ courseId }: MisconceptionViewProps) {
       {/* Summary cards */}
       <div className="grid grid-cols-3 gap-2">
         <div className="rounded-2xl card-shadow bg-card p-3 flex flex-col gap-0.5">
-          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">{translate("analytics.misconceptionActive")}</span>
+          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">{t("analytics.misconceptionActive")}</span>
           <span className="text-xl font-semibold tabular-nums">{summary.total_active_errors}</span>
         </div>
         <div className="rounded-2xl card-shadow bg-card p-3 flex flex-col gap-0.5">
-          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">{translate("analytics.misconceptionResolved")}</span>
+          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">{t("analytics.misconceptionResolved")}</span>
           <span className="text-xl font-semibold tabular-nums">{summary.total_resolved}</span>
         </div>
         <div className="rounded-2xl card-shadow bg-card p-3 flex flex-col gap-0.5">
-          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">{translate("analytics.misconceptionRate")}</span>
+          <span className="text-[10px] text-muted-foreground uppercase tracking-wide">{t("analytics.misconceptionRate")}</span>
           <span className="text-xl font-semibold tabular-nums">{summary.resolution_rate}%</span>
         </div>
       </div>

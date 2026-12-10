@@ -1,6 +1,6 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n-context";
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { NotesSection } from "@/components/sections/notes-section";
@@ -34,6 +34,7 @@ function useIsMobile() {
  * Mobile (< md): bottom sheet. Desktop (>= md): side drawer.
  */
 export function NotesDrawer({ courseId, open, onOpenChange, aiActionsEnabled = true }: NotesDrawerProps) {
+  const t = useT();
   const drawerRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
 
@@ -53,7 +54,7 @@ export function NotesDrawer({ courseId, open, onOpenChange, aiActionsEnabled = t
     <>
       {/* Mobile: bottom sheet — only mount when actually mobile to avoid Radix portal leak */}
       {isMobile && (
-        <BottomSheet open={open} onOpenChange={onOpenChange} title={translate("course.notes")}>
+        <BottomSheet open={open} onOpenChange={onOpenChange} title={t("course.notes")}>
           <div className="h-[75dvh]">
             {open && <NotesSection courseId={courseId} aiActionsEnabled={aiActionsEnabled} />}
           </div>
@@ -64,7 +65,7 @@ export function NotesDrawer({ courseId, open, onOpenChange, aiActionsEnabled = t
       <div
         ref={drawerRef}
         role="complementary"
-        aria-label={translate("a11y.notesPanel")}
+        aria-label={t("a11y.notesPanel")}
         aria-hidden={!open ? "true" : undefined}
         className={cn(
           "hidden md:flex md:flex-col fixed top-0 right-0 z-40 h-full w-full sm:w-[420px] md:w-[480px]",
@@ -75,11 +76,11 @@ export function NotesDrawer({ courseId, open, onOpenChange, aiActionsEnabled = t
       >
         {/* Drawer header with close button */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-border/40 shrink-0">
-          <span className="text-sm font-semibold text-foreground">{translate("blocks.notesTitle")}</span>
+          <span className="text-sm font-semibold text-foreground">{t("blocks.notesTitle")}</span>
           <button
             onClick={() => onOpenChange(false)}
             className="text-muted-foreground hover:text-foreground transition-colors p-1 rounded-md hover:bg-muted/50"
-            aria-label={translate("a11y.closeNotesPanel")}
+            aria-label={t("a11y.closeNotesPanel")}
           >
             <X className="size-4" />
           </button>

@@ -1,6 +1,5 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
 import { useCallback, useEffect, useState } from "react";
 import {
   getLearningProfile,
@@ -154,34 +153,34 @@ export function ProfileView({ courseId }: ProfileViewProps) {
       {/* Local Learner Persona */}
       {persona.totalSessions > 0 && (
         <div className="rounded-2xl card-shadow bg-card p-4 space-y-3">
-          <h3 className="text-sm font-medium">{translate("analytics.studyHabits")}</h3>
+          <h3 className="text-sm font-medium">{t("analytics.studyHabits")}</h3>
           <div className="grid grid-cols-2 gap-3 text-xs">
             <div>
-              <p className="text-muted-foreground">{translate("analytics.sessionsTracked")}</p>
+              <p className="text-muted-foreground">{t("analytics.sessionsTracked")}</p>
               <p className="text-foreground font-medium">{persona.totalSessions}</p>
             </div>
             {persona.avgSessionMinutes > 0 && (
               <div>
-                <p className="text-muted-foreground">{translate("analytics.avgSession")}</p>
+                <p className="text-muted-foreground">{t("analytics.avgSession")}</p>
                 <p className="text-foreground font-medium">{Math.round(persona.avgSessionMinutes)} min</p>
               </div>
             )}
             {persona.noteFormat !== "auto" && (
               <div>
-                <p className="text-muted-foreground">{translate("analytics.noteFormat")}</p>
+                <p className="text-muted-foreground">{t("analytics.noteFormat")}</p>
                 <p className="text-foreground font-medium capitalize">{persona.noteFormat.replace(/_/g, " ")}</p>
               </div>
             )}
             {persona.difficultyPreference !== "adaptive" && (
               <div>
-                <p className="text-muted-foreground">{translate("analytics.difficulty")}</p>
+                <p className="text-muted-foreground">{t("analytics.difficulty")}</p>
                 <p className="text-foreground font-medium capitalize">{persona.difficultyPreference}</p>
               </div>
             )}
           </div>
           {studyWindows.length > 0 && (
             <div>
-              <p className="text-xs text-muted-foreground mb-1">{translate("analytics.optimalWindows")}</p>
+              <p className="text-xs text-muted-foreground mb-1">{t("analytics.optimalWindows")}</p>
               <div className="flex flex-wrap gap-1.5">
                 {studyWindows.map((w, i) => (
                   <Badge key={i} variant="outline" className="text-xs">
@@ -193,7 +192,7 @@ export function ProfileView({ courseId }: ProfileViewProps) {
           )}
           {persona.stickingPoints.length > 0 && (
             <div>
-              <p className="text-xs text-muted-foreground mb-1">{translate("analytics.stickingPoints")}</p>
+              <p className="text-xs text-muted-foreground mb-1">{t("analytics.stickingPoints")}</p>
               <div className="flex flex-wrap gap-1.5">
                 {persona.stickingPoints.slice(0, 5).map((s) => (
                   <Badge key={s} variant="outline" className="text-xs text-orange-600">
@@ -223,7 +222,7 @@ export function ProfileView({ courseId }: ProfileViewProps) {
                 type="button"
                 className="ml-1 hidden rounded-full p-0.5 text-muted-foreground hover:bg-destructive/20 hover:text-destructive group-hover:inline-flex"
                 onClick={() => void handleDismissPreference(pref)}
-                title={translate("settings.dismissPreference")}
+                title={t("settings.dismissPreference")}
               >
                 ✕
               </button>
@@ -252,7 +251,7 @@ export function ProfileView({ courseId }: ProfileViewProps) {
                   type="button"
                   className="ml-1 hidden rounded-full p-0.5 text-muted-foreground hover:bg-destructive/20 hover:text-destructive group-hover:inline-flex"
                   onClick={() => void handleDismissSignal(signal)}
-                  title={translate("settings.dismissSignal")}
+                  title={t("settings.dismissSignal")}
                 >
                   ✕
                 </button>
@@ -279,7 +278,7 @@ export function ProfileView({ courseId }: ProfileViewProps) {
                   type="button"
                   className="hidden shrink-0 rounded p-0.5 text-muted-foreground hover:bg-destructive/20 hover:text-destructive group-hover:inline-flex"
                   onClick={() => void handleDismissMemory(mem)}
-                  title={translate("settings.dismissMemory")}
+                  title={t("settings.dismissMemory")}
                 >
                   ✕
                 </button>

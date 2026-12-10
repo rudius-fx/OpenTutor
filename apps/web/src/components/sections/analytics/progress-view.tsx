@@ -1,6 +1,5 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
 import { useEffect, useState } from "react";
 import { useT } from "@/lib/i18n-context";
 import { getCourseProgress, type CourseProgress } from "@/lib/api";
@@ -86,11 +85,11 @@ export function ProgressView({ courseId }: ProgressViewProps) {
   return (
     <div
       role="region"
-      aria-label={translate("a11y.courseProgress")}
+      aria-label={t("a11y.courseProgress")}
       className="flex-1 flex flex-col gap-4 p-4 overflow-y-auto"
       data-testid="progress-panel"
     >
-      <h3 className="text-sm font-medium">{translate("analytics.courseCompletion")}</h3>
+      <h3 className="text-sm font-medium">{t("analytics.courseCompletion")}</h3>
 
       <div className="grid grid-cols-2 gap-2">
         {[
