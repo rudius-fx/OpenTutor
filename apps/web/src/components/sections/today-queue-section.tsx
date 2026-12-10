@@ -8,6 +8,56 @@ import { TodaySessionRunner } from "./today-session-runner";
 
 /** How many items to show before the "show all" toggle. */
 const PREVIEW_COUNT = 6;
+const STRATEGY_STORAGE_KEY = "opentutor:today-strategy:v1";
+const BUDGET_PRESETS: Array<number | null> = [15, 30, 45, 60, null];
+
+interface TodayStrategyPrefs {
+  budgetMinutes: number | null;
+  collapseByConcept: boolean;
+  courseQuota: boolean;
+}
+
+const DEFAULT_STRATEGY_PREFS: TodayStrategyPrefs = {
+  budgetMinutes: 30,
+  collapseByConcept: true,
+  courseQuota: true,
+};
+
+function readStoredStrategy(): TodayStrategyPrefs {
+  if (typeof window === "undefined") return DEFAULT_STRATEGY_PREFS;
+  try {
+    const raw = window.localStorage.getItem(STRATEGY_STORAGE_KEY);
+    if (!raw) return DEFAULT_STRATEGY_PREFS;
+    const parsed = JSON.parse(raw) as Partial<TodayStrategyPrefs>;
+    const budget =
+      parsed.budgetMinutes === null ||
+      (typeof parsed.budgetMinutes === "number" && BUDGET_PRESETS.includes(parsed.budgetMinutes))
+        ? parsed.budgetMinutes
+        : DEFAULT_STRATEGY_PREFS.budgetMinutes;
+    return {
+      budgetMinutes: budget,
+      collapseByConcept:
+        typeof parsed.collapseByConcept === "boolean"
+          ? parsed.collapseByConcept
+          : DEFAULT_STRATEGY_PREFS.collapseByConcept,
+      courseQuota:
+        typeof parsed.courseQuota === "boolean"
+          ? parsed.courseQuota
+          : DEFAULT_STRATEGY_PREFS.courseQuota,
+    };
+  } catch {
+    return DEFAULT_STRATEGY_PREFS;
+  }
+}
+
+function writeStoredStrategy(prefs: TodayStrategyPrefs): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(STRATEGY_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // 隐私模式或配额受限时静默忽略
+  }
+}
 
 const STATE_LABEL: Record<string, string> = {
   new: "today.state.new",
@@ -89,6 +139,22 @@ function QueueItemRow({
                 {t("today.kind.card")}
               </span>
             )}
+            {!isCard && item.source_category === "imported" && (
+              <span
+                data-testid="today-row-imported"
+                className="rounded-full bg-brand/10 px-1.5 py-0.5 text-[10px] font-medium text-brand"
+              >
+                {t("quiz.source.imported")}
+              </span>
+            )}
+            {!isCard && (item.collapsed_count ?? 0) > 0 && (
+              <span
+                data-testid="today-row-collapsed"
+                className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+              >
+                {t("today.row.collapsedBadge").replace("{count}", String(item.collapsed_count))}
+              </span>
+            )}
             {item.sprint && (
               <span className="rounded-full bg-warning-muted px-1.5 py-0.5 text-[10px] font-medium text-warning">
                 {t("today.sprint.badge")}
@@ -128,18 +194,32 @@ export function TodayQueueSection() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
+  const [strategy, setStrategy] = useState<TodayStrategyPrefs>(readStoredStrategy);
   // 原地连刷模式：null 表示列表视图，非 null 为当前启动下标
   const [runnerStartIndex, setRunnerStartIndex] = useState<number | null>(null);
   // Mount, refresh and retry all call load(), so two responses can arrive out
   // of order. Only the most recently started request may write state.
   const [requests] = useState(createRequestSequencer);
 
+  const updateStrategy = useCallback((patch: Partial<TodayStrategyPrefs>) => {
+    setStrategy((prev) => {
+      const next = { ...prev, ...patch };
+      writeStoredStrategy(next);
+      return next;
+    });
+  }, []);
+
   const load = useCallback(async () => {
     const ticket = requests.begin();
     setLoading(true);
     setError(null);
     try {
-      const next = await getTodayQueue({ limit: 200 });
+      const next = await getTodayQueue({
+        limit: 200,
+        ...(strategy.budgetMinutes != null ? { budgetMinutes: strategy.budgetMinutes } : {}),
+        ...(strategy.collapseByConcept ? { maxPerConcept: 1 } : {}),
+        courseQuota: strategy.courseQuota,
+      });
       if (!requests.isLatest(ticket)) return;
       setQueue(next);
     } catch (err) {
@@ -148,7 +228,7 @@ export function TodayQueueSection() {
     } finally {
       if (requests.isLatest(ticket)) setLoading(false);
     }
-  }, [requests]);
+  }, [requests, strategy.budgetMinutes, strategy.collapseByConcept, strategy.courseQuota]);
 
   useEffect(() => {
     void load();
@@ -266,6 +346,96 @@ export function TodayQueueSection() {
         />
       ) : (
         <>
+          <div
+            data-testid="today-strategy-bar"
+            className="flex flex-wrap items-center gap-2 rounded-xl border border-border/60 bg-muted/20 px-3 py-2 text-xs"
+          >
+            <span className="text-muted-foreground font-medium">{t("today.strategy.budgetLabel")}</span>
+            <div className="inline-flex flex-wrap items-center gap-1" role="group" aria-label={t("today.strategy.budgetLabel")}>
+              {BUDGET_PRESETS.map((preset) => {
+                const active = strategy.budgetMinutes === preset;
+                const key = preset == null ? "unlimited" : String(preset);
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={active}
+                    data-testid={`today-budget-${key}`}
+                    onClick={() => updateStrategy({ budgetMinutes: preset })}
+                    className={`h-6 rounded-md px-2 text-[11px] transition-colors ${
+                      active
+                        ? "bg-primary text-primary-foreground font-medium"
+                        : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                    }`}
+                  >
+                    {preset == null ? t("today.strategy.unlimited") : `${preset}m`}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 sm:ml-auto text-muted-foreground">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={strategy.collapseByConcept}
+                  onChange={(e) => updateStrategy({ collapseByConcept: e.target.checked })}
+                  data-testid="today-toggle-collapse"
+                />
+                <span>{t("today.strategy.collapseByConcept")}</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={strategy.courseQuota}
+                  onChange={(e) => updateStrategy({ courseQuota: e.target.checked })}
+                  data-testid="today-toggle-quota"
+                />
+                <span>{t("today.strategy.courseQuota")}</span>
+              </label>
+            </div>
+          </div>
+
+          {counts != null &&
+            ((counts.collapsed_by_concept ?? 0) > 0 ||
+              (counts.deferred_by_budget ?? 0) > 0 ||
+              (counts.suspended_excluded ?? 0) > 0 ||
+              (counts.out_of_scope_excluded ?? 0) > 0) && (
+              <p
+                data-testid="today-budget-summary"
+                className="text-xs text-muted-foreground"
+              >
+                {[
+                  (counts.collapsed_by_concept ?? 0) > 0
+                    ? t("today.strategy.collapsedHint").replace(
+                        "{count}",
+                        String(counts.collapsed_by_concept),
+                      )
+                    : null,
+                  (counts.deferred_by_budget ?? 0) > 0
+                    ? t("today.strategy.deferredHint").replace(
+                        "{count}",
+                        String(counts.deferred_by_budget),
+                      )
+                    : null,
+                  (counts.suspended_excluded ?? 0) > 0
+                    ? t("today.strategy.suspendedHint").replace(
+                        "{count}",
+                        String(counts.suspended_excluded),
+                      )
+                    : null,
+                  (counts.out_of_scope_excluded ?? 0) > 0
+                    ? t("today.strategy.outOfScopeHint").replace(
+                        "{count}",
+                        String(counts.out_of_scope_excluded),
+                      )
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            )}
+
           {error && (
             <div className="flex flex-col gap-2 rounded-xl bg-destructive/5 px-4 py-3 text-sm text-destructive">
               <span>

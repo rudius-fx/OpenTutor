@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class WrongAnswerResponse(BaseModel):
@@ -34,6 +34,7 @@ class RetryResponse(BaseModel):
     is_correct: bool
     correct_answer: str | None
     explanation: str | None
+    warnings: list[str] = Field(default_factory=list)
 
 
 class DeriveResponse(BaseModel):

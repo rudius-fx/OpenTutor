@@ -1,0 +1,181 @@
+"""练习题复习退场阀服务（Easy 拉长间隔 / Suspend 暂停复习 / Resume 恢复复习）。
+
+遵循设计约束：
+- 零数据库表结构变更：暂停状态写入 ``PracticeProblem.problem_metadata``（构造新 dict 触发脏检查）；
+- ``easy`` 操作先检查同日复习防护（FSRS-5 ``w[17:20]==0`` 时同日重复 review 既不拉长间隔又会双计次数）；
+- 严禁改动 ``services/spaced_repetition/fsrs.py`` 任何公式。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Any, Literal
+import uuid
+
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from libs.datetime_utils import as_utc, utcnow
+from libs.exceptions import ValidationError
+from models.ingestion import WrongAnswer
+from models.practice import PracticeProblem
+from models.problem_srs import ProblemSRS
+from services.progress.tracker import apply_problem_fsrs_review
+
+ProblemSrsAction = Literal["easy", "suspend", "resume"]
+
+
+def _is_problem_suspended(problem: PracticeProblem) -> bool:
+    meta = problem.problem_metadata
+    return isinstance(meta, dict) and meta.get("review_suspended") is True
+
+
+async def _load_problem_srs(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    problem_id: uuid.UUID,
+) -> ProblemSRS | None:
+    result = await db.execute(
+        select(ProblemSRS).where(
+            ProblemSRS.user_id == user_id,
+            ProblemSRS.problem_id == problem_id,
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def apply_problem_srs_action(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    problem: PracticeProblem,
+    action: ProblemSrsAction,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """对单道题目执行复习退场/恢复动作（不提交事务，由路由统一 commit）。"""
+    if action not in {"easy", "suspend", "resume"}:
+        raise ValidationError(f"Unsupported SRS action '{action}'. Expected easy, suspend, or resume.")
+
+    now_dt = as_utc(now) if now is not None else utcnow()
+
+    if action == "easy":
+        existing_srs = await _load_problem_srs(db, user_id=user_id, problem_id=problem.id)
+        same_day = (
+            existing_srs is not None
+            and (existing_srs.fsrs_reps or 0) > 0
+            and existing_srs.last_reviewed_at is not None
+            and (now_dt - as_utc(existing_srs.last_reviewed_at)) < timedelta(days=1)
+        )
+
+        # 无论是否同日，点击 Easy 均解除暂停标记并将该题未掌握错题标记为已掌握
+        if _is_problem_suspended(problem):
+            meta = dict(problem.problem_metadata or {})
+            meta.pop("review_suspended", None)
+            meta.pop("suspended_at", None)
+            problem.problem_metadata = meta
+
+        await db.execute(
+            update(WrongAnswer)
+            .where(
+                WrongAnswer.user_id == user_id,
+                WrongAnswer.problem_id == problem.id,
+                WrongAnswer.mastered.is_(False),
+            )
+            .values(mastered=True, last_reviewed_at=now_dt)
+        )
+
+        if same_day:
+            return {
+                "problem_id": problem.id,
+                "action": "easy",
+                "review_suspended": False,
+                "skipped_same_day": True,
+                "next_review_at": (
+                    as_utc(existing_srs.next_review_at)
+                    if existing_srs is not None and existing_srs.next_review_at
+                    else None
+                ),
+                "fsrs_stability": (
+                    round(existing_srs.fsrs_stability or 0.0, 3)
+                    if existing_srs is not None
+                    else None
+                ),
+                "fsrs_state": existing_srs.fsrs_state if existing_srs is not None else None,
+            }
+
+        await apply_problem_fsrs_review(
+            db,
+            user_id,
+            problem.course_id,
+            problem.id,
+            True,
+            now_dt,
+            rating=4,
+        )
+        updated_srs = await _load_problem_srs(db, user_id=user_id, problem_id=problem.id)
+        return {
+            "problem_id": problem.id,
+            "action": "easy",
+            "review_suspended": False,
+            "skipped_same_day": False,
+            "next_review_at": (
+                as_utc(updated_srs.next_review_at)
+                if updated_srs is not None and updated_srs.next_review_at
+                else None
+            ),
+            "fsrs_stability": (
+                round(updated_srs.fsrs_stability or 0.0, 3)
+                if updated_srs is not None
+                else None
+            ),
+            "fsrs_state": updated_srs.fsrs_state if updated_srs is not None else None,
+        }
+
+    if action == "suspend":
+        meta = dict(problem.problem_metadata or {})
+        meta["review_suspended"] = True
+        meta["suspended_at"] = now_dt.isoformat()
+        problem.problem_metadata = meta
+        existing_srs = await _load_problem_srs(db, user_id=user_id, problem_id=problem.id)
+        return {
+            "problem_id": problem.id,
+            "action": "suspend",
+            "review_suspended": True,
+            "skipped_same_day": False,
+            "next_review_at": (
+                as_utc(existing_srs.next_review_at)
+                if existing_srs is not None and existing_srs.next_review_at
+                else None
+            ),
+            "fsrs_stability": (
+                round(existing_srs.fsrs_stability or 0.0, 3)
+                if existing_srs is not None
+                else None
+            ),
+            "fsrs_state": existing_srs.fsrs_state if existing_srs is not None else None,
+        }
+
+    # action == "resume"
+    meta = dict(problem.problem_metadata or {})
+    meta.pop("review_suspended", None)
+    meta.pop("suspended_at", None)
+    problem.problem_metadata = meta
+    existing_srs = await _load_problem_srs(db, user_id=user_id, problem_id=problem.id)
+    return {
+        "problem_id": problem.id,
+        "action": "resume",
+        "review_suspended": False,
+        "skipped_same_day": False,
+        "next_review_at": (
+            as_utc(existing_srs.next_review_at)
+            if existing_srs is not None and existing_srs.next_review_at
+            else None
+        ),
+        "fsrs_stability": (
+            round(existing_srs.fsrs_stability or 0.0, 3)
+            if existing_srs is not None
+            else None
+        ),
+        "fsrs_state": existing_srs.fsrs_state if existing_srs is not None else None,
+    }

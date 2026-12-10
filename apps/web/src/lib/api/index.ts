@@ -72,6 +72,7 @@ export {
   importQuizFile,
   generateProblemExplanation,
   updateProblemCoverage,
+  applyProblemSrsAction,
   checkCourseNoteCoverage,
   reconcileCourseChapters,
   getProblemDetail,
@@ -112,6 +113,8 @@ export type {
   CheckCoverageResult,
   ChapterAssignmentMode,
   ReconcileChaptersResult,
+  ProblemSrsAction,
+  ProblemSrsActionResult,
   UpdateProblemPayload,
   GeneratedQuizBatchSummary,
   SavedGeneratedQuizBatch,
@@ -274,6 +277,7 @@ export type {
 export { getTodayQueue } from "./today";
 export type {
   TodayQueue,
+  TodayQueueBudget,
   TodayQueueItem,
   TodayQueueProblem,
   TodayQueueCardItem,

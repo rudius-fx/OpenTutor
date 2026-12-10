@@ -23,6 +23,8 @@ from schemas.quiz import (
     MasterySnapshotResponse,
     ProblemDetailResponse,
     ProblemResponse,
+    ProblemSrsActionRequest,
+    ProblemSrsActionResponse,
     ProblemUpdateRequest,
     SubmitAnswerRequest,
     UpdateCoverageRequest,
@@ -30,14 +32,13 @@ from schemas.quiz import (
 )
 from services.auth.dependency import get_current_user
 from services.course_access import get_course_or_404
-from services.practice.answers import grade_select_all_answer, grade_text_answer
-from services.practice.annotation import normalize_question_options
 from services.practice.explanation_service import (
     DEFAULT_EXPLANATION_TIMEOUT_SECONDS,
     apply_cached_explanation,
     ensure_problem_explanation,
     generate_explanation_text,
 )
+from services.practice.grading import grade_problem_answer
 from services.practice.note_coverage import set_problem_coverage_status
 from services.practice.problem_repo import (
     archive_problem,
@@ -46,6 +47,7 @@ from services.practice.problem_repo import (
     list_active_problems,
     update_problem_fields,
 )
+from services.practice.srs_actions import apply_problem_srs_action
 
 router = APIRouter()
 
@@ -169,6 +171,29 @@ async def update_problem_coverage(
     return UpdateCoverageResponse(problem_id=problem.id, note_coverage=updated)
 
 
+@router.post(
+    "/problems/{problem_id}/srs-action",
+    response_model=ProblemSrsActionResponse,
+    summary="Apply review exit action (easy / suspend / resume)",
+    description="Push review interval with Easy rating, suspend problem from today's queue, or resume suspended review.",
+)
+async def problem_srs_action(
+    problem_id: uuid.UUID,
+    body: ProblemSrsActionRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    problem = await get_owned_problem_or_404(db, problem_id, user.id, include_archived=False)
+    outcome = await apply_problem_srs_action(
+        db,
+        user_id=user.id,
+        problem=problem,
+        action=body.action,
+    )
+    await db.commit()
+    return ProblemSrsActionResponse(**outcome)
+
+
 @router.get("/{course_id}", response_model=list[ProblemResponse], summary="List practice problems", description="Return paginated practice problems for a course, optionally scoped to a content node subtree, source category, or note coverage status.")
 async def list_problems(
     course_id: uuid.UUID,
@@ -286,57 +311,9 @@ async def submit_answer(
             "which is not supported yet."
         )
 
-    warnings: list[str] = []
-
-    is_correct = False
-    if problem.question_type == "coding":
-        from services.diagnosis.coding_grader import grade_coding_answer
-
-        # An unavailable verdict must abort before any learning records change.
-        grading_result = await grade_coding_answer(
-            question=problem.question,
-            reference_answer=problem.correct_answer or "",
-            user_code=body.user_answer,
-        )
-        is_correct = grading_result["is_correct"]
-    elif problem.question_type == "select_all":
-        is_correct = grade_select_all_answer(
-            body.user_answer, problem.correct_answer or "",
-            normalize_question_options(problem.options),
-        )
-    elif problem.correct_answer:
-        is_numeric_text = (
-            problem.question_type in {"short_answer", "fill_blank"}
-            and isinstance(problem.problem_metadata, dict)
-            and problem.problem_metadata.get("answer_type") == "number"
-        )
-        is_correct = grade_text_answer(
-            body.user_answer,
-            problem.correct_answer,
-            numeric=is_numeric_text,
-        )
-        # 填空/简答非数值题：精确匹配未命中时，在开 SQLite 写事务前调用轻量 LLM 做语义等价判别
-        if (
-            not is_correct
-            and not is_numeric_text
-            and problem.question_type in {"short_answer", "fill_blank"}
-            and body.user_answer.strip()
-        ):
-            try:
-                from services.diagnosis.text_grader import grade_text_answer_semantic
-
-                semantic_verdict = await grade_text_answer_semantic(
-                    question=problem.question,
-                    reference_answer=problem.correct_answer,
-                    user_answer=body.user_answer,
-                    question_type=problem.question_type,
-                )
-                is_correct = semantic_verdict["is_correct"]
-            except LLMUnavailableError:
-                warnings.append("semantic_grading_unavailable")
-            except Exception:
-                logger.warning("Semantic text grading failed (fallback to exact match)", exc_info=True)
-                warnings.append("semantic_grading_unavailable")
+    grade_outcome = await grade_problem_answer(problem, body.user_answer)
+    is_correct = grade_outcome.is_correct
+    warnings: list[str] = list(grade_outcome.warnings)
 
     pr = PracticeResult(
         problem_id=problem.id,
