@@ -1,7 +1,6 @@
 """OpenTutor Zenus API — FastAPI entry point."""
 
 import logging
-from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,16 +14,6 @@ from libs.logging_setup import configure_logging
 from services.app_lifecycle import lifespan
 from services.llm.router import LLMConfigurationError
 from services.router_registry import register_routers
-
-
-def _datetime_serializer(dt: datetime) -> str:
-    """Ensure all datetimes are serialized with UTC timezone (ISO 8601).
-
-    SQLite returns naive datetimes; this guarantees RFC 3339 compliance.
-    """
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.isoformat()
 
 
 # Initialize structured logging (structlog + stdlib integration)

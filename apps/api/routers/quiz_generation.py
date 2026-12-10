@@ -22,7 +22,7 @@ from schemas.quiz import (
     SaveGeneratedRequest,
 )
 from services.auth.dependency import get_current_user
-from services.content.subtree import collect_subtree_nodes
+from services.content.subtree import select_subtree_content_nodes
 from services.course_access import get_course_or_404
 from services.llm.readiness import ensure_llm_ready
 from services.parser.quiz import QuizExtractionOutcome, QuizNodeFailure, extract_questions, prepare_generated_questions
@@ -213,18 +213,14 @@ async def extract_quiz(body: ExtractRequest, user: User = Depends(get_current_us
                 )
 
         if body.content_node_id:
-            subtree = await collect_subtree_nodes(db, body.course_id, body.content_node_id)
-            if subtree is None:
-                raise NotFoundError("Content node not found")
+            selected_nodes, is_root_only = await select_subtree_content_nodes(
+                db,
+                body.course_id,
+                body.content_node_id,
+            )
 
-            root_node = subtree[0]
-            root_text = (root_node.content or "").strip()
-            descendant_candidates = [
-                n for n in subtree[1:]
-                if (n.content or "").strip() and n.content_category not in INFO_CATEGORIES
-            ]
-
-            if root_text and (len(root_text) >= 100 or not descendant_candidates):
+            if is_root_only:
+                root_node = selected_nodes[0]
                 outcome = await extract_questions(
                     root_node.content or "",
                     root_node.title,
@@ -234,15 +230,8 @@ async def extract_quiz(body: ExtractRequest, user: User = Depends(get_current_us
                     difficulty=body.difficulty,
                 )
             else:
-                all_candidates = [
-                    n for n in subtree
-                    if (n.content or "").strip() and n.content_category not in INFO_CATEGORIES
-                ]
-                if not all_candidates:
-                    raise ValidationError("This section and its subsections have no readable content yet.")
-
-                rich_candidates = [n for n in all_candidates if len((n.content or "").strip()) > 100]
-                chosen = rich_candidates if rich_candidates else all_candidates
+                rich_candidates = [n for n in selected_nodes if len((n.content or "").strip()) > 100]
+                chosen = rich_candidates if rich_candidates else selected_nodes
                 max_nodes = min(max((body.count or 10) // 2, 3), 12)
                 await _run_batch(chosen[:max_nodes])
         else:

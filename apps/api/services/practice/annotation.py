@@ -164,7 +164,7 @@ def _normalize_text_answer(value: Any) -> str | None:
     return candidate or None
 
 
-def _normalize_mc_answer(value: Any, options: dict[str, str] | None) -> str | None:
+def normalize_mc_answer(value: Any, options: dict[str, str] | None) -> str | None:
     if options is None:
         return _normalize_text_answer(value)
 
@@ -187,13 +187,18 @@ def _normalize_mc_answer(value: Any, options: dict[str, str] | None) -> str | No
     return candidate
 
 
-def _normalize_tf_answer(value: Any) -> str | None:
+def normalize_tf_answer(value: Any) -> str | None:
     candidate = _clean_string(value).lower()
     if candidate in {"true", "t", "yes", "正确", "对", "是", "真"}:
         return "True"
     if candidate in {"false", "f", "no", "错误", "错", "否", "假"}:
         return "False"
     return _normalize_text_answer(value)
+
+
+# 向后兼容别名，避免破坏直接引用旧私有名的历史测试
+_normalize_mc_answer = normalize_mc_answer
+_normalize_tf_answer = normalize_tf_answer
 
 
 def build_question_dedupe_key(question: str) -> str:
