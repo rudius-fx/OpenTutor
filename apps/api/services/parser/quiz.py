@@ -44,22 +44,28 @@ QUESTION_TYPES = {
 
 EXTRACTION_PROMPT = """You are an expert educator creating practice questions from learning materials.
 
-Given the content below, extract or generate practice questions. Follow these rules:
+Given the content below, design original, transfer-oriented practice questions grounded in its concepts. Follow these rules:
 
-1. Generate a mix of question types: mc (multiple choice), tf (true/false), short_answer, fill_blank, and coding (for programming/technical content)
-2. Each question should test understanding, not just recall
-3. For multiple choice, always provide exactly 4 options (A, B, C, D)
-4. For EVERY question, include BOTH the exact `correct_answer` AND a complete, self-contained `explanation` in one shot (explain why the correct answer is right, key reasoning steps, and common pitfalls — never leave explanation empty or stubbed)
-5. Generate 3-8 questions depending on content length and complexity
-6. For EACH question, include `knowledge_points` (1-3 concise domain concept tags) and structured learning metadata:
-   - difficulty_layer: 1 basic understanding, 2 standard application, 3 advanced/tricky transfer
-   - core_concept: the main concept being tested
-   - bloom_level: remember | understand | apply | analyze | evaluate | create
-   - potential_traps: specific misconceptions or pitfalls (empty list if none)
-   - layer_justification: one short reason for the difficulty_layer choice
-   - skill_focus: what ability is being tested (for example recall, comparison, derivation, interpretation)
-   - source_section: the section title if obvious from context
-7. Language rule: Match the primary language of the provided source material. When the source material is in Chinese (or another non-English language), write `question`, `options` text, `explanation`, `core_concept`, `potential_traps`, `layer_justification`, and `source_section` in that same language (keep technical terms/code identifiers as written in the source). Always keep protocol enum/key fields in English: `question_type`, `bloom_level`, `mc` option keys (`A`/`B`/`C`/`D`), and `tf` `correct_answer` (`"True"` or `"False"`).
+1. Generate a balanced mix of gradable question types ONLY from: `mc` (multiple choice), `tf` (true/false), `short_answer`, `fill_blank`, and `coding` (for programming/technical content). NEVER output `free_response`. Keep any single `question_type` to at most 60% of the batch.
+2. Anti-parroting & transfer: Treat concrete examples, identifiers, and numbers in the source notes (such as a single struct/variable name like `date`/`today`) ONLY as teaching vehicles, NOT as the quiz stem itself. NEVER copy the source's concrete example names repeatedly across questions. For every scenario or code question, invent a FRESH equivalent domain/identifier (e.g. `Student`, `Point`, `Book`, `Rectangle`, `Node`) to test understanding, code-output tracing, syntax bug-spotting, and boundary traps.
+3. Pitfall correction & adjacent extension boundary:
+   - NEVER treat a syntax typo or conceptual mistake in rough source notes as correct; you may design a `tf` or `mc` bug-spotting question (marking flawed syntax as `"False"` / incorrect) and gently explain the standard rule in `explanation`.
+   - You may include immediately adjacent practical nuances/pitfalls of the SAME topic (e.g. default zero-initialization of omitted designated fields, pointer arrow `->`, `typedef`, shallow copy with pointer members) and tag those notes with `[延伸]` (or `[Extension]` in English) inside `explanation`, while NEVER jumping to unrelated chapters.
+4. For multiple choice (`mc`), always provide exactly 4 options (A, B, C, D).
+5. For EVERY question, include BOTH the exact `correct_answer` AND a complete, self-contained `explanation` in one shot (explain why the correct answer is right, key reasoning steps, and common pitfalls — never leave explanation empty or stubbed).
+6. Generate 3-8 questions depending on content length and complexity.
+7. For EACH question, anchor metadata to the source topic and follow exact validator mappings:
+   - `knowledge_points`: 1-3 concise domain concept tags; put the source note's core concept FIRST (never only the fresh example's domain noun like "book management") so chapter auto-assignment stays anchored
+   - `difficulty_layer` & valid `bloom_level` pairing:
+     - Layer 1 (basic): `remember` | `understand` | `apply`
+     - Layer 2 (standard application): `understand` | `apply` | `analyze`
+     - Layer 3 (advanced/tricky transfer): `apply` | `analyze` | `evaluate` | `create`
+   - `core_concept`: the main source-note concept being tested (anchored to the source topic)
+   - `potential_traps`: specific misconceptions or pitfalls (empty list if none)
+   - `layer_justification`: one short reason for the difficulty_layer choice
+   - `skill_focus`: what ability is being tested (for example recall, comparison, derivation, interpretation, debugging)
+   - `source_section`: the section title if obvious from context
+8. Language rule: Match the primary language of the provided source material. When the source material is in Chinese (or another non-English language), write `question`, `options` text, `explanation`, `core_concept`, `potential_traps`, `layer_justification`, and `source_section` in that same language (keep technical terms/code identifiers as written in the source). Always keep protocol enum/key fields in English: `question_type`, `bloom_level`, `mc` option keys (`A`/`B`/`C`/`D`), and `tf` `correct_answer` (`"True"` or `"False"`).
 
 Output ONLY a valid JSON array with this structure:
 ```json
@@ -172,7 +178,7 @@ Return ONLY one valid JSON object using the shared schema:
 
 Rules:
 - Fix only the validation issues called out below.
-- Keep the question grounded in the provided source excerpt.
+- Keep the question anchored to the topic of the provided source excerpt while preserving fresh transfer scenarios, standard correct syntax (do NOT revert valid corrections back to typos in the excerpt), and adjacent-topic `[延伸]` boundaries.
 - For `mc`, provide exactly 4 options and ensure `correct_answer` is one option label.
 - For `tf`, use `True` or `False`.
 - Always provide a non-empty `correct_answer` and `explanation`.
@@ -243,10 +249,10 @@ def _normalize_problem_metadata(
 
 
 _MODE_QUIZ_HINTS: dict[str, str] = {
-    "exam_prep": "\n\nMode: EXAM PREP — Bias toward Layer 2-3 difficulty. Include time estimates per question. Prefer application and analysis questions.",
-    "maintenance": "\n\nMode: MAINTENANCE — Only generate questions about previously-covered core concepts. Focus on retention and recall.",
-    "self_paced": "\n\nMode: SELF-PACED — Include open-ended and cross-topic questions. Encourage deeper exploration.",
-    "course_following": "\n\nMode: COURSE FOLLOWING — Strictly follow the provided content. Only test concepts explicitly covered in the material.",
+    "exam_prep": "\n\nMode: EXAM PREP — Bias toward Layer 2-3 difficulty. Prefer application, debugging, and pitfall-transfer questions using fresh scenarios.",
+    "maintenance": "\n\nMode: MAINTENANCE — Stay anchored to previously-covered core concepts (do not jump to unrelated chapters), while using fresh transfer scenarios rather than verbatim source examples.",
+    "self_paced": "\n\nMode: SELF-PACED — Include deeper analytical and adjacent-concept transfer questions within the topic.",
+    "course_following": "\n\nMode: COURSE FOLLOWING — Stay anchored to the provided topic and its immediately adjacent pitfalls/nuances (do not jump to unrelated chapters), while STILL inventing fresh transfer scenarios rather than parroting the source's literal examples.",
 }
 
 _DIFFICULTY_HINTS: dict[str, str] = {
@@ -375,7 +381,7 @@ Return ONLY a valid JSON array where each object preserves its `id` and uses the
 
 Rules:
 - Fix ONLY the validation issues listed in `errors` for each item and preserve its `id`.
-- Keep every question grounded in `source_excerpt`.
+- Keep every question anchored to the topic of `source_excerpt` while preserving fresh transfer scenarios, standard correct syntax (do NOT revert valid corrections back to typos in the excerpt), and adjacent-topic `[延伸]` boundaries.
 - For `mc`, provide exactly 4 options and ensure `correct_answer` matches one option key.
 - For `tf`, use `"True"` or `"False"`.
 - Always provide a non-empty `correct_answer` and an informative, self-contained `explanation` (>= 12 chars).
