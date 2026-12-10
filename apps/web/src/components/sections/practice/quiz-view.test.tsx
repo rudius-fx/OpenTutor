@@ -23,6 +23,7 @@ vi.mock("@/lib/api", () => ({
   updateProblem: vi.fn(),
   archiveProblem: vi.fn(),
   batchArchiveProblems: vi.fn(),
+  reconcileCourseChapters: vi.fn(),
 }));
 
 vi.mock("@/lib/i18n-context", () => {

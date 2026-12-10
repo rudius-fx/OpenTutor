@@ -44,6 +44,45 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+_reconcile_course_locks: dict[uuid.UUID, asyncio.Lock] = {}
+
+
+def _get_reconcile_lock(course_id: uuid.UUID) -> asyncio.Lock:
+    """按课程维度懒初始化串行锁，防止批量同步笔记并发触发 SQLite 写锁冲突或重复 LLM 调用。"""
+    lock = _reconcile_course_locks.get(course_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _reconcile_course_locks[course_id] = lock
+    return lock
+
+
+async def _reconcile_unassigned_chapters_bg(course_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    """内容树变动后后台增量协调：仅对未归属或失效孤儿题目/闪卡寻找合适新章节，原有有效归属绝不动。"""
+    lock = _get_reconcile_lock(course_id)
+    async with lock:
+        try:
+            import database
+            from services.content.chapter_assignment import reconcile_course_chapters
+
+            async with database.async_session() as bg_db:
+                report = await reconcile_course_chapters(
+                    bg_db,
+                    course_id,
+                    user_id=user_id,
+                    mode="unassigned_only",
+                    use_llm=True,
+                )
+                await bg_db.commit()
+                if report["problems_assigned"] > 0 or report["flashcards_assigned"] > 0:
+                    logger.info(
+                        "Background chapter reconciliation for course %s assigned %d problem(s), %d flashcard(s)",
+                        course_id,
+                        report["problems_assigned"],
+                        report["flashcards_assigned"],
+                    )
+        except Exception:
+            logger.exception("Background chapter reconciliation failed for course %s", course_id)
+
 
 @router.post("/upload", summary="Upload a file", description="Upload a document and run the 7-step ingestion pipeline.")
 async def upload_file(
@@ -135,6 +174,7 @@ async def upload_file(
     is_test_request = request is not None and hasattr(request.app.state, "test_session_factory")
     if (job.nodes_created or 0) > 0 and not is_test_request:
         track_background_task(asyncio.create_task(_background_embed(cid, job.id, user_id=user.id)))
+        track_background_task(asyncio.create_task(_reconcile_unassigned_chapters_bg(cid, user.id)))
 
     return {
         "status": "ok",
@@ -215,6 +255,7 @@ async def scrape_url(
     is_test_request = request is not None and hasattr(request.app.state, "test_session_factory")
     if (job.nodes_created or 0) > 0 and not is_test_request:
         track_background_task(asyncio.create_task(_background_embed(cid, job.id, user_id=user.id)))
+        track_background_task(asyncio.create_task(_reconcile_unassigned_chapters_bg(cid, user.id)))
 
     # Auto-ingest discovered Canvas files (PDFs, docs) in background,
     # then link PDFs to topics, summarize titles, and auto-generate notes.
@@ -552,6 +593,8 @@ async def push_markdown(
     if not is_test_request:
         if not noop_embed and replace_res["nodes_created"] > 0:
             track_background_task(asyncio.create_task(_background_embed(cid, job.id, user_id=user.id)))
+        if replace_res["nodes_created"] > 0:
+            track_background_task(asyncio.create_task(_reconcile_unassigned_chapters_bg(cid, user.id)))
         if body.auto_generate and replace_res["nodes"]:
             from services.ingestion.auto_generation import _auto_generate_learning_content
 

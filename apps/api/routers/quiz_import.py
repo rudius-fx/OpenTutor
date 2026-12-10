@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Literal
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
@@ -19,8 +20,11 @@ from schemas.quiz import (
     ImportProblemsRequest,
     ImportProblemsResponse,
     ProblemResponse,
+    ReconcileChaptersRequest,
+    ReconcileChaptersResponse,
 )
 from services.auth.dependency import get_current_user
+from services.content.chapter_assignment import reconcile_course_chapters
 from services.course_access import get_course_or_404
 from services.practice.importer import (
     MAX_IMPORT_FILE_BYTES,
@@ -88,6 +92,7 @@ async def import_problems(
         raw_text=body.raw_text,
         input_format=body.format,
         content_node_id=body.content_node_id,
+        assignment_mode=body.assignment_mode,
         skip_duplicates=body.skip_duplicates,
         dry_run=body.dry_run,
         check_coverage=body.check_coverage,
@@ -108,6 +113,7 @@ async def import_problems_file(
     course_id: uuid.UUID = Form(...),
     file: UploadFile = File(...),
     content_node_id: uuid.UUID | None = Form(default=None),
+    assignment_mode: Literal["auto", "fixed"] = Form(default="auto"),
     skip_duplicates: bool = Form(default=True),
     dry_run: bool = Form(default=False),
     check_coverage: bool = Form(default=True),
@@ -124,6 +130,7 @@ async def import_problems_file(
         raw_text=raw_text,
         input_format=format_hint,
         content_node_id=content_node_id,
+        assignment_mode=assignment_mode,
         skip_duplicates=skip_duplicates,
         dry_run=dry_run,
         check_coverage=check_coverage,
@@ -167,3 +174,28 @@ async def batch_check_note_coverage(
         knowledge_node_count=report["knowledge_node_count"],
         items=[CheckCoverageItemResponse(**item) for item in report["items"]],
     )
+
+
+@router.post(
+    "/{course_id}/reconcile-chapters",
+    response_model=ReconcileChaptersResponse,
+    summary="Reconcile chapter assignments for problems and flashcards",
+    description="Assign unassigned or orphaned problems and flashcards to matching course chapters without altering unaffected valid assignments.",
+)
+async def reconcile_chapters(
+    course_id: uuid.UUID,
+    body: ReconcileChaptersRequest | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_or_404(db, course_id, user_id=user.id)
+    req = body or ReconcileChaptersRequest()
+    report = await reconcile_course_chapters(
+        db,
+        course_id,
+        user_id=user.id,
+        mode=req.mode,
+        use_llm=req.use_llm,
+    )
+    await db.commit()
+    return ReconcileChaptersResponse(**report)

@@ -182,6 +182,7 @@ class ImportProblemItem(BaseModel):
 class ImportProblemsRequest(BaseModel):
     course_id: uuid.UUID
     content_node_id: uuid.UUID | None = None
+    assignment_mode: Literal["auto", "fixed"] = "auto"
     items: list[ImportProblemItem] | None = Field(default=None, max_length=200)
     raw_text: str | None = Field(default=None, max_length=200000)
     format: Literal["auto", "json", "csv", "text"] = "auto"
@@ -263,6 +264,21 @@ class CheckCoverageResponse(BaseModel):
     skipped_out_of_scope: int
     knowledge_node_count: int
     items: list[CheckCoverageItemResponse] = Field(default_factory=list)
+
+
+class ReconcileChaptersRequest(BaseModel):
+    mode: Literal["unassigned_only", "reclassify_auto"] = "unassigned_only"
+    use_llm: bool = True
+
+
+class ReconcileChaptersResponse(BaseModel):
+    problems_assigned: int
+    problems_still_unassigned: int
+    problems_unchanged: int
+    flashcards_assigned: int
+    flashcards_still_unassigned: int
+    flashcards_unchanged: int
+    knowledge_node_count: int
 
 
 class MasterySnapshotResponse(BaseModel):

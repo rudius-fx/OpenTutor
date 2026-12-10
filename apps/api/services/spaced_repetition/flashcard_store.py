@@ -16,6 +16,7 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from libs.datetime_utils import as_utc
 from libs.exceptions import NotFoundError, ValidationError
+from models.content import CourseContentTree
 from models.generated_asset import GeneratedAsset
 
 # 兼容历史上演示课程曾写入的单数 "flashcard" 与当前标准的复数 "flashcards"
@@ -75,6 +76,27 @@ def normalize_node_id_set(
     return {str(node_id) for node_id in allowed_node_ids}
 
 
+def resolve_card_node_id(card: dict, batch: GeneratedAsset) -> str | None:
+    """解析单张闪卡的有效章节节点 ID。
+
+    语义约定：
+    - 若单卡字典显式包含 ``"content_node_id"`` 键（哪怕值为 ``None`` 或空串），
+      一律以单卡为准，绝不回退到 ``batch.metadata_``；
+    - 仅当历史老卡片缺失 ``"content_node_id"`` 键时，回退读取批次级 ``metadata_["content_node_id"]``。
+    """
+    if "content_node_id" in card:
+        raw = card["content_node_id"]
+        if raw is None:
+            return None
+        cleaned = str(raw).strip()
+        return cleaned or None
+    raw_batch = asset_metadata_dict(batch).get("content_node_id")
+    if raw_batch is None:
+        return None
+    cleaned_batch = str(raw_batch).strip()
+    return cleaned_batch or None
+
+
 def card_matches_scope(
     card: dict,
     batch: GeneratedAsset,
@@ -84,14 +106,15 @@ def card_matches_scope(
     normalized = normalize_node_id_set(allowed_node_ids)
     if normalized is None:
         return True
-    node_id = card.get("content_node_id") or asset_metadata_dict(batch).get("content_node_id")
-    return isinstance(node_id, str) and node_id in normalized
+    node_id = resolve_card_node_id(card, batch)
+    return node_id is not None and node_id in normalized
 
 
 def iter_active_cards(
     batch: GeneratedAsset,
     *,
     allowed_node_ids: Collection[uuid.UUID | str] | None = None,
+    unassigned_only: bool = False,
 ) -> Iterator[tuple[int, dict]]:
     """按原始数组下标遍历批次中所有未归档的有效卡片。"""
     normalized = normalize_node_id_set(allowed_node_ids)
@@ -99,9 +122,12 @@ def iter_active_cards(
     for index, card in enumerate(raw_cards):
         if not isinstance(card, dict) or card.get("is_archived") is True:
             continue
-        if normalized is not None:
-            node_id = card.get("content_node_id") or asset_metadata_dict(batch).get("content_node_id")
-            if not (isinstance(node_id, str) and node_id in normalized):
+        if unassigned_only:
+            if resolve_card_node_id(card, batch) is not None:
+                continue
+        elif normalized is not None:
+            node_id = resolve_card_node_id(card, batch)
+            if node_id is None or node_id not in normalized:
                 continue
         yield index, card
 
@@ -138,6 +164,24 @@ async def list_active_flashcard_batches(
         stmt = stmt.where(GeneratedAsset.course_id == course_id)
     if batch_id is not None:
         stmt = stmt.where(GeneratedAsset.batch_id == batch_id)
+    result = await db.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def list_course_active_flashcard_batches(
+    db: AsyncSession,
+    *,
+    course_id: uuid.UUID,
+    user_id: uuid.UUID | None = None,
+) -> list[GeneratedAsset]:
+    """查询指定课程下所有未归档的闪卡批次（可选按用户过滤，供章节协调与内容同步复用）。"""
+    stmt = select(GeneratedAsset).where(
+        GeneratedAsset.course_id == course_id,
+        GeneratedAsset.asset_type.in_(FLASHCARD_ASSET_TYPES),
+        GeneratedAsset.is_archived.is_(False),
+    )
+    if user_id is not None:
+        stmt = stmt.where(GeneratedAsset.user_id == user_id)
     result = await db.execute(stmt)
     return list(result.scalars().all())
 
@@ -187,6 +231,36 @@ def _write_cards_copy(asset: GeneratedAsset, content: dict, cards_copy: list) ->
     flag_modified(asset, "content")
 
 
+def write_flashcard_batch_updates(
+    asset: GeneratedAsset,
+    *,
+    content: dict,
+    cards_copy: list,
+    clear_batch_node_id: bool = False,
+    backfill_batch_node_id: bool = True,
+) -> None:
+    """统一回写闪卡批次内容，并在需要时安全下沉并清除批次级 ``content_node_id``。"""
+    next_cards = list(cards_copy)
+    if clear_batch_node_id:
+        meta = asset_metadata_dict(asset)
+        if "content_node_id" in meta:
+            raw_batch_nid = meta.get("content_node_id")
+            batch_nid = (
+                str(raw_batch_nid).strip() or None
+                if raw_batch_nid is not None
+                else None
+            )
+            # 下沉前先为同批次未显式带键的卡片补齐单卡归属，避免未变动卡片丢失章节
+            if backfill_batch_node_id and batch_nid is not None:
+                for idx, item in enumerate(next_cards):
+                    if isinstance(item, dict) and "content_node_id" not in item:
+                        next_cards[idx] = {**item, "content_node_id": batch_nid}
+            new_meta = {k: v for k, v in meta.items() if k != "content_node_id"}
+            asset.metadata_ = new_meta
+            flag_modified(asset, "metadata_")
+    _write_cards_copy(asset, content, next_cards)
+
+
 def persist_card_fsrs(
     asset: GeneratedAsset,
     content: dict,
@@ -213,8 +287,9 @@ async def update_card_in_place(
     front: str | None,
     back: str | None,
     difficulty: str | None,
+    content_node_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
-    """原地编辑单卡的正反面或难度（不提交事务）。"""
+    """原地编辑单卡的正反面、难度或归属章节（不提交事务）。"""
     asset, content, raw_cards, existing = await get_active_card_or_404(
         db,
         batch_id=batch_id,
@@ -239,6 +314,22 @@ async def update_card_in_place(
         if difficulty is None:
             raise ValidationError("Flashcard difficulty cannot be null.")
         updated["difficulty"] = difficulty
+
+    if "content_node_id" in fields_set:
+        if content_node_id is not None:
+            node_res = await db.execute(
+                select(CourseContentTree.id).where(
+                    CourseContentTree.id == content_node_id,
+                    CourseContentTree.course_id == asset.course_id,
+                )
+            )
+            if node_res.scalar_one_or_none() is None:
+                raise ValidationError("Target content node does not belong to this course.")
+            updated["content_node_id"] = str(content_node_id)
+            updated["chapter_assignment_source"] = "manual"
+        else:
+            updated["content_node_id"] = None
+            updated["chapter_assignment_source"] = "auto"
 
     cards_copy = list(raw_cards)
     cards_copy[card_index] = updated

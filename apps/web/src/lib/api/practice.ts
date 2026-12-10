@@ -142,6 +142,8 @@ export type ImportProblemsResult = components["schemas"]["ImportProblemsResponse
 export type GenerateExplanationResult = components["schemas"]["GenerateExplanationResponse"];
 export type UpdateCoverageResult = components["schemas"]["UpdateCoverageResponse"];
 export type CheckCoverageResult = components["schemas"]["CheckCoverageResponse"];
+export type ChapterAssignmentMode = "auto" | "fixed";
+export type ReconcileChaptersResult = components["schemas"]["ReconcileChaptersResponse"];
 
 export interface UpdateProblemPayload {
   question?: string;
@@ -234,6 +236,7 @@ export async function listProblems(
     offset?: number;
     contentNodeId?: string;
     includeDescendants?: boolean;
+    unassignedOnly?: boolean;
     source?: "all" | ProblemSourceCategory;
     coverageStatus?: "all" | CoverageFilterStatus;
   },
@@ -244,6 +247,9 @@ export async function listProblems(
   if (options?.contentNodeId) search.set("content_node_id", options.contentNodeId);
   if (options?.includeDescendants !== undefined) {
     search.set("include_descendants", String(options.includeDescendants));
+  }
+  if (options?.unassignedOnly === true) {
+    search.set("unassigned_only", "true");
   }
   if (options?.source && options.source !== "all") {
     search.set("source", options.source);
@@ -274,6 +280,7 @@ export async function importQuizFile(
   file: File,
   options?: {
     contentNodeId?: string;
+    assignmentMode?: ChapterAssignmentMode;
     skipDuplicates?: boolean;
     dryRun?: boolean;
     checkCoverage?: boolean;
@@ -284,6 +291,7 @@ export async function importQuizFile(
   form.append("course_id", courseId);
   form.append("file", file);
   if (options?.contentNodeId) form.append("content_node_id", options.contentNodeId);
+  if (options?.assignmentMode) form.append("assignment_mode", options.assignmentMode);
   if (options?.skipDuplicates !== undefined) form.append("skip_duplicates", String(options.skipDuplicates));
   if (options?.dryRun !== undefined) form.append("dry_run", String(options.dryRun));
   if (options?.checkCoverage !== undefined) form.append("check_coverage", String(options.checkCoverage));
@@ -337,6 +345,27 @@ export async function checkCourseNoteCoverage(
       problem_ids: options?.problemIds,
       only_imported: options?.onlyImported ?? true,
       include_out_of_scope: options?.includeOutOfScope ?? false,
+      use_llm: options?.useLlm ?? true,
+    }),
+    timeoutMs: 90_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export async function reconcileCourseChapters(
+  courseId: string,
+  options?: {
+    mode?: "unassigned_only" | "reclassify_auto";
+    useLlm?: boolean;
+  },
+): Promise<ReconcileChaptersResult> {
+  const res = await apiFetch(`/quiz/${courseId}/reconcile-chapters`, {
+    method: "POST",
+    body: JSON.stringify({
+      mode: options?.mode ?? "unassigned_only",
       use_llm: options?.useLlm ?? true,
     }),
     timeoutMs: 90_000,
@@ -471,6 +500,7 @@ export async function saveGeneratedFlashcards(
   title?: string,
   replaceBatchId?: string,
   contentNodeId?: string,
+  assignmentMode?: ChapterAssignmentMode,
 ): Promise<SavedGeneratedAsset> {
   return request("/flashcards/generated/save", {
     method: "POST",
@@ -480,6 +510,7 @@ export async function saveGeneratedFlashcards(
       title,
       replace_batch_id: replaceBatchId,
       ...(contentNodeId ? { content_node_id: contentNodeId } : {}),
+      ...(assignmentMode ? { assignment_mode: assignmentMode } : {}),
     }),
   });
 }
@@ -508,12 +539,15 @@ export async function reviewFlashcard(
 
 export async function getDueFlashcards(
   courseId: string,
-  options?: { contentNodeId?: string; includeDescendants?: boolean },
+  options?: { contentNodeId?: string; includeDescendants?: boolean; unassignedOnly?: boolean },
 ): Promise<DueFlashcardsResult> {
   const search = new URLSearchParams();
   if (options?.contentNodeId) search.set("content_node_id", options.contentNodeId);
   if (options?.includeDescendants !== undefined) {
     search.set("include_descendants", String(options.includeDescendants));
+  }
+  if (options?.unassignedOnly === true) {
+    search.set("unassigned_only", "true");
   }
   const qs = search.toString();
   const suffix = qs ? `?${qs}` : "";
@@ -534,12 +568,15 @@ export interface LectorOrderResult {
 
 export async function getLectorOrderedFlashcards(
   courseId: string,
-  options?: { contentNodeId?: string; includeDescendants?: boolean },
+  options?: { contentNodeId?: string; includeDescendants?: boolean; unassignedOnly?: boolean },
 ): Promise<LectorOrderResult> {
   const search = new URLSearchParams();
   if (options?.contentNodeId) search.set("content_node_id", options.contentNodeId);
   if (options?.includeDescendants !== undefined) {
     search.set("include_descendants", String(options.includeDescendants));
+  }
+  if (options?.unassignedOnly === true) {
+    search.set("unassigned_only", "true");
   }
   const qs = search.toString();
   const suffix = qs ? `?${qs}` : "";

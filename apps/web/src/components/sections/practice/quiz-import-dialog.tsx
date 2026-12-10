@@ -44,6 +44,7 @@ export function QuizImportDialog({
   const [skipDuplicates, setSkipDuplicates] = useState(true);
   const [checkCoverage, setCheckCoverage] = useState(true);
   const [useLlmParser, setUseLlmParser] = useState(true);
+  const [autoAssignChapter, setAutoAssignChapter] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [preview, setPreview] = useState<ImportProblemsResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -91,12 +92,15 @@ export function QuizImportDialog({
       }
     }
 
+    const assignmentMode = contentNodeId && !autoAssignChapter ? "fixed" : "auto";
+
     setSubmitting(true);
     try {
       const res = canReusePreview
         ? await importQuizProblems({
             course_id: courseId,
             content_node_id: contentNodeId ?? null,
+            assignment_mode: assignmentMode,
             format: "auto",
             items: (preview.preview_items ?? []).map((item) => ({
               question: item.question,
@@ -115,6 +119,7 @@ export function QuizImportDialog({
         : mode === "file" && selectedFile
           ? await importQuizFile(courseId, selectedFile, {
               contentNodeId,
+              assignmentMode,
               skipDuplicates,
               dryRun,
               checkCoverage,
@@ -123,6 +128,7 @@ export function QuizImportDialog({
           : await importQuizProblems({
               course_id: courseId,
               content_node_id: contentNodeId ?? null,
+              assignment_mode: assignmentMode,
               raw_text: rawText,
               format: "auto",
               skip_duplicates: skipDuplicates,
@@ -249,6 +255,17 @@ export function QuizImportDialog({
                   }}
                 />
                 {t("quiz.import.useLlmFallback")}
+              </label>
+            ) : null}
+            {contentNodeId ? (
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoAssignChapter}
+                  onChange={(e) => setAutoAssignChapter(e.target.checked)}
+                  data-testid="quiz-import-auto-assign-checkbox"
+                />
+                {t("quiz.import.autoAssignChapter")}
               </label>
             ) : null}
           </div>

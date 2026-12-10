@@ -21,7 +21,7 @@ import json
 import logging
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Literal
 import uuid
 import zipfile
 
@@ -31,6 +31,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from libs.exceptions import LLMUnavailableError, ValidationError
 from models.content import CourseContentTree
 from models.practice import PracticeProblem
+from services.content.chapter_assignment import (
+    AssignableItem,
+    match_items_to_chapters,
+    pick_most_specific_node,
+)
 from services.llm.router import get_llm_client
 from services.practice.annotation import (
     VALID_QUESTION_TYPES,
@@ -151,6 +156,7 @@ class NormalizedImportItem:
     difficulty_layer: int
     content_node_id: uuid.UUID | None
     dedupe_key: str
+    explicit_node: bool = False
 
 
 @dataclass
@@ -734,9 +740,11 @@ def _normalize_single_item(
     # free_response / coding 允许 correct_answer 为空，待 2C 步骤判分或用户后补
 
     item_node_id = default_node_id
+    explicit_node = default_node_id is not None
     if raw.get("content_node_id"):
         try:
             item_node_id = uuid.UUID(str(raw["content_node_id"]))
+            explicit_node = True
         except (ValueError, TypeError):
             return None, ImportParseFailure(index=index, reason="Invalid content_node_id UUID.", snippet=snippet)
 
@@ -752,6 +760,7 @@ def _normalize_single_item(
             difficulty_layer=_parse_difficulty_layer(raw.get("difficulty_layer")),
             content_node_id=item_node_id,
             dedupe_key=_build_safe_dedupe_key(question),
+            explicit_node=explicit_node,
         ),
         None,
     )
@@ -780,6 +789,7 @@ async def import_practice_problems(
     raw_text: str | None = None,
     input_format: str = "auto",
     content_node_id: uuid.UUID | None = None,
+    assignment_mode: Literal["auto", "fixed"] = "auto",
     skip_duplicates: bool = True,
     dry_run: bool = False,
     check_coverage: bool = True,
@@ -871,6 +881,8 @@ async def import_practice_problems(
     skipped_duplicates = 0
     seen_batch_keys: set[str] = set()
 
+    effective_default_node_id = content_node_id if assignment_mode == "fixed" else None
+
     for idx, raw_item in enumerate(raw_items, start=1):
         if not isinstance(raw_item, dict):
             failures.append(ImportParseFailure(index=idx, reason="Entry must be a JSON object."))
@@ -878,7 +890,7 @@ async def import_practice_problems(
         norm, failure = _normalize_single_item(
             raw_item,
             index=idx,
-            default_node_id=content_node_id,
+            default_node_id=effective_default_node_id,
         )
         if failure is not None or norm is None:
             failures.append(failure or ImportParseFailure(index=idx, reason="Invalid question entry."))
@@ -944,14 +956,20 @@ async def import_practice_problems(
 
     now_iso = datetime.now(timezone.utc).isoformat()
     batch_id = uuid.uuid4()
-    knowledge_nodes = await load_course_knowledge_nodes(db, course_id) if check_coverage else []
+    knowledge_nodes = (
+        await load_course_knowledge_nodes(db, course_id)
+        if (check_coverage or assignment_mode == "auto")
+        else []
+    )
 
     created_problems: list[PracticeProblem] = []
+    auto_assign_problem_ids: set[uuid.UUID] = set()
     coverage_summary = {"covered": 0, "uncovered": 0}
 
     for offset, item in enumerate(accepted, start=1):
         meta: dict[str, Any] = {
             "question_type": item.question_type,
+            "chapter_assignment_source": "manual" if item.explicit_node else "auto",
             "import_meta": {
                 "format": detected_format,
                 "filename": filename,
@@ -983,8 +1001,9 @@ async def import_practice_problems(
             source_owner="user",
             locked=True,
         )
+        if assignment_mode == "auto" and not item.explicit_node:
+            auto_assign_problem_ids.add(problem.id)
 
-        db.add(problem)
         created_problems.append(problem)
 
     if check_coverage and created_problems:
@@ -999,8 +1018,35 @@ async def import_practice_problems(
             apply_note_coverage(problem, cov)
             if cov["status"] == "covered":
                 coverage_summary["covered"] += 1
+                # 零额外 LLM 调用：复用覆盖核对命中的节点，选最具体的知识叶子节点
+                if problem.id in auto_assign_problem_ids and cov.get("matched_node_ids"):
+                    problem.content_node_id = pick_most_specific_node(
+                        cov["matched_node_ids"],
+                        knowledge_nodes,
+                    )
             else:
                 coverage_summary["uncovered"] += 1
+                if problem.id in auto_assign_problem_ids:
+                    problem.content_node_id = None
+    elif assignment_mode == "auto" and auto_assign_problem_ids and knowledge_nodes:
+        assignable = [
+            AssignableItem(
+                item_id=str(p.id),
+                kind="problem",
+                text=p.question or "",
+                answer=p.correct_answer,
+                knowledge_points=list(p.knowledge_points or []),
+            )
+            for p in created_problems
+            if p.id in auto_assign_problem_ids
+        ]
+        matched_map = await match_items_to_chapters(assignable, knowledge_nodes, use_llm=True)
+        for problem in created_problems:
+            if problem.id in auto_assign_problem_ids:
+                problem.content_node_id = matched_map.get(str(problem.id))
+
+    for problem in created_problems:
+        db.add(problem)
 
     if created_problems:
         await db.flush()
