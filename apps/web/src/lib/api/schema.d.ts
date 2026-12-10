@@ -3333,7 +3333,7 @@ export interface components {
             skip_duplicates: boolean;
             /**
              * Use Llm Parser
-             * @default false
+             * @default true
              */
             use_llm_parser: boolean;
         };
@@ -3994,6 +3994,8 @@ export interface components {
              * @default 2
              */
             difficulty_layer: number;
+            /** Explanation */
+            explanation?: string | null;
             /**
              * Has Explanation
              * @default false
@@ -4069,7 +4071,7 @@ export interface components {
             skip_duplicates: boolean;
             /**
              * Use Llm Parser
-             * @default false
+             * @default true
              */
             use_llm_parser: boolean;
         };
@@ -4089,12 +4091,19 @@ export interface components {
             failed_items?: components["schemas"]["ImportFailureResponse"][];
             /** Parsed Count */
             parsed_count: number;
+            /**
+             * Parser Used
+             * @default deterministic
+             */
+            parser_used: string;
             /** Preview Items */
             preview_items?: components["schemas"]["ImportPreviewItem"][];
             /** Problems */
             problems?: components["schemas"]["ProblemResponse"][];
             /** Skipped Duplicates */
             skipped_duplicates: number;
+            /** Warnings */
+            warnings?: string[];
         };
         /** InterventionFeedback */
         InterventionFeedback: {

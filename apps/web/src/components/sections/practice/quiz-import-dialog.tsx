@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ChangeEvent } from "react";
-import { FileUp, Upload } from "lucide-react";
+import { FileUp, Sparkles, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n-context";
 import {
@@ -43,7 +43,7 @@ export function QuizImportDialog({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [skipDuplicates, setSkipDuplicates] = useState(true);
   const [checkCoverage, setCheckCoverage] = useState(true);
-  const [useLlmParser, setUseLlmParser] = useState(false);
+  const [useLlmParser, setUseLlmParser] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [preview, setPreview] = useState<ImportProblemsResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -66,21 +66,53 @@ export function QuizImportDialog({
     resetState();
   };
 
+  const parserBadgeLabel = (parserUsed?: string): string | null => {
+    if (!parserUsed) return null;
+    if (parserUsed === "llm") return t("quiz.import.parserLlm");
+    if (parserUsed === "rules_fallback") return t("quiz.import.parserFallback");
+    if (parserUsed === "rules") return t("quiz.import.parserRules");
+    return parserUsed.toUpperCase();
+  };
+
   const runImport = async (dryRun: boolean) => {
     setError(null);
-    if (mode === "text" && !rawText.trim()) {
-      setError(t("quiz.import.emptyText"));
-      return;
-    }
-    if (mode === "file" && !selectedFile) {
-      setError(t("quiz.import.emptyFile"));
-      return;
+
+    // 若已完成预览且有可用结构化条目，确认导入时直接复用预览结果，不二次调用 LLM
+    const canReusePreview = !dryRun && preview !== null && (preview.preview_items?.length ?? 0) > 0;
+
+    if (!canReusePreview) {
+      if (mode === "text" && !rawText.trim()) {
+        setError(t("quiz.import.emptyText"));
+        return;
+      }
+      if (mode === "file" && !selectedFile) {
+        setError(t("quiz.import.emptyFile"));
+        return;
+      }
     }
 
     setSubmitting(true);
     try {
-      const res =
-        mode === "file" && selectedFile
+      const res = canReusePreview
+        ? await importQuizProblems({
+            course_id: courseId,
+            content_node_id: contentNodeId ?? null,
+            format: "auto",
+            items: (preview.preview_items ?? []).map((item) => ({
+              question: item.question,
+              question_type: item.question_type,
+              options: item.options ?? null,
+              correct_answer: item.correct_answer ?? null,
+              explanation: item.explanation ?? null,
+              knowledge_points: item.knowledge_points ?? [],
+              difficulty_layer: item.difficulty_layer ?? 2,
+            })),
+            skip_duplicates: skipDuplicates,
+            dry_run: false,
+            check_coverage: checkCoverage,
+            use_llm_parser: false,
+          })
+        : mode === "file" && selectedFile
           ? await importQuizFile(courseId, selectedFile, {
               contentNodeId,
               skipDuplicates,
@@ -211,7 +243,10 @@ export function QuizImportDialog({
                 <input
                   type="checkbox"
                   checked={useLlmParser}
-                  onChange={(e) => setUseLlmParser(e.target.checked)}
+                  onChange={(e) => {
+                    setUseLlmParser(e.target.checked);
+                    if (preview) setPreview(null);
+                  }}
                 />
                 {t("quiz.import.useLlmFallback")}
               </label>
@@ -230,6 +265,12 @@ export function QuizImportDialog({
               data-testid="quiz-import-preview"
             >
               <div className="flex flex-wrap items-center gap-2 text-xs">
+                {parserBadgeLabel(preview.parser_used) ? (
+                  <Badge variant="outline" className="border-brand/40 text-brand">
+                    <Sparkles className="size-3 mr-1" />
+                    {parserBadgeLabel(preview.parser_used)}
+                  </Badge>
+                ) : null}
                 <Badge variant="outline">
                   {t("quiz.import.previewReady").replace("{count}", String(preview.preview_items?.length ?? 0))}
                 </Badge>
@@ -246,23 +287,33 @@ export function QuizImportDialog({
               </div>
 
               {preview.preview_items && preview.preview_items.length > 0 ? (
-                <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
-                  {preview.preview_items.slice(0, 20).map((item) => (
+                <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                  {preview.preview_items.slice(0, 30).map((item) => (
                     <div
                       key={item.index}
-                      className="rounded-lg border border-border/60 bg-background px-2.5 py-1.5 text-xs space-y-0.5"
+                      className="rounded-lg border border-border/60 bg-background px-2.5 py-2 text-xs space-y-1"
                     >
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <Badge variant="outline" className="text-[10px]">
                           {item.question_type}
                         </Badge>
+                        {item.has_explanation ? (
+                          <Badge variant="outline" className="text-[10px] text-green-700 dark:text-green-400 border-green-500/30">
+                            {t("quiz.import.hasExplanation")}
+                          </Badge>
+                        ) : null}
                         {item.knowledge_points && item.knowledge_points.length > 0 ? (
                           <span className="text-[10px] text-muted-foreground truncate">
                             {item.knowledge_points.join(" · ")}
                           </span>
                         ) : null}
                       </div>
-                      <p className="text-foreground line-clamp-2">{item.question}</p>
+                      <p className="text-foreground line-clamp-2 whitespace-pre-wrap">{item.question}</p>
+                      {item.correct_answer ? (
+                        <p className="text-[11px] text-muted-foreground truncate">
+                          {t("quiz.correctAnswerLabel")} {item.correct_answer}
+                        </p>
+                      ) : null}
                     </div>
                   ))}
                 </div>
