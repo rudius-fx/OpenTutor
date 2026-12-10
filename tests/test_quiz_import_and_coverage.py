@@ -511,3 +511,101 @@ async def test_plain_text_import_defaults_to_llm_and_falls_back_cleanly_to_rules
     assert body_fb["preview_items"][0]["correct_answer"] == "C"
     assert body_fb["preview_items"][0]["explanation"] == "C语言标识符不能以数字开头。"
     assert body_fb["preview_items"][1]["question_type"] == "coding"
+
+
+@pytest.mark.asyncio
+async def test_semantic_and_offline_coverage_recognizes_string_null_terminator(quiz_env, monkeypatch):
+    import json
+    from services.llm.providers.mock_client import MockLLMClient
+
+    client: AsyncClient = quiz_env["client"]
+    course = quiz_env["course"]
+    factory = quiz_env["factory"]
+
+    # 模拟用户真实的 C 语言《字符串》笔记（未直写“字符串结束符”五字，但明确讲了 '\0'）
+    async with factory() as db:
+        db.add(
+            CourseContentTree(
+                id=uuid.uuid4(),
+                course_id=course.id,
+                title="字符串",
+                level=0,
+                order_index=10,
+                content="在c当中没有所谓的字符串类型，当一个字符数组的最后一项为 0 或 '\\0' 时意味着这个字符数组为字符串。",
+                source_file="notes/c_basic.md",
+                source_type="markdown",
+                content_category="notes",
+            )
+        )
+        await db.commit()
+
+    # 1. 离线兜底（Mock LLM）：考点为「字符串结束符」「字符串存储」+ 答案 '\0' → 词干+代码锚点共现命中《字符串》
+    monkeypatch.setattr("services.practice.note_coverage.get_llm_client", lambda: MockLLMClient())
+    imp_res = await client.post(
+        "/api/quiz/import",
+        json={
+            "course_id": str(course.id),
+            "items": [
+                {
+                    "question": "C语言中，字符串在内存中存储时，末尾会被系统自动加上字符 _____ 作为结束标志。",
+                    "question_type": "fill_blank",
+                    "correct_answer": "'\\0'",
+                    "knowledge_points": ["字符串结束符", "字符串存储"],
+                },
+                {
+                    "question": "全局变量存放在内存的 _____。",
+                    "question_type": "fill_blank",
+                    "correct_answer": "静态存储区",
+                    "knowledge_points": ["全局变量", "存储区域"],
+                },
+            ],
+        },
+    )
+    assert imp_res.status_code == 200
+    probs = {p["correct_answer"] if "correct_answer" in p else p["question"]: p for p in imp_res.json()["problems"]}
+    p_str = next(p for p in probs.values() if "字符串" in p["question"])
+    p_glob = next(p for p in probs.values() if "全局变量" in p["question"])
+
+    assert p_str["note_coverage"]["status"] == "covered"
+    assert "字符串" in p_str["note_coverage"]["matched_node_titles"]
+    assert p_glob["note_coverage"]["status"] == "uncovered"
+
+    # 2. 真实 LLM 语义核对：校验短编号映射与幻觉防护（编造 N999 不应被判 covered）
+    class _StubCoverageLLM:
+        provider_name = "deepseek"
+
+        async def chat(self, _sys: str, user_msg: str, images=None):
+            # 找出《字符串》节点对应的短编号（N2，因为 N1 是第3章微分中值定理）
+            str_ref = "N2" if "[N2] 字符串" in user_msg else "N1"
+            return json.dumps(
+                [
+                    {
+                        "problem_id": p_str["id"],
+                        "status": "covered",
+                        "matched_node_refs": [str_ref],
+                        "matched_keywords": ["字符串结束符"],
+                        "missing_concepts": [],
+                        "reason": "笔记《字符串》已说明字符数组末尾 '\\0' 为字符串结束标志。",
+                    },
+                    {
+                        "problem_id": p_glob["id"],
+                        "status": "covered",  # 故意测试幻觉：引用不存在的 N999 必须被强制回退为 uncovered
+                        "matched_node_refs": ["N999"],
+                        "matched_keywords": ["全局变量"],
+                        "missing_concepts": [],
+                        "reason": "幻觉测试",
+                    },
+                ],
+                ensure_ascii=False,
+            ), {"input_tokens": 100, "output_tokens": 80}
+
+    monkeypatch.setattr("services.practice.note_coverage.get_llm_client", lambda: _StubCoverageLLM())
+    recheck = await client.post(f"/api/quiz/{course.id}/check-note-coverage", json={"use_llm": True})
+    assert recheck.status_code == 200
+    by_id = {item["problem_id"]: item["note_coverage"] for item in recheck.json()["items"]}
+    assert by_id[p_str["id"]]["status"] == "covered"
+    assert "字符串" in by_id[p_str["id"]]["matched_node_titles"]
+    assert "结束标志" in (by_id[p_str["id"]]["note"] or "")
+    # 幻觉 N999 被拦截，强制回退为 uncovered
+    assert by_id[p_glob["id"]]["status"] == "uncovered"
+    assert by_id[p_glob["id"]]["matched_node_ids"] == []

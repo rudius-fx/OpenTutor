@@ -41,7 +41,7 @@ from services.practice.annotation import (
 )
 from services.practice.note_coverage import (
     apply_note_coverage,
-    evaluate_note_coverage,
+    evaluate_problems_note_coverage,
     load_course_knowledge_nodes,
 )
 from services.practice.source_policy import SOURCE_IMPORTED
@@ -964,6 +964,7 @@ async def import_practice_problems(
             meta["explanation_source"] = "provided"
 
         problem = PracticeProblem(
+            id=uuid.uuid4(),
             course_id=course_id,
             content_node_id=item.content_node_id,
             question_type=item.question_type,
@@ -983,16 +984,23 @@ async def import_practice_problems(
             locked=True,
         )
 
-        if check_coverage:
-            cov = evaluate_note_coverage(problem, knowledge_nodes, checked_at=now_iso)
+        db.add(problem)
+        created_problems.append(problem)
+
+    if check_coverage and created_problems:
+        coverage_map = await evaluate_problems_note_coverage(
+            created_problems,
+            knowledge_nodes,
+            use_llm=True,
+            checked_at=now_iso,
+        )
+        for problem in created_problems:
+            cov = coverage_map[problem.id]
             apply_note_coverage(problem, cov)
             if cov["status"] == "covered":
                 coverage_summary["covered"] += 1
             else:
                 coverage_summary["uncovered"] += 1
-
-        db.add(problem)
-        created_problems.append(problem)
 
     if created_problems:
         await db.flush()

@@ -248,6 +248,7 @@ class CheckCoverageRequest(BaseModel):
     problem_ids: list[uuid.UUID] | None = Field(default=None, max_length=200)
     only_imported: bool = True
     include_out_of_scope: bool = False
+    use_llm: bool = True
 
 
 class CheckCoverageItemResponse(BaseModel):
