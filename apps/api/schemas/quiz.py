@@ -196,6 +196,7 @@ class ImportProblemsRequest(BaseModel):
     dry_run: bool = False
     check_coverage: bool = True
     use_llm_parser: bool = True
+    auto_complete_solutions: bool = True
 
 
 class ImportFailureResponse(BaseModel):
@@ -212,6 +213,7 @@ class ImportPreviewItem(BaseModel):
     correct_answer: str | None = None
     explanation: str | None = None
     has_explanation: bool = False
+    missing_answer: bool = False
     knowledge_points: list[str] = Field(default_factory=list)
     difficulty_layer: int = 2
 
@@ -227,6 +229,26 @@ class ImportProblemsResponse(BaseModel):
     preview_items: list[ImportPreviewItem] = Field(default_factory=list)
     problems: list[ProblemResponse] = Field(default_factory=list)
     coverage_summary: dict[str, int] = Field(default_factory=dict)
+    solutions_completed: dict[str, int] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class BatchCompleteSolutionsRequest(BaseModel):
+    problem_ids: list[uuid.UUID] | None = Field(default=None, max_length=200)
+    only_imported: bool = False
+    max_problems: int = Field(default=100, ge=1, le=200)
+
+
+class BatchCompleteSolutionsResponse(BaseModel):
+    missing_found: int
+    checked: int
+    updated_problems: int
+    filled_answers: int
+    filled_explanations: int
+    skipped_complete: int
+    failed: int
+    remaining_missing: int = 0
+    llm_calls: int = 0
     warnings: list[str] = Field(default_factory=list)
 
 
