@@ -1,14 +1,24 @@
 "use client";
 
+import { Sparkles } from "lucide-react";
 import { useT } from "@/lib/i18n-context";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import type { AnswerResult } from "@/lib/api";
 
 interface QuizResultProps {
   result: AnswerResult;
+  aiActionsEnabled?: boolean;
+  generatingExplanation?: boolean;
+  onGenerateExplanation?: () => void;
 }
 
-export function QuizResult({ result }: QuizResultProps) {
+export function QuizResult({
+  result,
+  aiActionsEnabled = true,
+  generatingExplanation = false,
+  onGenerateExplanation,
+}: QuizResultProps) {
   const t = useT();
   const badgeText = result.is_correct
     ? t("quiz.correct")
@@ -25,9 +35,23 @@ export function QuizResult({ result }: QuizResultProps) {
         <Badge variant={result.is_correct ? "default" : "destructive"}>
           {badgeText}
         </Badge>
-        <p className="text-xs text-muted-foreground leading-relaxed">
+        <p className="text-xs text-muted-foreground leading-relaxed whitespace-pre-wrap">
           {result.explanation ? `${t("quiz.explanation")} ${result.explanation}` : fallbackCopy}
         </p>
+        {!result.explanation && onGenerateExplanation ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 text-xs mt-1"
+            disabled={!aiActionsEnabled || generatingExplanation}
+            data-testid="quiz-generate-explanation-btn"
+            onClick={onGenerateExplanation}
+          >
+            <Sparkles className="size-3 mr-1" />
+            {generatingExplanation ? t("quiz.generatingExplanation") : t("quiz.generateExplanation")}
+          </Button>
+        ) : null}
       </div>
 
       {result.prerequisite_gaps && result.prerequisite_gaps.length > 0 ? (

@@ -1,4 +1,5 @@
-import { request } from "./client";
+import { apiFetch } from "./fetch";
+import { parseApiError, request } from "./client";
 
 import type { GeneratedBatchSummaryBase, JsonObject, SavedGeneratedAsset } from "./client";
 import type { components } from "./schema";
@@ -108,6 +109,11 @@ export async function getWrongAnswerStats(courseId: string): Promise<WrongAnswer
 
 // ── Quiz ──
 
+export type NoteCoverage = components["schemas"]["NoteCoverageResponse"];
+export type ProblemSourceCategory = "imported" | "ai_generated";
+export type CoverageFilterStatus = "covered" | "uncovered" | "out_of_scope" | "missing_note" | "unchecked";
+export type UserDecidableCoverageStatus = "covered" | "out_of_scope" | "missing_note";
+
 export interface QuizProblem {
   id: string;
   content_node_id?: string | null;
@@ -117,6 +123,11 @@ export interface QuizProblem {
   order_index: number;
   difficulty_layer?: number | null;
   problem_metadata?: Record<string, unknown> | null;
+  source?: string | null;
+  source_category?: ProblemSourceCategory;
+  source_weight?: number;
+  has_explanation?: boolean;
+  note_coverage?: NoteCoverage | null;
 }
 
 export interface QuizProblemDetail extends QuizProblem {
@@ -124,6 +135,13 @@ export interface QuizProblemDetail extends QuizProblem {
   explanation: string | null;
   knowledge_points?: string[] | null;
 }
+
+export type ImportProblemItemPayload = components["schemas"]["ImportProblemItem"];
+export type ImportProblemsPayload = components["schemas"]["ImportProblemsRequest"];
+export type ImportProblemsResult = components["schemas"]["ImportProblemsResponse"];
+export type GenerateExplanationResult = components["schemas"]["GenerateExplanationResponse"];
+export type UpdateCoverageResult = components["schemas"]["UpdateCoverageResponse"];
+export type CheckCoverageResult = components["schemas"]["CheckCoverageResponse"];
 
 export interface UpdateProblemPayload {
   question?: string;
@@ -159,6 +177,7 @@ export interface AnswerResult {
   is_correct: boolean;
   correct_answer: string | null;
   explanation: string | null;
+  explanation_cached?: boolean | null;
   prerequisite_gaps?: PrerequisiteGap[] | null;
   warnings?: string[];
 }
@@ -215,6 +234,8 @@ export async function listProblems(
     offset?: number;
     contentNodeId?: string;
     includeDescendants?: boolean;
+    source?: "all" | ProblemSourceCategory;
+    coverageStatus?: "all" | CoverageFilterStatus;
   },
 ): Promise<QuizProblem[]> {
   const search = new URLSearchParams();
@@ -224,8 +245,99 @@ export async function listProblems(
   if (options?.includeDescendants !== undefined) {
     search.set("include_descendants", String(options.includeDescendants));
   }
+  if (options?.source && options.source !== "all") {
+    search.set("source", options.source);
+  }
+  if (options?.coverageStatus && options.coverageStatus !== "all") {
+    search.set("coverage_status", options.coverageStatus);
+  }
   const qs = search.toString();
   return request(`/quiz/${courseId}${qs ? `?${qs}` : ""}`);
+}
+
+export async function importQuizProblems(
+  payload: ImportProblemsPayload,
+): Promise<ImportProblemsResult> {
+  const res = await apiFetch("/quiz/import", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    timeoutMs: 60_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export async function importQuizFile(
+  courseId: string,
+  file: File,
+  options?: {
+    contentNodeId?: string;
+    skipDuplicates?: boolean;
+    dryRun?: boolean;
+    checkCoverage?: boolean;
+    useLlmParser?: boolean;
+  },
+): Promise<ImportProblemsResult> {
+  const form = new FormData();
+  form.append("course_id", courseId);
+  form.append("file", file);
+  if (options?.contentNodeId) form.append("content_node_id", options.contentNodeId);
+  if (options?.skipDuplicates !== undefined) form.append("skip_duplicates", String(options.skipDuplicates));
+  if (options?.dryRun !== undefined) form.append("dry_run", String(options.dryRun));
+  if (options?.checkCoverage !== undefined) form.append("check_coverage", String(options.checkCoverage));
+  if (options?.useLlmParser !== undefined) form.append("use_llm_parser", String(options.useLlmParser));
+
+  const res = await apiFetch("/quiz/import-file", {
+    method: "POST",
+    includeJsonContentType: false,
+    body: form,
+    timeoutMs: 60_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export async function generateProblemExplanation(
+  problemId: string,
+  force = false,
+): Promise<GenerateExplanationResult> {
+  return request(`/quiz/problems/${problemId}/explanation`, {
+    method: "POST",
+    body: JSON.stringify({ force }),
+  });
+}
+
+export async function updateProblemCoverage(
+  problemId: string,
+  status: UserDecidableCoverageStatus,
+  note?: string,
+): Promise<UpdateCoverageResult> {
+  return request(`/quiz/problems/${problemId}/coverage`, {
+    method: "PATCH",
+    body: JSON.stringify({ status, note }),
+  });
+}
+
+export async function checkCourseNoteCoverage(
+  courseId: string,
+  options?: {
+    problemIds?: string[];
+    onlyImported?: boolean;
+    includeOutOfScope?: boolean;
+  },
+): Promise<CheckCoverageResult> {
+  return request(`/quiz/${courseId}/check-note-coverage`, {
+    method: "POST",
+    body: JSON.stringify({
+      problem_ids: options?.problemIds,
+      only_imported: options?.onlyImported ?? true,
+      include_out_of_scope: options?.includeOutOfScope ?? false,
+    }),
+  });
 }
 
 export async function getProblemDetail(problemId: string): Promise<QuizProblemDetail> {
