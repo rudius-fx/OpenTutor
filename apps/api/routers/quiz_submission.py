@@ -472,6 +472,7 @@ async def submit_answer(
         correct_answer=problem.correct_answer,
         explanation=final_explanation,
         explanation_cached=explanation_cached,
+        grading_feedback=grade_outcome.feedback,
         prerequisite_gaps=prerequisite_gaps,
         warnings=warnings,
     )

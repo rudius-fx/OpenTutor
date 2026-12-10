@@ -18,47 +18,159 @@ export interface QuizSessionState {
   savedAt: number;
 }
 
-function storageKey(courseId: string): string {
-  return `opentutor_quiz_${courseId}`;
+interface CourseSharedAnswers {
+  answeredMap: Record<string, string>;
+  answeredResults: Record<string, boolean>;
+  savedAt: number;
 }
 
-export function useQuizPersistence(courseId: string) {
+function storageKey(scopeKey: string): string {
+  return `opentutor_quiz_${scopeKey}`;
+}
+
+function sharedAnswersKey(courseId: string): string {
+  return `opentutor_quiz_answers_${courseId}`;
+}
+
+function readSharedAnswers(courseId: string): CourseSharedAnswers | null {
+  try {
+    const raw = localStorage.getItem(sharedAnswersKey(courseId));
+    if (!raw) return null;
+    const data = JSON.parse(raw) as CourseSharedAnswers;
+    if (!data || typeof data.savedAt !== "number" || Date.now() - data.savedAt > EXPIRY_MS) {
+      localStorage.removeItem(sharedAnswersKey(courseId));
+      return null;
+    }
+    return {
+      answeredMap: data.answeredMap && typeof data.answeredMap === "object" ? data.answeredMap : {},
+      answeredResults:
+        data.answeredResults && typeof data.answeredResults === "object" ? data.answeredResults : {},
+      savedAt: data.savedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeSharedAnswers(courseId: string, data: CourseSharedAnswers): void {
+  try {
+    localStorage.setItem(sharedAnswersKey(courseId), JSON.stringify(data));
+  } catch {
+    // Quota exceeded or SSR — best effort
+  }
+}
+
+/** 供今日队列等跨页面入口写入课程级共享作答状态，使子章节/父章节/课程题库状态无缝流转。 */
+export function recordCourseQuizAnswer(
+  courseId: string,
+  problemId: string,
+  answer: string,
+  isCorrect: boolean,
+): void {
+  if (!courseId || !problemId) return;
+  const existing = readSharedAnswers(courseId);
+  writeSharedAnswers(courseId, {
+    answeredMap: { ...(existing?.answeredMap ?? {}), [problemId]: answer },
+    answeredResults: { ...(existing?.answeredResults ?? {}), [problemId]: isCorrect },
+    savedAt: Date.now(),
+  });
+}
+
+export function useQuizPersistence(scopeKey: string, sharedCourseId?: string) {
   const save = useCallback(
     (state: Omit<QuizSessionState, "savedAt">) => {
       try {
-        const data: QuizSessionState = { ...state, savedAt: Date.now() };
-        localStorage.setItem(storageKey(courseId), JSON.stringify(data));
+        const now = Date.now();
+        const data: QuizSessionState = { ...state, savedAt: now };
+        localStorage.setItem(storageKey(scopeKey), JSON.stringify(data));
+        if (sharedCourseId) {
+          const existing = readSharedAnswers(sharedCourseId);
+          writeSharedAnswers(sharedCourseId, {
+            answeredMap: { ...(existing?.answeredMap ?? {}), ...state.answeredMap },
+            answeredResults: {
+              ...(existing?.answeredResults ?? {}),
+              ...(state.answeredResults ?? {}),
+            },
+            savedAt: now,
+          });
+        }
       } catch {
         // Quota exceeded or SSR — best effort
       }
     },
-    [courseId],
+    [scopeKey, sharedCourseId],
   );
 
   const load = useCallback((): QuizSessionState | null => {
     try {
-      const raw = localStorage.getItem(storageKey(courseId));
-      if (!raw) return null;
-      const data: QuizSessionState = JSON.parse(raw);
-      if (Date.now() - data.savedAt > EXPIRY_MS) {
-        localStorage.removeItem(storageKey(courseId));
-        return null;
+      let scopeData: QuizSessionState | null = null;
+      const raw = localStorage.getItem(storageKey(scopeKey));
+      if (raw) {
+        const parsed = JSON.parse(raw) as QuizSessionState;
+        if (Date.now() - parsed.savedAt > EXPIRY_MS) {
+          localStorage.removeItem(storageKey(scopeKey));
+        } else {
+          scopeData = parsed;
+        }
       }
-      return data;
+
+      const shared = sharedCourseId ? readSharedAnswers(sharedCourseId) : null;
+      if (!scopeData && !shared) return null;
+
+      const mergedAnsweredMap = {
+        ...(scopeData?.answeredMap ?? {}),
+        ...(shared?.answeredMap ?? {}),
+      };
+      const mergedAnsweredResults = {
+        ...(scopeData?.answeredResults ?? {}),
+        ...(shared?.answeredResults ?? {}),
+      };
+
+      return {
+        currentIdx: scopeData?.currentIdx ?? 0,
+        score: scopeData?.score ?? { correct: 0, total: 0 },
+        answeredMap: mergedAnsweredMap,
+        answeredResults: mergedAnsweredResults,
+        consecutiveWrong: scopeData?.consecutiveWrong ?? 0,
+        savedAt: Math.max(scopeData?.savedAt ?? 0, shared?.savedAt ?? 0),
+      };
     } catch {
       return null;
     }
-  }, [courseId]);
+  }, [scopeKey, sharedCourseId]);
+
+  const clearProblemAnswers = useCallback(
+    (problemIds: string[]) => {
+      if (!sharedCourseId || problemIds.length === 0) return;
+      const existing = readSharedAnswers(sharedCourseId);
+      if (!existing) return;
+      const toRemove = new Set(problemIds);
+      const nextMap: Record<string, string> = {};
+      for (const [key, val] of Object.entries(existing.answeredMap)) {
+        if (!toRemove.has(key)) nextMap[key] = val;
+      }
+      const nextResults: Record<string, boolean> = {};
+      for (const [key, val] of Object.entries(existing.answeredResults)) {
+        if (!toRemove.has(key)) nextResults[key] = val;
+      }
+      writeSharedAnswers(sharedCourseId, {
+        answeredMap: nextMap,
+        answeredResults: nextResults,
+        savedAt: Date.now(),
+      });
+    },
+    [sharedCourseId],
+  );
 
   const clear = useCallback(() => {
     try {
-      localStorage.removeItem(storageKey(courseId));
+      localStorage.removeItem(storageKey(scopeKey));
     } catch {
       // best effort
     }
-  }, [courseId]);
+  }, [scopeKey]);
 
-  return { save, load, clear };
+  return { save, load, clear, clearProblemAnswers };
 }
 
 /** Flashcard-specific persistence (simpler shape). */

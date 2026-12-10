@@ -1,6 +1,10 @@
 # HANDOFF — 自用学习系统（OpenTutor fork）当前进度与交接
 
-> **最新状态快照（2026-12-10，`v0.9.2` 举一反三生成升级 + `v0.9.1` 批量答案解析 + `v0.9.0` 阶段 2B 防雪崩复习调度）**：
+> **最新状态快照（2026-12-10，`v0.9.3` 测验/闪卡统一 Markdown + 重复选项校验 + 判分反馈 + 跨章节作答流转）**：
+> - **已完成 `v0.9.3`（练习与闪卡渲染/判分/状态流转综合打磨）**：
+>   1. **后端多行代码块保留、重复选项独立校验与判分反馈透传**：`annotation.py` 新增 `_clean_multiline` 保留题干/解析/编程答案多行围栏换行，新增 `mc`/`select_all` 独立重复选项强校验（剥离外层对称反引号+折叠空白，严守区分 `;`/`,` 与大小写）；修复 `grading.py` 读取 `text_grader` `feedback` 字段 bug，经 `AnswerResponse.grading_feedback` 全链路透传至前端。
+>   2. **测验与闪卡全链路 Markdown 渲染 + 裸代码等宽兜底**：升级 `MarkdownRenderer`（模块级插件常量、`rehypeKatex strict:false`、修复 `pre`/`code`/`MermaidBlock` 嵌套、`inline` 全标签安全降级、`compact` 保留软换行、`disableLinks`）；新增 `lib/markdown/code-detect.ts` 自动识别裸代码选项与易误吞符号（如 `> 0`、`a*b + c*d`），`QuizOptions`/`QuizView`/`QuizResult`/`TodaySessionRunner`/`FlashcardCard` 全部接入；修复 `QuizResult` 把长简答/代码参考答案塞进红色徽章并强转大写的问题；`FlashcardCard` 改为 CSS Grid 3D 叠放 + 内层独立滚动 + `useSwipeGesture` 轴向锁（不裁切顶部、看代码块不误触评分）。
+>   3. **跨子/父章节与今日队列作答状态流转**：`use-quiz-persistence.ts` 增加课程级共享作答存储 `opentutor_quiz_answers_<courseId>`，`use-quiz-session.ts` 按当前章节题目列表投影已作答状态（编辑/删除同步跨章节解锁），`TodaySessionRunner` 答题后同步写入共享状态，彻底修复子章节做完题回到父章节状态丢失。
 > - **已完成 `v0.9.2`（题目、闪卡与 AI 笔记「举一反三 + 勘误避坑 + 紧邻延伸」）**：
 >   1. **AI 笔记增强重构**（`services/parser/notes.py`、`auto_generation/notes.py`）：抽离 `build_notes_system_prompt(note_format, visual_preference)`，移除 `Do NOT add information` 禁令，升级为「通用原理抽象 + 全新场景举一反三 + 易错点与勘误 + 同一主题 `[延伸]` 紧邻延伸（<=30%）」，`summary` 采用紧凑版、`visual_preference="none"` 不强插 Mermaid、所有 `mindmap`/`graph TD` 节点禁代码与符号；后台自动生成单节点超时由 20s 提至 45s。
 >   2. **闪卡与出题反照搬迁移**（`services/spaced_repetition/flashcards.py`、`services/parser/quiz.py`、`services/agent/agents/prompts.py`）：强制把原笔记示例视作载体而非考点本身，禁止照搬原文变量名/例题，改用全新等价场景考理解、排错与陷阱，并温和纠偏原笔记笔误；强制 `source_node_ref`、`knowledge_points[0]` 与 `core_concept` 锚定原笔记主题防章节归属失配；对齐 `validate_question_payload`（禁 `free_response`、单题型 <=60%、明确 `difficulty_layer` ↔ `bloom_level`）；扩充 `_QUIZ_RE` 兼容中文出题/闪卡触发词，并同步对齐 `_MODE_*` 与 `_REPAIR_PROMPT`/`_BATCH_REPAIR_PROMPT`。
@@ -32,7 +36,7 @@
 >   - 先在 **PC 端**跑通完整闭环（手机端未来走独立 App，暂不投入移动端适配）；
 >   - **阶段 2 剩余切片**：**2C（`v0.10.0`）** 手写解题图 VLM 逐条步骤判分 + 出题不超纲/覆盖率自检（并顺手拆 `problem_repo`/`quiz_submission` 判分策略）；
 >   - **阶段 3**：本地代码练习插件（题码 + CLI + 并置判分，复用 M2 设备令牌）。
-> - **最新测试基线**：前端 **55 files / 357 passed**（含架构守卫自测 10/10）、`madge --circular` **0 循环**、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1428/1428）、`npm run gen:api` 与 `next build` 通过；后端全量 **1497 passed, 10 skipped**（含 `tests/test_generation_transfer_prompts.py` 18/18、`tests/test_batch_solutions.py` 7/7、`tests/test_architecture_guards.py` 5/5，仅既有 3 条 Windows DNS 环境失败，0 回归）。
+> - **最新测试基线**：前端 **56 files / 365 passed**（含架构守卫自测 10/10）、`madge --circular` **0 循环**、`tsc` 0、`eslint` 0、`check-i18n` 0 缺失（1430/1430）、`npm run gen:api` 与 `next build` 通过；后端全量 **1499 passed, 10 skipped**（含 `tests/test_generation_transfer_prompts.py` 20/20、`tests/test_batch_solutions.py` 7/7、`tests/test_architecture_guards.py` 5/5，仅既有 3 条 Windows DNS 环境失败，0 回归）。
 
 ---
 

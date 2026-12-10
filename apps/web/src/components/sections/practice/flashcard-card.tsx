@@ -2,6 +2,7 @@
 
 import { useRef } from "react";
 import { Button } from "@/components/ui/button";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { useSwipeGesture } from "./use-swipe-gesture";
 import type { Flashcard, LectorFlashcard } from "@/lib/api";
 
@@ -43,7 +44,7 @@ export function FlashcardCard({
     <>
       <div
         ref={cardRef}
-        className="flashcard-perspective w-full max-w-md cursor-pointer touch-none"
+        className="flashcard-perspective w-full max-w-md cursor-pointer touch-pan-y"
         onClick={onFlip}
         role="button"
         tabIndex={0}
@@ -63,16 +64,42 @@ export function FlashcardCard({
       >
         <div
           aria-live="polite"
-          className={`flashcard-inner relative w-full min-h-[200px] ${flipped ? "flipped" : ""}`}
+          className={`flashcard-inner relative grid w-full min-h-[220px] ${flipped ? "flipped" : ""}`}
         >
-          <div className="flashcard-face absolute inset-0 flex flex-col items-center justify-center rounded-2xl card-shadow bg-card p-6 text-center">
-            <p className="text-xs text-muted-foreground mb-2">{t("flashcard.questionLabel")}</p>
-            <p className="text-sm font-medium whitespace-pre-wrap">{card.front}</p>
+          <div
+            className={`flashcard-face col-start-1 row-start-1 flex flex-col rounded-2xl card-shadow bg-card p-6 text-center ${
+              flipped ? "pointer-events-none" : ""
+            }`}
+          >
+            <div className="w-full max-h-[55vh] overflow-y-auto scrollbar-thin flex flex-col flex-1">
+              <div className="my-auto w-full min-w-0">
+                <p className="text-xs text-muted-foreground mb-2">{t("flashcard.questionLabel")}</p>
+                <MarkdownRenderer
+                  content={card.front}
+                  compact
+                  disableLinks
+                  className="w-full min-w-0 text-sm font-medium leading-relaxed"
+                />
+              </div>
+            </div>
           </div>
 
-          <div className="flashcard-back absolute inset-0 flex flex-col items-center justify-center rounded-2xl card-shadow bg-card p-6 text-center">
-            <p className="text-xs text-muted-foreground mb-2">{t("flashcard.answerLabel")}</p>
-            <p className="text-sm font-medium whitespace-pre-wrap">{card.back}</p>
+          <div
+            className={`flashcard-back col-start-1 row-start-1 flex flex-col rounded-2xl card-shadow bg-card p-6 text-center ${
+              !flipped ? "pointer-events-none" : ""
+            }`}
+          >
+            <div className="w-full max-h-[55vh] overflow-y-auto scrollbar-thin flex flex-col flex-1">
+              <div className="my-auto w-full min-w-0">
+                <p className="text-xs text-muted-foreground mb-2">{t("flashcard.answerLabel")}</p>
+                <MarkdownRenderer
+                  content={card.back}
+                  compact
+                  disableLinks
+                  className="w-full min-w-0 text-sm font-medium leading-relaxed"
+                />
+              </div>
+            </div>
           </div>
         </div>
       </div>

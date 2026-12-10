@@ -230,6 +230,8 @@
   "quiz.of": "/",
   "quiz.overall": "总体",
   "quiz.correct": "正确",
+  "quiz.incorrect": "回答有误",
+  "quiz.gradingFeedbackLabel": "判分说明：",
   "quiz.prev": "上一题",
   "quiz.next": "下一题",
   "quiz.explanation": "解析：",

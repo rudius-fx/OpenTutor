@@ -100,6 +100,29 @@ def _clean_string(value: Any) -> str:
     return re.sub(r"\s+", " ", str(value or "")).strip()
 
 
+def _clean_multiline(value: Any) -> str:
+    """保留 Markdown/代码块多行换行的安全清洗（统一换行符、去行尾空白、折叠多余空行）。"""
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = [line.rstrip() for line in text.split("\n")]
+    joined = "\n".join(lines).strip()
+    return re.sub(r"\n{3,}", "\n\n", joined)
+
+
+def _normalize_multiline_text(value: Any) -> str | None:
+    candidate = _clean_multiline(value)
+    return candidate or None
+
+
+def _option_dedupe_fingerprint(text: str) -> str:
+    """生成选项查重指纹：剥离首尾对称反引号并折叠空白，严格保留大小写与标点差异。"""
+    cleaned = str(text or "").strip()
+    if len(cleaned) >= 2 and cleaned.startswith("`") and cleaned.endswith("`"):
+        inner = cleaned[1:-1].strip()
+        if "`" not in inner:
+            cleaned = inner
+    return re.sub(r"\s+", " ", cleaned)
+
+
 def _normalize_bloom_level(value: Any, question_type: str) -> str:
     candidate = _clean_string(value).lower()
     if candidate in VALID_BLOOM_LEVELS:
@@ -378,7 +401,7 @@ def normalize_problem_annotation(
     if not isinstance(traps, list):
         traps = []
 
-    normalized_question = _clean_string(question.get("question"))
+    normalized_question = _clean_multiline(question.get("question"))
     normalized_options = normalize_question_options(question.get("options"))
     if question_type == "tf":
         normalized_answer = _normalize_tf_answer(question.get("correct_answer"))
@@ -390,7 +413,7 @@ def normalize_problem_annotation(
             or _normalize_text_answer(question.get("correct_answer"))
         )
     else:
-        normalized_answer = _normalize_text_answer(question.get("correct_answer"))
+        normalized_answer = _normalize_multiline_text(question.get("correct_answer"))
 
     # Numeric zero must survive normalization; never infer semantics from digits.
     if metadata.get("answer_type") == "number" and question.get("correct_answer") is not None:
@@ -429,7 +452,7 @@ def normalize_problem_annotation(
         "question": normalized_question,
         "options": normalized_options,
         "correct_answer": normalized_answer,
-        "explanation": _normalize_text_answer(question.get("explanation")),
+        "explanation": _normalize_multiline_text(question.get("explanation")),
         "difficulty_layer": difficulty_layer,
         "problem_metadata": normalized_metadata,
         "knowledge_points": normalized_kps or None,
@@ -493,11 +516,16 @@ def validate_question_payload(
     if question_type == "mc":
         if not options or len(options) != 4:
             errors.append("options: multiple-choice questions require exactly 4 options")
-        elif correct_answer not in options:
-            errors.append("correct_answer: must match one of the multiple-choice option labels")
+        else:
+            if len({_option_dedupe_fingerprint(v) for v in options.values()}) < len(options):
+                errors.append("options: all options must be distinct (duplicate option text detected)")
+            if correct_answer not in options:
+                errors.append("correct_answer: must match one of the multiple-choice option labels")
     elif question_type == "select_all":
         if not options or len(options) < 4:
             errors.append("options: select-all questions require at least 4 options")
+        elif len({_option_dedupe_fingerprint(v) for v in options.values()}) < len(options):
+            errors.append("options: all options must be distinct (duplicate option text detected)")
         labels = []
         if isinstance(correct_answer, str):
             labels = [item.strip().upper() for item in re.split(r"[,/;|]", correct_answer) if item.strip()]

@@ -1,6 +1,8 @@
 "use client";
 
 import { useT } from "@/lib/i18n-context";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
+import { hasAmbiguousMarkdownStart, looksLikeBareCodeOption } from "@/lib/markdown/code-detect";
 
 export function parseChoiceAnswer(answer: string | null | undefined): string[] {
   return answer ? answer.split(/[,/;|]/).map((key) => key.trim().toLowerCase()).filter(Boolean) : [];
@@ -86,12 +88,26 @@ export function QuizOptions({
               prevEl?.focus();
             }
           }}
-          className={`w-full text-left rounded-xl border px-3.5 py-3 text-sm min-h-[44px] transition-colors ${optionStyle(key)} disabled:cursor-default`}
+          className={`w-full flex items-start gap-2 text-left rounded-xl border px-3.5 py-3 text-sm min-h-[44px] transition-colors ${optionStyle(key)} disabled:cursor-default`}
         >
           {/^[a-z]$/i.test(key) ? (
-            <span className="font-medium mr-2">{key.toUpperCase()}.</span>
+            <span className="font-medium shrink-0">{key.toUpperCase()}.</span>
           ) : null}
-          {options[key]}
+          {looksLikeBareCodeOption(options[key]) ? (
+            <span className="min-w-0 flex-1 font-mono whitespace-pre-wrap break-words">
+              {options[key]}
+            </span>
+          ) : hasAmbiguousMarkdownStart(options[key]) ? (
+            <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+              {options[key]}
+            </span>
+          ) : (
+            <MarkdownRenderer
+              content={options[key]}
+              inline
+              className="min-w-0 flex-1 break-words"
+            />
+          )}
         </button>
       ))}
     </div>
