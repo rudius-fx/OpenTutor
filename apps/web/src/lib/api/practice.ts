@@ -222,7 +222,7 @@ export async function extractQuiz(
   mode?: string,
   difficulty?: "easy" | "medium" | "hard",
 ): Promise<ExtractQuizResult> {
-  return request("/quiz/extract", {
+  const res = await apiFetch("/quiz/extract", {
     method: "POST",
     body: JSON.stringify({
       course_id: courseId,
@@ -230,7 +230,12 @@ export async function extractQuiz(
       mode,
       difficulty,
     }),
+    timeoutMs: 120_000,
   });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
 }
 
 export async function listProblems(
@@ -458,7 +463,7 @@ export async function saveGeneratedQuiz(
   title?: string,
   replaceBatchId?: string,
 ): Promise<SavedGeneratedQuizBatch> {
-  return request("/quiz/save-generated", {
+  const res = await apiFetch("/quiz/save-generated", {
     method: "POST",
     body: JSON.stringify({
       course_id: courseId,
@@ -466,7 +471,12 @@ export async function saveGeneratedQuiz(
       title,
       replace_batch_id: replaceBatchId,
     }),
+    timeoutMs: 120_000,
   });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
 }
 
 export async function submitAnswer(problemId: string, answer: string, answerTimeMs?: number): Promise<AnswerResult> {
@@ -524,7 +534,7 @@ export async function generateFlashcards(
   mode?: string,
   contentNodeId?: string,
 ): Promise<{ cards: Flashcard[]; count: number }> {
-  return request("/flashcards/generate", {
+  const res = await apiFetch("/flashcards/generate", {
     method: "POST",
     body: JSON.stringify({
       course_id: courseId,
@@ -532,7 +542,12 @@ export async function generateFlashcards(
       mode,
       ...(contentNodeId ? { content_node_id: contentNodeId } : {}),
     }),
+    timeoutMs: 120_000,
   });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
 }
 
 export async function saveGeneratedFlashcards(
@@ -543,7 +558,7 @@ export async function saveGeneratedFlashcards(
   contentNodeId?: string,
   assignmentMode?: ChapterAssignmentMode,
 ): Promise<SavedGeneratedAsset> {
-  return request("/flashcards/generated/save", {
+  const res = await apiFetch("/flashcards/generated/save", {
     method: "POST",
     body: JSON.stringify({
       course_id: courseId,
@@ -553,7 +568,12 @@ export async function saveGeneratedFlashcards(
       ...(contentNodeId ? { content_node_id: contentNodeId } : {}),
       ...(assignmentMode ? { assignment_mode: assignmentMode } : {}),
     }),
+    timeoutMs: 120_000,
   });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
 }
 
 export async function listGeneratedFlashcardBatches(courseId: string): Promise<GeneratedAssetBatchSummary[]> {
