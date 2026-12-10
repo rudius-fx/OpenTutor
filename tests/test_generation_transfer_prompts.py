@@ -89,3 +89,91 @@ def test_chat_quiz_and_mode_instructions_align():
     assert "[延伸]" in _QUIZ_INSTRUCTIONS
     assert "fresh transfer scenarios" in _MODE_INSTRUCTIONS["course_following"]
     assert "fresh transfer scenarios" in _MODE_INSTRUCTIONS["maintenance"]
+
+
+def test_validate_question_payload_preserves_multiline_code_and_rejects_duplicate_options():
+    from services.practice.annotation import validate_question_payload
+
+    # 1. 多行围栏代码块在题干、解析、编程答案中必须完整保留换行，不能被拍扁成单行
+    multiline_q = {
+        "question_type": "coding",
+        "question": "请写出下面程序的输出结果：\n```c\nstruct Point {\n    int x;\n    int y;\n};\n```",
+        "options": None,
+        "correct_answer": "struct Point p = {.x = 1, .y = 2};\nprintf(\"%d\", p.x);",
+        "explanation": "分步解析：\n1. 成员用分号分隔\n2. 使用 `.x` 指定初始化",
+        "difficulty_layer": 2,
+        "problem_metadata": {
+            "core_concept": "结构体",
+            "bloom_level": "apply",
+            "layer_justification": "考察结构体语法",
+            "skill_focus": "implementation",
+            "source_section": "结构体",
+        },
+    }
+    res_multi = validate_question_payload(multiline_q, title="结构体", source="extracted")
+    assert res_multi.is_valid, res_multi.errors
+    assert "\n```c\nstruct Point {\n    int x;" in res_multi.question["question"]
+    assert "\nprintf(" in res_multi.question["correct_answer"]
+    assert "\n1. 成员用分号分隔\n2. " in res_multi.question["explanation"]
+
+    # 2. 合法标点差异（分号 vs 逗号）与大小写差异绝不能被误杀为重复选项
+    distinct_code_mc = {
+        "question_type": "mc",
+        "question": "以下哪项是合法的 C 结构体声明？",
+        "options": {
+            "A": "struct Book { int id; double price; };",
+            "B": "struct Book { int id, double price; };",
+            "C": "struct book { int id; double price; };",
+            "D": "struct { int id; double price; } Book;",
+        },
+        "correct_answer": "A",
+        "explanation": "A 使用分号分隔不同类型成员，合法。",
+        "difficulty_layer": 1,
+        "problem_metadata": {
+            "core_concept": "结构体声明",
+            "bloom_level": "understand",
+            "layer_justification": "基础语法辨析",
+            "skill_focus": "debugging",
+            "source_section": "结构体",
+        },
+    }
+    res_ok = validate_question_payload(distinct_code_mc, title="结构体", source="extracted")
+    assert res_ok.is_valid, res_ok.errors
+
+    # 3. 真正重复（含仅空白/外层反引号差异）且答案不在选项内时，两条错误必须独立报出
+    dup_mc = dict(distinct_code_mc)
+    dup_mc["options"] = {
+        "A": "struct Book { int id; double price; };",
+        "B": "`struct Book {  int id;  double price; };`",
+        "C": "Book struct { int id; double price; };",
+        "D": "struct { int id; double price; } Book;",
+    }
+    dup_mc["correct_answer"] = "Z"
+    res_dup = validate_question_payload(dup_mc, title="结构体", source="extracted")
+    assert not res_dup.is_valid
+    assert any("duplicate option" in err for err in res_dup.errors)
+    assert any("must match one of the multiple-choice option labels" in err for err in res_dup.errors)
+
+
+@pytest.mark.asyncio
+async def test_grade_problem_answer_preserves_semantic_feedback(monkeypatch):
+    import uuid
+    from models.practice import PracticeProblem
+    from services.practice.grading import grade_problem_answer
+
+    async def _fake_semantic(**_kwargs):
+        return {"is_correct": False, "feedback": "数组在声明时也不能用另一个数组整体初始化。"}
+
+    monkeypatch.setattr("services.diagnosis.text_grader.grade_text_answer_semantic", _fake_semantic)
+    problem = PracticeProblem(
+        id=uuid.uuid4(),
+        course_id=uuid.uuid4(),
+        question_type="short_answer",
+        question="数组和结构赋值有什么区别？",
+        correct_answer="结构可整体值复制，数组不可整体赋值。",
+        order_index=1,
+    )
+    outcome = await grade_problem_answer(problem, "数组声明时可以赋值指针")
+    assert outcome.is_correct is False
+    assert outcome.feedback == "数组在声明时也不能用另一个数组整体初始化。"
+

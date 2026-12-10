@@ -167,6 +167,7 @@ class AnswerResponse(BaseModel):
     correct_answer: str | None
     explanation: str | None
     explanation_cached: bool | None = None
+    grading_feedback: str | None = None
     prerequisite_gaps: list[PrerequisiteGap] | None = None
     warnings: list[str] = Field(default_factory=list)
 

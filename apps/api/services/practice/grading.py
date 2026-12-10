@@ -94,7 +94,7 @@ async def grade_problem_answer(
             return GradeOutcome(
                 is_correct=bool(semantic_verdict["is_correct"]),
                 warnings=warnings,
-                feedback=semantic_verdict.get("reason"),
+                feedback=semantic_verdict.get("feedback") or semantic_verdict.get("reason"),
             )
         except LLMUnavailableError:
             warnings.append("semantic_grading_unavailable")
