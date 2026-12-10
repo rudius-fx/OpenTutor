@@ -30,6 +30,13 @@ const storeDynamicImportGuards = [
   },
 ];
 
+const blockSystemDynamicImportGuards = [
+  {
+    selector: "ImportExpression[source.value=/^@\\/components(?:\\/|$)/]",
+    message: "lib/block-system 保持纯元数据与逻辑，不得反向导入 components（组件懒加载放 components/blocks/block-components.ts）",
+  },
+];
+
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
@@ -99,6 +106,25 @@ const eslintConfig = defineConfig([
         },
       ],
       "no-restricted-syntax": ["error", ...storeDynamicImportGuards],
+    },
+  },
+  {
+    name: "opentutor/block-system-boundary",
+    files: ["src/lib/block-system/**/*.{ts,tsx}"],
+    ignores: ["**/*.test.*", "**/*.spec.*"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["@/components", "@/components/**"],
+              message: "lib/block-system 保持纯元数据与逻辑，不得反向导入 components（组件懒加载放 components/blocks/block-components.ts）",
+            },
+          ],
+        },
+      ],
+      "no-restricted-syntax": ["error", ...blockSystemDynamicImportGuards],
     },
   },
   {

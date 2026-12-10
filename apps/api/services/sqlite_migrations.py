@@ -17,6 +17,7 @@ import sqlalchemy as sa
 from sqlalchemy.schema import CreateTable
 
 from database import Base
+import models  # noqa: F401  # 确保所有 ORM 模型已注册到 Base.metadata
 
 REVISION = "sqlite_20261029_01"
 VERSION_TABLE = "opentutor_schema_version"
