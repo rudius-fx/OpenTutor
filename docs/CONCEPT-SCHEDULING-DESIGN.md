@@ -1,143 +1,182 @@
-# 概念驱动调度 · 设计规格与第一期计划
+# 概念驱动调度 · 设计规格与实施计划（v2，经严审修订）
 
-> 状态：**设计已定，待严审与用户确认；尚未写代码**
+> 状态：**设计 v2，待用户确认；代码未动**
 > 日期：2026-12-11
-> 前序文档：`docs/HANDOFF.md`（总目录）、`docs/CODE-PRACTICE-PLUGIN.md`（本地练习协议，与本文件无关）
-
-本文件是 2026-12-11 一整轮链路讨论的结论。目标只有一句话：
-
-> **把"到期回访"的单位从题目换成知识点，并让整条链路（导入 → 概念 → 出题 → 作答 → 排期 → 队列）在没有人工介入的情况下自我维持。**
+> v1 被独立严审判为「不通过」，本版按审查意见重切分期、修正事实错误、补齐缺失设计。
+> 决策来源：[`docs/DECISIONS-2026-12-11.md`](DECISIONS-2026-12-11.md)（D1–D23，冲突以该文件为准）
 
 ---
 
-## 0. 为什么要改（现状证据）
+## 0. v1 的事实错误（已更正）
 
-| 现象 | 证据 |
-|---|---|
-| 答对的题会**原样**回到队列 | `problem_srs` 逐题排期，`queue_builder` 按 `next_review_at` 取题 |
-| 知识点层是空的 | `knowledge_nodes` 0 行、`concept_mastery` 0 行 |
-| 内容更新会**换掉节点 id** | `replace_markdown_content_nodes` 删旧建新，仅按"标题唯一"relink |
-| 测验页与今日队列两套"做没做过" | 前端 `use-quiz-persistence.ts` 24h 本地锁 vs 后端 due 查询 |
-| 知识点的概念来自题目标签而非内容 | `practice_problems.knowledge_points` 是 LLM 自由文本 |
-
----
-
-## 1. 决策总表
-
-> 📌 **决策的独立记录在 [`docs/DECISIONS-2026-12-11.md`](DECISIONS-2026-12-11.md)**（D1–D23，含每条的理由、被否方案、事实纠正）。
-> 本表是实施视角的摘要；两份冲突时以决策记录为准。实施前会删掉本表，只留指向。
-
-标 ⚠ 的是讨论中推断得出、用户未逐字确认的，实施前需复核。
-
-| # | 环节 | 决策 |
+| v1 的说法 | 实际 | 影响 |
 |---|---|---|
-| D1 | 内容入口 | 三条入口（文件上传 / markdown 推送 / URL）统一交 LLM 判定 `create / update / skip / relink`，**非必要不改源**：LLM 只提方案，与现状对比后无实质变化则零副作用 |
-| D2 | 内容树 | 不再依赖标题切分与 50 token 合并阈值，改由 LLM 语义切分；同样"提案 vs 源对比"后才应用 |
-| D3 | 树的内容 | 节点 `content` 必须是源文件子串（建树后校验），**AI 不补全正文**；AI 只决定"怎么切、标题叫什么" |
-| D4 | 身份键 | 章节：`stable_key = hash(路径 + 原文锚点)`；概念：独立概念 id。题目**挂概念**（排期）、**记章节**（出处） |
-| D5 | 概念来源 | 内容进入后从原文抽概念，每个概念必须带 `source_anchor`（原文锚点）作证据；不依赖题目存在 |
-| D6 | 驱动关系 | **概念驱动**：内容 → 概念 → 为缺题的概念补题（题目是概念的检验样本） |
-| D7 | 预览与待审 | 低风险自动应用；高风险（碰到存量：章节删改、题目解绑/归档、LLM 低置信）出**待审卡片**（3 行摘要 ≈96px）+ 右侧抽屉（480px，分组，单组 ≤6 条不折叠） |
-| D8 | 编辑边界 | **单向**：笔记正文与章节结构只在 Obsidian 改；OpenTutor 只允许"纠错类编辑"（知识点改名/合并/删除、题目重挂、导入应用/放弃） |
-| D9 | 题源策略 | 课程级 `question_source_policy`（系统出题 / 我导入 / 两者都要），**问一次记住**，可在课程设置改 |
-| D10 | 概念状态 | 概念级 FSRS；到期时间**日粒度**（默认 04:00 日切，可配） |
-| D11 | 会话重试 | 答错写 `due_at = now + step`（1/10 分钟阶梯）+ `learning_step` 字段，**落库**，刷新/重启/换设备都不丢 |
-| D12 | 到期取题 | 顺序 **错题 → 变式 → 原题兜底**；每概念 1 道，时间预算允许时 2 道 |
-| D13 | 变式 | 到期时**即时生成**；LLM 不可用或超时**降级给原题**，绝不让队列空着 |
-| D14 | 优先取题范围 | 日常只拉「练习题及以下」；真题/押题/模拟题仅在**考试（模拟）**手动组卷时可选 |
-| D15 | 题库（新模块） | 按章节/知识点/题型筛选；导入时 LLM 标难度（1/2/3）；单题详情含作答次数与准确率；可编辑，**答案与解析默认隐藏**；来源分级 真题>押题>模拟题>练习题>AI；AI 题**做过一次才入库**；可筛「无解析 / 无知识点」批量补 |
-| D16 | 取题结构 | 新知识点首次/补充：按**难度结构**（如 1 级 5、2 级 3、3 级 2）从题库拉**作答 0 次原题**，不足由 AI 补齐 |
-| D17 | 闪卡 | 按知识点配 1–2 张；已有卡跳过该概念 |
-| D18 | 测验页 | 只承载**本轮**；整轮做完才把题移入「往次测验」；单题编辑/删除/归档留在测验页 |
-| D19 | 队列口径 | 取消前端"已答锁"，一切以数据库 `due_at` 为准（唯一真相） |
-| D20 | 考试模块 | 后续功能，本期只**占位**：轮次表需同时支持"测验轮"与"考试轮" |
+| `ConceptMastery` 只有 `mastery_score`/`last_practiced_at` | 早就有 `next_review_at`、`stability_days`、`practice_count`、`correct_count`、`wrong_count` | 不能"加 FSRS 字段"，必须先决定与既有列的关系 |
+| 概念层缺代码 | `services/loom_mastery.py:159-161` 已在写概念 FSRS，`:169-170` 回灌 `learning_progress` | 存在**第二个写者**，直接另写会双写打架 |
+| 日粒度只是"改语义" | FSRS 间隔整数天、最小 1 天（`fsrs.py:292-300`） | 与 1/10 分钟重试冲突，需显式的 learning-step 通道 |
+| `stable_key` 加唯一约束即可 | `sqlite_migrations.py:185-186` 对有数据 + NOT NULL + 无默认值的列直接 `raise` | 迁移必须拆成三步 |
+| 删前端锁无害 | `ProblemResponse` 不返回作答状态 | 必须先补读侧 |
+| 数据基数 25/20/135/10 | 服务器库：25 节点 / 20 活跃题 / 135 归档 / 10 free_response（本机 dev 库是 3/8） | 验收必须在服务器副本上做 |
 
 ---
 
-## 2. 数据模型变更（第一期）
+## 1. 四轨真相表（v1 缺失，最关键）
 
-| 表 | 变更 | 说明 |
+系统里同时存在四条排期状态。**必须先定义谁是 due 的唯一真相**，否则一切"统一口径"都是空话。
+
+| 轨道 | 存储 | 现状 | M1 后 |
+|---|---|---|---|
+| 题目级 | `problem_srs.next_review_at` | 队列的**唯一驱动** | **降级为冷却**：决定"这道题多久内不再出现"，不再决定"什么时候复习" |
+| 知识点级 | `concept_mastery.next_review_at` + `stability_days` | 已由 `loom_mastery` 写入，但**无节点时静默丢弃** | **成为 due 唯一真相**（日粒度） |
+| 知识点→进度镜像 | `learning_progress.next_review_at` | 被 `loom_mastery._sync_to_learning_progress` 回灌 | **冻结为派生值**：只读、不再作为排期依据；何时下线单独立项 |
+| 卡片轨 | `generated_assets.content.fsrs.due` | 与题目轨并列进队列 | 保持独立（闪卡自己的 FSRS），本次不动 |
+
+**结论**：M1 之后"今天该复习什么"只由 `concept_mastery` 决定；题目与卡片只提供"可以用哪道题/哪张卡"。
+
+---
+
+## 2. 不可回避的四个前置决策（v1 漏掉）
+
+### P1 身份键：如何让节点跨更新稳定
+
+v1 的 `hash(路径+锚点)` 在五种情况下三种失效（改名、移动、同名空节、无标题、拆节）。且 `_thin_tree` 会按 token 合并节点——**节点边界本身随全文长度漂移**，任何由"路径+内容"推导的键在构造上就不稳定。
+
+三个候选（需用户拍板）：
+
+| 方案 | 做法 | 代价 |
 |---|---|---|
-| `course_content_tree` | 加 `stable_key`（唯一，按 source+anchor 生成）、`content_sha` | 迁移需按现有标题回填；同名标题需人工/LLM 消歧 |
-| `knowledge_nodes` | **启用**（已有表）：按概念落库，加 `source_anchor`、`content_node_id`、`concept_key` | 现为 0 行，LOOM 抽取器只作参考不直接复用 |
-| `concept_mastery` | 加 FSRS 字段（`due_date`、`stability`、`difficulty`、`reps`、`lapses`、`learning_step`） | 现表只有 `mastery_score`/`last_practiced_at`，且 0 行 |
-| `problem_srs` | 语义降级为"题目冷却"，加 `learning_step` | 不再决定回访时间 |
-| 新表 `quiz_round` | 轮次快照：`id / course_id / kind(quiz|exam) / item_ids / started_at / completed_at` | 支撑"整轮做完才撤"与往次记录 |
-| `practice_problems` | 加 `priority`（真题/押题/模拟/练习/AI）、复用 `difficulty_layer`、加 `concept_ids`（多对多或 JSON 引用） | 题库筛选依赖它 |
+| A 写进源 | Obsidian 插件给每个标题写 front-matter `ot_id` | 会改用户笔记；LiveSync 同步出去可能产生冲突 |
+| B 旁挂映射 | 插件维护 sidecar 映射（path+标题 → ot_id） | 不改笔记；映射文件损坏后需重建 |
+| C 同步时匹配 + 别名表 | 每次替换前读旧节点树，用"标题 + 内容指纹 + 父级顺序"匹配，产出 `old_key → new_key` 别名表并落库；对不上的进对账报告 | 不改笔记、不加文件；但匹配失败时仍会失联，只能靠对账兜底 |
 
----
+**建议 C**（不改源、不加文件，符合 D8 与"非必要不改源"），B 作为后续可选增强。
 
-## 3. 第一期（M1）实施计划 —— 调度地基
+### P2 概念抽取与 LOOM 的归属
 
-**范围**：D4、D5、D6、D10、D11、D18、D19（+ D3 的校验兜底）。不含题库、预览卡片、考试。
+`loom_mastery` 已是写者。两个选项（需用户拍板）：
 
-### 3.1 目标
-
-1. 每个内容节点有稳定身份，跨更新不漂移
-2. 内容导入后自动产出概念节点（带原文锚点），无需人工
-3. 到期回访由概念驱动，日粒度 + 会话重试
-4. 测验以"轮次"为单位，整轮做完才归档
-5. 前端不再维护"已答"锁
-
-### 3.2 改动面
-
-| 层 | 文件/模块 | 改动 |
+| 选项 | 做法 | 代价 |
 |---|---|---|
-| 迁移 | `apps/api/alembic/versions/*`、`services/sqlite_migrations.py` | 加列/新表；`stable_key` 回填脚本 |
-| 摄取 | `services/ingestion/dispatch.py`、`services/parser/pdf.py` | 生成 `stable_key`；按 key upsert 而不是删建 |
-| 概念 | 新 `services/knowledge/concept_extractor.py` | LLM 抽概念 + 锚点校验（锚点必须存在于原文） |
-| 排期 | `services/review/queue_builder.py`、新 `services/review/concept_scheduler.py` | 概念级到期查询；日切点函数；learning_step |
-| 作答 | `routers/quiz_submission.py` | 写 `PracticeResult` 外，更新概念 FSRS 与 `learning_step` |
-| 轮次 | 新 `routers/quiz_round.py` + 前端 `use-quiz-session` | 轮次快照、整轮完成判定、往次记录 |
-| 前端 | `use-quiz-persistence.ts`（删本地锁）、`quiz-view.tsx`、`today-queue-section.tsx` | 去锁；读后端 due |
+| 复用 | 保留 `loom_mastery` 作为唯一写者，M1 只补"概念节点创建 + 锚点" | 改动小；但要接受它的 BKT + 题型 guess/slip 语义 |
+| 替换 | M1 内下掉 `loom_mastery`，改由新的 `concept_scheduler` 写 | 语义统一；但要同时处理 `learning_progress` 回灌的冻结 |
 
-### 3.3 迁移与回填（最高风险）
+**建议"复用"**：先让它有节点可写（这正是缺口），语义以后再统一。
 
-现有数据：**25 个内容节点 / 20 道活跃题（18 已挂节点）/ 135 道归档题 / 10 道 free_response / 25 个节点**。
+### P3 概念到期但唯一那道题在冷却中
 
-回填步骤：
-1. 为 25 个节点生成 `stable_key`（路径 + 标题链），检查碰撞
-2. 对 20 道活跃题：按 `content_node_id` → `stable_key` → 概念挂接；2 道无节点的按 `knowledge_points` 标签建概念并挂
-3. 生成概念：从 25 个节点抽概念（每节点 ≤5 个），与题目标签归一
-4. 概念 FSRS 初始态：按现有 `problem_srs` 的时间做一次迁移估算（最保守：全部 `due = 明天`）
-5. 归档数据不动（`is_archived=1` 一律跳过）
+这是审查发现的设计漏洞。资格谓词必须写成一句话并落成测试：
 
-### 3.4 风险点
+```
+due 概念 = concept.next_review_at <= 今天日切点
+          AND 存在可用题：problem.cooldown <= now AND NOT suspended AND NOT out_of_scope
+```
 
-| 风险 | 缓解 |
-|---|---|
-| `stable_key` 回填后与后续更新不一致 → 再次漂移 | 键只由"路径+锚点"决定，不依赖数据库 id；回填后跑一致性校验 |
-| 概念抽取质量差 → 知识点分裂/重复 | 出题与抽取都回传"现有概念清单"强制复用；提供知识点合并编辑（D7） |
-| 日粒度改动影响现有队列断言 | 现有测试大量断言 `next_review_at`，需同步改成日切语义；先补测试再改 |
-| 迁移失败 | 迁移前用 `sqlite3 .backup`；提供回滚脚本 |
-| 概念为空时队列变空 | 兜底：概念未就绪时退回"题目级 due"路径（开关控制） |
+若概念到期但无可用题，按确定性次序处理：
+1. 有错题且未掌握 → 用错题（忽略冷却，`learning_step` 不前进）
+2. 有变式 → 用变式
+3. 都没有 → **降级到原题**（允许重做，但本次不推进概念 FSRS，只记录"证据不足"）
+4. 仍无 → 该概念进入 `no_available_problem` 计数（观测项），不进队列
 
-### 3.5 验收标准
+### P4 日粒度的落地约定
 
-1. 连续两次推送同一 markdown：节点 `stable_key` 不变、题目挂接不断（自动化测试）
-2. 新导入一份笔记：自动产出 ≥1 个概念，每个概念带 `source_anchor`，且锚点能在原文中检索到
-3. 作答一道题：概念 `due_date` 按日粒度更新；答错时 `learning_step` 写入且刷新后仍在
-4. 整轮测验答完：轮次记录 `completed_at` 有值，题目从测验页消失、出现在往次记录
-5. 前端 localStorage 不再参与"做没做过"判断（grep 断言）
-6. 全量测试通过；迁移在 DB 副本上演练一次
+- 新增配置：`day_cutoff_hour`（默认 4）、`timezone`（默认 `Asia/Shanghai`）
+- `concept_mastery.due_date` 存**本地日期**（不是 UTC 瞬时），避免跨时区歧义
+- 逾期语义：`overdue = 今天 - due_date > 0`（**按天**）；`OVERDUE_THRESHOLD` 与 `overdue_days` 改为天数单位
+- 队列入参 `ahead_hours` 保留，但内部换算为"提前到哪一天的日切"
 
 ---
 
-## 4. 后续分期
+## 3. 实施分期（v2 重切，v1 的 M1 过大）
 
-| 期 | 内容 |
-|---|---|
-| M2 | 题库（D15、D16）：导入标记难度与来源、筛选、单题详情、批量补解析/知识点 |
-| M3 | 导入预览与待审卡片（D1、D2、D7） |
-| M4 | 考试（模拟）：手动组卷、可选优先级、计时与交卷记录 |
+顺序：**M1a → M1b → M1d → M1c**。
+
+### M1a 身份与摄取（不碰 LLM）
+- 定稿 P1 方案 → 五情况策略（改名/移动/同名/无标题/拆节）+ 别名表 + 对账报告
+- 两个入口（`replace_markdown_content_nodes`、`dispatch_content`）改为按身份 upsert
+- 迁移拆三步：**可空列** → **CLI 回填** → **唯一约束**；同时修 `sqlite_migrations` 的 REVISION 前进路径（当前任何已盖章旧库在新版本下拒绝启动）
+- 验收：v1→改一段→v2 推送，断言节点 id/键不变、题目/进度/卡片绑定不变；另加改名/移动/同名三条用例
+
+### M1b 概念层离线化（不接队列）
+- 抽取做 **CLI + 只读 API**，不进入摄取事务；先人工抽查质量
+- 同一变更内做掉 D7 的最小切片（概念改名/合并/删除），否则概念重复无法闭环
+- 定多锚点模型（`UniqueConstraint(course_id, name)` 与"同一概念出现在两章"冲突）
+- 增量抽取：按 key + 内容指纹只抽变动节点；现有抽取器"有概念就整课跳过"，必须绕开
+
+### M1d 轮次与去锁（与调度解耦，可并行）
+- 先补读侧：`quiz_round` 的 item 状态 / `last_answered_at`，再删 localStorage 锁
+- 轮次表补：`status`（进行中/已放弃/已完成）、item 级 `answered_at`、`expires_at`
+- 唯一约束：`(course_id, kind) WHERE completed_at IS NULL`
+- 验收：**行为断言**（不是 grep）——同行重复提交被拒、整轮完成才归档
+
+### M1c 调度切换（最后做，先对账）
+- 加只读的「概念队列 vs 题目队列差异报告」，跑一周再开开关
+- 开关：`CONCEPT_SCHEDULING_ENABLED`（全局 + 课程级），切换后已有轮次与排队状态保留
+- 资格谓词（P3）、冷却冲突、退场阀（Easy/Suspend 目前写 `problem_srs`，需概念级替代）、卡片轨/冲刺/折叠/配额/预算的保留，全部写成测试
+- 注意：`queue_builder` 是 687 行 7 步流水线，新读路径必须继续满足既有不变量（例如生成队列前后 `problem_srs` 逐字节不变）
 
 ---
 
-## 5. 未定项（实施前需补）
+## 4. 迁移与回填
 
-1. 轮次表的具体字段与"往次测验"的展示形态
-2. 题库 `priority` 字段的默认值（导入时默认「练习题」？）
-3. 难度结构默认值（用户举例 1 级 5 / 2 级 3 / 3 级 2）
-4. 「未分类知识点」批量补的规则（LLM 归类 vs 人工）
-5. 概念抽取的批量上限与成本预算（每轮最多 N 个概念）
-6. 考试模块的组卷规则（是否也做难度结构约束）
+### 4.1 三步走（替代 v1 的一步到位）
+
+1. **加可空列**（`stable_key`、`content_sha`、`concept_ids` 等），不设唯一约束
+2. **一次性 CLI 回填**：按服务器库副本执行，输出报告
+3. **加唯一约束**（在回填校验通过后）
+
+### 4.2 回填必须处理的引用（v1 只写了两条）
+
+| 表 | 处置 |
+|---|---|
+| `practice_problems.content_node_id` | 按旧 id → 新 key 映射回挂；无节点的 2 道按 `knowledge_points` 标签建概念 |
+| `practice_results` | **无概念归属**，需从 `problem → 概念` 反向聚合出概念初始 `reps/correct_count`，不能一律 `due=明天` |
+| `wrong_answers` | 存了 `knowledge_points` **快照**，概念改名后需重算或标记过期 |
+| `mastery_snapshots.content_node_id` | **无外键**，节点换 id 后永久悬空，需回填或显式置空 |
+| `learning_progress` | `content_node_id` 是 **CASCADE**，按 key upsert 后需决定保留/冻结 |
+| `practice_problems.parent_problem_id` | 诊断对，迁移需一并映射 |
+| 卡片 JSON 内 `content_node_id` | 一并映射 |
+
+### 4.3 迁移运维
+
+- 回填前 `sqlite3 .backup`；回填在副本上先跑只读预检（同名标题数、空正文数、无概念题目数、无题目概念数）
+- 回填脚本幂等、可重跑；失败停在"可空列"状态，应用仍可运行（旧路径）
+- 回滚：恢复备份 = 回到旧 revision；注意 `sqlite_migrations` 的 revision 守卫，回滚后应用版本必须一并回退
+
+---
+
+## 5. 观测与护栏（v1 缺失）
+
+| 指标 | 用途 |
+|---|---|
+| `concepts_without_problem` | 概念无可用题——队列缺口的直接度量 |
+| `problems_without_concept` | 题目无概念——抽取/挂接遗漏 |
+| `concept_extraction_failures` | 抽取失败率（LLM 不可用、锚点校验失败） |
+| `cooldown_conflicts` | 概念到期但题在冷却的比率（P3 的触发频次） |
+| `queue_length_p50/p95` | 队列健康度 |
+| `queue_empty_alert` | 队伍为空且存在 due 概念 → 报警 |
+
+---
+
+## 6. 验收标准（重写）
+
+1. **身份稳定**：v1 笔记 → 改一段正文 → v2 推送，断言节点 id/`stable_key` 不变、题目与进度绑定不变；另测改名、移动、同名三例并写明期望
+2. **概念产出**：新导入笔记 → 产出 ≥1 概念，每个带 `source_anchor` 且锚点能在原文检索到
+3. **排期正确**：作答后概念 `due_date` 按日切更新；答错写入 `learning_step` 且刷新/重启后仍在
+4. **轮次**：整轮答完 → `completed_at` 有值、题移入往次记录；未答完可续做；同批题不能开两轮
+5. **去锁**：行为断言——同一轮内重复提交被拒（不是 grep 本地存储）
+6. **迁移对账**：迁移前后 `content_tree / practice_problems(active) / problem_srs / 引用完整性` 计数对照 + 回填报告
+7. **队列不变量**：`concepts_without_problem` 为 0 或被显式计数展示；生成队列前后 `problem_srs` 逐字节不变
+8. **测试**：新增失败 0（基线 7 failed 是环境/上游问题，见 HANDOFF §6）
+9. **工程门禁**：新增响应字段需 `npm run gen:api`；新文案过 `check-i18n.mjs`（1430/1430）
+
+---
+
+## 7. 仍缺、需在 M1a 前补齐的文档
+
+1. 前端交互定义：D18「整轮」在 UI 上长什么样、与章节树/题目的关系、放弃与恢复入口
+2. `enable_experimental_loom` 的处置（默认 False，所有知识图谱端点 404）
+3. 降级开关的具体形态（配置名、默认值、全局/课程粒度、切换后已有状态怎么办）
+4. 并发与幂等：Obsidian 连续同步同一文件、SQLite 写锁；upsert 的冲突目标必须是 `(course_id, stable_key)`（两门课可以都有 `408/OS/vm.md`）
+5. 概念抽取的增量策略与成本上限（每轮最多 N 个概念）
+6. `HANDOFF.md` 同步项：§3 三轨改四轨、§12.3 登记 LLM 例外、§6 增加"内容节点身份漂移 / 轮次悬空"
+7. 回滚定义：恢复到哪个 schema revision 之后应用仍能启动
