@@ -289,14 +289,21 @@ python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().
 > （曾经有过 `/root/opentutor.env`，已废弃），否则两处不一致时会出现
 > “面板重启后鉴权悄悄关了 / 所有人被登出”。
 
-当前线上这四条（2026-12-08）：
+当前线上这五条（2026-12-11）：
 
 ```
 AUTH_ENABLED=true
 JWT_SECRET_KEY=<≥32 字符，改了等于踢掉所有会话>
 ENVIRONMENT=production
 ENCRYPTION_KEY=<Fernet key，44 字符>
+UPLOAD_DIR=/home/www/.opentutor/uploads      # 必须！见下方说明
 ```
+
+> ⚠️ **`UPLOAD_DIR` 必须在仓库之外。** 应用默认 `./uploads`（仓库内），而每次发版都会
+> `chown -R dsh:dsh <repo>`（否则 dsh 无法构建）——于是上传目录变成 `dsh:755`，而 API 以
+> `www` 运行，**文件上传必然 500**（日志里是 `[Errno 13] Permission denied: 'uploads/...'`）。
+> markdown 推送不受影响，因为它只写数据库，所以故障表现是「Obsidian 同步正常、手动上传必挂」。
+> 目录属主 `www:www`、权限 `750`。同类规则：**凡是进程要写的路径，都不要放在仓库里**。
 
 生成 `ENCRYPTION_KEY` 必须用**项目 venv 的 python**，宿主机自带的 python3 没装 cryptography：
 
