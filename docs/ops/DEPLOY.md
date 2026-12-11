@@ -15,7 +15,7 @@
 | `NEXT_PUBLIC_API_URL` | `http://127.0.0.1:8008/api` | **构建时烧进产物**，端口变了必须重建前端 |
 | 域名 | **`study.rudiusfx.cn`** → `122.51.13.231` | 已备案，80 → 443 301 |
 | 证书 | TrustAsia LiteSSL RSA CA 2025，**90 天自动续签** | 续期走 **80 端口**的 `/.well-known`，不受 443 白名单影响 |
-| 访问控制 | **IP 白名单**（见 `deploy/selfhost/nginx.conf.example`） | 应用层鉴权已经有了（v0.2.0），但还没打开 |
+| 访问控制 | nginx **IP 白名单**（见 `deploy/selfhost/nginx.conf.example`）**仍在**；应用层鉴权**已打开** | `AUTH_ENABLED=true` 已生效（`/api/health` 返回 `auth_enabled: true`）。撤白名单前先从别的网络实测一次 |
 | SSH | **端口 5419**，只有 `root` 能用密钥登录 | `dsh` 没有装密钥；22 端口是关的 |
 | 服务重启 | `bash /root/opentutor-restart.sh`（root） | 面板守护进程重启**不会**带起这两个项目，见 §3.2 |
 
@@ -30,6 +30,39 @@
 export OPENTUTOR_API_PORT=8008
 export OPENTUTOR_WEB_PORT=3003
 ```
+
+## 0.1 线上现状与部署债（2026-12-11 核对）
+
+> 这一节原来在 `docs/handoff/HANDOFF.md` §11，2026-12-11 拆出来并合并了两段重复的「部署债」。
+
+| 项 | 值 |
+|---|---|
+| 线上代码 | **`v0.9.3`**（发版提交 `396ccc4`） |
+| 未部署的差异 | `main` 已比线上多出 **M1a 骨架**（`f38d5a2`：新 schema revision `sqlite_20261211_01`、identity 列、匹配器）与文档重排（`0c2e09d`） |
+| 判定依据 | 线上 `/api/health`（2026-12-11 实测）：`schema=ready`、`migration_current_revisions=["sqlite_20261029_01"]` ← **仍是旧 revision，说明迁移代码没上线**；`auth_enabled=true`；`llm_status=ready`（deepseek） |
+| ⚠️ 版本号陷阱 | `/api/health` 里的 `version: 0.1.0` 是代码里的常量，**不代表发版 tag**，别拿它对版本 |
+| 进程托管 | 宝塔项目 33（Node :3003）/ 34（Python :8008），运行用户 **`www`**；重启见 §3.2 |
+| 代码目录属主 | **`dsh:dsh`**，`/home/dsh` 是 **711**。宝塔建项目时会 chown 成 `www`，那会让 `dsh` 失去构建能力（`npm run build` 静默 `Permission denied`）→ 每次改完面板项目都要 chown 回来 |
+| 数据库 | `~/.opentutor/data.db`（在 `www` 家目录下，**不在仓库里**） |
+| 已知事故 | 宝塔用 **pnpm** 装过依赖：删了 `package-lock.json`、改了 `tsconfig.json`、加了 `pnpm-lock.yaml`。已 `git stash` 收起（`bt-pnpm-drift-*`），面板已切回 **npm** |
+
+> ⚠️ **下次部署会动 schema。** `main` 里 `REVISION` 已经是 `sqlite_20261211_01`，所以**任何一次部署都会触发一次表重建**（`_rebuild`）——不主动选也会被下一次发布顺带执行。已在服务器库副本上演练：25 节点 / 155 题 / 41 结果 / 24 调度行 / 7 错题 / 14 asset / 3 job / 41 快照全保留、0 孤儿。
+
+**下次推服务器的顺序**
+
+1. 拉代码，`git log --oneline -3` 对上要发的 tag
+2. 依赖没变就不用重装（看 `requirements-core.txt` / `package.json`）
+3. `OPENTUTOR_API_PORT=8008 OPENTUTOR_WEB_PORT=3003 scripts/release.sh <tag>`
+4. `bash /root/opentutor-restart.sh`（root 身份，见 §3.2）
+5. 验证：`/api/health` 200、`migration_required=false`、`/api/today` 200
+6. 动过 schema 的版本额外确认 `migration_current_revisions` 已前进，再核对表行数没少
+
+**部署债（合并去重后只留这一份）**
+
+- [ ] 前端仍是「构建期绑定后端端口」，改端口必须重建（解耦方案见 §8）
+- [ ] `.next` 切换与重启之间有 3–10 秒 500（见 §7 已知限制）
+- [ ] 两个宝塔项目的「开机自启」都是关的（`auto_run: false`）：机器或面板重启后站点 502，要手跑一次重启脚本
+- [ ] nginx 的 IP 白名单还在（应用层鉴权已开）——撤掉之前先从别的网络实测一次
 
 ## 0. 一次性准备
 

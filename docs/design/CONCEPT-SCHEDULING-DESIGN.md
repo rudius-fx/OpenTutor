@@ -211,7 +211,7 @@ due 概念 = concept.next_review_at <= 今天日切点
 3. 降级开关的具体形态（配置名、默认值、全局/课程粒度、切换后已有状态怎么办）
 4. 并发与幂等：Obsidian 连续同步同一文件、SQLite 写锁；upsert 的冲突目标必须是 `(course_id, stable_key)`（两门课可以都有 `408/OS/vm.md`）
 5. 概念抽取的增量策略与成本上限（每轮最多 N 个概念）
-6. `docs/handoff/HANDOFF.md` 同步项：§3 三轨改四轨、§12.3 登记 LLM 例外、§6 增加"内容节点身份漂移 / 轮次悬空"
+6. `docs/handoff/HANDOFF.md` 同步项：§3 三轨改四轨、`docs/design/rule-vs-llm-boundary.md` §3 登记 LLM 例外、§6 增加"内容节点身份漂移 / 轮次悬空"
 7. 回滚定义：恢复到哪个 schema revision 之后应用仍能启动
 
 ---
