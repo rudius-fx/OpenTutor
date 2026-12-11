@@ -1,5 +1,13 @@
 # Bug Triage and SLA (Public Beta)
 
+> ⚠️ **这份 SLA 对本 fork 不适用**：它是上游**公测渠道**的承诺（响应时限、值班轮次、issue 标签），
+> 而现在这台机器是**单用户自用**，没有外部用户、没有值班、没有 issue 队列。
+>
+> **仍然有用的部分**：下面的 `P0–P3` 严重度定义。修 bug 时按它排优先级是合理的
+> （`P0` = 核心学习流程断了或丢数据；`P1` = 主要功能坏了且没有绕过办法）。
+>
+> 响应时限（4 小时 / 1 工作日内……）**不要当承诺**，那是一个人来维护一个公测产品时的排期，不是这台机器的约束。
+
 This SLA is for the **local single-user public beta** channel.
 
 ## Severity Levels

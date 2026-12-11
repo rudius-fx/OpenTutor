@@ -1,5 +1,21 @@
 # OpenTutor Deployment Guide
 
+> ⚠️ **本 fork 不用这份。** 这是**上游**的部署指南，假设 Docker / PostgreSQL / 自建 TLS / Prometheus。
+> 这台机器：**没有 Docker**（3.6G 内存跑不动上游 compose 声明的 5G）、**SQLite**、TLS 由宝塔签发、无监控栈。
+>
+> | 本文件章节 | 本 fork 对应 |
+> |---|---|
+> | 1. Quick Start / 2. Local Development | 见 `docs/handoff/HANDOFF.md` §7.1（Windows 本机，Python **3.12**） |
+> | 3. Docker Deployment | ❌ 不用 |
+> | 4. Environment Variables Reference | 变量清单仍有参考价值，但来源是宝塔项目 34 的 `env_list`（见 `DEPLOY.md` §0.1） |
+> | 5. Database | ❌ 只支持 SQLite（`config.py` 显式拒绝非 SQLite 的 `DATABASE_URL`） |
+> | 6. LLM Provider | 线上只用 deepseek，见 `DEPLOY.md` §0.1 |
+> | 7. TLS/SSL | 宝塔自动续签，见 `DEPLOY.md` §0.0 |
+> | 8. Monitoring | ❌ 没有；看 `/api/health` 与宝塔日志 |
+> | 9. Troubleshooting | 用 `docs/ops/troubleshooting.md` |
+>
+> **本机部署唯一权威是 [`DEPLOY.md`](DEPLOY.md)。**
+
 OpenTutor is a local-first, single-user AI tutoring platform. This guide covers every way to get it running on your machine.
 
 > Local deployment is **SQLite-only** in this repository.

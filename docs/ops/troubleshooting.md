@@ -1,5 +1,19 @@
 # Troubleshooting
 
+> **哪些还适用（2026-12-11 核对）**。这份是上游文档，它假设你有一套 Docker 栈；本 fork 没有 Docker
+> （机器 3.6G，`docker-compose.prod.yml` 声明 5G），线上由宝塔面板托管。
+>
+> | 章节 | 对本机/线上 |
+> |---|---|
+> | `## Docker Setup Issues` | ❌ **不适用**（没有 Docker） |
+> | `## Database Issues (SQLite local mode)` | ✅ 适用 |
+> | `## LLM / AI Issues` | ✅ 适用（线上 provider = deepseek） |
+> | `## Frontend Issues` | ⚠️ 部分：本机开发是 `3001`，线上是 `3003`（见 `docs/ops/DEPLOY.md` §0.0） |
+> | `## Python / Backend Issues` | ⚠️ 部分：本机用 **3.12**（`tiktoken==0.7.0` 无 3.14 wheel），不是 3.11 |
+> | `## Windows-Specific Issues` | ✅ 适用（本机开发在 Windows） |
+>
+> 我们真正踩过的、这份文档里没有的坑，见文末 **「本 fork 真实踩过的坑」**。
+
 Common issues when setting up OpenTutor and how to fix them.
 
 If your machine uses the legacy `docker-compose` binary instead of the `docker compose`
@@ -293,3 +307,49 @@ npm install --global windows-build-tools
 1. Check the full logs: `docker compose logs` or `docker compose logs api`
 2. Run the preflight check: `bash scripts/dev_local.sh preflight`
 3. Open an issue at [github.com/zijinz456/OpenTutor/issues](https://github.com/zijinz456/OpenTutor/issues)
+
+> 本 fork 的日志不在这里：后端 `/www/wwwlogs/python/OpenTutor-API/error.log`，
+> 前端 `/www/wwwlogs/nodejs/opentutor-web.log`（见 `docs/ops/DEPLOY.md` §0）。
+
+---
+
+## 本 fork 真实踩过的坑
+
+上游这份文档里没有，但在这台机器上真的发生过（编号对应 `docs/handoff/HANDOFF.md` §6 的 M10 表）。
+
+### 手动上传文件 500，但 Obsidian 同步正常
+
+日志特征：`Unhandled error: [Errno 13] Permission denied: 'uploads/<hash>_<name>'`。
+
+**根因**：`settings.upload_dir` 默认 `./uploads`（仓库内相对路径），每次发版 `chown -R dsh:dsh <repo>`
+会把它变成 `dsh:dsh`，而 API 以 `www` 运行 → 写不进去。**markdown 推送不受影响**（只写库不落文件），
+所以现象是「同步好用、手动上传必挂」。
+
+**修法**：上传目录搬出仓库 —— 面板项目 34 的 `env_list` 加 `UPLOAD_DIR=/home/www/.opentutor/uploads`（`www:www 750`）。
+**规则：任何「进程要写的路径」都不许放在仓库里**，否则必然被发版的 chown 打掉。（M10-15）
+
+### 4 个测试在 Windows 上因 GBK 解码失败
+
+`test_optimization_features.py::TestTeachingAgentPrompt` ×4 报 `UnicodeDecodeError: 'gbk' codec`。
+根因是 `services/agent/agents/prompts.py` 用了 `md_path.read_text()` 而**没写 `encoding="utf-8"`**（M10-12）。
+Linux CI 默认 UTF-8 所以上游一直没发现。会动上游文件，暂时只记录不修；判断基线时把这 4 个算作预期失败。
+
+### `next build` 在构建期卡住 / 报 `EAI_AGAIN`
+
+`app/layout.tsx` 用 `next/font/google` 拉 `Space_Grotesk`，**build 时会真去 `fonts.googleapis.com` 下载**，
+这台机器访问不了 Google。`next dev` 只是宽限（回退系统字体），所以「dev 能跑」不能证明「能发版」。（M10-14）
+
+### `npm run build` 报 esbuild / unrs-resolver postinstall 被拦
+
+npm 11 的 `allowScripts` 把二进制下载的 postinstall 挡了。dev 走 Turbopack 没事，**生产构建前必须先解决**（M10-4）。
+先在仓库内设 `export npm_config_cache=<repo>/.npm-cache`，否则还会撞面板 cache 的 root 权限问题（M10-6）。
+
+### 页面能开但所有数据请求 500
+
+`NEXT_PUBLIC_API_URL` 是**构建期烧进产物**的（`next.config.ts` 用它生成 `rewrites` 目标和 CSP `connect-src`）。
+改了后端端口没重建前端，就会变成这样。见 `docs/ops/DEPLOY.md` §0.0 的警告。
+
+### 端口对不上
+
+本机开发：后端 `8000`、前端 `3001`。线上：后端 `8008`、前端 `3003`（面板当时因为 8000/3001 被占而跳开）。
+别拿一个环境的现象去套另一个。

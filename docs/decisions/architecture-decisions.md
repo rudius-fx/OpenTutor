@@ -1,5 +1,21 @@
 # Architecture Decision Records (ADRs)
 
+> **本 fork 的状态注记（2026-12-11 核对）**：下面 8 条是**上游**的决策记录，`Status: Accepted` 表示**上游采纳过**，
+> **不代表本 fork 打开着**。当前实际取值：
+>
+> | ADR | 本 fork 现状 | 证据 |
+> |---|---|---|
+> | ADR-001 FSRS-4.5 | 仍在用（且已扩到题目级 `problem_srs`） | `services/spaced_repetition/fsrs.py`、`models/problem_srs.py` |
+> | ADR-002 BKT | 仍在用 | `services/learning_science/bkt_trainer.py`、`tests/test_bkt.py` |
+> | ADR-003 LOOM | **关闭** | `enable_experimental_loom` 默认 `False`；线上 `/api/features` → `loom:false` |
+> | ADR-004 LECTOR | **关闭** | `enable_experimental_lector` 默认 `False`；线上 → `lector:false` |
+> | ADR-005 Block System | 仍在用 | `apps/web/src/lib/block-system/` |
+> | ADR-006 SQLite-First | 仍在用（就是线上形态） | `docs/ops/DEPLOY.md` §0 |
+> | ADR-007 LLM Router | 仍在用 | `services/llm/router.py`，线上 `llm_status=ready` |
+> | ADR-008 12-Signal Cognitive Load | 代码在，是否默认生效未逐一核实 | `services/cognitive_load*.py`（4 个模块 + 4 组测试） |
+>
+> 开关类集成的运行时状态以 `docs/reference/experimental-status-matrix.md` 为准。
+
 ## ADR-001: FSRS-4.5 for Spaced Repetition
 
 **Status:** Accepted

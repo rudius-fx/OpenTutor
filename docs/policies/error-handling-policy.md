@@ -1,5 +1,9 @@
 # Error Handling Policy (Public Beta)
 
+> **适用范围（2026-12-11 核对）**：下面的分级与规则仍然成立，可以直接照用。
+> 只有"public beta channel"这个框架是上游语境 —— 这台机器是单用户自用。
+> 文件里点名的模块路径都还在；**新增 catch-all 时仍要在这里登记理由**，这条规矩不变。
+
 This policy applies to the **local single-user public beta** channel.
 
 ## Error tiers

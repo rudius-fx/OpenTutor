@@ -1,5 +1,7 @@
 # OpenTutor Public Beta Release Notes
 
+> 🗄 **已归档（2026-12-11）。** 本文件不再维护，保留只为历史背景；其中的流程/版本/端口可能早已不适用。
+
 Current channel: **Local Single-User Public Beta**
 
 ## Scope

@@ -1,5 +1,12 @@
 # Local Single-User Deployment
 
+> **本 fork 的实际形态（2026-12-11 核对）**：线上是 **`ENVIRONMENT=production` + `AUTH_ENABLED=true` +
+> `DEPLOYMENT_MODE=single_user`**（`/api/health` 实测 `auth_enabled: true`、`deployment_mode: "single_user"`）。
+>
+> 所以本文前半「本地单用户 = `AUTH_ENABLED=false`」讲的是**本机开发**形态，**不是线上**。
+> 线上那套的三个必需 env 与部署步骤见 `docs/ops/DEPLOY.md` §7.1；打开鉴权后的账号收养行为见本文末尾
+> `AUTH_ENABLED=true` 一节（那一节与本机开发无关，描述的是我们线上正在跑的行为）。
+
 OpenTutor is intended to run locally in the same style as OpenClaw:
 
 - `AUTH_ENABLED=false`
@@ -42,6 +49,10 @@ It verifies:
 - `.env` is still configured for local mode
 - the running API reports `single_user`
 - the running API reports `auth_enabled=false`
+
+> ⚠️ **第三条只对「本机开发」成立。** 线上是 `auth_enabled=true`，在那台机器上跑这个脚本会按设计报错——
+> 那不代表配置坏了。线上该核的是 `docs/ops/DEPLOY.md` §0.1 那几条（`/api/health` 的
+> `auth_enabled` / `migration_required`）。
 
 ## Recommended startup flow
 

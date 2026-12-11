@@ -1,5 +1,7 @@
 # OpenTutor Competitive Analysis
 
+> 🗄 **已归档（2026-12-11）。** 本文件不再维护，保留只为历史背景；其中的流程/版本/端口可能早已不适用。
+
 _Last updated: 2026-03-12 (Australia/Melbourne)_
 
 ## Scope

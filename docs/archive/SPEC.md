@@ -1,5 +1,7 @@
 # OpenTutor — Reverse-Engineered Product & Technical Specification (Archived Snapshot)
 
+> 🗄 **已归档（2026-12-11）。** 本文件不再维护，保留只为历史背景；其中的流程/版本/端口可能早已不适用。
+
 > Generated: 2026-02-27
 > Scope at generation time: historical branch snapshot
 >

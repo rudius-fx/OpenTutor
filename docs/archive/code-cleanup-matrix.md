@@ -1,5 +1,7 @@
 # Code Cleanup Matrix
 
+> 🗄 **已归档（2026-12-11）。** 本文件不再维护，保留只为历史背景；其中的流程/版本/端口可能早已不适用。
+
 This document records the high-confidence dead-code and simplification pass completed on 2026-03-30.
 
 | Area | Candidate | Action | Rationale |
