@@ -170,7 +170,7 @@ async def _apply_problem_fsrs_review(
     *,
     rating: int | None = None,
 ) -> None:
-    """题目级 FSRS 复习（本 fork 新增，见 docs/HANDOFF.md §4 / D12）。
+    """题目级 FSRS 复习（本 fork 新增，见 docs/handoff/HANDOFF.md §4 / D12）。
 
     ``problem_srs`` 以 ``(user_id, problem_id)`` 为键，是「哪道题该回来复习」的唯一来源。
     上游只有知识点级的 ``learning_progress``：同一知识点下的不同题共用一组 stability，

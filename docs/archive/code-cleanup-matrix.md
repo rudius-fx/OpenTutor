@@ -12,7 +12,7 @@ This document records the high-confidence dead-code and simplification pass comp
 | Backend compatibility | `apps/api/services/agent/agents/tutor_prompts.py` | Delete | Deprecated prompt shim with no runtime consumers in the repo. |
 | Backend compatibility | `apps/api/services/agent/stream_events.py` | Delete | Deprecated stream-event shim kept only by a compatibility test. |
 | Backend tests | `tests/test_stream_events.py` | Delete | Covered only the deleted legacy stream-event shim. |
-| Backend docs/status | `docs/experimental-status-matrix.md` | Simplify | Remove deprecated placeholders and align documentation with the live integrations matrix. |
+| Backend docs/status | `docs/reference/experimental-status-matrix.md` | Simplify | Remove deprecated placeholders and align documentation with the live integrations matrix. |
 | Backend status registry | `apps/api/services/experiments/status_matrix.py` | Simplify | Drop deprecated statuses and deleted integrations from the source of truth. |
 | Frontend dashboard logic | `use-dashboard-data.ts` mode recommendation branch | Simplify | Consolidated duplicate recommendation rules and goal fetching into a shared evaluator plus one goal fetch per course. |
 | Frontend course logic | `use-agent-lifecycle.ts` mode recommendation branch | Simplify | Reused the shared evaluator to avoid logic drift with the dashboard. |

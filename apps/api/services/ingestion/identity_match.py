@@ -5,7 +5,7 @@ Why this exists
 A Markdown push replaces a whole source's nodes. Without a stable identity, the
 only way to reattach problems/flashcards/progress is "same unique title", which
 breaks the moment a heading is renamed, moved, duplicated, or when the note has
-no headings at all (see docs/CONCEPT-SCHEDULING-DESIGN.md §8, decision P1=C).
+no headings at all (see docs/design/CONCEPT-SCHEDULING-DESIGN.md §8, decision P1=C).
 
 This module answers one question, deterministically and without touching the
 database or an LLM: **which new node is the same section as this old node?**

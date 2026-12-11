@@ -50,7 +50,7 @@ class CourseContentTree(Base):
     search_vector: Mapped[Optional[str]] = mapped_column(CompatTSVECTOR, nullable=True)
     embedding: Mapped[Optional[list]] = mapped_column(CompatVector(1536), nullable=True)
 
-    # Identity for cross-sync stability (docs/CONCEPT-SCHEDULING-DESIGN.md §8).
+    # Identity for cross-sync stability (docs/design/CONCEPT-SCHEDULING-DESIGN.md §8).
     # `identity_key` is assigned ONLY by the ingest identity matcher; never
     # recompute it from title/path anywhere else. `content_sha` is the normalised
     # content fingerprint used as a matching signal. `retired_at` marks a node

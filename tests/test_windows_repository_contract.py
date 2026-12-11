@@ -14,7 +14,7 @@ REQUIRED = (
     "scripts/audit-windows-lock.py", "scripts/update-windows-lock.ps1", "scripts/resolve-windows-lock.py",
     "apps/api/config.py", "apps/api/services/app_lifecycle.py",
     "apps/api/services/agent/code_execution.py", "apps/api/services/health.py",
-    "apps/web/next.config.ts", "docs/guides/windows-native-support.md",
+    "apps/web/next.config.ts", "docs/ops/windows-native-support.md",
     "tests/test_native_init.py", "tests/test_native_api_import.py",
     "tests/test_windows_lock.py", "tests/test_windows_native_flow.py",
 )

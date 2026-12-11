@@ -3,7 +3,7 @@
 > 状态：**设计 v2，待用户确认；代码未动**
 > 日期：2026-12-11
 > v1 被独立严审判为「不通过」，本版按审查意见重切分期、修正事实错误、补齐缺失设计。
-> 决策来源：[`docs/DECISIONS-2026-12-11.md`](DECISIONS-2026-12-11.md)（D1–D23，冲突以该文件为准）
+> 决策来源：[`docs/decisions/DECISIONS-2026-12-11.md`](../decisions/DECISIONS-2026-12-11.md)（D1–D23，冲突以该文件为准）
 
 ---
 
@@ -99,7 +99,7 @@ due 概念 = concept.next_review_at <= 今天日切点
 | 修 REVISION 前进路径 | ✅ | `sqlite_migrations.py`：`REVISION_HISTORY` + `is_supported_revision`，已知旧版本可升级、未知版本仍 fail closed；`tests/test_sqlite_revision_forward_path.py` 3 条 |
 | 三步迁移第一步（只加可空列） | ✅ | `course_content_tree.identity_key / content_sha / retired_at`，`REVISION = sqlite_20261211_01`；**尚未接业务代码** |
 | 身份匹配器（纯函数） | ✅ | `services/ingestion/identity_match.py`；`tests/test_identity_match.py` 11 条 |
-| dry_run + 真实数据报告 | ✅ | `scripts/dry_run_identity_match.py` → `docs/reports/identity-dry-run-2026-12-11.md` |
+| dry_run + 真实数据报告 | ✅ | `scripts/dry_run_identity_match.py` → `docs/plans/identity-dry-run-2026-12-11.md` |
 | 真实库副本升级演练 | ✅ | 25 节点 / 155 题 / 41 结果 / 24 调度行 / 7 错题 全部保留，孤儿 0，身份列 NULL |
 | 失败门禁（409 + force + 软退役 + content_sync_run） | ⬜ 未开始 | 下一步 |
 | 两个入口改 upsert | ⬜ 未开始 | 下一步 |
@@ -211,7 +211,7 @@ due 概念 = concept.next_review_at <= 今天日切点
 3. 降级开关的具体形态（配置名、默认值、全局/课程粒度、切换后已有状态怎么办）
 4. 并发与幂等：Obsidian 连续同步同一文件、SQLite 写锁；upsert 的冲突目标必须是 `(course_id, stable_key)`（两门课可以都有 `408/OS/vm.md`）
 5. 概念抽取的增量策略与成本上限（每轮最多 N 个概念）
-6. `HANDOFF.md` 同步项：§3 三轨改四轨、§12.3 登记 LLM 例外、§6 增加"内容节点身份漂移 / 轮次悬空"
+6. `docs/handoff/HANDOFF.md` 同步项：§3 三轨改四轨、§12.3 登记 LLM 例外、§6 增加"内容节点身份漂移 / 轮次悬空"
 7. 回滚定义：恢复到哪个 schema revision 之后应用仍能启动
 
 ---

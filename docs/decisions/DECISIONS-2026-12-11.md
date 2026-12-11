@@ -1,7 +1,7 @@
 # 改动决策记录 · 2026-12-11（概念驱动调度）
 
 > 本文件是 2026-12-11 一整轮链路讨论中**定下的全部改动**的独立记录，供实施与复核用。
-> 实施计划见 `docs/CONCEPT-SCHEDULING-DESIGN.md`；项目总目录见 `docs/HANDOFF.md`。
+> 实施计划见 `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；项目总目录见 `docs/handoff/HANDOFF.md`。
 >
 > 状态标记：**已定** = 用户明确选择；**推断** = 由用户约束推导、未逐字确认，实施前需复核。
 

@@ -123,7 +123,7 @@ def build(audit_python=None):
     for path in (ROOT/'apps/web/node_modules').rglob('*'):
         if path.is_file() and not path.is_symlink() and (path.name.upper().startswith(('LICENSE','LICENCE','COPYING','NOTICE'))):
             add('THIRD_PARTY/node/'+path.relative_to(ROOT/'apps/web/node_modules').as_posix(),path)
-    add('使用说明.txt',(ROOT/'docs/guides/windows-native-support.md').read_bytes())
+    add('使用说明.txt',(ROOT/'docs/ops/windows-native-support.md').read_bytes())
     add('THIRD_PARTY/README.txt',b'OpenTutor is distributed under the root LICENSE. Python and its packages retain their license files under .runtime/python. Node.js license: .runtime/node/LICENSE.txt. npm dependency notices: THIRD_PARTY/node. No personal API key or learning records are included.\n')
     secrets=source.credentials();manifest=[];blocked=[]
     for name,item in sorted(inputs.items()):

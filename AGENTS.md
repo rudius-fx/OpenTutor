@@ -2,7 +2,9 @@
 
 > For any AI agent (or human) working in this repository.
 
-**Before you change anything, read [`docs/HANDOFF.md`](docs/HANDOFF.md).**
+**Before you change anything, read [`docs/handoff/HANDOFF.md`](docs/handoff/HANDOFF.md).**
+For "where does a document go / is this document still true", read
+[`docs/README.md`](docs/README.md) — it is the index and status ledger of every doc in `docs/`.
 
 It records:
 

@@ -172,7 +172,7 @@ OpenTutor/
 │           ├── store/              # Zustand 状态管理
 │           └── lib/block-system/   # Block 注册、模板、功能解锁
 ├── tests/                # pytest + Playwright E2E
-└── docs/                 # PRD、SPEC、架构决策
+└── docs/                 # 索引台账、交接、设计、决策、运维（见 docs/README.md）
 ```
 
 ### Agent 系统
@@ -221,7 +221,7 @@ OpenTutor 基于以下论文：
 - [ ] 多用户教室模式
 - [ ] 自定义 Block 插件系统
 
-详见[实验性功能状态矩阵](docs/experimental-status-matrix.md)。
+详见[实验性功能状态矩阵](docs/reference/experimental-status-matrix.md)。
 
 ## 参与贡献
 

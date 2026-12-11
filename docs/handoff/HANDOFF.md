@@ -58,7 +58,7 @@
 > **5 failed, 1342 passed, 10 skipped**（这是 12-07 上午的基线，改动前就存在，已用干净 worktree 在
 > `20fbb86` 上复现同一批）。现在新增了 42 条队列/冲刺测试，总数会变，但**失败的仍应只有那 5 个**。
 > **本文写给谁**：接手这个仓库的下一个人 / 下一个 AI。
-> **阅读顺序**：本文 → `docs/PRD.md`（上游原意）→ `apps/api/services/progress/tracker.py`（第一刀改动所在）
+> **阅读顺序**：本文 → `docs/archive/PRD.md`（上游原意）→ `apps/api/services/progress/tracker.py`（第一刀改动所在）
 
 ---
 
@@ -452,7 +452,7 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 > ⚠️ **方向已变更（2026-12-08）**：本条目原计划把 practice-loop 的工作流**做进 OpenTutor**。
 > 现在的决定是：通用部分留 OpenTutor，**做题与代码执行留在本地**，形态是「题码 + 本地 CLI + 可选 agent 适配」，
 > 且**不修改 `.agents/skills/practice-loop`、不满足它的目录契约**（只参考其方法论）。
-> 设计依据与结论见 **`docs/CODE-PRACTICE-PLUGIN.md`**；下面三条端点设想只保留"长期 token"这一条仍有参考价值。
+> 设计依据与结论见 **`docs/design/CODE-PRACTICE-PLUGIN.md`**；下面三条端点设想只保留"长期 token"这一条仍有参考价值。
 
 > practice-loop 是一个已有的本地练习工作流：领域包 → 出题 → 批改 → `掌握度档案.md`（P01、P02… 逐轮累积）。
 
@@ -739,7 +739,7 @@ scripts/release.sh <tag>
 
 - [ ] `next build` 产物的切换需要重启面板项目才生效，切换与重启之间会短暂 500
 - [ ] 没有 HTTPS 时 production 模式的 CSRF cookie（`secure=True`）会让所有写操作 403
-- [ ] 前端仍是「构建期绑定后端端口」，改端口必须重建（解耦方案见 `DEPLOY.md` §8）
+- [ ] 前端仍是「构建期绑定后端端口」，改端口必须重建（解耦方案见 `docs/ops/DEPLOY.md` §8）
 
 
 **下次推服务器时的顺序**（GitHub 通就直接 `git switch -C main origin/main`，不通就用 §7.5 的 bundle）：

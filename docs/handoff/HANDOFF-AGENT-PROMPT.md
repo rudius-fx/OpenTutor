@@ -19,9 +19,9 @@
 
 **必读文档（按顺序）**：
 
-1. `docs/HANDOFF.md` —— 总目录：现状、决策、路线、坑。最长，但先读它
-2. `docs/DEPLOY.md` —— 部署与运维。第 3.2 / 7.1 节是硬约束
-3. `docs/CODE-PRACTICE-PLUGIN.md` —— 代码练习插件的设计讨论（只有结论，无实现）
+1. `docs/handoff/HANDOFF.md` —— 总目录：现状、决策、路线、坑。最长，但先读它
+2. `docs/ops/DEPLOY.md` —— 部署与运维。第 3.2 / 7.1 节是硬约束
+3. `docs/design/CODE-PRACTICE-PLUGIN.md` —— 代码练习插件的设计讨论（只有结论，无实现）
 
 ## 2. 环境与部署事实（硬约束，不要猜）
 
@@ -68,7 +68,7 @@ db        : 504K，1 门课程（向导模板）/ 9 道选择题 / 1 个闪卡�
 2. **nginx 的 IP 白名单还在**（`127.0.0.1` + 中转 `192.204.35.237`）。撤白名单是待办，不是已完成
 3. **代码执行不进服务端**。`coding` 题型已存在，判分是**纯 LLM 读代码**（`services/diagnosis/coding_grader.py`，明确注释不执行）
 4. **代码练习的形态已定**：题码（`PY-7K3M`）为协议主干 + 本地 CLI + 可选 agent 适配层；
-   A/B/C（本地 HTTP / URL scheme / 轮询队列）只是可选的"送码方式"。细节见 `docs/CODE-PRACTICE-PLUGIN.md`
+   A/B/C（本地 HTTP / URL scheme / 轮询队列）只是可选的"送码方式"。细节见 `docs/design/CODE-PRACTICE-PLUGIN.md`
 5. **`.agents/skills/practice-loop` 只作方法论参考，禁止修改**。不满足它的目录契约（`CLAUDE.md`/`设定表.md`/`domains/<id>/`）
 6. **数据库里的内容全是向导模板，不代表用户真实需求**。任何"用户需要 X"的推断都不能以库内数据为依据
 7. 前端文案一律走 i18n（`t()`/`tf()`），双语必须同步；块标题用 `blockLabel(entry, locale)`，不要直接读 `entry.label`
@@ -174,7 +174,7 @@ su - dsh -c 'cd /home/dsh/OpenTutor && scripts/release.sh <上一个 tag>'   # r
 ## 8. 与用户协作的约定
 
 - **用中文回复**，简短直接，先给结论再给依据
-- 不要用数据库里的现成内容推断用户需求（全是模板）；需求以用户原话和 `docs/HANDOFF.md` 的 D1 为准
+- 不要用数据库里的现成内容推断用户需求（全是模板）；需求以用户原话和 `docs/handoff/HANDOFF.md` 的 D1 为准
 - 做任何"用户需要 X"的论断前，先读代码确认，而不是凭印象
 - 改完 UI/功能要**发版并验证线上**，不能只本地通过
 - 汇报时给可核对的证据（commit、build id、测试数、端点状态），不要只说"已完成"

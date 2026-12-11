@@ -3,7 +3,7 @@
 > 状态：**讨论中，未实现**
 > 日期：2026-12-08
 > 参与：用户 / agent
-> 相关：`docs/HANDOFF.md`（总入口）、`docs/PLAN-2026-12-07.md`（旧计划，其中"practice-loop 回填"一项已被本文件取代）
+> 相关：`docs/handoff/HANDOFF.md`（总入口）、`docs/plans/PLAN-2026-12-07.md`（旧计划，其中"practice-loop 回填"一项已被本文件取代）
 
 本文件只记录**结论与依据**，不是实现计划。所有"要做什么"都留在末尾的未决清单里。
 
@@ -132,7 +132,7 @@ web 侧：题目卡片显示一个码（如 PY-7K3M），带复制按钮；码�
 
 ## 7. 与既有规划的关系（方向变更，需注意）
 
-`docs/HANDOFF.md` §5 的 P5 曾把「practice-loop 回填（A6/A7/A8/A9/A10）」规划在 **OpenTutor 内部**。本文件取代该方向：
+`docs/handoff/HANDOFF.md` §5 的 P5 曾把「practice-loop 回填（A6/A7/A8/A9/A10）」规划在 **OpenTutor 内部**。本文件取代该方向：
 
 | 旧 | 新 |
 |---|---|

@@ -47,7 +47,7 @@ These features are available but may change quickly. Behavior may vary across co
 
 ## Fast Debug Links
 
-- Troubleshooting: [docs/troubleshooting.md](troubleshooting.md)
-- Local mode guardrails: [docs/local-single-user.md](local-single-user.md)
-- Release closeout runbook: [docs/release-closeout-runbook.md](release-closeout-runbook.md)
-- Bug severity & SLA: [docs/bug-triage-sla.md](bug-triage-sla.md)
+- Troubleshooting: [docs/ops/troubleshooting.md](../ops/troubleshooting.md)
+- Local mode guardrails: [docs/ops/local-single-user.md](../ops/local-single-user.md)
+- Release closeout runbook: [docs/ops/release-closeout-runbook.md](../ops/release-closeout-runbook.md)
+- Bug severity & SLA: [docs/policies/bug-triage-sla.md](../policies/bug-triage-sla.md)

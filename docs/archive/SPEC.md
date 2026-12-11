@@ -4,7 +4,7 @@
 > Scope at generation time: historical branch snapshot
 >
 > **Important:** This document is archived context, not the authoritative live spec.
-> For current behavior, use `README.md`, `docs/PRD.md`, and code under `apps/api` + `apps/web`.
+> For current behavior, use `README.md`, `docs/archive/PRD.md`, and code under `apps/api` + `apps/web`.
 > Current release channel in this repository is SQLite-first local single-user mode.
 
 ---

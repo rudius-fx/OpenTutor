@@ -1,5 +1,10 @@
 # Experimental Integration Status Matrix (v2026-03-10)
 
+> **本 fork 的实际取值（2026-12-11 核对）**：`apps/api/config.py` 中
+> `enable_experimental_loom` 与 `enable_experimental_lector` **默认均为 `false`**，
+> 且本仓库的 `loom_mastery` 是一次性抽取器（skip-if-exists），不能当长期图构建器用。
+> 下表里的 `active` 描述的是上游默认形态，不是本机部署现状。
+
 ## Current States
 
 | Integration | State | Runtime Behavior | Owner |

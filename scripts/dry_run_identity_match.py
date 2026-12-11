@@ -16,7 +16,7 @@ Usage (from the repository root):
 
     apps/api/.venv/Scripts/python.exe scripts/dry_run_identity_match.py \
         --db C:\\path\\to\\data-copy.db \
-        --out docs/reports/identity-dry-run.md
+        --out docs/plans/identity-dry-run-2026-12-11.md
 """
 
 from __future__ import annotations
