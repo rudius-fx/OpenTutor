@@ -60,15 +60,15 @@ npx playwright test --project=chromium --ignore-snapshots
 
 ## 5. Docs and Versioning
 
-- Update `CHANGELOG.md`
+- ~~Update `CHANGELOG.md`~~ → **不要更新**：`CHANGELOG.md` 停在上游 `0.1.1-alpha`，本 fork 的版本历史 = `git tag` + `git log` + `docs/plans/HANDOFF-archive-2026-12.md`（见 `CHANGELOG.md` 顶部说明）
 - Verify README feature and setup sections are current
 - Ensure release notes reference existing docs only
 
 ## 6. Tag and Publish
 
-- Create annotated tag
+- Create annotated tag（规矩见 `DEPLOY.md` §6）
 - Push tag
-- Publish GitHub release notes from `CHANGELOG.md`
+- ~~Publish GitHub release notes from `CHANGELOG.md`~~ → release notes 直接取 `git log --oneline <上一个 tag>..<新 tag>`
 
 ## 7. Rollback Readiness
 

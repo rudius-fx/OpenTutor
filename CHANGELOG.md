@@ -1,5 +1,15 @@
 # Changelog
 
+> ⚠️ **本文件已停更（2026-12-12 确认）。** 它是**上游**的变更日志，最后一条是 `0.1.1-alpha`（2026-03-12），
+> 而本 fork 已经到 `v0.9.3`。**不要再往这里补写**，也不要把它当版本清单。
+>
+> 本 fork 的版本历史看这三处：
+> 1. `git tag` —— `v0.1.0` → `v0.9.3` 共 27 个 tag，每个 tag 就是一个可回滚的点
+> 2. `git log --oneline` —— 提交信息是按发版写的中文摘要
+> 3. `docs/plans/HANDOFF-archive-2026-12.md` A 节 —— `v0.5.0` → `v0.9.3` 的逐版说明
+>
+> 发版流程里已经去掉了「更新 CHANGELOG」这一步（`docs/ops/release-closeout-runbook.md` §5）。
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).

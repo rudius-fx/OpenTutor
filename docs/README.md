@@ -59,7 +59,7 @@
 | 位置 | 来源 | 处理 | 理由 |
 |---|---|---|---|
 | `README.md` / `README.zh-CN.md` | 上游 | **留在根目录，已更新 6 处 docs 链接** | GitHub 门面，位置不能动 |
-| `CHANGELOG.md` | 上游 | 保留，但**已停更** | 最后一条是 `0.1.1-alpha`（2026-03-12），我们已经在 `v0.9.3`。要么补，要么在 README 注明"未维护" |
+| `CHANGELOG.md` | 上游 | 保留，**已明确停更** | 最后一条是 `0.1.1-alpha`（2026-03-12），而我们已到 `v0.9.3`。2026-12-12 决定**不补写**：文件顶部写明停更，版本历史改指 `git tag`（27 个）+ `git log` + `plans/HANDOFF-archive-2026-12.md`；发版流程里的「更新 CHANGELOG」那一步已删除 |
 | `CONTRIBUTING.md` / `CODE_OF_CONDUCT.md` / `SECURITY.md` | 上游 | 可删 | 社区贡献流程，自用 fork 用不上（无成本，也可留着） |
 | `AGENTS.md` | 本地 | 保留，已更新指向 | 给 AI agent 的入口，指向 `docs/handoff/HANDOFF.md` 与本文 |
 | `apps/api/prompts/*.md`（6 个）、`apps/api/skills/*.md`（5 个） | 上游 | **禁止移动** | 这些是运行时 prompt 资源，不是文档；移动会让模型读不到 |
@@ -108,6 +108,6 @@
 
 **已做**（2026-12-12 清理）：`git rm -r marketing/`（70 文件 / 12,431 行，约 965KB）+ 删掉磁盘上的 `uploads/`（81 个测试残留，未入库）与 `w/附件.txt`；`ops/troubleshooting.md` 把 Docker 那 4 节与 Windows 下的 Docker Desktop 小节整段删除（355 → 294 行），不是标记而是不留。
 
-**没做**（要你点头才动）：
+**已做**（2026-12-12 定案 `CHANGELOG.md`）：选**方案 B —— 不补写**。`CHANGELOG.md` 顶部加停更说明并把版本历史指向 `git tag`（`v0.1.0`→`v0.9.3` 共 27 个）+ `git log` + `plans/HANDOFF-archive-2026-12.md`；`ops/release-closeout-runbook.md` §5/§6 里「更新 CHANGELOG」「从 CHANGELOG 发 release notes」两步改成取 `git log`。
 
-1. **`CHANGELOG.md` 停在 `0.1.1-alpha`**：要么补到 `v0.9.3`，要么从两个 README 里摘掉引用 —— 方案已列出，等你选
+**没做了**——`docs/` 这一轮没有待办项了。真要往下推，是 `design/CONCEPT-SCHEDULING-DESIGN.md` 的 M1a–M1d（代码，不是文档）。
