@@ -1,71 +1,23 @@
 # Troubleshooting
 
-> **哪些还适用（2026-12-11 核对）**。这份是上游文档，它假设你有一套 Docker 栈；本 fork 没有 Docker
-> （机器 3.6G，`docker-compose.prod.yml` 声明 5G），线上由宝塔面板托管。
+> **哪些还适用（2026-12-12 核对）**。这份原本是上游文档，假设你有一套 Docker 栈；
+> **本 fork 没有 Docker**（机器 3.6G，`docker-compose.prod.yml` 声明 5G），线上由宝塔面板托管。
+> Docker 相关的章节已于 2026-12-12 **直接删除**（不是标记，是不留）。
 >
 > | 章节 | 对本机/线上 |
 > |---|---|
-> | `## Docker Setup Issues` | ❌ **不适用**（没有 Docker） |
 > | `## Database Issues (SQLite local mode)` | ✅ 适用 |
 > | `## LLM / AI Issues` | ✅ 适用（线上 provider = deepseek） |
 > | `## Frontend Issues` | ⚠️ 部分：本机开发是 `3001`，线上是 `3003`（见 `docs/ops/DEPLOY.md` §0.0） |
 > | `## Python / Backend Issues` | ⚠️ 部分：本机用 **3.12**（`tiktoken==0.7.0` 无 3.14 wheel），不是 3.11 |
 > | `## Windows-Specific Issues` | ✅ 适用（本机开发在 Windows） |
 >
-> 我们真正踩过的、这份文档里没有的坑，见文末 **「本 fork 真实踩过的坑」**。
+> 我们真正踩过的、上游文档里没有的坑，见文末 **「本 fork 真实踩过的坑」**。
 
 Common issues when setting up OpenTutor and how to fix them.
 
-If your machine uses the legacy `docker-compose` binary instead of the `docker compose`
-plugin, you can substitute that command in the examples below. The repo-local
-`bash scripts/dev_local.sh ...` wrappers now support either form automatically.
-
----
-
-## Docker Setup Issues
-
-### `docker compose up` fails with "port already in use"
-
-Another service is using port 6379 (Redis), 8000 (API), or 3001 (Web).
-
-```bash
-# Find what's using a port (example: 3001)
-lsof -i :3001                              # macOS / Linux
-# ss -tlnp | grep 3001                     # Linux alternative
-# Get-NetTCPConnection -LocalPort 3001     # Windows (PowerShell)
-# netstat -ano | findstr :3001             # Windows (Command Prompt)
-```
-
-### API container keeps restarting
-
-Check the logs:
-
-```bash
-docker compose logs api --tail 50
-```
-
-**Common causes:**
-- SQLite file path permission issue (container cannot write database file).
-- `.env` has a non-SQLite `DATABASE_URL`, but local mode expects SQLite.
-
-### Web container shows "ECONNREFUSED" or blank page
-
-The web container depends on the API being healthy. Check API status first:
-
-```bash
-docker compose ps         # All services should show "healthy"
-curl http://localhost:8000/api/health   # Should return JSON
-```
-
-If the API isn't healthy yet, wait 30–60 seconds. On first build, image downloads take time.
-
-### `docker compose build` is very slow
-
-First build downloads base images and installs dependencies. Subsequent builds use Docker cache and are much faster. If you want to force a rebuild:
-
-```bash
-docker compose build --no-cache
-```
+> 下面若出现 `bash scripts/dev_local.sh ...`，那是上游的 Linux/Docker 辅助脚本；本机对应做法见
+> `docs/handoff/HANDOFF.md` §7.1。
 
 ---
 
@@ -276,20 +228,6 @@ Select-String -Path .env -Pattern '^DATABASE_URL='
 New-Item -ItemType Directory -Force -Path "$HOME\\.opentutor" | Out-Null
 ```
 
-### Docker Desktop: "docker.sock" not found
-
-Docker Desktop on Windows uses a named pipe instead of a Unix socket. Set in `.env`:
-
-```
-DOCKER_SOCK=//./pipe/docker_engine
-```
-
-Or avoid the issue entirely by using process-based sandbox:
-
-```
-CODE_SANDBOX_BACKEND=process
-```
-
 ### npm install fails with node-gyp errors
 
 Install the Windows build tools:
@@ -304,12 +242,13 @@ npm install --global windows-build-tools
 
 ## Still Stuck?
 
-1. Check the full logs: `docker compose logs` or `docker compose logs api`
-2. Run the preflight check: `bash scripts/dev_local.sh preflight`
-3. Open an issue at [github.com/zijinz456/OpenTutor/issues](https://github.com/zijinz456/OpenTutor/issues)
+1. 先看本 fork 的日志（不是 `docker compose logs`）：后端 `/www/wwwlogs/python/OpenTutor-API/error.log`，
+   前端 `/www/wwwlogs/nodejs/opentutor-web.log`（见 `docs/ops/DEPLOY.md` §0）
+2. 本机开发时跑 `bash scripts/dev_local.sh preflight`（上游脚本，Linux/Docker 向）
+3. 上游 issue 区：[github.com/zijinz456/OpenTutor/issues](https://github.com/zijinz456/OpenTutor/issues)
 
-> 本 fork 的日志不在这里：后端 `/www/wwwlogs/python/OpenTutor-API/error.log`，
-> 前端 `/www/wwwlogs/nodejs/opentutor-web.log`（见 `docs/ops/DEPLOY.md` §0）。
+> `code_sandbox_runtime_available: false` 是**预期状态**，不用修：服务端不执行用户代码
+> （`coding` 题只做 LLM 读代码判分），所以不需要 Docker / Podman，那条 warning 会一直在。
 
 ---
 

@@ -40,7 +40,7 @@
 | `ops/deployment-guide.md` (931 行) | 上游 | **不适用**（已加 banner） | 归档参考 | 否 | 上游 Docker/PostgreSQL/TLS/Prometheus 指南。顶部加了章节对照表指向 `DEPLOY.md`；整份没有维护价值，拆分也没意义 |
 | `ops/local-single-user.md` (154 行) | 上游 + 本地补 | **现行**（已加注） | 保留 | 否 | 顶部说明线上是 `production + AUTH_ENABLED=true + single_user`；`check_local_mode.sh` 里那条 `auth_enabled=false` 断言标注为**只对本地开发成立** |
 | `ops/sqlite-upgrades.md` (90 行) | 上游 + 本地补 | **现行** | 保留 | 否 | 补了 `REVISION_HISTORY` / `KNOWN_REVISIONS` / 只拒未知版本 / 必填列的"先可空→回填→加约束"雷区 / 备份命名与 0600 |
-| `ops/troubleshooting.md` (355 行) | 上游 + 本地补 | **现行** | 保留 | 是 | 顶部加适用性索引（**Docker 一节标为不适用**，端口 3001/3003 分环境）；末尾加「本 fork 真实踩过的坑」6 条（上传 500 / GBK / Google Fonts / esbuild / 构建期端口 / 端口对照） |
+| `ops/troubleshooting.md` (294 行) | 上游 + 本地补 | **现行** | 保留 | 否 | 2026-12-12 把 `## Docker Setup Issues`（4 小节）与 Windows 下的 `Docker Desktop` 小节**整段删除**；顶部换成适用性索引；末尾「本 fork 真实踩过的坑」6 条（上传 500 / GBK / Google Fonts / esbuild / 构建期端口 / 端口对照） |
 | `ops/release-closeout-runbook.md` (80 行) | 上游 + 本地补 | **现行** | 保留 | 否 | 顶部加了与 `DEPLOY.md` 的逐步对照：preflight 的 `AUTH_ENABLED=false` 在本机**不成立**、回滚不是 `rollback_to_tag.sh`、`CHANGELOG.md` 已停更 |
 | `ops/windows-native-support.md` (99 行) | 上游 | 现行 | 保留 | 否 | 本机 Windows 开发直接相关；`scripts/build-windows-package.py` 和 `tests/test_windows_repository_contract.py` 都按这个路径引用，**改路径会挂测试** |
 | `plans/PLAN-2026-12-07.md` (155 行) | 本地 12-07 | **已完成** | 存档 | 否 | 阶段 A/B/C/D 全部落地，`v0.2.0` 已上线；顶部已标"不要再按它排期" |
@@ -66,9 +66,7 @@
 | `apps/api/requirements*.txt` | 上游 | 禁止移动 | 依赖清单 |
 | `tests/e2e/fixtures/sample-course*.md` | 上游 | 禁止移动 | E2E 夹具 |
 | `integrations/obsidian/README.md` | 本地 | 留在原位 | 代码目录内的模块说明，跟代码走 |
-| `marketing/**`（70 个文件，965KB） | 上游 | **建议整体删除**（待你确认） | 上游的周报 / 健康报告 / 社区帖，与功能无关，占了仓库文档体积的 90% |
-| `uploads/**`（78 个 79 字节文件） | 运行残留 | 可删 | 已被 `.gitignore` 忽略、未入库，是上传测试留下的 |
-| `w/附件.txt` | 临时 | 可删 | `.gitignore` 里的临时目录 |
+| `uploads/**`、`w/附件.txt` | 运行残留 | ✅ 已于 2026-12-12 删除 | 本来就没入库（`.gitignore` 里），是上传测试与临时文件留下的 |
 | `scripts/windows/Node-LICENSE.txt` | 上游 | 保留 | 第三方许可证，打包要用 |
 
 ## 4. 新增文档放哪
@@ -102,14 +100,14 @@
 | `decisions/architecture-decisions.md` | 8 条 ADR 全写 `Accepted`，读起来像都启用着 | 顶部加本 fork 状态注记，逐条给证据 |
 | `ops/local-single-user.md` | 开头写 `AUTH_ENABLED=false`，线上却是 `true` | 顶部区分「本地开发形态」与「线上形态」 |
 | `ops/sqlite-upgrades.md` | 没写本 fork 的版本前进路径与拒降级 | 补 `KNOWN_REVISIONS`、重建雷区、备份命名 |
-| `ops/troubleshooting.md` | 4 节 Docker 内容对本机完全不适用，却没有任何提示 | 顶部加适用性索引 + 末尾补 6 条本 fork 真坑 |
+| `ops/troubleshooting.md` | 4 节 Docker 内容对本机完全不适用，却没有任何提示 | 2026-12-11 先加适用性索引；**2026-12-12 把那 4 节整段删掉** |
 | `ops/release-closeout-runbook.md` | 与 `DEPLOY.md` 两套发版流程并存、互相矛盾 | 顶部加逐步对照表 |
 | `handoff/HANDOFF-AGENT-PROMPT.md` | 停在 `v0.3.2`、上游地址写错、抄了一份 HANDOFF | 重写为"只放硬约束+手册+坑" |
 | `ops/deployment-guide.md` / `policies/bug-triage-sla.md` | 假设 Docker 栈 / 有人值班 | 顶部加 banner 说明不适用 + 指出仍可用的部分 |
 | `plans/PLAN-2026-12-07.md`、`archive/*`（5 份） | 已完成/已归档却没有任何标记 | 各加一行状态 banner |
 
+**已做**（2026-12-12 清理）：`git rm -r marketing/`（70 文件 / 12,431 行，约 965KB）+ 删掉磁盘上的 `uploads/`（81 个测试残留，未入库）与 `w/附件.txt`；`ops/troubleshooting.md` 把 Docker 那 4 节与 Windows 下的 Docker Desktop 小节整段删除（355 → 294 行），不是标记而是不留。
+
 **没做**（要你点头才动）：
 
-1. **删 `marketing/`**（965KB / 70 文件）、`uploads/**` 残留、`w/附件.txt` —— 删除不可逆，等你确认
-2. **拆 `ops/troubleshooting.md`**（355 行）：Docker 那 4 节可以直接整段删，剩下的按「本机 / 线上」分两份
-3. **`CHANGELOG.md` 停在 `0.1.1-alpha`**：要么补到 `v0.9.3`，要么从两个 README 里摘掉引用
+1. **`CHANGELOG.md` 停在 `0.1.1-alpha`**：要么补到 `v0.9.3`，要么从两个 README 里摘掉引用 —— 方案已列出，等你选
