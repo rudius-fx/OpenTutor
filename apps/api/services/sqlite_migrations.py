@@ -19,8 +19,19 @@ from sqlalchemy.schema import CreateTable
 from database import Base
 import models  # noqa: F401  # 确保所有 ORM 模型已注册到 Base.metadata
 
-REVISION = "sqlite_20261029_01"
+# Schema revisions, oldest first. A database stamped with any *known* revision is
+# still upgradeable — that is the whole point of a forward path. Only a revision
+# we have never heard of fails closed, because that could be a newer build's
+# schema and silently "upgrading" it would corrupt data.
+REVISION_HISTORY = ("sqlite_20261029_01",)
+REVISION = "sqlite_20261211_01"
+KNOWN_REVISIONS = (*REVISION_HISTORY, REVISION)
 VERSION_TABLE = "opentutor_schema_version"
+
+
+def is_supported_revision(revision: str | None) -> bool:
+    """An unversioned (None) or known revision may be upgraded."""
+    return revision is None or revision in KNOWN_REVISIONS
 
 
 def _fk_key(columns, table, referred, ondelete):
@@ -224,9 +235,10 @@ def upgrade_schema(connection):
     """Upgrade inside a caller-owned write transaction with FK checks disabled."""
     missing, rebuild, indexes = schema_changes(connection)
     revision = current_revision(connection)
-    if revision not in (None, REVISION):
+    if not is_supported_revision(revision):
         raise RuntimeError(
-            f"Unsupported SQLite schema revision {revision}; refusing a downgrade"
+            f"Unsupported SQLite schema revision {revision}; refusing a downgrade "
+            f"(this build knows {', '.join(KNOWN_REVISIONS)})"
         )
     if not (missing or rebuild or indexes) and revision == REVISION:
         return None

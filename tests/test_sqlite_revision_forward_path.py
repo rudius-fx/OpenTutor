@@ -1,0 +1,130 @@
+"""Forward-path upgrades for stamped databases and nullable identity columns."""
+
+import sqlite3
+
+import pytest
+import sqlalchemy as sa
+from database import Base
+from services import sqlite_migrations
+from services.migrations import inspect_database_migrations
+from services.sqlite_migrations import (
+    KNOWN_REVISIONS,
+    REVISION,
+    REVISION_HISTORY,
+    current_revision,
+    upgrade_sqlite,
+)
+from sqlalchemy.ext.asyncio import create_async_engine
+
+
+def _stamp(path, revision):
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS opentutor_schema_version "
+            "(revision TEXT NOT NULL PRIMARY KEY)"
+        )
+        connection.execute("DELETE FROM opentutor_schema_version")
+        connection.execute(
+            "INSERT INTO opentutor_schema_version (revision) VALUES (?)", (revision,)
+        )
+
+
+def _legacy_schema(path, *, drop_identity_columns=True):
+    """A populated database as it looked *before* the identity columns existed."""
+    engine = sa.create_engine(f"sqlite:///{path}")
+    metadata = sa.MetaData()
+    for table in Base.metadata.tables.values():
+        table.to_metadata(metadata)
+    user_id, course_id = (
+        "11111111-1111-1111-1111-111111111111",
+        "22222222-2222-2222-2222-222222222222",
+    )
+    with engine.begin() as connection:
+        metadata.create_all(connection)
+        connection.execute(
+            metadata.tables["users"].insert().values(id=user_id, name="Learner")
+        )
+        connection.execute(
+            metadata.tables["courses"]
+            .insert()
+            .values(id=course_id, user_id=user_id, name="C 语言")
+        )
+        connection.execute(
+            metadata.tables["course_content_tree"]
+            .insert()
+            .values(
+                id="33333333-3333-3333-3333-333333333333",
+                course_id=course_id,
+                title="字符串",
+                content="strcpy 会越界",
+                source_file="C基础.md",
+            )
+        )
+        if drop_identity_columns:
+            for column in ("identity_key", "content_sha", "retired_at"):
+                connection.exec_driver_sql(
+                    f"ALTER TABLE course_content_tree DROP COLUMN {column}"
+                )
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_stamped_older_revision_is_upgraded_instead_of_refused(tmp_path):
+    """A database stamped with a known older revision must upgrade, not fail."""
+    path = tmp_path / "stamped-old.db"
+    _legacy_schema(path)
+    _stamp(path, REVISION_HISTORY[0])
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+    try:
+        async with engine.connect() as connection:
+            before = await connection.run_sync(inspect_database_migrations)
+            assert not before.schema_ready
+
+        backup = await upgrade_sqlite(engine)
+        assert backup, "an upgrade of a populated database must back up first"
+
+        async with engine.begin() as connection:
+            assert await connection.run_sync(current_revision) == REVISION
+            columns = {
+                row[1]
+                for row in await connection.exec_driver_sql(
+                    "PRAGMA table_info(course_content_tree)"
+                )
+            }
+            assert {"identity_key", "content_sha", "retired_at"} <= columns
+            # New columns are nullable, so existing rows survive with NULL.
+            row = (
+                await connection.exec_driver_sql(
+                    "SELECT title, identity_key, content_sha, retired_at "
+                    "FROM course_content_tree"
+                )
+            ).first()
+            assert row[0] == "字符串"
+            assert row[1:] == (None, None, None)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_unknown_revision_still_fails_closed(tmp_path):
+    """An unrecognised revision could be a newer build — never touch it."""
+    path = tmp_path / "stamped-unknown.db"
+    _legacy_schema(path)
+    _stamp(path, "sqlite_29990101_99")
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+    try:
+        with pytest.raises(RuntimeError, match="Unsupported SQLite schema revision"):
+            await upgrade_sqlite(engine)
+    finally:
+        await engine.dispose()
+
+
+def test_known_revisions_are_ordered_and_end_with_the_head():
+    assert REVISION == KNOWN_REVISIONS[-1]
+    assert REVISION_HISTORY == KNOWN_REVISIONS[:-1]
+    assert sqlite_migrations.is_supported_revision(None)
+    for revision in KNOWN_REVISIONS:
+        assert sqlite_migrations.is_supported_revision(revision)
+    assert not sqlite_migrations.is_supported_revision("something-else")

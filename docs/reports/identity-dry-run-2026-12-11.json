@@ -1,0 +1,67 @@
+[
+  {
+    "scenario": "A 原样重推（幂等）",
+    "old_nodes": 25,
+    "new_nodes": 25,
+    "matched": 25,
+    "matched_full": 25,
+    "auto_apply": 25,
+    "low_confidence": 0,
+    "unmatched_old": 0,
+    "unmatched_new": 0,
+    "needs_review": false,
+    "min_confidence": 1.0
+  },
+  {
+    "scenario": "B 历史更新 v1→v2",
+    "old_nodes": 22,
+    "new_nodes": 25,
+    "matched": 22,
+    "matched_full": 22,
+    "auto_apply": 22,
+    "low_confidence": 0,
+    "unmatched_old": 0,
+    "unmatched_new": 3,
+    "needs_review": false,
+    "min_confidence": 1.0
+  },
+  {
+    "scenario": "C 改一个标题（## 结构的使用）",
+    "old_nodes": 25,
+    "new_nodes": 25,
+    "matched": 25,
+    "matched_full": 24,
+    "auto_apply": 25,
+    "low_confidence": 0,
+    "unmatched_old": 0,
+    "unmatched_new": 0,
+    "needs_review": false,
+    "min_confidence": 0.85
+  },
+  {
+    "scenario": "D 删一个章节（## 结构的使用）",
+    "old_nodes": 25,
+    "new_nodes": 24,
+    "matched": 24,
+    "matched_full": 24,
+    "auto_apply": 24,
+    "low_confidence": 0,
+    "unmatched_old": 1,
+    "unmatched_new": 0,
+    "needs_review": true,
+    "min_confidence": 1.0
+  },
+  {
+    "scenario": "E 移一个章节（## 结构的使用）",
+    "old_nodes": 25,
+    "new_nodes": 25,
+    "matched": 25,
+    "matched_full": 24,
+    "auto_apply": 25,
+    "low_confidence": 0,
+    "unmatched_old": 0,
+    "unmatched_new": 0,
+    "needs_review": false,
+    "min_confidence": 0.9
+  }
+]

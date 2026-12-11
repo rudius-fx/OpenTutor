@@ -50,6 +50,17 @@ class CourseContentTree(Base):
     search_vector: Mapped[Optional[str]] = mapped_column(CompatTSVECTOR, nullable=True)
     embedding: Mapped[Optional[list]] = mapped_column(CompatVector(1536), nullable=True)
 
+    # Identity for cross-sync stability (docs/CONCEPT-SCHEDULING-DESIGN.md §8).
+    # `identity_key` is assigned ONLY by the ingest identity matcher; never
+    # recompute it from title/path anywhere else. `content_sha` is the normalised
+    # content fingerprint used as a matching signal. `retired_at` marks a node
+    # whose source section disappeared, so it can be restored within N days
+    # instead of being hard-deleted. All three are nullable on purpose: step 1 of
+    # the migration only adds the columns, the backfill is a separate command.
+    identity_key: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    content_sha: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    retired_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
     # Metadata
     metadata_: Mapped[Optional[dict]] = mapped_column("metadata", CompatJSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

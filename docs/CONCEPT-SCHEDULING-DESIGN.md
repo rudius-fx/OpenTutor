@@ -91,6 +91,19 @@ due 概念 = concept.next_review_at <= 今天日切点
 顺序：**M1a → M1b → M1d → M1c**。
 
 ### M1a 身份与摄取（不碰 LLM）
+
+**进展（2026-12-11，代码已完成、未部署）**
+
+| 步骤 | 状态 | 证据 |
+|---|---|---|
+| 修 REVISION 前进路径 | ✅ | `sqlite_migrations.py`：`REVISION_HISTORY` + `is_supported_revision`，已知旧版本可升级、未知版本仍 fail closed；`tests/test_sqlite_revision_forward_path.py` 3 条 |
+| 三步迁移第一步（只加可空列） | ✅ | `course_content_tree.identity_key / content_sha / retired_at`，`REVISION = sqlite_20261211_01`；**尚未接业务代码** |
+| 身份匹配器（纯函数） | ✅ | `services/ingestion/identity_match.py`；`tests/test_identity_match.py` 11 条 |
+| dry_run + 真实数据报告 | ✅ | `scripts/dry_run_identity_match.py` → `docs/reports/identity-dry-run-2026-12-11.md` |
+| 真实库副本升级演练 | ✅ | 25 节点 / 155 题 / 41 结果 / 24 调度行 / 7 错题 全部保留，孤儿 0，身份列 NULL |
+| 失败门禁（409 + force + 软退役 + content_sync_run） | ⬜ 未开始 | 下一步 |
+| 两个入口改 upsert | ⬜ 未开始 | 下一步 |
+
 - 定稿 P1 方案 → 五情况策略（改名/移动/同名/无标题/拆节）+ 别名表 + 对账报告
 - 两个入口（`replace_markdown_content_nodes`、`dispatch_content`）改为按身份 upsert
 - 迁移拆三步：**可空列** → **CLI 回填** → **唯一约束**；同时修 `sqlite_migrations` 的 REVISION 前进路径（当前任何已盖章旧库在新版本下拒绝启动）
