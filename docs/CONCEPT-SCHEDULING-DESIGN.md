@@ -180,3 +180,107 @@ due 概念 = concept.next_review_at <= 今天日切点
 5. 概念抽取的增量策略与成本上限（每轮最多 N 个概念）
 6. `HANDOFF.md` 同步项：§3 三轨改四轨、§12.3 登记 LLM 例外、§6 增加"内容节点身份漂移 / 轮次悬空"
 7. 回滚定义：恢复到哪个 schema revision 之后应用仍能启动
+
+---
+
+## 8. M1a 前置规格（严审第 2 轮要求，已补）
+
+### 8.1 匹配域：课程级，不是单源
+
+单源匹配救不了**改文件名**：`dispatch.py:363-370` 只按 `source_file ==` 取旧节点，插件又不监听 rename/delete，于是旧 path 的子树会原样留下 → 整篇笔记重复、题目挂在旧树上。
+
+- 匹配读**整课节点**（不只同 `source_file`），用「标题 + 内容指纹 + 父级顺序」跨源匹配
+- 新增 `content_source_alias`（旧 path → 新 path）处理跨文件移动
+- 源级对账：上次出现过、这次没出现的 source 全部进报告
+
+### 8.2 失败处置：从"报告"升级为"门禁"
+
+| 情况 | 处置 |
+|---|---|
+| 未匹配且**无引用**的旧节点 | 允许删，进报告 |
+| 未匹配且**有引用**的旧节点 | **不应用**，返回 409 + 报告；带 `force=true` 才继续 |
+| 匹配置信度低于阈值 | 同上 |
+
+"有引用"的判定范围：active `practice_problems`、`knowledge_nodes`（其下 `concept_mastery` 是 CASCADE）、非空 `learning_progress`、卡片 JSON 内的 `content_node_id`。
+
+配套：
+- `content_sync_run` 表：`run_id / source / old→new 映射 / confidence / needs_review`
+- 别名表 **append-only**
+- 未匹配节点 **软退役**（`retired_at`，N 天内可回退），不硬删
+
+### 8.3 拆节 / 并节的映射方向
+
+- **1 旧 → N 新**（拆节）：身份继承给**正文更多**的那个新节点；其余新节点进 `needs_problem`（无题可出，但不丢引用）
+- **N 旧 → 1 新**（并节）：合并为一个身份，报告标注"来源多样性丢失"
+
+### 8.4 首次同步必须 dry_run + 服务器副本 golden fixture
+
+- 从**服务器库副本**（25 节点 / 24 条 `problem_srs`）导出 fixture，**不要用本机 dev 库**（3 节点 / 8 题）
+- `MarkdownPushRequest` 目前没有 dry_run（`routers/upload.py:454-461`），参照 `routers/quiz_import.py` 的两步预览加
+- 首个同步的映射报告**需人工签字**才放行——这是唯一能发现"静默匹配错"的关卡
+
+### 8.5 发布门禁（step3 的顺序陷阱）
+
+`stable_key`/`identity_key` 的**唯一约束必须在四条建树路径都开始写 key 之后**才能加：
+
+1. `replace_markdown_content_nodes` → `_markdown_to_tree`
+2. `replace_markdown_content_nodes` → 空树 fallback
+3. `dispatch_content` → PPT 分片
+4. `dispatch_content` → `_markdown_to_tree`
+
+漏一条就写 NULL；而 step3 的整表重建遇到 NULL 会 `raise`（`sqlite_migrations.py:185-189`）→ **服务器起不来**。因此 step3 的发布门禁 = 一次 **0 NULL 校验** + 回填脚本可重跑。
+
+回滚：恢复备份 + 回退代码 tag + **手工恢复 `opentutor_schema_version`**，三者成对，且必须实测一次（只回退代码会撞 REVISION 守卫）。
+
+---
+
+## 9. M1c 前置规格（延后，但必须先记，否则会踩雷）
+
+### 9.1 两个时钟的列与谓词
+
+| 列 | 类型 | 语义 |
+|---|---|---|
+| `next_review_at` | DATETIME | 保留为 FSRS 原始瞬时（审计/兼容），**不再作为日粒度真相** |
+| `due_date` | DATE（本地） | 日粒度到期，概念排期的唯一真相 |
+| `learning_step` | INT | 会话重试阶梯（D11） |
+| `retry_at` | DATETIME | 会话内重试时刻 |
+| `degraded_evidence` | BOOL | 是否走过"降级原题"路径 |
+
+队列谓词（两段式）：
+```
+(due_date <= today AND (retry_at IS NULL OR retry_at <= now))
+```
+`OVERDUE_THRESHOLD` / `overdue_days` 改为**天数**；`ahead_hours` 换算成"提前到哪一天的日切"。
+
+### 9.2 一个会 500 的雷（必须先拆）
+
+`loom_mastery.py:351-353` 把 `ConceptMastery` 的到期时间与 `learning_progress.next_review_at`（datetime）比较。若把 `date` 赋给它 → `TypeError`；而 `:360` 只 catch `(SQLAlchemyError, OSError)`、`quiz_submission.py:389` 只 catch `(SQLAlchemyError, ValueError, KeyError)` → **答题主事务 500 回滚，这次作答丢失**。
+
+处置：`_sync_to_learning_progress` 只比较 `next_review_at`（或显式日期比较），**绝不拿 `due_date` 参与比较**。
+
+### 9.3 P3 的三条防活锁判定
+
+1. **单调证据**：任何作答落到该概念的任一道题（含错题重做、含变式）都要推进概念 FSRS，但按证据质量调 rating——新鲜题 3、重复题（冷却内/同轮重复）2，同题每轮最多曝光 2 次
+2. **降级有界**：真走到"降级原题"时 `due_date = today + 1` 并记 `degraded_evidence`；连续 3 次 → 概念标 `needs_variant` 进待审/观测
+3. **反向指标**：`concept_stuck_days = today - due_date` 分布、`cooldown_conflicts / concepts_due` 比率
+
+### 9.4 错题重做路径必须喂概念
+
+`routers/wrong_answers.py:153-157` 只调 `update_quiz_result`（写 `problem_srs` + `learning_progress`），**不调 `update_concept_mastery`** → 重做对了概念 due 一步不动，下一轮直接落"降级"活锁。M1c 必须收口到统一入口。
+
+### 9.5 概念写入入口从字符串改成 concept_ids
+
+`loom_mastery.py:98-106` 用 `func.lower(name) == lower(concept_name)` 匹配。LLM 造的概念名差一个字符 → 概念永不推进、队列天天返同一概念；且**大小写不敏感的查询撞上大小写敏感的 UNIQUE** 会 `MultipleResultsFound`，被 `:389` 吞成 warning 后静默不更新。
+
+- 入口改传 `concept_ids`
+- 概念名做 canonical 化（trim / 大小写 / NFKC）
+- 一题多概念时，**只有主概念（`knowledge_points[0]`）推进排期**，其余只更新 mastery
+
+### 9.6 卡片轨也要写进四轨表
+
+闪卡已经在写概念（`flashcards.py:127-139`，`question_type` 伪造成 `free_response`）。M1c 后它是题目队列的隐性输入——做一轮闪卡会推后一批概念的 due、从而少出题。二选一并写进四轨表：接受，或给闪卡来源的概念更新打标记并排除出排期。
+
+### 9.7 死代码与守卫
+
+- `lector.record_review_outcome`（`lector.py:284-353`）直写 `ConceptMastery` 但**无调用方**——M1b 顺手删掉或加守卫
+- 照抄 `tests/test_architecture_guards.py` 的 AST 守卫，加一条"只有 `loom_mastery` 可以写 `ConceptMastery`"
