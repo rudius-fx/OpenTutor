@@ -374,6 +374,82 @@ export function QuizView({
 
       {filterBar}
 
+      <div
+        className="flex flex-wrap items-center gap-1.5 px-3 py-1.5 border-b border-border/40 bg-muted/20 text-xs shrink-0"
+        data-testid="quiz-round-bar"
+      >
+        {session.activeRound ? (
+          <>
+            <Badge variant="secondary" className="text-[11px]">
+              {t("quiz.round.progress")
+                .replace("{answered}", String(session.activeRound.answered_count))
+                .replace("{total}", String(session.activeRound.total_count))}
+            </Badge>
+            {contentNodeId &&
+            session.activeRound.content_node_id &&
+            session.activeRound.content_node_id !== contentNodeId ? (
+              <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                {t("quiz.round.otherScope")}
+              </span>
+            ) : null}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+              disabled={session.roundActionLoading || session.submitting}
+              onClick={() => void session.handleAbandonRound()}
+            >
+              {t("quiz.round.abandon")}
+            </Button>
+          </>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-6 px-2 text-[11px]"
+            data-testid="quiz-start-round-btn"
+            disabled={session.roundActionLoading || session.submitting || session.problems.length === 0}
+            onClick={() => void session.handleStartRound()}
+          >
+            {t("quiz.round.start")}
+          </Button>
+        )}
+        {session.pastRounds.length > 0 ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="ml-auto h-6 px-2 text-[11px] text-muted-foreground"
+            data-testid="quiz-past-rounds-toggle"
+            onClick={() => session.setHistoryOpen((prev) => !prev)}
+          >
+            {t("quiz.round.history").replace("{count}", String(session.pastRounds.length))}
+          </Button>
+        ) : null}
+      </div>
+
+      {session.historyOpen && session.pastRounds.length > 0 ? (
+        <div
+          className="px-3 py-2 border-b border-border/40 bg-muted/10 space-y-1 max-h-32 overflow-y-auto text-xs shrink-0"
+          data-testid="quiz-past-rounds-list"
+        >
+          {session.pastRounds.map((item) => (
+            <div key={item.id} className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-muted-foreground">
+                {item.status === "completed"
+                  ? t("quiz.round.statusCompleted")
+                  : t("quiz.round.statusAbandoned")}
+              </span>
+              <span className="font-medium">
+                {item.correct_count}/{item.total_count}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
       {session.problems.length > 1 ? (
         <div
           className="flex items-center gap-1 px-3 py-1.5 border-b border-border/40 overflow-x-auto scrollbar-thin shrink-0"
@@ -384,7 +460,6 @@ export function QuizView({
             const isCurrent = idx === safeIdx;
             const hasResult = item.id in session.answeredResults;
             const isCorrect = session.answeredResults[item.id];
-            const isAnsweredLegacy = item.id in session.answeredMap;
             let pillClass = "border-border bg-background text-muted-foreground hover:border-primary/40";
             if (isCurrent) {
               pillClass = "border-primary bg-primary text-primary-foreground font-semibold";
@@ -392,8 +467,6 @@ export function QuizView({
               pillClass = "border-green-500/40 bg-green-500/15 text-green-700 dark:text-green-400";
             } else if (hasResult && !isCorrect) {
               pillClass = "border-destructive/40 bg-destructive/15 text-destructive";
-            } else if (isAnsweredLegacy) {
-              pillClass = "border-brand/40 bg-brand/10 text-brand";
             }
             return (
               <button

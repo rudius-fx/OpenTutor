@@ -179,6 +179,59 @@ export interface PrerequisiteGap {
   gap_severity: number;
 }
 
+export type QuizRoundKind = "quiz" | "exam";
+export type QuizRoundStatus = "in_progress" | "completed" | "abandoned";
+
+export interface QuizRoundItem {
+  problem_id: string;
+  order_index: number;
+  user_answer?: string | null;
+  is_correct?: boolean | null;
+  answered_at?: string | null;
+}
+
+export interface QuizRoundProgress {
+  round_id: string;
+  status: QuizRoundStatus;
+  total_count: number;
+  answered_count: number;
+  correct_count: number;
+  completed_at?: string | null;
+}
+
+export interface QuizRoundDetail {
+  id: string;
+  course_id: string;
+  content_node_id?: string | null;
+  kind: QuizRoundKind;
+  status: QuizRoundStatus;
+  created_at?: string | null;
+  completed_at?: string | null;
+  expires_at?: string | null;
+  total_count: number;
+  answered_count: number;
+  correct_count: number;
+  items: QuizRoundItem[];
+}
+
+export interface QuizRoundSummary {
+  id: string;
+  course_id: string;
+  content_node_id?: string | null;
+  kind: QuizRoundKind;
+  status: QuizRoundStatus;
+  created_at?: string | null;
+  completed_at?: string | null;
+  total_count: number;
+  answered_count: number;
+  correct_count: number;
+}
+
+export interface QuizRoundAbandonResult {
+  id: string;
+  status: QuizRoundStatus;
+}
+
 export interface AnswerResult {
   is_correct: boolean;
   correct_answer: string | null;
@@ -186,6 +239,7 @@ export interface AnswerResult {
   explanation_cached?: boolean | null;
   grading_feedback?: string | null;
   prerequisite_gaps?: PrerequisiteGap[] | null;
+  round_progress?: QuizRoundProgress | null;
   warnings?: string[];
 }
 
@@ -480,10 +534,60 @@ export async function saveGeneratedQuiz(
   return res.json();
 }
 
-export async function submitAnswer(problemId: string, answer: string, answerTimeMs?: number): Promise<AnswerResult> {
+export async function submitAnswer(
+  problemId: string,
+  answer: string,
+  answerTimeMs?: number,
+  roundId?: string,
+): Promise<AnswerResult> {
+  const payload: Record<string, unknown> = {
+    problem_id: problemId,
+    user_answer: answer,
+    answer_time_ms: answerTimeMs,
+  };
+  if (roundId) {
+    payload.round_id = roundId;
+  }
   return request("/quiz/submit", {
     method: "POST",
-    body: JSON.stringify({ problem_id: problemId, user_answer: answer, answer_time_ms: answerTimeMs }),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function startQuizRound(payload: {
+  course_id: string;
+  kind?: QuizRoundKind;
+  content_node_id?: string | null;
+  problem_ids?: string[];
+  limit?: number;
+}): Promise<QuizRoundDetail> {
+  return request("/quiz/rounds", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getActiveQuizRound(
+  courseId: string,
+  kind: QuizRoundKind = "quiz",
+): Promise<QuizRoundDetail | null> {
+  const qs = new URLSearchParams({ course_id: courseId, kind }).toString();
+  return request(`/quiz/rounds/active?${qs}`);
+}
+
+export async function listPastQuizRounds(
+  courseId: string,
+  options?: { kind?: QuizRoundKind; limit?: number },
+): Promise<QuizRoundSummary[]> {
+  const search = new URLSearchParams({ course_id: courseId });
+  if (options?.kind) search.set("kind", options.kind);
+  if (options?.limit != null) search.set("limit", String(options.limit));
+  return request(`/quiz/rounds/history?${search.toString()}`);
+}
+
+export async function abandonQuizRound(roundId: string): Promise<QuizRoundAbandonResult> {
+  return request(`/quiz/rounds/${roundId}/abandon`, {
+    method: "POST",
   });
 }
 

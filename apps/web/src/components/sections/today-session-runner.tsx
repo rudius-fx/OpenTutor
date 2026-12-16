@@ -29,7 +29,6 @@ import type {
 import { QuizOptions } from "./practice/quiz-options";
 import { QuizResult } from "./practice/quiz-result";
 import { FlashcardCard } from "./practice/flashcard-card";
-import { recordCourseQuizAnswer } from "./practice/use-quiz-persistence";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 
 interface TodaySessionRunnerProps {
@@ -136,7 +135,6 @@ export function TodaySessionRunner({
       try {
         const elapsed = Date.now() - startTimeRef.current;
         const res = await submitAnswer(currentItem.problem_id, answer, elapsed);
-        recordCourseQuizAnswer(currentItem.course_id, currentItem.problem_id, answer, res.is_correct);
         setResult(res);
       } catch (err) {
         setSelectedOption(null);
