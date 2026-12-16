@@ -1,10 +1,11 @@
 "use client";
 
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { BlockSkeleton } from "@/components/shared/block-skeleton";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { useCourseStore } from "@/store/course";
+import { EMPTY_CONTENT_TREE, useCourseStore } from "@/store/course";
 import { useWorkspaceStore } from "@/store/workspace";
 import { useT } from "@/lib/i18n-context";
 import {
@@ -83,7 +84,10 @@ export function NotesSection({
   aiActionsEnabled = true,
 }: NotesSectionProps) {
   const t = useT();
-  const contentTree = useCourseStore((s) => s.contentTree);
+  const contentTree = useCourseStore((s) => s.contentTrees[courseId] ?? EMPTY_CONTENT_TREE);
+  const [treeLoading, setTreeLoading] = useState(contentTree.length === 0);
+  const [treeError, setTreeError] = useState<string | null>(null);
+  const [treeRetryTick, setTreeRetryTick] = useState(0);
   const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
   const { saving, latestBatch, wrapSave } = useBatchManager({
     courseId,
@@ -118,10 +122,22 @@ export function NotesSection({
   const canNext = currentIndex >= 0 && currentIndex < contentNodes.length - 1;
 
   useEffect(() => {
-    if (contentTree.length === 0) {
-      void fetchContentTree(courseId);
+    if (contentTree.length > 0) {
+      setTreeError(null);
+      return;
     }
-  }, [courseId, contentTree.length, fetchContentTree]);
+    let cancelled = false;
+    setTreeLoading(true);
+    setTreeError(null);
+    void fetchContentTree(courseId).then((message) => {
+      if (cancelled) return;
+      const loaded = (useCourseStore.getState().contentTrees[courseId]?.length ?? 0) > 0;
+      if (!loaded && message) setTreeError(message);
+    }).finally(() => {
+      if (!cancelled) setTreeLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [courseId, contentTree.length, fetchContentTree, treeRetryTick]);
 
   // Auto-select first content node if nothing is selected
   useEffect(() => {
@@ -227,6 +243,26 @@ export function NotesSection({
   const hasAiNotes = !!(aiContent && aiContent.length > 0);
 
   if (contentTree.length === 0) {
+    if (treeLoading) return <BlockSkeleton type="notes" />;
+    if (treeError) {
+      return (
+        <div
+          role="alert"
+          data-testid="notes-tree-error"
+          className="flex-1 flex flex-col items-center justify-center gap-2 p-8 text-center"
+        >
+          <p className="text-sm text-destructive">{t("notes.treeLoadFailed")}</p>
+          <p className="max-w-xs text-xs text-muted-foreground">{treeError}</p>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setTreeRetryTick((tick) => tick + 1)}
+          >
+            {t("notes.retry")}
+          </Button>
+        </div>
+      );
+    }
     return (
       <div className="flex-1 flex items-center justify-center p-4 text-center">
         <div>
@@ -350,9 +386,7 @@ export function NotesSection({
           {viewMode === "ai" ? (
             <>
               {aiNoteLoading ? (
-                <div className="flex items-center justify-center py-12">
-                  <p className="text-sm text-muted-foreground animate-pulse">{t("notes.loadingAi")}</p>
-                </div>
+                <BlockSkeleton type="notes" />
               ) : aiNoteError ? (
                 <div
                   role="alert"

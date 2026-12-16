@@ -160,8 +160,10 @@ async def upload_file(
             file_bytes=file_bytes,
         )
         await db.commit()
-    except Exception:
-        # Clean up saved file if ingestion fails, then re-raise the original error.
+    except Exception:  # noqa: BLE001 — cleanup must run for every failure, then re-raise
+        # Any ingestion failure must delete this attempt's file, then the
+        # original error is re-raised so it is not swallowed.
+        logger.exception("Ingestion failed; removing the saved upload")
         try:
             os.remove(save_path)
         except OSError:
@@ -624,6 +626,18 @@ async def push_markdown(
                 "sync_run_id": replace_res["sync_run_id"],
                 "report": replace_res["verdict"].report(),
             }
+
+        # A1：写入新 IngestionJob 前清理同 (user_id, course_id, content_hash) 的旧 hash，
+        # 保留历史记录并兼容上游 uq_ingestion_job_user_course_hash 唯一约束（支持笔记回退/force 重推）
+        await db.execute(
+            IngestionJob.__table__.update()
+            .where(
+                IngestionJob.user_id == user.id,
+                IngestionJob.course_id == cid,
+                IngestionJob.content_hash == content_hash,
+            )
+            .values(content_hash=None)
+        )
 
         noop_embed = is_noop_provider()
         job = IngestionJob(

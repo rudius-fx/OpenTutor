@@ -29,7 +29,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { AiFeatureBlocked } from "@/components/shared/ai-feature-blocked";
-import { SkeletonCard } from "@/components/ui/skeleton";
+import { BlockSkeleton } from "@/components/shared/block-skeleton";
 import { FlashcardCard } from "./flashcard-card";
 import { FlashcardEditDialog } from "./flashcard-edit-dialog";
 import { FlashcardManageDialog } from "./flashcard-manage-dialog";
@@ -310,7 +310,8 @@ export function FlashcardView({
       if (!card || submitting) return;
       setSubmitting(true);
       try {
-        await reviewFlashcard(card, value);
+        const cardIndex = "card_index" in card ? card.card_index : undefined;
+        await reviewFlashcard(card, value, card.batch_id, cardIndex);
       } catch {
         setReviewError(reviewFailedLabel);
         setTimeout(() => setReviewError(null), 3000);
@@ -475,11 +476,7 @@ export function FlashcardView({
   ) : null;
 
   if (loading) {
-    return (
-      <div className="flex-1 flex items-center justify-center p-8" role="status" aria-live="polite">
-        <SkeletonCard className="w-full max-w-md" />
-      </div>
-    );
+    return <BlockSkeleton type="flashcards" />;
   }
 
   if (cards.length === 0) {

@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { AiFeatureBlocked } from "@/components/shared/ai-feature-blocked";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
-import { SkeletonCard } from "@/components/ui/skeleton";
+import { BlockSkeleton } from "@/components/shared/block-skeleton";
 import { QuizOptions, parseChoiceAnswer } from "./quiz-options";
 import { QuizResult } from "./quiz-result";
 import { QuizEditDialog } from "./quiz-edit-dialog";
@@ -69,8 +69,8 @@ export function QuizView({
 
   if (session.loading) {
     return (
-      <div className="flex-1 flex items-center justify-center p-8" data-testid="quiz-panel" role="status" aria-live="polite">
-        <SkeletonCard className="w-full max-w-md" />
+      <div data-testid="quiz-panel">
+        <BlockSkeleton type="quiz" />
       </div>
     );
   }
@@ -268,6 +268,12 @@ export function QuizView({
                   {t("quiz.import.action")}
                 </Button>
               </div>
+              {session.generateError !== null ? (
+                <div role="alert" data-testid="quiz-generate-error" className="mt-3 max-w-xs">
+                  <p className="text-xs text-destructive">{t("quiz.generateFailed")}</p>
+                  {session.generateError ? <p className="mt-1 text-xs text-muted-foreground">{session.generateError}</p> : null}
+                </div>
+              ) : null}
               {session.extractStatus ? (
                 <p role="status" aria-live="polite" className="mt-3 text-xs text-muted-foreground" data-testid="quiz-extract-status">
                   {session.extractStatus}
@@ -326,7 +332,7 @@ export function QuizView({
     value: session.answeredMap[problem.id] ?? session.answerInput,
     onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => session.setAnswerInput(event.target.value),
     disabled: !!session.result || session.submitting || !!session.answeredMap[problem.id],
-    "aria-label": t(isCoding ? "quiz.coding.ariaLabel" : "quiz.text.ariaLabel"),
+    "aria-label": t(isCoding ? "quiz.coding.ariaLabel" : isFillBlank ? "quiz.fillBlank.ariaLabel" : "quiz.text.ariaLabel"),
     "aria-describedby": "quiz-question-text",
     className: `w-full rounded-lg border border-border bg-muted/30 text-sm p-3 focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50 ${isCoding ? "font-mono min-h-[140px] resize-y" : isFillBlank ? "" : "min-h-[100px] resize-y"}`,
   };
@@ -363,7 +369,7 @@ export function QuizView({
             size="sm"
             className="text-xs h-6 px-2"
             title={t("quiz.generateMoreTooltip")}
-            aria-label={t("quiz.generateMoreTooltip")}
+            aria-label={t(session.extracting ? "quiz.generating" : "quiz.generate")}
             disabled={session.extracting || session.submitting}
             onClick={() => void session.handleExtract()}
           >
@@ -486,6 +492,12 @@ export function QuizView({
       ) : null}
 
       <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin p-4 space-y-4">
+        {session.generateError !== null ? (
+          <div role="alert" data-testid="quiz-generate-error" className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2">
+            <p className="text-xs text-destructive">{t("quiz.generateFailed")}</p>
+            {session.generateError ? <p className="mt-1 text-xs text-muted-foreground">{session.generateError}</p> : null}
+          </div>
+        ) : null}
         <div className="flex flex-wrap items-center gap-1.5">
           {difficultyHint ? (
             <Badge variant="outline" className="text-[10px]">
@@ -560,6 +572,7 @@ export function QuizView({
               <Button
                 type="button"
                 size="sm"
+                className="max-sm:min-h-[44px] max-sm:min-w-[44px]"
                 disabled={session.submitting || session.answerInput.trim().length === 0}
                 onClick={() => void session.handleOptionClick(session.answerInput.trim())}
               >
@@ -596,6 +609,7 @@ export function QuizView({
               <Button
                 type="button"
                 size="sm"
+                className="max-sm:min-h-[44px] max-sm:min-w-[44px]"
                 disabled={session.submitting || session.selectedOptions.length === 0}
                 onClick={() =>
                   void session.handleOptionClick(

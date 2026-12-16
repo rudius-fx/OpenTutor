@@ -58,12 +58,13 @@ export function QuizOptions({
   };
 
   return (
-    <div className="space-y-3" role={multiple ? "group" : "radiogroup"} aria-label={t("quiz.answerOptions")} aria-describedby="quiz-question-text">
+    <div className="space-y-3" role={multiple ? "group" : "radiogroup"} aria-label={t(multiple ? "quiz.multiSelectOptions" : "quiz.answerOptions")} aria-describedby="quiz-question-text">
       {optionKeys.map((key) => (
         <button
           key={key}
           type="button"
           role={multiple ? "checkbox" : "radio"}
+          aria-label={`${key.toUpperCase()}. ${options[key]}`}
           aria-checked={isSelected(key)}
           data-testid={`quiz-option-${key}`}
           disabled={locked}
@@ -88,7 +89,7 @@ export function QuizOptions({
               prevEl?.focus();
             }
           }}
-          className={`w-full flex items-start gap-2 text-left rounded-xl border px-3.5 py-3 text-sm min-h-[44px] transition-colors ${optionStyle(key)} disabled:cursor-default`}
+          className={`w-full flex items-start gap-2 text-left rounded-xl border px-3.5 py-3 text-sm min-h-[44px] max-sm:min-w-[44px] transition-colors ${optionStyle(key)} disabled:cursor-default`}
         >
           {/^[a-z]$/i.test(key) ? (
             <span className="font-medium shrink-0">{key.toUpperCase()}.</span>

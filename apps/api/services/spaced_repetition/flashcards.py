@@ -20,6 +20,8 @@ from services.spaced_repetition.fsrs import FSRSCard, review_card
 
 logger = logging.getLogger(__name__)
 
+MAX_FLASHCARD_COUNT = 20
+
 FLASHCARD_PROMPT = """Generate flashcards from this educational content.
 
 Content:
@@ -67,6 +69,8 @@ async def generate_flashcards(
     If content_node_id is provided, generates from that specific node.
     Otherwise, generates from the most recent content.
     """
+    count = min(max(int(count), 1), MAX_FLASHCARD_COUNT)
+
     # Get content
     if content_node_id is not None:
         nodes, _ = await select_subtree_content_nodes(db, course_id, content_node_id)
@@ -119,7 +123,7 @@ async def generate_flashcards(
         logger.warning("Failed to parse flashcard JSON, returning empty")
         raw_flashcards = []
 
-    flashcards = [c for c in raw_flashcards if isinstance(c, dict)]
+    flashcards = [c for c in raw_flashcards if isinstance(c, dict)][:count]
 
     # 按 source_node_ref 映射真实节点；多节点且未填时收集待动态匹配
     unresolved_indices: list[int] = []
