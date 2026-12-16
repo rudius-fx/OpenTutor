@@ -26,6 +26,7 @@ from schemas.quiz import (
     ProblemSrsActionRequest,
     ProblemSrsActionResponse,
     ProblemUpdateRequest,
+    QuizRoundProgressResponse,
     SubmitAnswerRequest,
     UpdateCoverageRequest,
     UpdateCoverageResponse,
@@ -47,6 +48,11 @@ from services.practice.problem_repo import (
     list_active_problems,
     update_problem_fields,
 )
+from services.practice.quiz_rounds import (
+    apply_round_item_answer,
+    reconcile_rounds_after_problem_archive,
+    validate_round_submission,
+)
 from services.practice.srs_actions import apply_problem_srs_action
 
 router = APIRouter()
@@ -67,6 +73,12 @@ async def batch_archive_problems(
         user_id=user.id,
         problem_ids=body.problem_ids,
     )
+    if archived_ids:
+        await reconcile_rounds_after_problem_archive(
+            db,
+            user_id=user.id,
+            archived_problem_ids=[uuid.UUID(pid) for pid in archived_ids],
+        )
     await db.commit()
     return {
         "archived_count": len(archived_ids),
@@ -124,6 +136,11 @@ async def delete_problem(
 ):
     problem = await get_owned_problem_or_404(db, problem_id, user.id, include_archived=True)
     if archive_problem(problem):
+        await reconcile_rounds_after_problem_archive(
+            db,
+            user_id=user.id,
+            archived_problem_ids=[problem.id],
+        )
         await db.commit()
     return {"archived": True, "problem_id": str(problem.id)}
 
@@ -311,6 +328,15 @@ async def submit_answer(
             "which is not supported yet."
         )
 
+    round_pair = None
+    if body.round_id is not None:
+        round_pair = await validate_round_submission(
+            db,
+            user_id=user.id,
+            round_id=body.round_id,
+            problem_id=problem.id,
+        )
+
     grade_outcome = await grade_problem_answer(problem, body.user_answer)
     is_correct = grade_outcome.is_correct
     warnings: list[str] = list(grade_outcome.warnings)
@@ -407,6 +433,18 @@ async def submit_answer(
         logger.exception("Learning event emission failed (best-effort)")
         warnings.append("analytics_event_failed")
 
+    round_progress: QuizRoundProgressResponse | None = None
+    if round_pair is not None:
+        round_obj, round_item = round_pair
+        progress_data = await apply_round_item_answer(
+            db,
+            round_obj=round_obj,
+            item=round_item,
+            user_answer=body.user_answer,
+            is_correct=is_correct,
+        )
+        round_progress = QuizRoundProgressResponse(**progress_data)
+
     await db.commit()
 
     # Cache-Once 解析：主事务已提交释放 SQLite 写锁；若该题尚无持久化解析，则以短超时生成一次并独立短事务回写
@@ -474,6 +512,7 @@ async def submit_answer(
         explanation_cached=explanation_cached,
         grading_feedback=grade_outcome.feedback,
         prerequisite_gaps=prerequisite_gaps,
+        round_progress=round_progress,
         warnings=warnings,
     )
 
