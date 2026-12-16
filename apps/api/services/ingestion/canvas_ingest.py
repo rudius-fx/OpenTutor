@@ -119,6 +119,7 @@ async def link_pdfs_to_canvas_topics(
             select(CourseContentTree).where(
                 CourseContentTree.course_id == course_id,
                 CourseContentTree.parent_id.is_(None),
+                CourseContentTree.retired_at.is_(None),
             )
         )
         root_nodes = result.scalars().all()
@@ -140,6 +141,7 @@ async def link_pdfs_to_canvas_topics(
             select(CourseContentTree).where(
                 CourseContentTree.course_id == course_id,
                 CourseContentTree.source_type.in_(["url", "canvas_module"]),
+                CourseContentTree.retired_at.is_(None),
             )
         )
         for topic_node in existing_topics.scalars().all():
@@ -157,6 +159,7 @@ async def link_pdfs_to_canvas_topics(
             select(func.max(CourseContentTree.order_index)).where(
                 CourseContentTree.course_id == course_id,
                 CourseContentTree.parent_id.is_(None),
+                CourseContentTree.retired_at.is_(None),
             )
         )
         next_order = (max_order.scalar() or 0) + 1
