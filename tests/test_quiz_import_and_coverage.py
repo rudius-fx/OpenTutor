@@ -419,20 +419,20 @@ async def test_obsidian_markdown_replace_preserves_and_relinks_imported_problems
         await db.commit()
 
         assert result["archived_problems"] == 1
-        assert result["relinked_problems"] == 1
+        assert result["nodes_updated"] == 1
 
         imported_row = await db.get(PracticeProblem, imported_id)
         ai_row = await db.get(PracticeProblem, ai_id)
 
-        # AI 题已归档，用户导入原题未归档且成功回挂到新节点（不是孤儿！）
+        # AI 题已归档，用户导入原题未归档且原地保留原节点 ID（M1a 身份稳定 Upsert）
         assert ai_row.is_archived is True
         assert ai_row.content_node_id is None
         assert imported_row.is_archived is False
-        assert imported_row.content_node_id is not None
-        assert imported_row.content_node_id != note_node.id
+        assert imported_row.content_node_id == note_node.id
         new_node = await db.get(CourseContentTree, imported_row.content_node_id)
         assert new_node is not None
         assert new_node.title == "第3章 微分中值定理"
+        assert new_node.retired_at is None
 
 
 @pytest.mark.asyncio

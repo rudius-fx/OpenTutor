@@ -118,7 +118,7 @@ async def _execute_command(
             node = await db.get(CourseContentTree, _uuid.UUID(node_id))
         except (ValueError, Exception):
             raise ValueError(f"Invalid node_id: {node_id!r}")
-        if not node or node.course_id != ctx.course_id or node.retired_at is not None:
+        if not node or node.course_id != ctx.course_id or getattr(node, "retired_at", None) is not None:
             raise ValueError(f"Node {node_id} not found in current course")
         ctx.actions.append({"action": "focus_topic", "value": node_id})
         if section in VALID_SECTIONS:
