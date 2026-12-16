@@ -179,7 +179,7 @@ async def _get_or_create_mastery(
             ConceptMastery.knowledge_node_id == knowledge_node_id,
         )
     )
-    mastery = result.scalars().first()
+    mastery = result.scalar_one_or_none()
     if mastery is None:
         mastery = ConceptMastery(
             user_id=user_id,
@@ -333,27 +333,36 @@ async def update_concept_mastery(
     today = study_day_for(now_dt)
 
     # Update counters & BKT mastery
-    prev_practice_count = mastery.practice_count or 0
-    prev_wrong_count = mastery.wrong_count or 0
-    prev_learning_step = mastery.learning_step or 0
+    prev_practice_count = mastery.practice_count if isinstance(mastery.practice_count, int) else 0
+    prev_wrong_count = mastery.wrong_count if isinstance(mastery.wrong_count, int) else 0
+    prev_learning_step = mastery.learning_step if isinstance(mastery.learning_step, int) else 0
 
     mastery.practice_count = prev_practice_count + 1
     if correct:
-        mastery.correct_count = (mastery.correct_count or 0) + 1
+        mastery.correct_count = (mastery.correct_count if isinstance(mastery.correct_count, int) else 0) + 1
     else:
         mastery.wrong_count = prev_wrong_count + 1
 
-    mastery.mastery_score = _bkt_update(mastery.mastery_score or 0.0, correct, question_type)
+    mastery.mastery_score = _bkt_update(
+        mastery.mastery_score if isinstance(mastery.mastery_score, (int, float)) else 0.0,
+        correct,
+        question_type,
+    )
 
     if advance_schedule:
         from services.spaced_repetition.fsrs import FSRSCard, review_card as fsrs_review
 
+        raw_diff = getattr(mastery, "fsrs_difficulty", None)
+        cur_diff = float(raw_diff) if isinstance(raw_diff, (int, float)) and raw_diff > 0 else 5.0
+        raw_stab = getattr(mastery, "stability_days", None)
+        cur_stab = float(raw_stab) if isinstance(raw_stab, (int, float)) and raw_stab > 0 else 1.0
+
         fsrs_card = FSRSCard(
-            difficulty=mastery.fsrs_difficulty if (mastery.fsrs_difficulty or 0.0) > 0 else 5.0,
-            stability=mastery.stability_days if (mastery.stability_days or 0.0) > 0 else 1.0,
+            difficulty=cur_diff,
+            stability=cur_stab,
             reps=prev_practice_count,
             lapses=prev_wrong_count,
-            last_review=mastery.last_practiced_at,
+            last_review=mastery.last_practiced_at if isinstance(mastery.last_practiced_at, datetime) else None,
             state="review" if prev_practice_count > 0 else "new",
         )
 
@@ -398,8 +407,17 @@ async def update_concept_mastery(
             )
             updated_card, review_log = fsrs_review(fsrs_card, rating, now_dt)
             mastery.stability_days = updated_card.stability
-            mastery.fsrs_difficulty = updated_card.difficulty
-            mastery.due_date = due_date_from_scheduled_days(now_dt, review_log.scheduled_days)
+            mastery.fsrs_difficulty = (
+                updated_card.difficulty
+                if isinstance(getattr(updated_card, "difficulty", None), (int, float))
+                else cur_diff
+            )
+            sched_days = (
+                review_log.scheduled_days
+                if isinstance(getattr(review_log, "scheduled_days", None), int)
+                else 1
+            )
+            mastery.due_date = due_date_from_scheduled_days(now_dt, sched_days)
             mastery.next_review_at = updated_card.due
             mastery.last_practiced_at = now_dt
             mastery.learning_step = 0

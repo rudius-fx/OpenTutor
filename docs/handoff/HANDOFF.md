@@ -5,7 +5,7 @@
 > **不在本文的东西**：部署发版 → `docs/ops/DEPLOY.md`；规则 vs LLM 边界 → `docs/design/rule-vs-llm-boundary.md`；
 > 概念驱动调度 → `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；历史快照与逐提交证据 → `docs/plans/HANDOFF-archive-2026-12.md`；
 > 所有文档的时效台账 → `docs/README.md`。
-> **最后核对 2026-12-17**：M1a（`v0.10.0`/`v0.10.1`）、M1b（`v0.11.0`）、M1d（`v0.12.0`）以及上游同步至 `39fd008`（`v0.12.1`，含 FSRS 同日复习修复、`learning_progress`/`ingestion_jobs`/`user_preferences` 唯一索引与 SQLite 迁移 `sqlite_20261217_01`、安全与前端改进）均已完成；下一步为最后阶段 M1c（概念级 FSRS + 04:00 日切调度切换与影子对账）。
+> **最后核对 2026-12-17**：M1a（`v0.10.0`/`v0.10.1`）、M1b（`v0.11.0`）、M1d（`v0.12.0`）、上游同步（`v0.12.1` @ `39fd008`）以及 **M1c（`v0.13.0`：概念级 FSRS + 04:00 日切双时钟、单写者收口与 AST 守卫、P3 选代表题、跨课混合分流、`GET /api/today/shadow-diff` 只读影子对账与幂等回填脚本，默认 `CONCEPT_SCHEDULING_ENABLED=false` 灰度保护）** 已全部完成。
 
 ## 0. 一句话现状
 
@@ -14,8 +14,8 @@
 ```
 能跑通：上传/导入 → 出题 → 答题 → FSRS 排期 → 统计 → 今日队列（首页第一屏）
 已修好：题目级 FSRS（problem_srs），4 道题 = 4 条独立记忆状态
-已接通：GET /api/today 读两条轨道（表 + JSON）→ 一个合并队列；冲刺窗口内按考试日期重排
-还没做：概念驱动调度 M1a–M1d、题型注册表、结构化判分、题库页、考试模块
+已接通：GET /api/today 读双轨 + 概念驱动调度 M1a–M1d 全部落地（默认 CONCEPT_SCHEDULING_ENABLED=false，可经 GET /api/today/shadow-diff 只读对账后按课开启）
+还没做：题型注册表、结构化判分、题库页、考试模块
 ```
 
 ## 1. 仓库关系（先搞清楚，否则一定推错地方）
