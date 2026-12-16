@@ -4,15 +4,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n-context";
 import {
+  abandonQuizRound,
   applyProblemSrsAction,
   archiveProblem,
   batchCompleteCourseSolutions,
   checkCourseNoteCoverage,
   extractQuiz,
   generateProblemExplanation,
+  getActiveQuizRound,
   getProblemDetail,
+  listPastQuizRounds,
   listProblems,
   reconcileCourseChapters,
+  startQuizRound,
   submitAnswer,
   updateProblemCoverage,
   type AnswerResult,
@@ -21,12 +25,13 @@ import {
   type ProblemSrsAction,
   type QuizProblem,
   type QuizProblemDetail,
+  type QuizRoundDetail,
+  type QuizRoundSummary,
   type UserDecidableCoverageStatus,
 } from "@/lib/api";
 import { useWorkspaceStore } from "@/store/workspace";
 import type { BlockType } from "@/lib/block-system/types";
 import { getUnlockContext, updateUnlockContext } from "@/lib/block-system/feature-unlock";
-import { useQuizPersistence } from "./use-quiz-persistence";
 
 export type QuizSourceFilter = "all" | ProblemSourceCategory;
 export type QuizCoverageFilter = "all" | CoverageFilterStatus;
@@ -93,6 +98,10 @@ export function useQuizSession({
   const [score, setScore] = useState({ correct: 0, total: 0 });
   const [answeredMap, setAnsweredMap] = useState<Record<string, string>>({});
   const [answeredResults, setAnsweredResults] = useState<Record<string, boolean>>({});
+  const [activeRound, setActiveRound] = useState<QuizRoundDetail | null>(null);
+  const [pastRounds, setPastRounds] = useState<QuizRoundSummary[]>([]);
+  const [roundActionLoading, setRoundActionLoading] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   // Phase 2A / v0.8.4: 题源筛选、覆盖筛选、未归属筛选、章节智能匹配、按需解析、大题参考答案展开与导入弹窗
   const [sourceFilter, setSourceFilter] = useState<QuizSourceFilter>("all");
@@ -126,8 +135,6 @@ export function useQuizSession({
   const prevScopeKeyRef = useRef(scopeKey);
   const activeCourseIdRef = useRef(courseId);
   activeCourseIdRef.current = courseId;
-  const savedUnfilteredIdxRef = useRef(0);
-  const { save, load, clearProblemAnswers } = useQuizPersistence(scopeKey, courseId);
 
   const hasActiveFilter =
     sourceFilter !== "all" || coverageFilter !== "all" || (!contentNodeId && unassignedOnly);
@@ -144,7 +151,6 @@ export function useQuizSession({
     consecutiveWrongRef.current = 0;
     prevProblemIdsRef.current = new Set();
     pendingFocusNewestRef.current = false;
-    savedUnfilteredIdxRef.current = 0;
     setCurrentIdx(0);
     setSourceFilter("all");
     setCoverageFilter("all");
@@ -152,6 +158,9 @@ export function useQuizSession({
     setScore({ correct: 0, total: 0 });
     setAnsweredMap({});
     setAnsweredResults({});
+    setActiveRound(null);
+    setPastRounds([]);
+    setHistoryOpen(false);
     setResult(null);
     setRevealedDetail(null);
     setSelectedOption(null);
@@ -161,28 +170,38 @@ export function useQuizSession({
     setExtractStatus(null);
   }, [scopeKey]);
 
-  const persistProgress = useCallback(
-    (
-      nextIdx: number,
-      nextScore: { correct: number; total: number },
-      nextAnswered: Record<string, string>,
-      nextResults: Record<string, boolean>,
-    ) => {
-      // 激活筛选时不覆盖全量列表的断点下标
-      const idxToPersist = hasActiveFilter ? savedUnfilteredIdxRef.current : nextIdx;
-      if (!hasActiveFilter) {
-        savedUnfilteredIdxRef.current = nextIdx;
+  const hydrateFromRound = useCallback((round: QuizRoundDetail | null, items: QuizProblem[]) => {
+    if (!round) return;
+    const itemIds = new Set(items.map((item) => item.id));
+    const nextAnswered: Record<string, string> = {};
+    const nextResults: Record<string, boolean> = {};
+    for (const rItem of round.items) {
+      if (rItem.answered_at && itemIds.has(rItem.problem_id)) {
+        nextAnswered[rItem.problem_id] = rItem.user_answer ?? "";
+        if (typeof rItem.is_correct === "boolean") {
+          nextResults[rItem.problem_id] = rItem.is_correct;
+        }
       }
-      save({
-        currentIdx: idxToPersist,
-        score: nextScore,
-        answeredMap: nextAnswered,
-        answeredResults: nextResults,
-        consecutiveWrong: consecutiveWrongRef.current,
-      });
-    },
-    [hasActiveFilter, save],
-  );
+    }
+    setAnsweredMap(nextAnswered);
+    setAnsweredResults(nextResults);
+    setScore(recomputeScore(nextAnswered, nextResults, { correct: round.correct_count, total: round.answered_count }));
+  }, []);
+
+  const refreshRounds = useCallback(async (itemsForHydration?: QuizProblem[]) => {
+    const [activeRes, historyRes] = await Promise.allSettled([
+      typeof getActiveQuizRound === "function" ? getActiveQuizRound(courseId, "quiz") : Promise.resolve(null),
+      typeof listPastQuizRounds === "function" ? listPastQuizRounds(courseId, { limit: 10 }) : Promise.resolve([]),
+    ]);
+    const nextActive = activeRes.status === "fulfilled" ? activeRes.value : null;
+    const nextHistory = historyRes.status === "fulfilled" && Array.isArray(historyRes.value) ? historyRes.value : [];
+    setActiveRound(nextActive);
+    setPastRounds(nextHistory);
+    if (itemsForHydration) {
+      hydrateFromRound(nextActive, itemsForHydration);
+    }
+    return nextActive;
+  }, [courseId, hydrateFromRound]);
 
   const fetchData = useCallback(async () => {
     const reqId = ++requestIdRef.current;
@@ -214,28 +233,17 @@ export function useQuizSession({
         const targetIdx = initialProblemId
           ? items.findIndex((item) => item.id === initialProblemId)
           : -1;
-        const saved = load();
-        if (saved) {
-          // 仅投影当前章节/作用域内题目的作答状态，既实现跨子/父章节状态流转又不串入无关章节计数
-          const itemIds = new Set(items.map((item) => item.id));
-          const scopedAnswered: Record<string, string> = {};
-          for (const [pid, ans] of Object.entries(saved.answeredMap ?? {})) {
-            if (itemIds.has(pid)) scopedAnswered[pid] = ans;
-          }
-          const scopedResults: Record<string, boolean> = {};
-          for (const [pid, ok] of Object.entries(saved.answeredResults ?? {})) {
-            if (itemIds.has(pid)) scopedResults[pid] = ok;
-          }
-          setAnsweredMap(scopedAnswered);
-          setAnsweredResults(scopedResults);
-          setScore(recomputeScore(scopedAnswered, scopedResults, saved.score));
-          consecutiveWrongRef.current = saved.consecutiveWrong;
-          savedUnfilteredIdxRef.current = saved.currentIdx;
-        }
+        // 唯一真相在服务端：从后端轮次恢复未完成状态，不再读 24h localStorage 已答锁
+        const nextActive = await refreshRounds(items);
+        if (reqId !== requestIdRef.current) return;
         if (targetIdx >= 0) {
           setCurrentIdx(targetIdx);
-        } else if (!hasActiveFilter && saved && saved.currentIdx < items.length) {
-          setCurrentIdx(saved.currentIdx);
+        } else if (nextActive) {
+          const firstUnanswered = nextActive.items.find((it) => !it.answered_at);
+          const resumeIdx = firstUnanswered
+            ? items.findIndex((item) => item.id === firstUnanswered.problem_id)
+            : -1;
+          setCurrentIdx(resumeIdx >= 0 ? resumeIdx : 0);
         } else {
           setCurrentIdx(0);
         }
@@ -271,7 +279,7 @@ export function useQuizSession({
     coverageFilter,
     unassignedOnly,
     hasActiveFilter,
-    load,
+    refreshRounds,
     t,
   ]);
 
@@ -339,7 +347,12 @@ export function useQuizSession({
     setSubmitting(true);
     try {
       const answerTimeMs = Date.now() - questionStartTimeRef.current;
-      const res = await submitAnswer(problemId, option, answerTimeMs);
+      const inActiveRound = Boolean(
+        activeRound && activeRound.items.some((item) => item.problem_id === problemId),
+      );
+      const res = inActiveRound && activeRound
+        ? await submitAnswer(problemId, option, answerTimeMs, activeRound.id)
+        : await submitAnswer(problemId, option, answerTimeMs);
       setResult(res);
       if (res.explanation) {
         setProblems((prev) =>
@@ -362,7 +375,26 @@ export function useQuizSession({
       const newResults = { ...answeredResults, [problemId]: res.is_correct };
       setAnsweredResults(newResults);
 
-      persistProgress(currentIdx, newScore, newAnswered, newResults);
+      if (res.round_progress) {
+        if (res.round_progress.status === "completed") {
+          toast.success(t("quiz.round.completed"));
+          setActiveRound(null);
+          void refreshRounds();
+        } else if (activeRound) {
+          const rp = res.round_progress;
+          setActiveRound({
+            ...activeRound,
+            answered_count: rp.answered_count,
+            correct_count: rp.correct_count,
+            total_count: rp.total_count,
+            items: activeRound.items.map((it) =>
+              it.problem_id === problemId
+                ? { ...it, user_answer: option, is_correct: res.is_correct, answered_at: new Date().toISOString() }
+                : it,
+            ),
+          });
+        }
+      }
 
       const ctx = getUnlockContext(courseId, 0);
       updateUnlockContext(courseId, {
@@ -603,24 +635,27 @@ export function useQuizSession({
           : item,
       ),
     );
-    const nextAnswered = { ...answeredMap };
-    delete nextAnswered[updated.id];
-    const nextResults = { ...answeredResults };
-    delete nextResults[updated.id];
-    const nextScore = recomputeScore(nextAnswered, nextResults, score);
-    setAnsweredMap(nextAnswered);
-    setAnsweredResults(nextResults);
-    setScore(nextScore);
-    if (problems[currentIdx]?.id === updated.id) {
-      setResult(null);
-      setRevealedDetail(null);
-      setSelectedOption(null);
-      setSelectedOptions([]);
-      setAnswerInput("");
-      setSubmitError(null);
+    const lockedInActiveRound = Boolean(
+      activeRound?.items.some((item) => item.problem_id === updated.id && item.answered_at),
+    );
+    if (!lockedInActiveRound) {
+      const nextAnswered = { ...answeredMap };
+      delete nextAnswered[updated.id];
+      const nextResults = { ...answeredResults };
+      delete nextResults[updated.id];
+      const nextScore = recomputeScore(nextAnswered, nextResults, score);
+      setAnsweredMap(nextAnswered);
+      setAnsweredResults(nextResults);
+      setScore(nextScore);
+      if (problems[currentIdx]?.id === updated.id) {
+        setResult(null);
+        setRevealedDetail(null);
+        setSelectedOption(null);
+        setSelectedOptions([]);
+        setAnswerInput("");
+        setSubmitError(null);
+      }
     }
-    clearProblemAnswers?.([updated.id]);
-    persistProgress(currentIdx, nextScore, nextAnswered, nextResults);
   };
 
   const applyRemovedIds = (removedIds: string[]) => {
@@ -643,8 +678,57 @@ export function useQuizSession({
     setAnsweredMap(nextAnswered);
     setAnsweredResults(nextResults);
     setScore(nextScore);
-    clearProblemAnswers?.(removedIds);
-    persistProgress(nextIdx, nextScore, nextAnswered, nextResults);
+    void refreshRounds();
+  };
+
+  const handleStartRound = async () => {
+    if (roundActionLoading) return;
+    setRoundActionLoading(true);
+    try {
+      const visibleIds = problems.map((p) => p.id);
+      const started = await startQuizRound({
+        course_id: courseId,
+        kind: "quiz",
+        content_node_id: contentNodeId ?? null,
+        problem_ids: visibleIds.length > 0 ? visibleIds : undefined,
+      });
+      setActiveRound(started);
+      setAnsweredMap({});
+      setAnsweredResults({});
+      setScore({ correct: 0, total: 0 });
+      setResult(null);
+      setSelectedOption(null);
+      setSelectedOptions([]);
+      setAnswerInput("");
+      const firstId = started.items[0]?.problem_id;
+      const firstIdx = firstId ? problems.findIndex((p) => p.id === firstId) : 0;
+      setCurrentIdx(firstIdx >= 0 ? firstIdx : 0);
+      toast.success(t("quiz.round.started").replace("{count}", String(started.total_count)));
+    } catch (error) {
+      toast.error((error as Error).message || t("quiz.round.failed"));
+    } finally {
+      setRoundActionLoading(false);
+    }
+  };
+
+  const handleAbandonRound = async () => {
+    if (!activeRound || roundActionLoading) return;
+    setRoundActionLoading(true);
+    try {
+      await abandonQuizRound(activeRound.id);
+      setActiveRound(null);
+      setAnsweredMap({});
+      setAnsweredResults({});
+      setScore({ correct: 0, total: 0 });
+      setResult(null);
+      setSelectedOption(null);
+      toast.success(t("quiz.round.abandoned"));
+      await refreshRounds();
+    } catch (error) {
+      toast.error((error as Error).message || t("quiz.round.failed"));
+    } finally {
+      setRoundActionLoading(false);
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -692,6 +776,13 @@ export function useQuizSession({
     score,
     answeredMap,
     answeredResults,
+    activeRound,
+    pastRounds,
+    roundActionLoading,
+    historyOpen,
+    setHistoryOpen,
+    handleStartRound,
+    handleAbandonRound,
     sourceFilter,
     setSourceFilter,
     coverageFilter,

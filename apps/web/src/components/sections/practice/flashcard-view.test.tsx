@@ -54,7 +54,6 @@ vi.mock("@/components/shared/ai-feature-blocked", () => ({
 }));
 
 vi.mock("./use-quiz-persistence", () => ({
-  useQuizPersistence: () => ({ save: vi.fn(), load: vi.fn().mockReturnValue(null), clear: vi.fn() }),
   useFlashcardPersistence: () => ({ save: vi.fn(), load: vi.fn().mockReturnValue(null), clear: vi.fn() }),
 }));
 

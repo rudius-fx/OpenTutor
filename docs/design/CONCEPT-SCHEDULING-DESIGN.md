@@ -1,7 +1,7 @@
 # 概念驱动调度 · 设计规格与实施计划（v2，经严审修订）
 
-> 状态：**M1a（含 step-3 唯一索引）与 M1b（多锚点 + 离线增量概念抽取 + D7 概念管理 API）均已完成实现与测试；M1d / M1c 待开始**
-> 更新日期：2026-12-16
+> 状态：**M1a（含 step-3 唯一索引）、M1b（多锚点 + 离线增量概念抽取 + D7 概念管理 API）与 M1d（`quiz_rounds` 轮次表 + 移除前端 24h localStorage 已答锁）均已完成实现与测试；仅余最后阶段 M1c（概念级 FSRS 调度切换）**
+> 更新日期：2026-12-17
 > v1 被独立严审判为「不通过」，本版按审查意见重切分期、修正事实错误、补齐缺失设计。
 > 决策来源：[`docs/decisions/DECISIONS-2026-12-11.md`](../decisions/DECISIONS-2026-12-11.md)（D1–D23，冲突以该文件为准）
 
@@ -138,7 +138,7 @@ due 概念 = concept.next_review_at <= 今天日切点
 ### M1d 轮次与去锁（与调度解耦，可并行）
 - 先补读侧：`quiz_round` 的 item 状态 / `last_answered_at`，再删 localStorage 锁
 - 轮次表补：`status`（进行中/已放弃/已完成）、item 级 `answered_at`、`expires_at`
-- 唯一约束：`(course_id, kind) WHERE completed_at IS NULL`
+- 唯一约束：`(user_id, course_id, kind) WHERE status = 'in_progress'`（相对初稿 `WHERE completed_at IS NULL` 修正，确保 `abandoned` 轮次不阻塞新开轮次）
 - 验收：**行为断言**（不是 grep）——同行重复提交被拒、整轮完成才归档
 
 ### M1c 调度切换（最后做，先对账）

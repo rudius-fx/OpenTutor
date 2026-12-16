@@ -26,6 +26,7 @@ class SubmitAnswerRequest(BaseModel):
     problem_id: uuid.UUID
     user_answer: str = Field(..., max_length=5000)
     answer_time_ms: int | None = None  # Time from question display to answer submission
+    round_id: uuid.UUID | None = None
 
 
 class SaveGeneratedRequest(BaseModel):
@@ -162,6 +163,64 @@ class PrerequisiteGap(BaseModel):
     gap_severity: float
 
 
+class QuizRoundStartRequest(BaseModel):
+    course_id: uuid.UUID
+    kind: Literal["quiz", "exam"] = "quiz"
+    content_node_id: uuid.UUID | None = None
+    problem_ids: list[uuid.UUID] | None = Field(default=None, max_length=200)
+    limit: int = Field(default=20, ge=1, le=200)
+
+
+class QuizRoundItemResponse(BaseModel):
+    problem_id: uuid.UUID
+    order_index: int
+    user_answer: str | None = None
+    is_correct: bool | None = None
+    answered_at: datetime | None = None
+
+
+class QuizRoundProgressResponse(BaseModel):
+    round_id: uuid.UUID
+    status: Literal["in_progress", "completed", "abandoned"]
+    total_count: int
+    answered_count: int
+    correct_count: int
+    completed_at: datetime | None = None
+
+
+class QuizRoundDetailResponse(BaseModel):
+    id: uuid.UUID
+    course_id: uuid.UUID
+    content_node_id: uuid.UUID | None = None
+    kind: Literal["quiz", "exam"]
+    status: Literal["in_progress", "completed", "abandoned"]
+    created_at: datetime | None = None
+    completed_at: datetime | None = None
+    expires_at: datetime | None = None
+    total_count: int
+    answered_count: int
+    correct_count: int
+    items: list[QuizRoundItemResponse] = Field(default_factory=list)
+
+
+class QuizRoundSummaryResponse(BaseModel):
+    id: uuid.UUID
+    course_id: uuid.UUID
+    content_node_id: uuid.UUID | None = None
+    kind: Literal["quiz", "exam"]
+    status: Literal["in_progress", "completed", "abandoned"]
+    created_at: datetime | None = None
+    completed_at: datetime | None = None
+    total_count: int
+    answered_count: int
+    correct_count: int
+
+
+class QuizRoundAbandonResponse(BaseModel):
+    id: uuid.UUID
+    status: Literal["in_progress", "completed", "abandoned"]
+
+
 class AnswerResponse(BaseModel):
     is_correct: bool
     correct_answer: str | None
@@ -169,6 +228,7 @@ class AnswerResponse(BaseModel):
     explanation_cached: bool | None = None
     grading_feedback: str | None = None
     prerequisite_gaps: list[PrerequisiteGap] | None = None
+    round_progress: QuizRoundProgressResponse | None = None
     warnings: list[str] = Field(default_factory=list)
 
 
