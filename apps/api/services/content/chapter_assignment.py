@@ -527,7 +527,10 @@ async def reconcile_course_chapters(
     # 阶段 1：纯读加载课程树、活跃题目与闪卡，收集候选（无任何写操作）
     nodes_result = await db.execute(
         select(CourseContentTree)
-        .where(CourseContentTree.course_id == course_id)
+        .where(
+            CourseContentTree.course_id == course_id,
+            CourseContentTree.retired_at.is_(None),
+        )
         .order_by(CourseContentTree.level, CourseContentTree.order_index, CourseContentTree.created_at)
     )
     all_nodes = list(nodes_result.scalars().all())

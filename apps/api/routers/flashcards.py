@@ -233,7 +233,10 @@ async def save_generated_flashcards(
 
     nodes_result = await db.execute(
         select(CourseContentTree)
-        .where(CourseContentTree.course_id == body.course_id)
+        .where(
+            CourseContentTree.course_id == body.course_id,
+            CourseContentTree.retired_at.is_(None),
+        )
         .order_by(CourseContentTree.level, CourseContentTree.order_index, CourseContentTree.created_at)
     )
     course_nodes = list(nodes_result.scalars().all())

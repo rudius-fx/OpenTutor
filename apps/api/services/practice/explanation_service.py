@@ -488,7 +488,10 @@ async def _load_course_titles_context(db: AsyncSession, course_id: uuid.UUID) ->
     rows = (
         await db.execute(
             select(CourseContentTree.title)
-            .where(CourseContentTree.course_id == course_id)
+            .where(
+                CourseContentTree.course_id == course_id,
+                CourseContentTree.retired_at.is_(None),
+            )
             .order_by(CourseContentTree.level, CourseContentTree.order_index)
             .limit(40)
         )

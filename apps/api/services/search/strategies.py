@@ -66,7 +66,11 @@ async def keyword_search(
     )
     result = await db.execute(
         select(CourseContentTree)
-        .where(CourseContentTree.course_id == course_id, or_(*conditions))
+        .where(
+            CourseContentTree.course_id == course_id,
+            CourseContentTree.retired_at.is_(None),
+            or_(*conditions),
+        )
         .order_by((hit_score * level_boost).desc(), CourseContentTree.id)
         .limit(limit * 2)
     )
@@ -118,6 +122,7 @@ async def vector_search(
     result = await db.execute(
         select(CourseContentTree).where(
             CourseContentTree.course_id == course_id,
+            CourseContentTree.retired_at.is_(None),
             CourseContentTree.embedding.isnot(None),
         )
     )
@@ -171,6 +176,7 @@ async def tree_search(
         select(CourseContentTree)
         .where(
             CourseContentTree.course_id == course_id,
+            CourseContentTree.retired_at.is_(None),
             CourseContentTree.level <= 1,
         )
         .order_by(CourseContentTree.order_index)
@@ -199,6 +205,7 @@ async def tree_search(
             select(CourseContentTree)
             .where(
                 CourseContentTree.course_id == course_id,
+                CourseContentTree.retired_at.is_(None),
                 CourseContentTree.parent_id == chapter.id,
             )
             .order_by(CourseContentTree.order_index)

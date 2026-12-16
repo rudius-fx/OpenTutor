@@ -102,7 +102,10 @@ async def select_session_topic(
     if course_id:
         node_q = (
             select(CourseContentTree)
-            .where(CourseContentTree.course_id == course_id)
+            .where(
+                CourseContentTree.course_id == course_id,
+                CourseContentTree.retired_at.is_(None),
+            )
             .order_by(CourseContentTree.sort_order.asc())
             .limit(1)
         )

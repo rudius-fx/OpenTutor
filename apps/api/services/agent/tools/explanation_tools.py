@@ -268,7 +268,10 @@ async def get_course_outline(parameters: dict[str, Any], ctx: Any, db: AsyncSess
     try:
         result = await db.execute(
             select(CourseContentTree)
-            .where(CourseContentTree.course_id == ctx.course_id)
+            .where(
+                CourseContentTree.course_id == ctx.course_id,
+                CourseContentTree.retired_at.is_(None),
+            )
             .order_by(CourseContentTree.level.asc(), CourseContentTree.order_index.asc(), CourseContentTree.created_at.asc())
             .limit(30)
         )
