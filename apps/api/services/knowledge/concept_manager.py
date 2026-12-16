@@ -458,61 +458,14 @@ async def merge_concepts(
         if broken:
             await db.flush()
 
-    # 3. 合并 ConceptMastery（按 user_id 聚合多源 + 目标，统一 as_utc 比较时间，防除零）
-    all_masteries = (
-        await db.execute(
-            select(ConceptMastery).where(ConceptMastery.knowledge_node_id.in_(involved_ids))
-        )
-    ).scalars().all()
-    mastery_by_user: dict[uuid.UUID, list[ConceptMastery]] = {}
-    for m in all_masteries:
-        mastery_by_user.setdefault(m.user_id, []).append(m)
+    # 3. 合并 ConceptMastery（委托单写者 services.loom_mastery，完整聚合 M1c 新增 8 列）
+    from services.loom_mastery import merge_concept_masteries
 
-    masteries_merged = 0
-    for _uid, rows in mastery_by_user.items():
-        target_row = next((r for r in rows if r.knowledge_node_id == target_id), None)
-        source_rows = [r for r in rows if r.knowledge_node_id != target_id]
-        if not source_rows:
-            continue
-
-        if target_row is None:
-            keeper = source_rows[0]
-            rest = source_rows[1:]
-        else:
-            keeper = target_row
-            rest = source_rows
-
-        all_group = [keeper, *rest]
-        total_practice = sum(r.practice_count for r in all_group)
-        total_correct = sum(r.correct_count for r in all_group)
-        total_wrong = sum(r.wrong_count for r in all_group)
-        if total_practice > 0:
-            weighted_score = (
-                sum(r.mastery_score * r.practice_count for r in all_group) / total_practice
-            )
-        else:
-            weighted_score = max(r.mastery_score for r in all_group)
-
-        max_stability = max(r.stability_days for r in all_group)
-        practiced_times = [as_utc(r.last_practiced_at) for r in all_group if r.last_practiced_at is not None]
-        review_times = [as_utc(r.next_review_at) for r in all_group if r.next_review_at is not None]
-
-        # 先删多余行 flush 再更新/改绑 keeper，防止唯一约束冲突
-        for extra in rest:
-            await db.delete(extra)
-        await db.flush()
-
-        keeper.knowledge_node_id = target_id
-        keeper.practice_count = total_practice
-        keeper.correct_count = total_correct
-        keeper.wrong_count = total_wrong
-        keeper.mastery_score = max(0.0, min(1.0, weighted_score))
-        keeper.stability_days = max_stability
-        keeper.last_practiced_at = max(practiced_times) if practiced_times else None
-        keeper.next_review_at = min(review_times) if review_times else None
-        masteries_merged += 1
-
-    await db.flush()
+    masteries_merged = await merge_concept_masteries(
+        db,
+        target_id=target_id,
+        involved_ids=involved_ids,
+    )
 
     # 4. 同步 PracticeProblem 与 WrongAnswer 的 knowledge_points 快照
     problems_updated, wrong_answers_updated = await _sync_problem_and_wrong_answer_tags(
@@ -571,9 +524,9 @@ async def delete_concept(
             )
         )
     )
-    mastery_res = await db.execute(
-        sa_delete(ConceptMastery).where(ConceptMastery.knowledge_node_id == concept_id)
-    )
+    from services.loom_mastery import delete_concept_masteries_for_node
+
+    masteries_deleted = await delete_concept_masteries_for_node(db, concept_id=concept_id)
     deleted_name = node.name
     await db.delete(node)
     await db.flush()
@@ -583,5 +536,5 @@ async def delete_concept(
         "deleted_name": deleted_name,
         "anchors_deleted": int(anchors_res.rowcount or 0),
         "edges_deleted": int(edges_res.rowcount or 0),
-        "masteries_deleted": int(mastery_res.rowcount or 0),
+        "masteries_deleted": masteries_deleted,
     }

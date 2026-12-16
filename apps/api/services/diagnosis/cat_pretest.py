@@ -216,33 +216,17 @@ async def finalize_pretest(
                 # Ability below difficulty — likely not mastered
                 all_mastery[item.concept_id] = max(0.1, state.theta * 0.4)
 
-    # Write to ConceptMastery table
+    # Write to ConceptMastery via single writer (loom_mastery)
+    from services.loom_mastery import seed_pretest_concept_mastery
+
     written = 0
     for concept_id, mastery in all_mastery.items():
-        # Check if mastery record already exists
-        existing = await db.execute(
-            select(ConceptMastery).where(
-                ConceptMastery.user_id == user_id,
-                ConceptMastery.knowledge_node_id == concept_id,
-            )
-        )
-        record = existing.scalar_one_or_none()
-
-        if record:
-            # Only update if this is a fresh pretest (don't overwrite real practice data)
-            if record.practice_count == 0:
-                record.mastery_score = mastery
-                written += 1
-        else:
-            new_record = ConceptMastery(
-                user_id=user_id,
-                knowledge_node_id=concept_id,
-                mastery_score=mastery,
-                practice_count=0,
-                correct_count=0,
-                wrong_count=0,
-            )
-            db.add(new_record)
+        if await seed_pretest_concept_mastery(
+            db,
+            user_id=user_id,
+            concept_id=concept_id,
+            estimated_mastery=mastery,
+        ):
             written += 1
 
     await db.commit()
