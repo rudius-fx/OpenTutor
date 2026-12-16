@@ -23,8 +23,8 @@ import models  # noqa: F401  # 确保所有 ORM 模型已注册到 Base.metadata
 # still upgradeable — that is the whole point of a forward path. Only a revision
 # we have never heard of fails closed, because that could be a newer build's
 # schema and silently "upgrading" it would corrupt data.
-REVISION_HISTORY = ("sqlite_20261029_01", "sqlite_20261211_01")
-REVISION = "sqlite_20261216_01"
+REVISION_HISTORY = ("sqlite_20261029_01", "sqlite_20261211_01", "sqlite_20261216_01")
+REVISION = "sqlite_20261216_02"
 KNOWN_REVISIONS = (*REVISION_HISTORY, REVISION)
 VERSION_TABLE = "opentutor_schema_version"
 
@@ -62,6 +62,15 @@ def _actual_fks(inspector, name):
     }
 
 
+def _normalise_where(where_expr) -> str | None:
+    if where_expr is None:
+        return None
+    text = " ".join(str(where_expr).strip().split())
+    while text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    return text.lower() or None
+
+
 def schema_changes(connection):
     """Find missing tables/columns/indexes and outdated foreign-key rules."""
     inspector = sa.inspect(connection)
@@ -88,11 +97,16 @@ def schema_changes(connection):
         ):
             rebuild.append(table.name)
         actual_indexes = {
-            i["name"]: (tuple(i["column_names"]), bool(i["unique"]))
+            i["name"]: (
+                tuple(i["column_names"]),
+                bool(i["unique"]),
+                _normalise_where((i.get("dialect_options") or {}).get("sqlite_where")),
+            )
             for i in inspector.get_indexes(table.name)
         }
         for index in table.indexes:
-            expected = (tuple(c.name for c in index.columns), bool(index.unique))
+            expected_where = _normalise_where(index.dialect_options.get("sqlite", {}).get("where"))
+            expected = (tuple(c.name for c in index.columns), bool(index.unique), expected_where)
             if actual_indexes.get(index.name) != expected:
                 indexes.append(index)
     return sorted(missing), rebuild, indexes
