@@ -90,6 +90,11 @@ class Settings(BaseSettings):
     enable_experimental_vision: bool = False            # Vision/LaTeX OCR service
     voice_enabled: bool = False
 
+    # Concept-driven scheduling (M1c)
+    concept_scheduling_enabled: bool = False            # 默认关闭，支持课程 metadata 覆盖与影子对账
+    day_cutoff_hour: int = 4                            # 本地逻辑学习日切小时（0..23，默认凌晨 04:00）
+    schedule_timezone: str = "Asia/Shanghai"            # 本地日切时区（IANA 时区名）
+
     # Rate limiting
     rate_limit_mode: str = "simple"  # "simple" | "cost_aware"
     rate_limit_rpm: int = 120  # requests per minute per IP (simple mode)

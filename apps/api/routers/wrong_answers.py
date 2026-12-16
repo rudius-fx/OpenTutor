@@ -166,6 +166,23 @@ async def retry_wrong_answer(
         logger.exception("Wrong-answer retry progress/SRS update failed (best-effort)")
         warnings.append("progress_update_failed")
 
+    # M1c §9.4: 错题重做收口喂给概念主轨（repeat 证据模式），防止概念 due 停滞落入降级活锁
+    if problem.knowledge_points:
+        try:
+            from services.loom_mastery import record_problem_concept_evidence
+
+            await record_problem_concept_evidence(
+                db,
+                user_id=user.id,
+                problem=problem,
+                is_correct=is_correct,
+                evidence_mode="repeat",
+                now=now,
+            )
+        except (SQLAlchemyError, ValueError, KeyError, TypeError):
+            logger.exception("Wrong-answer retry concept mastery update failed (best-effort)")
+            warnings.append("concept_mastery_update_failed")
+
     await db.commit()
 
     return RetryResponse(

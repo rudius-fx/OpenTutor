@@ -789,6 +789,23 @@ export interface paths {
         patch: operations["update_course_concept_api_courses__course_id__concepts__concept_id__patch"];
         trace?: never;
     };
+    "/api/courses/{course_id}/concepts/{concept_id}/srs-action": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply concept-level SRS action (easy / suspend / resume) */
+        post: operations["concept_srs_action_api_courses__course_id__concepts__concept_id__srs_action_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/courses/{course_id}/content-tree": {
         parameters: {
             query?: never;
@@ -2924,6 +2941,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/today/shadow-diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read-only shadow diff between problem-level and concept-level queues
+         * @description Run both problem-level and concept-level queue builders in 100% read-only mode without changing any schedule or enabling concept scheduling, returning diff and observability metrics.
+         */
+        get: operations["get_today_shadow_diff_api_today_shadow_diff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/usage/by-agent": {
         parameters: {
             query?: never;
@@ -3800,6 +3837,14 @@ export interface components {
             description?: string | null;
             /** Name */
             name: string;
+        };
+        /** ConceptSrsActionRequest */
+        ConceptSrsActionRequest: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "easy" | "suspend" | "resume";
         };
         /** ContentNodeResponse */
         ContentNodeResponse: {
@@ -8779,6 +8824,84 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ConceptRenameRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    concept_srs_action_api_courses__course_id__concepts__concept_id__srs_action_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+                concept_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConceptSrsActionRequest"];
             };
         };
         responses: {
@@ -17261,6 +17384,87 @@ export interface operations {
                 /** @description Exclude problems marked as review_suspended. */
                 exclude_suspended?: boolean;
                 /** @description Exclude problems marked as out_of_scope in note_coverage. */
+                exclude_out_of_scope?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_today_shadow_diff_api_today_shadow_diff_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                course_id?: string | null;
+                ahead_hours?: number;
+                sprint?: boolean;
+                budget_minutes?: number | null;
+                max_per_concept?: number | null;
+                course_quota?: boolean;
+                exclude_suspended?: boolean;
                 exclude_out_of_scope?: boolean;
             };
             header?: never;

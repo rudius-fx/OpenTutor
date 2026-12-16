@@ -136,6 +136,8 @@ async def review_flashcard_endpoint(
                     cid,
                     correct=is_correct,
                     question_type="free_response",
+                    advance_schedule=False,
+                    evidence_mode="flashcard",
                 )
         except ImportError:
             logger.warning("Flashcard -> LOOM mastery sync failed: services.loom_mastery not found")

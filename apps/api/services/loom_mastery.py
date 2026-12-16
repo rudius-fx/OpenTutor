@@ -1,31 +1,61 @@
 """LOOM mastery — concept mastery tracking, BKT updates, and bidirectional FIRe propagation.
 
-Handles updating mastery scores after practice/quiz attempts and
-propagating fractional implicit repetition credit to prerequisites.
-
-Academic foundations:
-- BKT (Bayesian Knowledge Tracing): question-type-aware guess/slip for mastery updates (pyBKT)
-- GKT (Graph-based Knowledge Tracing): bidirectional mastery propagation through KG edges
-- FIRe: Fractional Implicit Repetitions in Knowledge Graphs (2024)
-- LOOM: Concept consolidation when prerequisite groups reach mastery (arXiv 2511.21037)
+作为 ``ConceptMastery`` 表的唯一业务写者（M1c 单写者收口），统一管理：
+- BKT（题型敏感 guess/slip）掌握度更新
+- 双时钟 FSRS 概念排期（``due_date`` 本地日粒度真相 + ``learning_step`` / ``retry_at`` 会话重试通道）
+- P3 防活锁证据分级（``fresh`` / ``repeat`` / ``degraded`` + 连续 3 次降级标 ``needs_variant``）
+- 概念级退场阀（``easy`` 独立同日防护 / ``suspend`` / ``resume``）
+- 双向 FIRe 传播、LOOM 巩固、概念合并/删除与 ``LearningProgress`` 派生镜像同步
 """
+
+from __future__ import annotations
 
 import logging
 import uuid
 from collections import deque
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Literal
 
-from sqlalchemy import select, func
+from sqlalchemy import delete as sa_delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.knowledge_graph import KnowledgeNode, KnowledgeEdge, ConceptMastery
+from libs.datetime_utils import as_utc
+from libs.exceptions import NotFoundError, ValidationError
+from libs.schedule_clock import (
+    due_date_from_scheduled_days,
+    study_day_cutoff_utc,
+    study_day_for,
+)
+from models.ingestion import WrongAnswer
+from models.knowledge_graph import ConceptMastery, KnowledgeEdge, KnowledgeNode
+from models.practice import PracticeProblem
+from models.problem_srs import ProblemSRS
+from services.knowledge.concept_extractor import canonicalize_concept_name
+from services.practice.source_policy import extract_note_coverage
 
 logger = logging.getLogger(__name__)
 
+EvidenceMode = Literal["fresh", "repeat", "degraded", "flashcard"]
+ConceptSrsAction = Literal["easy", "suspend", "resume"]
+
+_PLACEHOLDER_CONCEPTS = frozenset(
+    {
+        "",
+        "n/a",
+        "na",
+        "none",
+        "null",
+        "unknown",
+        "general",
+        "general concept",
+        "main concept",
+        "concept",
+        "topic",
+    }
+)
+
 # ── BKT Parameters (pyBKT paper) ──
-# Question-type-specific guess/slip parameters: (guess_probability, slip_probability)
-# guess = P(correct | not learned), slip = P(incorrect | learned)
 BKT_PARAMS: dict[str, tuple[float, float]] = {
     "mc": (0.25, 0.10),            # MCQ: 25% chance of guessing correctly (1/4 options)
     "tf": (0.50, 0.10),            # True/False: 50% chance of guessing
@@ -43,40 +73,231 @@ FIRE_BOOST_PER_DEPTH = 0.05   # 5% mastery boost per FIRe propagation level (cor
 FIRE_DOUBT_PER_DEPTH = 0.03   # 3% mastery reduction per depth level (incorrect, GKT-inspired)
 
 # ── Consolidation Parameters (LOOM paper) ──
-CONSOLIDATION_THRESHOLD = 0.85          # All prereqs must exceed this mastery
-CONSOLIDATION_PARENT_BOOST = 0.1        # Mastery boost for parent concept
+CONSOLIDATION_THRESHOLD = 0.85            # All prereqs must exceed this mastery
+CONSOLIDATION_PARENT_BOOST = 0.1          # Mastery boost for parent concept
 CONSOLIDATION_STABILITY_MULTIPLIER = 1.5  # Extend review interval for mastered prereqs
 
+# ── P3 防活锁与会话重试常量 ──
+DEGRADED_NEEDS_VARIANT_THRESHOLD = 3
+LEARNING_STEP_MINUTES = {1: 1, 2: 10}
 
-# ── BKT Mastery Update ──
+
+# ── Helpers ──
 
 def _bkt_update(prior: float, correct: bool, question_type: str | None = None) -> float:
-    """Bayesian Knowledge Tracing mastery update with question-type-aware guess/slip.
-
-    Based on pyBKT (CAHLR, 242★ on GitHub):
-    P(L|correct) = P(L)·(1-slip) / [P(L)·(1-slip) + (1-P(L))·guess]
-    P(L|incorrect) = P(L)·slip / [P(L)·slip + (1-P(L))·(1-guess)]
-    P(L_next) = P(L|obs) + (1 - P(L|obs)) · p_learn
-
-    Key insight: MCQ correct barely moves mastery (could be guessing),
-    while free-response correct gives strong evidence of learning.
-    """
+    """Bayesian Knowledge Tracing mastery update with question-type-aware guess/slip."""
     guess, slip = BKT_PARAMS.get(question_type or "", BKT_DEFAULT_PARAMS)
-    prior = max(0.001, min(0.999, prior))  # Avoid division by zero
+    prior = max(0.001, min(0.999, prior))
 
     if correct:
-        # P(Learned | Correct) = P(L)·(1-slip) / [P(L)·(1-slip) + (1-P(L))·guess]
         posterior = prior * (1 - slip) / (prior * (1 - slip) + (1 - prior) * guess)
     else:
-        # P(Learned | Incorrect) = P(L)·slip / [P(L)·slip + (1-P(L))·(1-guess)]
         posterior = prior * slip / (prior * slip + (1 - prior) * (1 - guess))
 
-    # Learning transition: even after observing, there's a chance the student learned
     updated = posterior + (1 - posterior) * BKT_P_LEARN
     return max(0.0, min(1.0, updated))
 
 
-# ── Mastery Tracking ──
+def extract_problem_concept_names(raw: Any) -> list[str]:
+    """清洗并按 canonical 名去重保序提取题目的知识点名称列表。"""
+    if isinstance(raw, str):
+        items = [raw]
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        return []
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        text = str(item or "").strip()
+        if not text or text.lower() in _PLACEHOLDER_CONCEPTS:
+            continue
+        canon = canonicalize_concept_name(text)
+        if not canon or canon in seen:
+            continue
+        seen.add(canon)
+        out.append(text)
+    return out
+
+
+async def resolve_knowledge_node(
+    db: AsyncSession,
+    *,
+    course_id: uuid.UUID,
+    concept_name: str | None = None,
+    concept_id: uuid.UUID | None = None,
+) -> KnowledgeNode | None:
+    """确定性查找概念节点：优先 concept_id，其次 canonical_name，再兜底 lower(name)，杜绝 MultipleResultsFound。"""
+    if concept_id is not None:
+        res = await db.execute(
+            select(KnowledgeNode).where(
+                KnowledgeNode.id == concept_id,
+                KnowledgeNode.course_id == course_id,
+            )
+        )
+        return res.scalars().first()
+
+    if not concept_name or not concept_name.strip():
+        return None
+
+    canon = canonicalize_concept_name(concept_name)
+    if canon:
+        res = await db.execute(
+            select(KnowledgeNode)
+            .where(
+                KnowledgeNode.course_id == course_id,
+                KnowledgeNode.canonical_name == canon,
+            )
+            .order_by(KnowledgeNode.created_at.asc(), KnowledgeNode.id.asc())
+        )
+        node = res.scalars().first()
+        if node is not None:
+            return node
+
+    res = await db.execute(
+        select(KnowledgeNode)
+        .where(
+            KnowledgeNode.course_id == course_id,
+            func.lower(KnowledgeNode.name) == concept_name.strip().lower(),
+        )
+        .order_by(KnowledgeNode.created_at.asc(), KnowledgeNode.id.asc())
+    )
+    return res.scalars().first()
+
+
+async def _get_or_create_mastery(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    knowledge_node_id: uuid.UUID,
+    initial_mastery_score: float = 0.0,
+) -> ConceptMastery:
+    result = await db.execute(
+        select(ConceptMastery).where(
+            ConceptMastery.user_id == user_id,
+            ConceptMastery.knowledge_node_id == knowledge_node_id,
+        )
+    )
+    mastery = result.scalar_one_or_none()
+    if mastery is None:
+        mastery = ConceptMastery(
+            user_id=user_id,
+            knowledge_node_id=knowledge_node_id,
+            mastery_score=initial_mastery_score,
+            practice_count=0,
+            correct_count=0,
+            wrong_count=0,
+            stability_days=1.0,
+            fsrs_difficulty=5.0,
+            learning_step=0,
+            degraded_evidence_streak=0,
+            needs_variant=False,
+            review_suspended=False,
+        )
+        db.add(mastery)
+    return mastery
+
+
+def _is_problem_eligible_for_concept(problem: PracticeProblem) -> bool:
+    if problem.is_archived or problem.question_type == "free_response":
+        return False
+    meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
+    if meta.get("review_suspended") is True:
+        return False
+    coverage = extract_note_coverage(meta)
+    if coverage is not None and coverage.get("status") == "out_of_scope":
+        return False
+    return True
+
+
+async def classify_problem_evidence_mode(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    problem: PracticeProblem,
+    now: datetime | None = None,
+) -> EvidenceMode:
+    """写前只读判定本次作答的证据模式（fresh / repeat / degraded）。
+
+    必须在 ``db.add(PracticeResult)``、``db.add(WrongAnswer)`` 和 ``update_quiz_result`` 之前调用，
+    以避免刚写入的冷却时间或新错题污染本次判定。
+    """
+    now_dt = as_utc(now) if now is not None else datetime.now(timezone.utc)
+    srs = (
+        await db.execute(
+            select(ProblemSRS).where(
+                ProblemSRS.user_id == user_id,
+                ProblemSRS.problem_id == problem.id,
+            )
+        )
+    ).scalars().first()
+
+    if srs is None or srs.next_review_at is None or as_utc(srs.next_review_at) <= now_dt:
+        return "fresh"
+
+    # 当前题处于冷却中：进一步检查主概念下是否还有其他非冷却题或未掌握错题
+    kp_list = extract_problem_concept_names(problem.knowledge_points)
+    if not kp_list:
+        return "repeat"
+
+    primary_canon = canonicalize_concept_name(kp_list[0])
+    if not primary_canon:
+        return "repeat"
+
+    course_problems = (
+        await db.execute(
+            select(PracticeProblem).where(
+                PracticeProblem.course_id == problem.course_id,
+                PracticeProblem.is_archived.is_(False),
+            )
+        )
+    ).scalars().all()
+
+    concept_problem_ids: list[uuid.UUID] = []
+    for candidate in course_problems:
+        if not _is_problem_eligible_for_concept(candidate):
+            continue
+        cand_kps = extract_problem_concept_names(candidate.knowledge_points)
+        if any(canonicalize_concept_name(k) == primary_canon for k in cand_kps):
+            concept_problem_ids.append(candidate.id)
+
+    if not concept_problem_ids:
+        return "degraded"
+
+    # 存在未掌握错题 → 属于 repeat（错题重做忽略冷却，但不算降级原题）
+    has_unmastered_wa = (
+        await db.execute(
+            select(WrongAnswer.id).where(
+                WrongAnswer.user_id == user_id,
+                WrongAnswer.problem_id.in_(concept_problem_ids),
+                WrongAnswer.mastered.is_(False),
+            )
+        )
+    ).first() is not None
+    if has_unmastered_wa:
+        return "repeat"
+
+    # 检查概念下是否有其他非冷却题
+    srs_rows = (
+        await db.execute(
+            select(ProblemSRS).where(
+                ProblemSRS.user_id == user_id,
+                ProblemSRS.problem_id.in_(concept_problem_ids),
+            )
+        )
+    ).scalars().all()
+    srs_by_pid = {row.problem_id: row for row in srs_rows}
+    for pid in concept_problem_ids:
+        row = srs_by_pid.get(pid)
+        if row is None or row.next_review_at is None or as_utc(row.next_review_at) <= now_dt:
+            return "repeat"
+
+    # 该概念下所有可用活跃题都在冷却中 → 降级原题路径
+    return "degraded"
+
+
+# ── Core Mastery & Dual-Clock Scheduling Update ──
 
 async def update_concept_mastery(
     db: AsyncSession,
@@ -85,96 +306,660 @@ async def update_concept_mastery(
     course_id: uuid.UUID,
     correct: bool,
     question_type: str | None = None,
+    *,
+    concept_id: uuid.UUID | None = None,
+    advance_schedule: bool = True,
+    evidence_mode: EvidenceMode = "fresh",
+    rating_override: int | None = None,
+    now: datetime | None = None,
 ) -> ConceptMastery | None:
-    """Update mastery score for a concept after practice/quiz.
-
-    Uses BKT Bayesian update with question-type-aware guess/slip parameters
-    instead of simple EMA. This means:
-    - MCQ correct (guess=0.25) barely increases mastery for low-mastery students
-    - Free-response correct (guess=0.05) strongly increases mastery
-    - Incorrect on T/F (slip=0.10) doesn't overly punish high-mastery students
-    """
-    # Find the concept node
-    result = await db.execute(
-        select(KnowledgeNode).where(
-            KnowledgeNode.course_id == course_id,
-            func.lower(KnowledgeNode.name) == concept_name.lower(),
-        )
+    """Update mastery score and dual-clock FSRS schedule for a concept."""
+    node = await resolve_knowledge_node(
+        db,
+        course_id=course_id,
+        concept_name=concept_name,
+        concept_id=concept_id,
     )
-    node = result.scalar_one_or_none()
     if not node:
         return None
 
-    # Get or create mastery record
-    result = await db.execute(
-        select(ConceptMastery).where(
-            ConceptMastery.user_id == user_id,
-            ConceptMastery.knowledge_node_id == node.id,
-        )
-    )
-    mastery = result.scalar_one_or_none()
-
-    if not mastery:
-        mastery = ConceptMastery(
-            user_id=user_id,
-            knowledge_node_id=node.id,
-            mastery_score=0.0,
-            practice_count=0,
-            correct_count=0,
-            wrong_count=0,
-            stability_days=1.0,
-        )
-        db.add(mastery)
-
-    # Update counters
-    mastery.practice_count += 1
-    if correct:
-        mastery.correct_count += 1
-    else:
-        mastery.wrong_count += 1
-
-    # BKT Bayesian mastery update (replaces EMA)
-    mastery.mastery_score = _bkt_update(mastery.mastery_score, correct, question_type)
-
-    # FSRS-based stability and scheduling
-    from services.spaced_repetition.fsrs import FSRSCard, review_card as fsrs_review
-
-    fsrs_card = FSRSCard(
-        difficulty=5.0,
-        stability=mastery.stability_days if mastery.stability_days > 0 else 1.0,
-        reps=mastery.practice_count - 1,  # -1 because we already incremented
-        lapses=mastery.wrong_count,
-        last_review=mastery.last_practiced_at,
-        state="review" if mastery.practice_count > 1 else "new",
+    mastery = await _get_or_create_mastery(
+        db,
+        user_id=user_id,
+        knowledge_node_id=node.id,
     )
 
-    # Map correct/incorrect to FSRS ratings
+    now_dt = as_utc(now) if now is not None else datetime.now(timezone.utc)
+    today = study_day_for(now_dt)
+
+    # Update counters & BKT mastery
+    prev_practice_count = mastery.practice_count if isinstance(mastery.practice_count, int) else 0
+    prev_wrong_count = mastery.wrong_count if isinstance(mastery.wrong_count, int) else 0
+    prev_learning_step = mastery.learning_step if isinstance(mastery.learning_step, int) else 0
+
+    mastery.practice_count = prev_practice_count + 1
     if correct:
-        rating = 3  # Good
+        mastery.correct_count = (mastery.correct_count if isinstance(mastery.correct_count, int) else 0) + 1
     else:
-        rating = 1  # Again
+        mastery.wrong_count = prev_wrong_count + 1
 
-    now = datetime.now(timezone.utc)
-    updated_card, _ = fsrs_review(fsrs_card, rating, now)
-    mastery.stability_days = updated_card.stability
-    mastery.last_practiced_at = now
-    mastery.next_review_at = updated_card.due  # Now properly set via FSRS scheduling
+    mastery.mastery_score = _bkt_update(
+        mastery.mastery_score if isinstance(mastery.mastery_score, (int, float)) else 0.0,
+        correct,
+        question_type,
+    )
 
-    # Bidirectional FIRe: propagate credit (correct) or doubt (incorrect) to prerequisites
+    if advance_schedule:
+        from services.spaced_repetition.fsrs import FSRSCard, review_card as fsrs_review
+
+        raw_diff = getattr(mastery, "fsrs_difficulty", None)
+        cur_diff = float(raw_diff) if isinstance(raw_diff, (int, float)) and raw_diff > 0 else 5.0
+        raw_stab = getattr(mastery, "stability_days", None)
+        cur_stab = float(raw_stab) if isinstance(raw_stab, (int, float)) and raw_stab > 0 else 1.0
+
+        fsrs_card = FSRSCard(
+            difficulty=cur_diff,
+            stability=cur_stab,
+            reps=prev_practice_count,
+            lapses=prev_wrong_count,
+            last_review=mastery.last_practiced_at if isinstance(mastery.last_practiced_at, datetime) else None,
+            state="review" if prev_practice_count > 0 else "new",
+        )
+
+        if not correct:
+            # 首次答错进入阶梯：先执行 FSRS rating=1 衰减 stability 并更新 difficulty；
+            # 阶梯内再次答错：不重复扣减 stability，仅推进重试间隔 1m -> 10m。
+            if prev_learning_step == 0:
+                updated_card, _ = fsrs_review(fsrs_card, 1, now_dt)
+                mastery.stability_days = updated_card.stability
+                mastery.fsrs_difficulty = updated_card.difficulty
+                next_step = 1
+            else:
+                next_step = 2
+
+            retry_minutes = LEARNING_STEP_MINUTES.get(next_step, 10)
+            retry_at = now_dt + timedelta(minutes=retry_minutes)
+            mastery.learning_step = next_step
+            mastery.retry_at = retry_at
+            # 归属到 retry_at 所在逻辑学习日，杜绝 03:55 答错跨 04:00 日切误报逾期
+            mastery.due_date = study_day_for(retry_at)
+            mastery.next_review_at = retry_at
+            mastery.last_practiced_at = now_dt
+            mastery.degraded_evidence_streak = 0
+            # 注意：保留既有 needs_variant 标记不被清空
+        elif evidence_mode == "degraded" and rating_override is None:
+            # P3 降级原题答对：不推进 FSRS stability/difficulty，次日再审并累计降级计数
+            next_due_date = today + timedelta(days=1)
+            mastery.due_date = next_due_date
+            mastery.next_review_at = study_day_cutoff_utc(next_due_date)
+            mastery.last_practiced_at = now_dt
+            mastery.learning_step = 0
+            mastery.retry_at = None
+            streak = (mastery.degraded_evidence_streak or 0) + 1
+            mastery.degraded_evidence_streak = streak
+            if streak >= DEGRADED_NEEDS_VARIANT_THRESHOLD:
+                mastery.needs_variant = True
+        else:
+            rating = (
+                rating_override
+                if rating_override is not None
+                else (2 if evidence_mode == "repeat" else 3)
+            )
+            updated_card, review_log = fsrs_review(fsrs_card, rating, now_dt)
+            mastery.stability_days = updated_card.stability
+            mastery.fsrs_difficulty = (
+                updated_card.difficulty
+                if isinstance(getattr(updated_card, "difficulty", None), (int, float))
+                else cur_diff
+            )
+            sched_days = (
+                review_log.scheduled_days
+                if isinstance(getattr(review_log, "scheduled_days", None), int)
+                else 1
+            )
+            mastery.due_date = due_date_from_scheduled_days(now_dt, sched_days)
+            mastery.next_review_at = updated_card.due
+            mastery.last_practiced_at = now_dt
+            mastery.learning_step = 0
+            mastery.retry_at = None
+            mastery.degraded_evidence_streak = 0
+
+    # Bidirectional FIRe & LOOM consolidation
     await _fire_propagate(db, user_id, node.id, course_id, correct)
-
-    # LOOM consolidation: check if prerequisite groups are fully mastered
     await _consolidate_mastered_concepts(db, user_id, course_id, node.id)
 
-    # Sync concept mastery → the content node this concept is attached to.
-    # LearningProgress is one row per node; syncing the whole course used
-    # scalar_one_or_none and raised as soon as a second node existed.
+    # Sync concept mastery → LearningProgress (strictly datetime-only, never due_date)
     await _sync_to_learning_progress(
         db, user_id, course_id, mastery, content_node_id=node.content_node_id,
     )
 
     await db.flush()
     return mastery
+
+
+async def record_problem_concept_evidence(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    problem: PracticeProblem,
+    is_correct: bool,
+    evidence_mode: EvidenceMode = "fresh",
+    rating_override: int | None = None,
+    now: datetime | None = None,
+) -> list[ConceptMastery]:
+    """统一题目作答概念证据入口：一题多概念时仅主概念（index 0）推进排期，其余只更新 mastery。"""
+    kp_list = extract_problem_concept_names(problem.knowledge_points)
+    if not kp_list:
+        return []
+
+    updated: list[ConceptMastery] = []
+    for idx, kp in enumerate(kp_list):
+        mastery = await update_concept_mastery(
+            db,
+            user_id,
+            kp,
+            problem.course_id,
+            correct=is_correct,
+            question_type=problem.question_type,
+            advance_schedule=(idx == 0),
+            evidence_mode=evidence_mode,
+            rating_override=rating_override if idx == 0 else None,
+            now=now,
+        )
+        if mastery is not None:
+            updated.append(mastery)
+    return updated
+
+
+async def apply_concept_srs_action(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    course_id: uuid.UUID,
+    concept_id: uuid.UUID,
+    action: ConceptSrsAction,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """概念级复习退场阀（easy 独立同日防护 / suspend / resume），不提交事务。"""
+    if action not in {"easy", "suspend", "resume"}:
+        raise ValidationError(
+            f"Unsupported concept SRS action '{action}'. Expected easy, suspend, or resume."
+        )
+
+    node = await resolve_knowledge_node(db, course_id=course_id, concept_id=concept_id)
+    if node is None:
+        raise NotFoundError("Concept", concept_id)
+
+    now_dt = as_utc(now) if now is not None else datetime.now(timezone.utc)
+    mastery = await _get_or_create_mastery(
+        db,
+        user_id=user_id,
+        knowledge_node_id=node.id,
+    )
+
+    if action == "suspend":
+        mastery.review_suspended = True
+        mastery.suspended_at = now_dt
+        await db.flush()
+        return {
+            "concept_id": str(node.id),
+            "action": "suspend",
+            "review_suspended": True,
+            "skipped_same_day": False,
+            "due_date": mastery.due_date.isoformat() if mastery.due_date else None,
+            "next_review_at": as_utc(mastery.next_review_at).isoformat() if mastery.next_review_at else None,
+            "stability_days": round(mastery.stability_days or 0.0, 3),
+        }
+
+    if action == "resume":
+        mastery.review_suspended = False
+        mastery.suspended_at = None
+        await db.flush()
+        return {
+            "concept_id": str(node.id),
+            "action": "resume",
+            "review_suspended": False,
+            "skipped_same_day": False,
+            "due_date": mastery.due_date.isoformat() if mastery.due_date else None,
+            "next_review_at": as_utc(mastery.next_review_at).isoformat() if mastery.next_review_at else None,
+            "stability_days": round(mastery.stability_days or 0.0, 3),
+        }
+
+    # action == "easy"
+    mastery.review_suspended = False
+    mastery.suspended_at = None
+
+    same_day = (
+        (mastery.practice_count or 0) > 0
+        and mastery.last_practiced_at is not None
+        and (now_dt - as_utc(mastery.last_practiced_at)) < timedelta(days=1)
+    )
+    if same_day:
+        await db.flush()
+        return {
+            "concept_id": str(node.id),
+            "action": "easy",
+            "review_suspended": False,
+            "skipped_same_day": True,
+            "due_date": mastery.due_date.isoformat() if mastery.due_date else None,
+            "next_review_at": as_utc(mastery.next_review_at).isoformat() if mastery.next_review_at else None,
+            "stability_days": round(mastery.stability_days or 0.0, 3),
+        }
+
+    from services.spaced_repetition.fsrs import FSRSCard, review_card as fsrs_review
+
+    prev_reps = mastery.practice_count or 0
+    fsrs_card = FSRSCard(
+        difficulty=mastery.fsrs_difficulty if (mastery.fsrs_difficulty or 0.0) > 0 else 5.0,
+        stability=mastery.stability_days if (mastery.stability_days or 0.0) > 0 else 1.0,
+        reps=prev_reps,
+        lapses=mastery.wrong_count or 0,
+        last_review=mastery.last_practiced_at,
+        state="review" if prev_reps > 0 else "new",
+    )
+    updated_card, review_log = fsrs_review(fsrs_card, 4, now_dt)
+    mastery.practice_count = prev_reps + 1
+    mastery.correct_count = (mastery.correct_count or 0) + 1
+    mastery.mastery_score = _bkt_update(mastery.mastery_score or 0.0, True, "short_answer")
+    mastery.stability_days = updated_card.stability
+    mastery.fsrs_difficulty = updated_card.difficulty
+    mastery.due_date = due_date_from_scheduled_days(now_dt, review_log.scheduled_days)
+    mastery.next_review_at = updated_card.due
+    mastery.last_practiced_at = now_dt
+    mastery.learning_step = 0
+    mastery.retry_at = None
+    mastery.degraded_evidence_streak = 0
+
+    await _sync_to_learning_progress(
+        db, user_id, course_id, mastery, content_node_id=node.content_node_id,
+    )
+    await db.flush()
+    return {
+        "concept_id": str(node.id),
+        "action": "easy",
+        "review_suspended": False,
+        "skipped_same_day": False,
+        "due_date": mastery.due_date.isoformat() if mastery.due_date else None,
+        "next_review_at": as_utc(mastery.next_review_at).isoformat() if mastery.next_review_at else None,
+        "stability_days": round(mastery.stability_days or 0.0, 3),
+    }
+
+
+async def record_lector_review_outcome(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    concept_id: uuid.UUID,
+    recalled_correctly: bool,
+    now: datetime | None = None,
+) -> ConceptMastery | None:
+    """供 services.lector.record_review_outcome 委托的单写者入口（无存量 mastery 直接返回，答错不触发父概念巩固）。"""
+    result = await db.execute(
+        select(ConceptMastery).where(
+            ConceptMastery.user_id == user_id,
+            ConceptMastery.knowledge_node_id == concept_id,
+        )
+    )
+    mastery = result.scalar_one_or_none()
+    if mastery is None:
+        logger.warning(
+            "record_review_outcome: no ConceptMastery for user=%s concept=%s",
+            user_id, concept_id,
+        )
+        return None
+
+    from services.spaced_repetition.fsrs import FSRSCard, review_card as fsrs_review
+
+    now_dt = as_utc(now) if now is not None else datetime.now(timezone.utc)
+    fsrs_rating = 3 if recalled_correctly else 1
+    prev_reps = mastery.practice_count if isinstance(mastery.practice_count, int) else 0
+    prev_wrong = mastery.wrong_count if isinstance(mastery.wrong_count, int) else 0
+    raw_diff = getattr(mastery, "fsrs_difficulty", None)
+    cur_diff = float(raw_diff) if isinstance(raw_diff, (int, float)) and raw_diff > 0 else 5.0
+    raw_stab = getattr(mastery, "stability_days", None)
+    cur_stab = float(raw_stab) if isinstance(raw_stab, (int, float)) and raw_stab > 0 else 1.0
+
+    fsrs_card = FSRSCard(
+        difficulty=cur_diff,
+        stability=cur_stab,
+        reps=prev_reps,
+        lapses=prev_wrong,
+        last_review=mastery.last_practiced_at if isinstance(mastery.last_practiced_at, datetime) else None,
+        state="review" if prev_reps > 0 else "new",
+    )
+    updated_card, review_log = fsrs_review(fsrs_card, fsrs_rating, now_dt)
+
+    mastery.stability_days = updated_card.stability
+    mastery.fsrs_difficulty = (
+        updated_card.difficulty
+        if isinstance(getattr(updated_card, "difficulty", None), (int, float))
+        else cur_diff
+    )
+    mastery.last_practiced_at = now_dt
+    mastery.practice_count = prev_reps + 1
+
+    if recalled_correctly:
+        mastery.correct_count = (mastery.correct_count if isinstance(mastery.correct_count, int) else 0) + 1
+        cur_score = mastery.mastery_score if isinstance(mastery.mastery_score, (int, float)) else 0.0
+        mastery.mastery_score = min(1.0, cur_score + 0.1 * (1.0 - cur_score))
+        mastery.learning_step = 0
+        mastery.retry_at = None
+        sched_days = review_log.scheduled_days if isinstance(getattr(review_log, "scheduled_days", None), int) else 1
+        mastery.due_date = due_date_from_scheduled_days(now_dt, sched_days)
+        mastery.next_review_at = updated_card.due
+    else:
+        mastery.wrong_count = prev_wrong + 1
+        cur_score = mastery.mastery_score if isinstance(mastery.mastery_score, (int, float)) else 0.0
+        mastery.mastery_score = max(0.0, cur_score - 0.1)
+        raw_step = getattr(mastery, "learning_step", 0)
+        prev_step = raw_step if isinstance(raw_step, int) else 0
+        next_step = 1 if prev_step == 0 else 2
+        retry_at = now_dt + timedelta(minutes=LEARNING_STEP_MINUTES.get(next_step, 10))
+        mastery.learning_step = next_step
+        mastery.retry_at = retry_at
+        mastery.due_date = study_day_for(retry_at)
+        mastery.next_review_at = retry_at
+
+    node_result = await db.execute(select(KnowledgeNode).where(KnowledgeNode.id == concept_id))
+    node = node_result.scalar_one_or_none()
+    if node and recalled_correctly:
+        await _consolidate_mastered_concepts(db, user_id, node.course_id, concept_id)
+
+    await db.flush()
+    return mastery
+
+
+async def record_concept_review_rating(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    concept_id: uuid.UUID,
+    rating: str,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """供 LECTOR 手动评分路由委托的统一单写者入口（again/hard/good/easy）。"""
+    rating_map = {"again": 1, "hard": 2, "good": 3, "easy": 4}
+    if rating not in rating_map:
+        raise ValidationError(
+            f"Invalid rating '{rating}'. Must be one of: again, hard, good, easy"
+        )
+    fsrs_rating = rating_map[rating]
+    now_dt = as_utc(now) if now is not None else datetime.now(timezone.utc)
+
+    node = (
+        await db.execute(select(KnowledgeNode).where(KnowledgeNode.id == concept_id))
+    ).scalars().first()
+    mastery = await _get_or_create_mastery(
+        db,
+        user_id=user_id,
+        knowledge_node_id=concept_id,
+        initial_mastery_score=0.3,
+    )
+
+    from services.spaced_repetition.fsrs import FSRSCard, review_card as fsrs_review
+
+    prev_reps = mastery.practice_count or 0
+    prev_wrong = mastery.wrong_count or 0
+    fsrs_card = FSRSCard(
+        difficulty=mastery.fsrs_difficulty if (mastery.fsrs_difficulty or 0.0) > 0 else 5.0,
+        stability=mastery.stability_days if (mastery.stability_days or 0.0) > 0 else 1.0,
+        reps=prev_reps,
+        lapses=prev_wrong,
+        last_review=mastery.last_practiced_at,
+        state="review" if prev_reps > 0 else "new",
+    )
+    updated_card, review_log = fsrs_review(fsrs_card, fsrs_rating, now_dt)
+
+    mastery.stability_days = updated_card.stability
+    mastery.fsrs_difficulty = updated_card.difficulty
+    mastery.last_practiced_at = now_dt
+    mastery.practice_count = prev_reps + 1
+
+    if fsrs_rating == 1:
+        mastery.wrong_count = prev_wrong + 1
+        mastery.mastery_score = max(0.0, (mastery.mastery_score or 0.0) - 0.15)
+        next_step = 1 if (mastery.learning_step or 0) == 0 else 2
+        retry_at = now_dt + timedelta(minutes=LEARNING_STEP_MINUTES.get(next_step, 10))
+        mastery.learning_step = next_step
+        mastery.retry_at = retry_at
+        mastery.due_date = study_day_for(retry_at)
+        mastery.next_review_at = retry_at
+    else:
+        mastery.correct_count = (mastery.correct_count or 0) + 1
+        boost = {2: 0.05, 3: 0.12, 4: 0.2}[fsrs_rating]
+        mastery.mastery_score = min(1.0, (mastery.mastery_score or 0.0) + boost)
+        mastery.learning_step = 0
+        mastery.retry_at = None
+        mastery.due_date = due_date_from_scheduled_days(now_dt, review_log.scheduled_days)
+        mastery.next_review_at = updated_card.due
+
+    if node is not None:
+        await _sync_to_learning_progress(
+            db, user_id, node.course_id, mastery, content_node_id=node.content_node_id,
+        )
+
+    await db.flush()
+    return {
+        "concept_id": str(concept_id),
+        "rating": rating,
+        "new_mastery": round(mastery.mastery_score, 3),
+        "stability_days": round(mastery.stability_days, 2),
+        "scheduled_days": review_log.scheduled_days,
+        "due_date": mastery.due_date.isoformat() if mastery.due_date else None,
+        "next_review_at": as_utc(mastery.next_review_at).isoformat() if mastery.next_review_at else None,
+    }
+
+
+async def seed_pretest_concept_mastery(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    concept_id: uuid.UUID,
+    estimated_mastery: float,
+) -> bool:
+    """供 CAT 诊断前测委托的单写者入口：仅初始化未练习过的概念掌握度，不覆盖真实作答数据。"""
+    result = await db.execute(
+        select(ConceptMastery).where(
+            ConceptMastery.user_id == user_id,
+            ConceptMastery.knowledge_node_id == concept_id,
+        )
+    )
+    record = result.scalars().first()
+    if record is not None:
+        if (record.practice_count or 0) == 0:
+            record.mastery_score = estimated_mastery
+            return True
+        return False
+
+    new_record = ConceptMastery(
+        user_id=user_id,
+        knowledge_node_id=concept_id,
+        mastery_score=estimated_mastery,
+        practice_count=0,
+        correct_count=0,
+        wrong_count=0,
+        stability_days=0.0,
+        fsrs_difficulty=5.0,
+        learning_step=0,
+        degraded_evidence_streak=0,
+        needs_variant=False,
+        review_suspended=False,
+    )
+    db.add(new_record)
+    return True
+
+
+async def merge_concept_masteries(
+    db: AsyncSession,
+    *,
+    target_id: uuid.UUID,
+    involved_ids: list[uuid.UUID],
+) -> int:
+    """供 concept_manager.merge_concepts 委托的单写者合并入口，完整聚合包括 M1c 新增 8 列。"""
+    all_masteries = (
+        await db.execute(
+            select(ConceptMastery).where(ConceptMastery.knowledge_node_id.in_(involved_ids))
+        )
+    ).scalars().all()
+    mastery_by_user: dict[uuid.UUID, list[ConceptMastery]] = {}
+    for row in all_masteries:
+        mastery_by_user.setdefault(row.user_id, []).append(row)
+
+    masteries_merged = 0
+    for _uid, rows in mastery_by_user.items():
+        target_row = next((r for r in rows if r.knowledge_node_id == target_id), None)
+        source_rows = [r for r in rows if r.knowledge_node_id != target_id]
+        if not source_rows:
+            continue
+
+        if target_row is None:
+            keeper = source_rows[0]
+            rest = source_rows[1:]
+        else:
+            keeper = target_row
+            rest = source_rows
+
+        all_group = [keeper, *rest]
+        total_practice = sum(r.practice_count or 0 for r in all_group)
+        total_correct = sum(r.correct_count or 0 for r in all_group)
+        total_wrong = sum(r.wrong_count or 0 for r in all_group)
+        if total_practice > 0:
+            weighted_score = (
+                sum((r.mastery_score or 0.0) * (r.practice_count or 0) for r in all_group)
+                / total_practice
+            )
+            weighted_difficulty = (
+                sum(
+                    (r.fsrs_difficulty if (r.fsrs_difficulty or 0.0) > 0 else 5.0)
+                    * (r.practice_count or 0)
+                    for r in all_group
+                )
+                / total_practice
+            )
+        else:
+            weighted_score = max(r.mastery_score or 0.0 for r in all_group)
+            weighted_difficulty = max(
+                (r.fsrs_difficulty if (r.fsrs_difficulty or 0.0) > 0 else 5.0)
+                for r in all_group
+            )
+
+        max_stability = max(r.stability_days or 0.0 for r in all_group)
+        practiced_times = [as_utc(r.last_practiced_at) for r in all_group if r.last_practiced_at is not None]
+        review_times = [as_utc(r.next_review_at) for r in all_group if r.next_review_at is not None]
+        due_dates = [r.due_date for r in all_group if r.due_date is not None]
+        retry_times = [as_utc(r.retry_at) for r in all_group if r.retry_at is not None]
+        max_learning_step = max(r.learning_step or 0 for r in all_group)
+        max_degraded_streak = max(r.degraded_evidence_streak or 0 for r in all_group)
+        any_needs_variant = any(bool(r.needs_variant) for r in all_group)
+        all_suspended = all(bool(r.review_suspended) for r in all_group)
+        suspended_times = [as_utc(r.suspended_at) for r in all_group if r.suspended_at is not None]
+
+        # 先删多余行 flush 再改绑 keeper，防止唯一约束冲突
+        for extra in rest:
+            await db.delete(extra)
+        await db.flush()
+
+        keeper.knowledge_node_id = target_id
+        keeper.practice_count = total_practice
+        keeper.correct_count = total_correct
+        keeper.wrong_count = total_wrong
+        keeper.mastery_score = max(0.0, min(1.0, weighted_score))
+        keeper.stability_days = max_stability
+        keeper.last_practiced_at = max(practiced_times) if practiced_times else None
+        keeper.next_review_at = min(review_times) if review_times else None
+        keeper.due_date = min(due_dates) if due_dates else None
+        keeper.retry_at = min(retry_times) if retry_times else None
+        keeper.learning_step = max_learning_step
+        keeper.fsrs_difficulty = max(1.0, min(10.0, weighted_difficulty))
+        keeper.degraded_evidence_streak = max_degraded_streak
+        keeper.needs_variant = any_needs_variant
+        keeper.review_suspended = all_suspended
+        keeper.suspended_at = min(suspended_times) if (all_suspended and suspended_times) else None
+        masteries_merged += 1
+
+    await db.flush()
+    return masteries_merged
+
+
+async def delete_concept_masteries_for_node(
+    db: AsyncSession,
+    *,
+    concept_id: uuid.UUID,
+) -> int:
+    """供 concept_manager.delete_concept 委托的单写者删除入口。"""
+    res = await db.execute(
+        sa_delete(ConceptMastery).where(ConceptMastery.knowledge_node_id == concept_id)
+    )
+    return int(res.rowcount or 0)
+
+
+async def upsert_backfilled_concept_mastery(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    knowledge_node_id: uuid.UUID,
+    practice_count: int,
+    correct_count: int,
+    wrong_count: int,
+    mastery_score: float,
+    stability_days: float,
+    fsrs_difficulty: float,
+    last_practiced_at: datetime | None,
+    next_review_at: datetime | None,
+    due_date: date | None,
+) -> Literal["created", "updated_due_date", "unchanged"]:
+    """供 scripts/backfill_concept_mastery.py 委托的幂等回填入口（不覆盖已有更高进度）。"""
+    existing = (
+        await db.execute(
+            select(ConceptMastery).where(
+                ConceptMastery.user_id == user_id,
+                ConceptMastery.knowledge_node_id == knowledge_node_id,
+            )
+        )
+    ).scalars().first()
+
+    if existing is None:
+        row = ConceptMastery(
+            user_id=user_id,
+            knowledge_node_id=knowledge_node_id,
+            mastery_score=max(0.0, min(1.0, mastery_score)),
+            practice_count=max(0, practice_count),
+            correct_count=max(0, correct_count),
+            wrong_count=max(0, wrong_count),
+            stability_days=max(0.0, stability_days),
+            fsrs_difficulty=max(1.0, min(10.0, fsrs_difficulty)),
+            last_practiced_at=last_practiced_at,
+            next_review_at=next_review_at,
+            due_date=due_date,
+            learning_step=0,
+            degraded_evidence_streak=0,
+            needs_variant=False,
+            review_suspended=False,
+        )
+        db.add(row)
+        return "created"
+
+    changed = False
+    if existing.due_date is None and due_date is not None:
+        existing.due_date = due_date
+        changed = True
+    if existing.next_review_at is None and next_review_at is not None:
+        existing.next_review_at = next_review_at
+        changed = True
+    if existing.last_practiced_at is None and last_practiced_at is not None:
+        existing.last_practiced_at = last_practiced_at
+        changed = True
+    if (existing.stability_days or 0.0) <= 0.0 and stability_days > 0.0:
+        existing.stability_days = stability_days
+        changed = True
+    if (existing.practice_count or 0) == 0 and practice_count > 0:
+        existing.practice_count = practice_count
+        existing.correct_count = correct_count
+        existing.wrong_count = wrong_count
+        existing.mastery_score = max(existing.mastery_score or 0.0, min(1.0, mastery_score))
+        changed = True
+
+    return "updated_due_date" if changed else "unchanged"
 
 
 # ── Bidirectional FIRe: Fractional Implicit Repetitions (GKT + FIRe) ──
@@ -187,16 +972,7 @@ async def _fire_propagate(
     correct: bool,
     max_depth: int = 3,
 ) -> None:
-    """Bidirectional FIRe: propagate credit or doubt to prerequisite concepts.
-
-    Based on:
-    - FIRe (2024): correct → boost prerequisite mastery (fractional implicit repetition)
-    - GKT (Graph-based Knowledge Tracing): incorrect → reduce prerequisite mastery
-      (if student fails concept A, prerequisites B, C may not be as solid as assumed)
-
-    Propagation decays with depth: factor = 1/(depth+1)
-    """
-    # Get prerequisite edges from practiced node
+    """Bidirectional FIRe: propagate credit or doubt to prerequisite concepts."""
     edges_result = await db.execute(
         select(KnowledgeEdge).where(
             KnowledgeEdge.source_id == practiced_node_id,
@@ -224,18 +1000,15 @@ async def _fire_propagate(
                 ConceptMastery.knowledge_node_id == prereq_id,
             )
         )
-        prereq_mastery = mastery_result.scalar_one_or_none()
+        prereq_mastery = mastery_result.scalars().first()
         if prereq_mastery:
             if correct:
-                # Positive FIRe: boost prerequisite mastery
                 boost = fraction * FIRE_BOOST_PER_DEPTH
                 prereq_mastery.mastery_score = min(1.0, prereq_mastery.mastery_score + boost)
             else:
-                # GKT doubt propagation: reduce prerequisite mastery
                 doubt = fraction * FIRE_DOUBT_PER_DEPTH
                 prereq_mastery.mastery_score = max(0.0, prereq_mastery.mastery_score - doubt)
 
-        # Continue walking up the prerequisite chain
         deeper_edges = await db.execute(
             select(KnowledgeEdge).where(
                 KnowledgeEdge.source_id == prereq_id,
@@ -255,13 +1028,7 @@ async def _consolidate_mastered_concepts(
     course_id: uuid.UUID,
     updated_node_id: uuid.UUID,
 ) -> None:
-    """Consolidate mastered prerequisite groups (LOOM paper, arXiv 2511.21037).
-
-    When ALL prerequisites of a concept reach mastery > threshold:
-    1. Boost the parent concept's mastery (foundation is solid)
-    2. Extend stability of mastered prerequisites (reduce review frequency)
-    """
-    # Find concepts where this node is a prerequisite (i.e., parent concepts)
+    """Consolidate mastered prerequisite groups (LOOM paper, arXiv 2511.21037)."""
     parent_edges = await db.execute(
         select(KnowledgeEdge).where(
             KnowledgeEdge.target_id == updated_node_id,
@@ -271,7 +1038,6 @@ async def _consolidate_mastered_concepts(
     parent_ids = [e.source_id for e in parent_edges.scalars().all()]
 
     for parent_id in parent_ids:
-        # Get all prerequisites of this parent
         prereq_edges = await db.execute(
             select(KnowledgeEdge).where(
                 KnowledgeEdge.source_id == parent_id,
@@ -282,7 +1048,6 @@ async def _consolidate_mastered_concepts(
         if not prereq_ids:
             continue
 
-        # Check if ALL prereqs are mastered
         masteries = await db.execute(
             select(ConceptMastery).where(
                 ConceptMastery.user_id == user_id,
@@ -292,21 +1057,19 @@ async def _consolidate_mastered_concepts(
         mastery_list = masteries.scalars().all()
 
         if len(mastery_list) < len(prereq_ids):
-            continue  # Some prereqs not yet practiced
+            continue
 
         all_mastered = all(m.mastery_score >= CONSOLIDATION_THRESHOLD for m in mastery_list)
         if not all_mastered:
             continue
 
-        # All prereqs mastered! → Consolidate
-        # 1. Boost parent mastery
         parent_mastery_result = await db.execute(
             select(ConceptMastery).where(
                 ConceptMastery.user_id == user_id,
                 ConceptMastery.knowledge_node_id == parent_id,
             )
         )
-        pm = parent_mastery_result.scalar_one_or_none()
+        pm = parent_mastery_result.scalars().first()
         if pm:
             pm.mastery_score = min(1.0, pm.mastery_score + CONSOLIDATION_PARENT_BOOST)
             logger.info(
@@ -314,7 +1077,6 @@ async def _consolidate_mastered_concepts(
                 parent_id, pm.mastery_score,
             )
 
-        # 2. Extend stability of mastered prereqs (space out reviews)
         for m in mastery_list:
             if m.stability_days and m.stability_days > 0:
                 m.stability_days *= CONSOLIDATION_STABILITY_MULTIPLIER
@@ -331,29 +1093,31 @@ async def _sync_to_learning_progress(
 ) -> None:
     """Upsert the LearningProgress row for this concept's content node.
 
-    Forgetting-risk signals read LearningProgress. The table is per content
-    node, so the sync target is that node (or the course-level row when the
-    concept is not linked to one), not an unbounded course query.
+    严格仅比较 ``next_review_at``（经 ``as_utc`` 规范化后的 aware datetime），
+    绝不使用日粒度 ``due_date``（``date``）参与比较，避免 TypeError 导致答题主事务 500 回滚。
     """
     try:
         from services.progress.tracker import get_or_create_progress
 
         progress = await get_or_create_progress(db, user_id, course_id, content_node_id)
 
-        # Sync FSRS scheduling data from concept mastery.
-        # Use min strategy for next_review_at (earliest review wins) and
-        # weighted blend for stability to avoid last-writer-wins overwrites.
         if concept_mastery.stability_days and concept_mastery.stability_days > 0:
             current_stability = progress.fsrs_stability or concept_mastery.stability_days
             progress.fsrs_stability = current_stability * 0.85 + concept_mastery.stability_days * 0.15
-        if concept_mastery.next_review_at:
-            if not progress.next_review_at or concept_mastery.next_review_at < progress.next_review_at:
-                progress.next_review_at = concept_mastery.next_review_at
-        # Blend mastery scores: nudge LearningProgress toward concept mastery
+
+        if isinstance(concept_mastery.next_review_at, datetime):
+            cm_next = as_utc(concept_mastery.next_review_at)
+            prog_next = (
+                as_utc(progress.next_review_at)
+                if isinstance(progress.next_review_at, datetime)
+                else None
+            )
+            if prog_next is None or cm_next < prog_next:
+                progress.next_review_at = cm_next
+
         if concept_mastery.mastery_score is not None:
             current = progress.mastery_score or 0.0
-            # Small nudge to avoid overriding node-specific mastery
             delta = (concept_mastery.mastery_score - current) * 0.15
             progress.mastery_score = max(0.0, min(1.0, current + delta))
-    except (SQLAlchemyError, OSError) as e:
+    except (SQLAlchemyError, OSError, TypeError) as e:
         logger.warning("ConceptMastery → LearningProgress sync failed: %s", e)

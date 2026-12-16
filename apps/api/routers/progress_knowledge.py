@@ -322,70 +322,28 @@ async def submit_review_rating(
     """
     if not settings.enable_experimental_lector:
         raise HTTPException(404, "LECTOR semantic review is experimental. Set ENABLE_EXPERIMENTAL_LECTOR=true to enable.")
-    from models.knowledge_graph import ConceptMastery
-    from services.spaced_repetition.fsrs import FSRSCard, review_card as fsrs_review
+    from libs.exceptions import ValidationError
+    from services.loom_mastery import record_concept_review_rating
 
-    RATING_MAP = {"again": 1, "hard": 2, "good": 3, "easy": 4}
-    if body.rating not in RATING_MAP:
-        raise HTTPException(status_code=400, detail=f"Invalid rating '{body.rating}'. Must be one of: again, hard, good, easy")
-
-    fsrs_rating = RATING_MAP[body.rating]
-    concept_uuid = body.concept_id
-    now = datetime.now(timezone.utc)
-
-    result = await db.execute(
-        select(ConceptMastery).where(
-            ConceptMastery.user_id == user.id,
-            ConceptMastery.knowledge_node_id == concept_uuid,
-        )
-    )
-    mastery = result.scalar_one_or_none()
-
-    if not mastery:
-        mastery = ConceptMastery(
+    try:
+        outcome = await record_concept_review_rating(
+            db,
             user_id=user.id,
-            knowledge_node_id=concept_uuid,
-            mastery_score=0.3,
-            practice_count=0,
-            correct_count=0,
-            wrong_count=0,
-            stability_days=1.0,
+            concept_id=body.concept_id,
+            rating=body.rating,
         )
-        db.add(mastery)
-
-    # Build FSRSCard from current mastery state
-    fsrs_card = FSRSCard(
-        difficulty=5.0,
-        stability=mastery.stability_days if mastery.stability_days > 0 else 1.0,
-        reps=mastery.practice_count,
-        lapses=mastery.wrong_count,
-        last_review=mastery.last_practiced_at,
-        state="review" if mastery.practice_count > 0 else "new",
-    )
-    updated_card, _log = fsrs_review(fsrs_card, fsrs_rating, now)
-
-    # Update mastery with FSRS results
-    mastery.stability_days = updated_card.stability
-    mastery.next_review_at = updated_card.due
-    mastery.last_practiced_at = now
-    mastery.practice_count += 1
-
-    if fsrs_rating >= 2:  # hard, good, easy = correct
-        mastery.correct_count += 1
-        gain = 0.1 * (1.0 - mastery.mastery_score) * (fsrs_rating - 1) / 3
-        mastery.mastery_score = min(1.0, mastery.mastery_score + gain)
-    else:  # again = incorrect
-        mastery.wrong_count += 1
-        mastery.mastery_score = max(0.0, mastery.mastery_score - 0.1)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     await db.commit()
 
     return {
-        "concept_id": str(concept_uuid),
-        "rating": body.rating,
-        "new_mastery": round(mastery.mastery_score, 3),
-        "new_stability_days": round(mastery.stability_days, 1),
-        "next_review_at": mastery.next_review_at.isoformat() if mastery.next_review_at else None,
+        "concept_id": outcome["concept_id"],
+        "rating": outcome["rating"],
+        "new_mastery": outcome["new_mastery"],
+        "new_stability_days": round(outcome["stability_days"], 1),
+        "due_date": outcome["due_date"],
+        "next_review_at": outcome["next_review_at"],
     }
 
 

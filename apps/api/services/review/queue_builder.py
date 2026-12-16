@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import math
 from typing import Any, Literal
 import uuid
@@ -17,7 +17,9 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import settings
 from libs.datetime_utils import as_utc
+from libs.schedule_clock import normalize_cutoff_hour, study_day_for
 from models.course import Course
 from models.generated_asset import GeneratedAsset
 from models.practice import PracticeProblem
@@ -26,6 +28,11 @@ from services.practice.source_policy import (
     extract_note_coverage,
     problem_source_category,
     problem_source_weight,
+)
+from services.review.concept_queue import (
+    ConceptQueueSelection,
+    collect_concept_queue_entries,
+    is_concept_scheduling_enabled,
 )
 from services.spaced_repetition.flashcard_store import (
     FLASHCARD_ASSET_TYPES,
@@ -355,32 +362,59 @@ async def build_today_queue(
     course_quota: bool = False,
     exclude_suspended: bool = True,
     exclude_out_of_scope: bool = True,
+    scheduling_mode: Literal["auto", "problem", "concept"] = "auto",
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """只读编排今日复习队列（7 步单向流水线）。"""
+    """只读编排今日复习队列（7 步单向流水线，支持跨课程混合分流概念轨与题目轨）。"""
     now = as_utc(now) if now is not None else datetime.now(timezone.utc)
     horizon = now + timedelta(hours=ahead_hours)
     today_date = now.date()
+    study_day = study_day_for(now)
+
+    # --- Step 0: 按课程开关分流（auto=按课程覆盖/全局开关，problem/concept=强制模式供影子对账） ---
+    course_stmt = select(Course).where(Course.user_id == user_id)
+    if course_id is not None:
+        course_stmt = course_stmt.where(Course.id == course_id)
+    user_courses = list((await db.execute(course_stmt)).scalars().all())
+
+    concept_courses: list[Course] = []
+    problem_course_ids: list[uuid.UUID] = []
+    for c in user_courses:
+        use_concept = (
+            scheduling_mode == "concept"
+            or (scheduling_mode == "auto" and is_concept_scheduling_enabled(c))
+        )
+        if use_concept:
+            concept_courses.append(c)
+        else:
+            problem_course_ids.append(c.id)
+
+    if concept_courses and problem_course_ids:
+        effective_mode: Literal["concept", "problem", "mixed"] = "mixed"
+    elif concept_courses:
+        effective_mode = "concept"
+    else:
+        effective_mode = "problem"
 
     # --- Step 1: 只读查询 + 前置过滤（无过早 SQL limit 截断） ------------------
-    stmt = (
-        select(ProblemSRS, PracticeProblem, Course)
-        .join(PracticeProblem, ProblemSRS.problem_id == PracticeProblem.id)
-        .join(Course, ProblemSRS.course_id == Course.id)
-        .where(
-            ProblemSRS.user_id == user_id,
-            Course.user_id == user_id,
-            PracticeProblem.course_id == ProblemSRS.course_id,
-            ProblemSRS.next_review_at.isnot(None),
-            ProblemSRS.next_review_at <= horizon,
-            PracticeProblem.is_archived.is_(False),
+    problem_rows: list[Any] = []
+    if problem_course_ids:
+        stmt = (
+            select(ProblemSRS, PracticeProblem, Course)
+            .join(PracticeProblem, ProblemSRS.problem_id == PracticeProblem.id)
+            .join(Course, ProblemSRS.course_id == Course.id)
+            .where(
+                ProblemSRS.user_id == user_id,
+                Course.user_id == user_id,
+                ProblemSRS.course_id.in_(problem_course_ids),
+                PracticeProblem.course_id == ProblemSRS.course_id,
+                ProblemSRS.next_review_at.isnot(None),
+                ProblemSRS.next_review_at <= horizon,
+                PracticeProblem.is_archived.is_(False),
+            )
+            .order_by(ProblemSRS.next_review_at.asc(), ProblemSRS.fsrs_stability.asc())
         )
-    )
-    if course_id is not None:
-        stmt = stmt.where(ProblemSRS.course_id == course_id)
-    stmt = stmt.order_by(ProblemSRS.next_review_at.asc(), ProblemSRS.fsrs_stability.asc())
-
-    problem_rows = (await db.execute(stmt)).all()
+        problem_rows = list((await db.execute(stmt)).all())
 
     asset_stmt = (
         select(GeneratedAsset, Course)
@@ -399,11 +433,11 @@ async def build_today_queue(
     sprint_by_course: dict[str, SprintInfo] = {}
     sprint_names: dict[str, str | None] = {}
 
-    def sprint_of(course: Course) -> SprintInfo:
+    def sprint_of(course: Course, ref_date: date | None = None) -> SprintInfo:
         key = str(course.id)
         info = sprint_by_course.get(key)
         if info is None:
-            info = sprint_info(course.metadata_ if sprint else None, today_date)
+            info = sprint_info(course.metadata_ if sprint else None, ref_date or today_date)
             sprint_by_course[key] = info
         sprint_names[key] = course.name
         return info
@@ -411,6 +445,32 @@ async def build_today_queue(
     all_entries: list[_QueueEntry] = []
     suspended_excluded = 0
     out_of_scope_excluded = 0
+
+    concept_selection = ConceptQueueSelection(entries=[])
+    if concept_courses:
+        concept_selection = await collect_concept_queue_entries(
+            db,
+            user_id=user_id,
+            courses=concept_courses,
+            now=now,
+            ahead_hours=ahead_hours,
+            exclude_suspended=exclude_suspended,
+            exclude_out_of_scope=exclude_out_of_scope,
+            sprint_lookup=sprint_of,
+        )
+        suspended_excluded += concept_selection.suspended_excluded
+        out_of_scope_excluded += concept_selection.out_of_scope_excluded
+        for c_entry in concept_selection.entries:
+            all_entries.append(
+                _QueueEntry(
+                    sort_key=c_entry["sort_key"],
+                    item=c_entry["item"],
+                    card_payload=None,
+                    bucket=c_entry["bucket"],
+                    due_ts=c_entry["due_ts"],
+                    concept_key=c_entry["concept_key"],
+                )
+            )
 
     for srs, problem, course in problem_rows:
         meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
@@ -684,4 +744,19 @@ async def build_today_queue(
                 entry["course_name"] or "",
             ),
         ),
+        "observability": {
+            "scheduling_mode": effective_mode,
+            "study_day": study_day.isoformat(),
+            "day_cutoff_hour": normalize_cutoff_hour(),
+            "timezone": settings.schedule_timezone,
+            "concepts_due": concept_selection.concepts_due,
+            "concepts_upcoming": concept_selection.concepts_upcoming,
+            "concepts_without_problem": concept_selection.concepts_without_problem,
+            "problems_without_concept": concept_selection.problems_without_concept,
+            "cooldown_conflicts": concept_selection.cooldown_conflicts,
+            "deduplicated_by_shared_problem": concept_selection.deduplicated_by_shared_problem,
+            "needs_variant_count": concept_selection.needs_variant_count,
+            "concept_stuck_max_days": concept_selection.concept_stuck_max_days,
+            "queue_empty_alert": bool(concept_selection.concepts_due > 0 and len(problem_due) == 0),
+        },
     }
