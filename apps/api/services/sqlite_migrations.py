@@ -28,8 +28,9 @@ REVISION_HISTORY = (
     "sqlite_20261211_01",
     "sqlite_20261216_01",
     "sqlite_20261216_02",
+    "sqlite_20261217_01",
 )
-REVISION = "sqlite_20261217_01"
+REVISION = "sqlite_20261217_02"
 KNOWN_REVISIONS = (*REVISION_HISTORY, REVISION)
 VERSION_TABLE = "opentutor_schema_version"
 
