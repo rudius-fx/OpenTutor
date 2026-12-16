@@ -29,7 +29,7 @@ def _stamp(path, revision):
         )
 
 
-def _legacy_schema(path, *, drop_identity_columns=True, drop_m1b_schema=True):
+def _legacy_schema(path, *, drop_identity_columns=True, drop_m1b_schema=True, drop_m1d_schema=True):
     """A populated database as it looked *before* the identity / M1b columns existed."""
     engine = sa.create_engine(f"sqlite:///{path}")
     metadata = sa.MetaData()
@@ -82,6 +82,9 @@ def _legacy_schema(path, *, drop_identity_columns=True, drop_m1b_schema=True):
             connection.exec_driver_sql(
                 "ALTER TABLE knowledge_nodes DROP COLUMN canonical_name"
             )
+        if drop_m1d_schema:
+            connection.exec_driver_sql("DROP TABLE IF EXISTS quiz_round_items")
+            connection.exec_driver_sql("DROP TABLE IF EXISTS quiz_rounds")
     engine.dispose()
 
 
@@ -180,6 +183,47 @@ async def test_upgrade_from_20261211_creates_unique_identity_index_and_concept_a
                     "VALUES ('44444444-4444-4444-4444-444444444444', '22222222-2222-2222-2222-222222222222', "
                     "'重复键', 0, 1, 'markdown', 'node_0000000000000001')"
                 )
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_upgrade_from_20261216_01_creates_quiz_rounds_and_partial_unique_index(tmp_path):
+    """Upgrading from sqlite_20261216_01 creates quiz_rounds/items and idempotent partial unique index."""
+    path = tmp_path / "stamped-20261216-01.db"
+    _legacy_schema(path, drop_identity_columns=False, drop_m1b_schema=False, drop_m1d_schema=True)
+    _stamp(path, "sqlite_20261216_01")
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+    try:
+        backup = await upgrade_sqlite(engine)
+        assert backup
+
+        async with engine.begin() as connection:
+            assert await connection.run_sync(current_revision) == REVISION
+            # 重复检查 schema_changes 必须为空（验证 sqlite_where 比对幂等，不会误报缺失索引）
+            missing, rebuild, indexes = await connection.run_sync(sqlite_migrations.schema_changes)
+            assert (missing, rebuild, indexes) == ([], [], [])
+
+            # 插入第一条 in_progress 轮次成功
+            await connection.exec_driver_sql(
+                "INSERT INTO quiz_rounds (id, user_id, course_id, kind, status) "
+                "VALUES ('55555555-5555-5555-5555-555555555551', '11111111-1111-1111-1111-111111111111', "
+                "'22222222-2222-2222-2222-222222222222', 'quiz', 'in_progress')"
+            )
+            # 插入第二条同 (user, course, kind) 的 in_progress 轮次必须撞部分唯一索引
+            with pytest.raises(sa.exc.IntegrityError):
+                await connection.exec_driver_sql(
+                    "INSERT INTO quiz_rounds (id, user_id, course_id, kind, status) "
+                    "VALUES ('55555555-5555-5555-5555-555555555552', '11111111-1111-1111-1111-111111111111', "
+                    "'22222222-2222-2222-2222-222222222222', 'quiz', 'in_progress')"
+                )
+            # abandoned 轮次不冲突
+            await connection.exec_driver_sql(
+                "INSERT INTO quiz_rounds (id, user_id, course_id, kind, status) "
+                "VALUES ('55555555-5555-5555-5555-555555555553', '11111111-1111-1111-1111-111111111111', "
+                "'22222222-2222-2222-2222-222222222222', 'quiz', 'abandoned')"
+            )
     finally:
         await engine.dispose()
 

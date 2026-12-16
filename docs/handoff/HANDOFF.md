@@ -5,7 +5,7 @@
 > **不在本文的东西**：部署发版 → `docs/ops/DEPLOY.md`；规则 vs LLM 边界 → `docs/design/rule-vs-llm-boundary.md`；
 > 概念驱动调度 → `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；历史快照与逐提交证据 → `docs/plans/HANDOFF-archive-2026-12.md`；
 > 所有文档的时效台账 → `docs/README.md`。
-> **最后核对 2026-12-16**：M1a（`v0.10.0` + `v0.10.1` 已上线，生产库 41/41 节点 0-NULL 校验通过）与 M1b（step-3 `uq_content_tree_course_identity_key` 唯一索引、`concept_anchors` 多锚点表、离线增量概念抽取服务/CLI、D7 概念改名/合并/删除与 §5 观测 API）已完成并准备发版 `v0.11.0`；下一步为 M1d（`quiz_round` 轮次与去前端锁）→ M1c（概念级 FSRS 调度切换）。
+> **最后核对 2026-12-17**：M1a（`v0.10.0`/`v0.10.1`）、M1b（`v0.11.0`）与 M1d（`quiz_rounds` 轮次表、服务端条件原子防重提交 409、归档防死锁收敛与移除前端 24h localStorage 已答锁，准备发版 `v0.12.0`）均已完成；下一步为最后阶段 M1c（概念级 FSRS + 04:00 日切调度切换与影子对账）。
 
 ## 0. 一句话现状
 

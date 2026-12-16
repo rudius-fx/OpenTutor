@@ -5,6 +5,7 @@ from models.course import Course
 from models.content import CourseContentTree, ContentSyncRun, ContentSourceAlias
 from models.preference import UserPreference, PreferenceSignal
 from models.practice import PracticeProblem, PracticeResult
+from models.quiz_round import QuizRound, QuizRoundItem
 from models.problem_srs import ProblemSRS
 from models.device_token import DevicePairingCode, DeviceToken
 from models.memory import ConversationMemory
@@ -37,6 +38,8 @@ __all__ = [
     "PreferenceSignal",
     "PracticeProblem",
     "PracticeResult",
+    "QuizRound",
+    "QuizRoundItem",
     "ProblemSRS",
     "DevicePairingCode",
     "DeviceToken",
