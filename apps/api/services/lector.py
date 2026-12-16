@@ -288,26 +288,13 @@ async def record_review_outcome(
     recalled_correctly: bool,
 ) -> None:
     """委托给 ConceptMastery 唯一写者 services.loom_mastery 记录概念复习结果。"""
-    from services.loom_mastery import update_concept_mastery
+    from services.loom_mastery import record_lector_review_outcome
 
-    node_result = await db.execute(
-        select(KnowledgeNode).where(KnowledgeNode.id == concept_id)
-    )
-    node = node_result.scalars().first()
-    if node is None:
-        logger.warning(
-            "record_review_outcome: no KnowledgeNode for user=%s concept=%s",
-            user_id, concept_id,
-        )
-        return
-
-    mastery = await update_concept_mastery(
+    mastery = await record_lector_review_outcome(
         db,
-        user_id,
-        node.name,
-        node.course_id,
-        correct=recalled_correctly,
+        user_id=user_id,
         concept_id=concept_id,
+        recalled_correctly=recalled_correctly,
     )
     if mastery is not None:
         logger.info(

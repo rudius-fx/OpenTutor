@@ -585,6 +585,90 @@ async def apply_concept_srs_action(
     }
 
 
+async def record_lector_review_outcome(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    concept_id: uuid.UUID,
+    recalled_correctly: bool,
+    now: datetime | None = None,
+) -> ConceptMastery | None:
+    """供 services.lector.record_review_outcome 委托的单写者入口（无存量 mastery 直接返回，答错不触发父概念巩固）。"""
+    result = await db.execute(
+        select(ConceptMastery).where(
+            ConceptMastery.user_id == user_id,
+            ConceptMastery.knowledge_node_id == concept_id,
+        )
+    )
+    mastery = result.scalar_one_or_none()
+    if mastery is None:
+        logger.warning(
+            "record_review_outcome: no ConceptMastery for user=%s concept=%s",
+            user_id, concept_id,
+        )
+        return None
+
+    from services.spaced_repetition.fsrs import FSRSCard, review_card as fsrs_review
+
+    now_dt = as_utc(now) if now is not None else datetime.now(timezone.utc)
+    fsrs_rating = 3 if recalled_correctly else 1
+    prev_reps = mastery.practice_count if isinstance(mastery.practice_count, int) else 0
+    prev_wrong = mastery.wrong_count if isinstance(mastery.wrong_count, int) else 0
+    raw_diff = getattr(mastery, "fsrs_difficulty", None)
+    cur_diff = float(raw_diff) if isinstance(raw_diff, (int, float)) and raw_diff > 0 else 5.0
+    raw_stab = getattr(mastery, "stability_days", None)
+    cur_stab = float(raw_stab) if isinstance(raw_stab, (int, float)) and raw_stab > 0 else 1.0
+
+    fsrs_card = FSRSCard(
+        difficulty=cur_diff,
+        stability=cur_stab,
+        reps=prev_reps,
+        lapses=prev_wrong,
+        last_review=mastery.last_practiced_at if isinstance(mastery.last_practiced_at, datetime) else None,
+        state="review" if prev_reps > 0 else "new",
+    )
+    updated_card, review_log = fsrs_review(fsrs_card, fsrs_rating, now_dt)
+
+    mastery.stability_days = updated_card.stability
+    mastery.fsrs_difficulty = (
+        updated_card.difficulty
+        if isinstance(getattr(updated_card, "difficulty", None), (int, float))
+        else cur_diff
+    )
+    mastery.last_practiced_at = now_dt
+    mastery.practice_count = prev_reps + 1
+
+    if recalled_correctly:
+        mastery.correct_count = (mastery.correct_count if isinstance(mastery.correct_count, int) else 0) + 1
+        cur_score = mastery.mastery_score if isinstance(mastery.mastery_score, (int, float)) else 0.0
+        mastery.mastery_score = min(1.0, cur_score + 0.1 * (1.0 - cur_score))
+        mastery.learning_step = 0
+        mastery.retry_at = None
+        sched_days = review_log.scheduled_days if isinstance(getattr(review_log, "scheduled_days", None), int) else 1
+        mastery.due_date = due_date_from_scheduled_days(now_dt, sched_days)
+        mastery.next_review_at = updated_card.due
+    else:
+        mastery.wrong_count = prev_wrong + 1
+        cur_score = mastery.mastery_score if isinstance(mastery.mastery_score, (int, float)) else 0.0
+        mastery.mastery_score = max(0.0, cur_score - 0.1)
+        raw_step = getattr(mastery, "learning_step", 0)
+        prev_step = raw_step if isinstance(raw_step, int) else 0
+        next_step = 1 if prev_step == 0 else 2
+        retry_at = now_dt + timedelta(minutes=LEARNING_STEP_MINUTES.get(next_step, 10))
+        mastery.learning_step = next_step
+        mastery.retry_at = retry_at
+        mastery.due_date = study_day_for(retry_at)
+        mastery.next_review_at = retry_at
+
+    node_result = await db.execute(select(KnowledgeNode).where(KnowledgeNode.id == concept_id))
+    node = node_result.scalar_one_or_none()
+    if node and recalled_correctly:
+        await _consolidate_mastered_concepts(db, user_id, node.course_id, concept_id)
+
+    await db.flush()
+    return mastery
+
+
 async def record_concept_review_rating(
     db: AsyncSession,
     *,

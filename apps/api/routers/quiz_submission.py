@@ -372,13 +372,15 @@ async def submit_answer(
     # 防止刚写入的新错题或新冷却时间污染本次 fresh/repeat/degraded 判定。
     from services.loom_mastery import (
         classify_problem_evidence_mode,
+        extract_problem_concept_names,
         record_problem_concept_evidence,
     )
 
-    concept_evidence_mode = await classify_problem_evidence_mode(
-        db,
-        user_id=user.id,
-        problem=problem,
+    kp_list = extract_problem_concept_names(problem.knowledge_points)
+    concept_evidence_mode = (
+        await classify_problem_evidence_mode(db, user_id=user.id, problem=problem)
+        if kp_list
+        else "fresh"
     )
 
     db.add(pr)
@@ -412,7 +414,7 @@ async def submit_answer(
         warnings.append("progress_update_failed")
 
     # Update LOOM concept mastery via single writer (only primary concept advances schedule)
-    if problem.knowledge_points:
+    if kp_list:
         try:
             await record_problem_concept_evidence(
                 db,
