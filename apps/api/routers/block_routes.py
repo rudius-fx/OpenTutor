@@ -40,13 +40,41 @@ async def record_events(
     db: AsyncSession = Depends(get_db),
 ):
     """Accept a batch of block interaction events from the frontend."""
+    from sqlalchemy import select
+    from models.course import Course
     from services.block_decision.preference import record_block_event
 
-    recorded = 0
+    parsed_events: list[tuple[uuid.UUID, BlockEvent]] = []
+    skipped = 0
     for event in body.events:
         try:
             course_uuid = uuid.UUID(event.course_id)
         except ValueError:
+            skipped += 1
+            continue
+        parsed_events.append((course_uuid, event))
+
+    if not parsed_events:
+        return {"recorded": 0, "skipped": skipped}
+
+    candidate_course_ids = {cid for cid, _ in parsed_events}
+    valid_course_ids = set(
+        (
+            await db.execute(
+                select(Course.id).where(
+                    Course.user_id == user.id,
+                    Course.id.in_(candidate_course_ids),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    recorded = 0
+    for course_uuid, event in parsed_events:
+        if course_uuid not in valid_course_ids:
+            skipped += 1
             continue
         await record_block_event(
             db=db,
@@ -59,7 +87,7 @@ async def record_events(
         recorded += 1
 
     await db.commit()
-    return {"recorded": recorded}
+    return {"recorded": recorded, "skipped": skipped}
 
 
 class InterventionFeedback(BaseModel):

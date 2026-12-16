@@ -51,16 +51,17 @@ async def record_block_event(
     try:
         from models.preference import PreferenceSignal
 
-        signal = PreferenceSignal(
-            user_id=user_id,
-            course_id=course_id,
-            signal_type="behavior",
-            dimension=f"block_{event_type}",
-            value=block_type,
-            context=metadata or {},
-        )
-        db.add(signal)
-        await db.flush()
+        async with db.begin_nested():
+            signal = PreferenceSignal(
+                user_id=user_id,
+                course_id=course_id,
+                signal_type="behavior",
+                dimension=f"block_{event_type}",
+                value=block_type,
+                context=metadata or {},
+            )
+            db.add(signal)
+            await db.flush()
     except Exception as e:
         logger.warning("Failed to record block event: %s", e)
 
