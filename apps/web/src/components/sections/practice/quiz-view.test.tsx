@@ -2,16 +2,19 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
+  abandonQuizRound,
   archiveProblem,
   batchArchiveProblems,
+  getActiveQuizRound,
   getProblemDetail,
+  listPastQuizRounds,
   listProblems,
+  startQuizRound,
   submitAnswer,
   updateProblem,
   type AnswerResult,
   type QuizProblem,
 } from "@/lib/api";
-import { useQuizPersistence } from "./use-quiz-persistence";
 import { QuizView } from "./quiz-view";
 import { toast } from "sonner";
 
@@ -19,6 +22,10 @@ vi.mock("@/lib/api", () => ({
   listProblems: vi.fn(),
   extractQuiz: vi.fn().mockResolvedValue({ problems_created: 5 }),
   submitAnswer: vi.fn(),
+  startQuizRound: vi.fn(),
+  getActiveQuizRound: vi.fn(),
+  listPastQuizRounds: vi.fn(),
+  abandonQuizRound: vi.fn(),
   getProblemDetail: vi.fn(),
   updateProblem: vi.fn(),
   archiveProblem: vi.fn(),
@@ -65,11 +72,6 @@ vi.mock("@/components/shared/ai-feature-blocked", () => ({
   AiFeatureBlocked: () => <div data-testid="ai-blocked" />,
 }));
 
-vi.mock("./use-quiz-persistence", () => {
-  const persistence = { save: vi.fn(), load: vi.fn().mockReturnValue(null), clear: vi.fn() };
-  return { useQuizPersistence: () => persistence };
-});
-
 describe("QuizView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -78,7 +80,10 @@ describe("QuizView", () => {
       { id: "p2", question_type: "mc", question: "2 + 2 = ?", options: { a: "3", b: "4", c: "5" }, order_index: 1, difficulty_layer: 1, problem_metadata: {} },
     ]);
     vi.mocked(submitAnswer).mockReset().mockResolvedValue({ is_correct: true, correct_answer: "b", explanation: "Blue is correct.", prerequisite_gaps: [] });
-    vi.mocked(useQuizPersistence("test").load).mockReset().mockReturnValue(null);
+    vi.mocked(getActiveQuizRound).mockReset().mockResolvedValue(null);
+    vi.mocked(listPastQuizRounds).mockReset().mockResolvedValue([]);
+    vi.mocked(startQuizRound).mockReset();
+    vi.mocked(abandonQuizRound).mockReset();
   });
 
   const textProblem = (questionType: string, id = "text-1"): QuizProblem => ({
@@ -169,10 +174,25 @@ describe("QuizView", () => {
     expect(screen.queryByRole("button", { name: "quiz.text.submit" })).not.toBeInTheDocument();
   });
 
-  it("restores a saved text answer on the first question without resubmitting", async () => {
+  it("restores a saved text answer from active server round without resubmitting", async () => {
     vi.mocked(listProblems).mockResolvedValueOnce([textProblem("fill_blank")]);
-    vi.mocked(useQuizPersistence("test").load).mockReturnValueOnce({
-      currentIdx: 0, score: { correct: 1, total: 1 }, answeredMap: { "text-1": "Blue" }, consecutiveWrong: 0, savedAt: Date.now(),
+    vi.mocked(getActiveQuizRound).mockResolvedValueOnce({
+      id: "round-1",
+      course_id: "test",
+      kind: "quiz",
+      status: "in_progress",
+      total_count: 1,
+      answered_count: 1,
+      correct_count: 1,
+      items: [
+        {
+          problem_id: "text-1",
+          order_index: 0,
+          user_answer: "Blue",
+          is_correct: true,
+          answered_at: new Date().toISOString(),
+        },
+      ],
     });
     render(<QuizView courseId="test" />);
     const input = await screen.findByRole("textbox", { name: "quiz.text.ariaLabel" });
@@ -252,10 +272,25 @@ describe("QuizView", () => {
     expect(submitAnswer).toHaveBeenNthCalledWith(2, "multi-1", "a,b", expect.any(Number));
   });
 
-  it("restores a saved multi-select answer on the first question", async () => {
+  it("restores a saved multi-select answer from active server round", async () => {
     vi.mocked(listProblems).mockResolvedValueOnce([multiProblem]);
-    vi.mocked(useQuizPersistence("test").load).mockReturnValueOnce({
-      currentIdx: 0, score: { correct: 1, total: 1 }, answeredMap: { "multi-1": "B,A" }, consecutiveWrong: 0, savedAt: Date.now(),
+    vi.mocked(getActiveQuizRound).mockResolvedValueOnce({
+      id: "round-2",
+      course_id: "test",
+      kind: "quiz",
+      status: "in_progress",
+      total_count: 1,
+      answered_count: 1,
+      correct_count: 1,
+      items: [
+        {
+          problem_id: "multi-1",
+          order_index: 0,
+          user_answer: "B,A",
+          is_correct: true,
+          answered_at: new Date().toISOString(),
+        },
+      ],
     });
     render(<QuizView courseId="test" />);
     expect(await screen.findByRole("checkbox", { name: /Blue/ })).toBeChecked();

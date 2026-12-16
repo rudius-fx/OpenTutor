@@ -21,11 +21,19 @@ const mockCheckCourseNoteCoverage = vi.fn();
 const mockReconcileCourseChapters = vi.fn();
 const mockBatchCompleteCourseSolutions = vi.fn();
 const mockApplyProblemSrsAction = vi.fn();
+const mockGetActiveQuizRound = vi.fn();
+const mockListPastQuizRounds = vi.fn();
+const mockStartQuizRound = vi.fn();
+const mockAbandonQuizRound = vi.fn();
 
 vi.mock("@/lib/api", () => ({
   listProblems: (...args: unknown[]) => mockListProblems(...args),
   extractQuiz: vi.fn(),
   submitAnswer: (...args: unknown[]) => mockSubmitAnswer(...args),
+  getActiveQuizRound: (...args: unknown[]) => mockGetActiveQuizRound(...args),
+  listPastQuizRounds: (...args: unknown[]) => mockListPastQuizRounds(...args),
+  startQuizRound: (...args: unknown[]) => mockStartQuizRound(...args),
+  abandonQuizRound: (...args: unknown[]) => mockAbandonQuizRound(...args),
   getProblemDetail: (...args: unknown[]) => mockGetProblemDetail(...args),
   updateProblem: vi.fn(),
   archiveProblem: vi.fn(),
@@ -67,6 +75,8 @@ describe("QuizView Phase 2A features", () => {
     vi.clearAllMocks();
     sessionStorage.clear();
     localStorage.clear();
+    mockGetActiveQuizRound.mockReset().mockResolvedValue(null);
+    mockListPastQuizRounds.mockReset().mockResolvedValue([]);
   });
 
   it("renders imported badge, uncovered alert and lets user mark out_of_scope", async () => {
@@ -563,6 +573,38 @@ describe("QuizView Phase 2A features", () => {
       .mockResolvedValueOnce([childProblem, parentExtra])
       .mockResolvedValueOnce([otherChapterProblem]);
 
+    // D18/D19：唯一真相来自后端进行中轮次，而非 24h localStorage 锁
+    const activeRoundAfterSub = {
+      id: "round-flow-1",
+      course_id: "course-flow",
+      kind: "quiz" as const,
+      status: "in_progress" as const,
+      total_count: 2,
+      answered_count: 1,
+      correct_count: 1,
+      items: [
+        {
+          problem_id: "p-sub-1",
+          order_index: 0,
+          user_answer: "True",
+          is_correct: true,
+          answered_at: new Date().toISOString(),
+        },
+        {
+          problem_id: "p-parent-0",
+          order_index: 1,
+          user_answer: null,
+          is_correct: null,
+          answered_at: null,
+        },
+      ],
+    };
+    mockGetActiveQuizRound
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(activeRoundAfterSub)
+      .mockResolvedValueOnce(activeRoundAfterSub);
+    mockListPastQuizRounds.mockResolvedValue([]);
+
     mockSubmitAnswer.mockResolvedValueOnce({
       is_correct: true,
       correct_answer: "True",
@@ -572,20 +614,20 @@ describe("QuizView Phase 2A features", () => {
     const { rerender } = renderQuiz({ courseId: "course-flow", contentNodeId: "node-sub" });
     await waitFor(() => expect(screen.getByTestId("quiz-option-True")).toBeTruthy());
 
-    // 1. 在子章节做完 p-sub-1
+    // 1. 在子章节做完 p-sub-1（不写入任何 localStorage 24h 锁）
     fireEvent.click(screen.getByTestId("quiz-option-True"));
     await waitFor(() => expect(mockSubmitAnswer).toHaveBeenCalledWith("p-sub-1", "True", expect.any(Number)));
+    expect(localStorage.getItem("opentutor_quiz_answers_course-flow")).toBeNull();
 
-    // 2. 切回父章节（包含 p-sub-1 与 p-parent-0）：p-sub-1 仍保留已作答锁定状态
+    // 2. 切回父章节（服务端轮次仍进行中）：由后端轮次恢复 p-sub-1 已答并自动跳到未答的 p-parent-0
     rerender(
       <LocaleProvider>
         <QuizView courseId="course-flow" contentNodeId="node-parent" />
       </LocaleProvider>,
     );
     await waitFor(() => {
-      const trueBtn = screen.getByTestId("quiz-option-True") as HTMLButtonElement;
-      expect(trueBtn.disabled).toBe(true);
-      expect(trueBtn.getAttribute("aria-checked")).toBe("true");
+      expect(screen.getByTestId("quiz-round-bar")).toBeTruthy();
+      expect(screen.getByText("父章节自带判断题")).toBeTruthy();
     });
 
     // 3. 切到无关兄弟章节（仅含 p-other-9）：未被已作答状态污染
