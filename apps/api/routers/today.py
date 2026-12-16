@@ -100,3 +100,42 @@ async def get_today_queue(
         exclude_suspended=_unwrap_param(exclude_suspended),
         exclude_out_of_scope=_unwrap_param(exclude_out_of_scope),
     )
+
+
+@router.get(
+    "/shadow-diff",
+    summary="Read-only shadow diff between problem-level and concept-level queues",
+    description=(
+        "Run both problem-level and concept-level queue builders in 100% read-only mode "
+        "without changing any schedule or enabling concept scheduling, returning diff and observability metrics."
+    ),
+)
+async def get_today_shadow_diff(
+    limit: int = Query(200, ge=1, le=1000),
+    course_id: uuid.UUID | None = Query(None),
+    ahead_hours: int = Query(0, ge=0, le=168),
+    sprint: bool = Query(True),
+    budget_minutes: int | None = Query(None, ge=5, le=240),
+    max_per_concept: int | None = Query(None, ge=1, le=20),
+    course_quota: bool = Query(False),
+    exclude_suspended: bool = Query(True),
+    exclude_out_of_scope: bool = Query(True),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Build read-only shadow reconciliation report between problem and concept queues."""
+    from services.review.concept_queue import build_shadow_diff
+
+    return await build_shadow_diff(
+        db,
+        user_id=user.id,
+        limit=_unwrap_param(limit),
+        course_id=_unwrap_param(course_id),
+        ahead_hours=_unwrap_param(ahead_hours),
+        sprint=_unwrap_param(sprint),
+        budget_minutes=_unwrap_param(budget_minutes),
+        max_per_concept=_unwrap_param(max_per_concept),
+        course_quota=_unwrap_param(course_quota),
+        exclude_suspended=_unwrap_param(exclude_suspended),
+        exclude_out_of_scope=_unwrap_param(exclude_out_of_scope),
+    )
