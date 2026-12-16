@@ -5,6 +5,7 @@ import {
   abandonQuizRound,
   archiveProblem,
   batchArchiveProblems,
+  extractQuiz,
   getActiveQuizRound,
   getProblemDetail,
   listPastQuizRounds,
@@ -98,9 +99,11 @@ describe("QuizView", () => {
     vi.mocked(listProblems).mockResolvedValueOnce([textProblem(questionType)]);
     const user = userEvent.setup();
     render(<QuizView courseId="test" />);
-    const input = await screen.findByRole("textbox", { name: "quiz.text.ariaLabel" });
+    const input = await screen.findByRole("textbox", { name: questionType === "fill_blank" ? "quiz.fillBlank.ariaLabel" : "quiz.text.ariaLabel" });
     const submit = screen.getByRole("button", { name: "quiz.text.submit" });
+    expect(input).toHaveAccessibleDescription("Answer text-1");
     expect(input.tagName).toBe(questionType === "fill_blank" ? "INPUT" : "TEXTAREA");
+    expect(submit).toHaveClass("max-sm:min-h-[44px]", "max-sm:min-w-[44px]");
     expect(submit).toBeDisabled();
     await user.type(input, "   ");
     expect(submit).toBeDisabled();
@@ -122,7 +125,7 @@ describe("QuizView", () => {
     vi.mocked(submitAnswer).mockRejectedValueOnce(new Error("offline"));
     const user = userEvent.setup();
     render(<QuizView courseId="test" />);
-    const input = await screen.findByRole("textbox", { name: "quiz.text.ariaLabel" });
+    const input = await screen.findByRole("textbox", { name: questionType === "fill_blank" ? "quiz.fillBlank.ariaLabel" : "quiz.text.ariaLabel" });
     await user.type(input, "Blue");
     await user.click(screen.getByRole("button", { name: "quiz.text.submit" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("quiz.submitFailed");
@@ -195,7 +198,7 @@ describe("QuizView", () => {
       ],
     });
     render(<QuizView courseId="test" />);
-    const input = await screen.findByRole("textbox", { name: "quiz.text.ariaLabel" });
+    const input = await screen.findByRole("textbox", { name: "quiz.fillBlank.ariaLabel" });
     expect(input).toHaveValue("Blue");
     expect(input).toBeDisabled();
     expect(submitAnswer).not.toHaveBeenCalled();
@@ -231,8 +234,11 @@ describe("QuizView", () => {
     const user = userEvent.setup();
     render(<QuizView courseId="test" />);
     const blue = await screen.findByRole("checkbox", { name: /Blue/ });
+    expect(screen.getByRole("group", { name: "quiz.multiSelectOptions" })).toHaveAccessibleDescription(multiProblem.question);
     const red = screen.getByRole("checkbox", { name: /Red/ });
+    expect(red).toHaveClass("min-h-[44px]", "max-sm:min-w-[44px]");
     const submit = screen.getByRole("button", { name: "quiz.text.submit" });
+    expect(submit).toHaveClass("max-sm:min-h-[44px]", "max-sm:min-w-[44px]");
     expect(submit).toBeDisabled();
     await user.click(blue);
     await user.click(red);
@@ -312,7 +318,7 @@ describe("QuizView", () => {
 
   it("shows loading state initially", async () => {
     render(<QuizView courseId="test" />);
-    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "block.loading" })).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
     });
@@ -334,7 +340,8 @@ describe("QuizView", () => {
   it("has role=radiogroup for answer options", async () => {
     render(<QuizView courseId="test" />);
     await waitFor(() => screen.getByText("What color is the sky?"));
-    expect(screen.getByRole("radiogroup", { name: "quiz.answerOptions" })).toBeInTheDocument();
+    expect(screen.getByRole("radiogroup", { name: "quiz.answerOptions" })).toHaveAccessibleDescription("What color is the sky?");
+    expect(screen.getByRole("button", { name: "quiz.generate" })).toBeEnabled();
   });
 
   it("renders answer options as radio buttons", async () => {
@@ -342,6 +349,7 @@ describe("QuizView", () => {
     await waitFor(() => screen.getByText("What color is the sky?"));
     const radios = screen.getAllByRole("radio");
     expect(radios).toHaveLength(3);
+    expect(radios[0]).toHaveAccessibleName("A. Red");
   });
 
   it("selects option and submits answer on click", async () => {
@@ -411,6 +419,30 @@ describe("QuizView", () => {
     render(<QuizView courseId="test" />);
     await waitFor(() => screen.getByText("What color is the sky?"));
     expect(screen.getByText("Atmosphere")).toBeInTheDocument();
+  });
+
+  it("shows a distinct error when quiz generation fails", async () => {
+    vi.mocked(listProblems).mockResolvedValueOnce([]);
+    vi.mocked(extractQuiz).mockRejectedValueOnce(new Error("model offline"));
+
+    render(<QuizView courseId="test" />);
+    fireEvent.click(await screen.findByRole("button", { name: "quiz.generate" }));
+
+    const alert = await screen.findByTestId("quiz-generate-error");
+    expect(alert).toHaveTextContent("quiz.generateFailed");
+    expect(alert).toHaveTextContent("model offline");
+    expect(screen.queryByText(/quiz\.extract\.failed/)).not.toBeInTheDocument();
+    expect(screen.getByText("quiz.empty")).toBeInTheDocument();
+  });
+
+  it("shows quiz generation failure without replacing loaded questions", async () => {
+    vi.mocked(extractQuiz).mockRejectedValueOnce(new Error("model offline"));
+    render(<QuizView courseId="test" />);
+    await screen.findByText("What color is the sky?");
+    fireEvent.click(screen.getByRole("button", { name: "quiz.generate" }));
+
+    expect(await screen.findByTestId("quiz-generate-error")).toHaveTextContent("quiz.generateFailed");
+    expect(screen.getByText("What color is the sky?")).toBeInTheDocument();
   });
 
   it("shows error state with retry when loading fails", async () => {

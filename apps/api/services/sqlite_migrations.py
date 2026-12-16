@@ -23,8 +23,13 @@ import models  # noqa: F401  # 确保所有 ORM 模型已注册到 Base.metadata
 # still upgradeable — that is the whole point of a forward path. Only a revision
 # we have never heard of fails closed, because that could be a newer build's
 # schema and silently "upgrading" it would corrupt data.
-REVISION_HISTORY = ("sqlite_20261029_01", "sqlite_20261211_01", "sqlite_20261216_01")
-REVISION = "sqlite_20261216_02"
+REVISION_HISTORY = (
+    "sqlite_20261029_01",
+    "sqlite_20261211_01",
+    "sqlite_20261216_01",
+    "sqlite_20261216_02",
+)
+REVISION = "sqlite_20261217_01"
 KNOWN_REVISIONS = (*REVISION_HISTORY, REVISION)
 VERSION_TABLE = "opentutor_schema_version"
 
@@ -144,6 +149,8 @@ def _backup(connection):
         ):
             reader.backup(target)
     except BaseException:
+        # Drop a partial backup on every failure, including cancellation and
+        # KeyboardInterrupt, then re-raise the original error.
         destination.unlink(missing_ok=True)
         raise
     return str(destination)
@@ -188,12 +195,29 @@ def _rebuild(connection, table):
         )
 
     quote = connection.dialect.identifier_preparer.quote
+    if table.name == "user_preferences" and "updated_at" in columns:
+        # Keep the newest row for each identity before the generated-column
+        # unique key is applied. SQLite UNIQUE treats NULLs as distinct, so
+        # the old FOR UPDATE path could already have stored duplicates.
+        connection.exec_driver_sql(
+            "DELETE FROM user_preferences WHERE rowid IN ("
+            "SELECT rowid FROM ("
+            "SELECT rowid, ROW_NUMBER() OVER ("
+            "PARTITION BY user_id, dimension, scope, "
+            "COALESCE(course_id, ''), COALESCE(scene_type, '') "
+            "ORDER BY updated_at DESC, rowid DESC) AS rn "
+            "FROM user_preferences) WHERE rn > 1)"
+        )
     has_rows = (
         connection.exec_driver_sql(f"SELECT 1 FROM {quote(table.name)} LIMIT 1").first()
         is not None
     )
     names, values = [], []
     for column in table.c:
+        if column.computed is not None:
+            # SQLite fills GENERATED ALWAYS columns. Copying a value into
+            # them is rejected, and a scalar default would collapse course ids.
+            continue
         if column.name in columns:
             names.append(quote(column.name))
             values.append(quote(column.name))
@@ -245,6 +269,78 @@ def _rebuild(connection, table):
         index.create(connection, checkfirst=True)
 
 
+def _dedupe_learning_progress(connection):
+    """Drop duplicate progress rows before the per-node unique constraint.
+
+    SQLite rebuilds the table by copying every row. Two rows with the same
+    (user, course, content node) would abort that copy and roll the upgrade
+    back. NULL content_node_id values compare equal in GROUP BY, so course-level
+    duplicates collapse too.
+    """
+    inspector = sa.inspect(connection)
+    if "learning_progress" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("learning_progress")}
+    if not {"user_id", "course_id", "content_node_id"} <= columns:
+        return
+    connection.exec_driver_sql(
+        """
+        DELETE FROM learning_progress
+        WHERE rowid NOT IN (
+            SELECT keep_rowid FROM (
+                SELECT MIN(rowid) AS keep_rowid
+                FROM learning_progress
+                GROUP BY user_id, course_id, content_node_id
+            )
+        )
+        """
+    )
+
+
+_INGESTION_HASH_DEDUPE = sa.text(
+    """
+    UPDATE ingestion_jobs
+    SET content_hash = NULL
+    WHERE id IN (
+        SELECT id FROM (
+            SELECT id,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY user_id, course_id, content_hash
+                       ORDER BY CASE
+                           WHEN status IN ('completed', 'embedding') THEN 0
+                           ELSE 1
+                       END,
+                       created_at ASC,
+                       id ASC
+                   ) AS rn
+            FROM ingestion_jobs
+            WHERE content_hash IS NOT NULL
+              AND course_id IS NOT NULL
+        ) ranked
+        WHERE rn > 1
+    )
+    """
+)
+
+
+def release_duplicate_ingestion_hashes(connection) -> None:
+    """Keep one hash per (user, course) before the unique constraint is applied.
+
+    Completed and embedding rows win over failed ones. Extra hashes are
+    cleared rather than deleting jobs, which other tables still reference.
+    NULL course_id and NULL content_hash are left alone: the unique constraint
+    treats those NULLs as distinct.
+    """
+    inspector = sa.inspect(connection)
+    if "ingestion_jobs" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("ingestion_jobs")}
+    needed = {"id", "user_id", "course_id", "content_hash", "status", "created_at"}
+    if not needed <= columns:
+        return
+    connection.execute(_INGESTION_HASH_DEDUPE)
+
+
 def upgrade_schema(connection):
     """Upgrade inside a caller-owned write transaction with FK checks disabled."""
     missing, rebuild, indexes = schema_changes(connection)
@@ -258,7 +354,12 @@ def upgrade_schema(connection):
         return None
     tables = sa.inspect(connection).get_table_names()
     backup = _backup(connection) if tables else None
+    if "learning_progress" in rebuild:
+        _dedupe_learning_progress(connection)
     Base.metadata.create_all(connection)
+    # Clear duplicate hashes before rebuilding ingestion_jobs onto the
+    # (user_id, course_id, content_hash) unique constraint.
+    release_duplicate_ingestion_hashes(connection)
     for name in rebuild:
         _rebuild(connection, Base.metadata.tables[name])
     for index in indexes:
@@ -293,6 +394,7 @@ async def upgrade_sqlite(engine):
             await connection.commit()
             return backup
         except BaseException:
+            # Roll back even when the task is cancelled, then re-raise.
             await connection.rollback()
             raise
         finally:

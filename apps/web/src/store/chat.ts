@@ -50,6 +50,8 @@ interface ChatState {
   messagesByCourse: Record<string, ChatMessage[]>;
   sessionIds: Record<string, string>;
   sessionsByCourse: Record<string, ChatSessionSummary[]>;
+  /** True after loadSessions has confirmed the server session list for a course. */
+  sessionsResolvedByCourse: Record<string, boolean>;
   planProgressByCourse: Record<string, PlanProgressEvent | null>;
   messages: ChatMessage[];
   activePlan: PlanProgressEvent | null;
@@ -129,6 +131,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   messagesByCourse: {},
   sessionIds: {},
   sessionsByCourse: {},
+  sessionsResolvedByCourse: {},
   planProgressByCourse: {},
   messages: [],
   activePlan: null,
@@ -277,6 +280,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (cached && !options?.restoreLatest) {
       set((s) => ({
         sessionsByCourse: { ...s.sessionsByCourse, [courseId]: cached },
+        sessionsResolvedByCourse: { ...s.sessionsResolvedByCourse, [courseId]: true },
       }));
       return;
     }
@@ -290,6 +294,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       ttlCache.set(cacheKey, sessions, SESSIONS_TTL_MS);
       set((s) => ({
         sessionsByCourse: { ...s.sessionsByCourse, [courseId]: sessions },
+        sessionsResolvedByCourse: { ...s.sessionsResolvedByCourse, [courseId]: true },
       }));
 
       const currentSessionId = get().sessionIds[courseId];
@@ -505,6 +510,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
         blockTypes: wsState.spaceLayout?.blocks?.map((b) => b.type),
         dismissedBlockTypes: getDismissHistory(courseId),
       })) {
+        if (event.type === "session" && event.sessionId) {
+          const sessionId = event.sessionId;
+          set((s) => {
+            if (get()._abortController !== controller && s.sessionIds[courseId]) return s;
+            return { sessionIds: { ...s.sessionIds, [courseId]: sessionId } };
+          });
+        }
         if (!isCurrent()) return;
         if (event.type === "content") {
           assistantContent += event.content;

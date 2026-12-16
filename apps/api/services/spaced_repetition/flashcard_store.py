@@ -10,7 +10,7 @@ from collections.abc import Collection, Iterator, Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -195,7 +195,7 @@ async def get_owned_flashcard_batch_or_404(
     """按归属用户读取未归档闪卡批次，不存在抛 404。"""
     result = await db.execute(
         select(GeneratedAsset).where(
-            GeneratedAsset.batch_id == batch_id,
+            or_(GeneratedAsset.batch_id == batch_id, GeneratedAsset.id == batch_id),
             GeneratedAsset.user_id == user_id,
             GeneratedAsset.asset_type.in_(FLASHCARD_ASSET_TYPES),
             GeneratedAsset.is_archived.is_(False),

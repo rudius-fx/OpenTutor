@@ -5,7 +5,7 @@
 > **不在本文的东西**：部署发版 → `docs/ops/DEPLOY.md`；规则 vs LLM 边界 → `docs/design/rule-vs-llm-boundary.md`；
 > 概念驱动调度 → `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；历史快照与逐提交证据 → `docs/plans/HANDOFF-archive-2026-12.md`；
 > 所有文档的时效台账 → `docs/README.md`。
-> **最后核对 2026-12-17**：M1a（`v0.10.0`/`v0.10.1`）、M1b（`v0.11.0`）与 M1d（`quiz_rounds` 轮次表、服务端条件原子防重提交 409、归档防死锁收敛与移除前端 24h localStorage 已答锁，准备发版 `v0.12.0`）均已完成；下一步为最后阶段 M1c（概念级 FSRS + 04:00 日切调度切换与影子对账）。
+> **最后核对 2026-12-17**：M1a（`v0.10.0`/`v0.10.1`）、M1b（`v0.11.0`）、M1d（`v0.12.0`）以及上游同步至 `39fd008`（`v0.12.1`，含 FSRS 同日复习修复、`learning_progress`/`ingestion_jobs`/`user_preferences` 唯一索引与 SQLite 迁移 `sqlite_20261217_01`、安全与前端改进）均已完成；下一步为最后阶段 M1c（概念级 FSRS + 04:00 日切调度切换与影子对账）。
 
 ## 0. 一句话现状
 
@@ -28,7 +28,7 @@
 - 拉更新只从 `upstream`，推送只到 `origin`。
 - 永远不要 `git reset --hard upstream/main` —— 会静默丢掉 `dab833d`（以及后续所有改动）。
 - 合并上游用 `git merge upstream/main`，冲突优先保留本地 `problem_srs` 相关改动。
-- 分叉点：`upstream/main` 停在 `27ddd7d`，其后 117+ 个提交全是本 fork 的。
+- 最近上游同步点：`upstream/main` @ `39fd008`（2026-12-17 合入，共 35 commits）。
 
 ## 2. 决策纪要（D1–D12）
 

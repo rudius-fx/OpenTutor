@@ -688,17 +688,19 @@ export async function listGeneratedFlashcardBatches(courseId: string): Promise<G
 export async function reviewFlashcard(
   card: Flashcard,
   rating: number,
-  meta?: { batchId?: string; cardIndex?: number },
+  metaOrBatchId?: { batchId?: string; cardIndex?: number } | string | null,
+  cardIndexArg?: number | null,
 ): Promise<FlashcardReviewResult> {
-  const batch_id = meta?.batchId ?? card.batch_id;
-  const card_index = meta?.cardIndex ?? card.card_index;
+  const isMeta = typeof metaOrBatchId === "object" && metaOrBatchId !== null;
+  const batch_id = isMeta ? (metaOrBatchId.batchId ?? card.batch_id) : (metaOrBatchId ?? card.batch_id);
+  const card_index = isMeta ? (metaOrBatchId.cardIndex ?? card.card_index) : (cardIndexArg ?? card.card_index);
   return request("/flashcards/review", {
     method: "POST",
     body: JSON.stringify({
       card,
       rating,
-      ...(batch_id != null ? { batch_id } : {}),
-      ...(card_index != null ? { card_index } : {}),
+      batch_id: batch_id ?? null,
+      card_index: card_index ?? null,
     }),
   });
 }
