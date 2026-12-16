@@ -73,6 +73,12 @@ class CourseContentTree(Base):
 Index("ix_content_tree_search_vector", CourseContentTree.search_vector)
 Index("ix_content_tree_course_parent", CourseContentTree.course_id, CourseContentTree.parent_id)
 Index("ix_content_tree_course_order", CourseContentTree.course_id, CourseContentTree.order_index)
+Index(
+    "uq_content_tree_course_identity_key",
+    CourseContentTree.course_id,
+    CourseContentTree.identity_key,
+    unique=True,
+)
 
 
 class ContentSyncRun(Base):

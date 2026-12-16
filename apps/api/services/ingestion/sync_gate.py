@@ -197,7 +197,7 @@ async def inventory_references(
     if not node_ids:
         return {}
 
-    from models.knowledge_graph import KnowledgeNode
+    from models.knowledge_graph import ConceptAnchor, KnowledgeNode
     from models.practice import PracticeProblem
     from models.progress import LearningProgress
 
@@ -218,17 +218,34 @@ async def inventory_references(
         if bucket is not None:
             bucket["problems"] += int(count)
 
+    # 联合统计 KnowledgeNode 主绑定与 ConceptAnchor 多锚点绑定（按 (content_node_id, knowledge_node_id) 去重）
+    seen_knowledge_pairs: set[tuple[str, str]] = set()
     knowledge_rows = (
         await db.execute(
-            select(KnowledgeNode.content_node_id, func.count())
-            .where(KnowledgeNode.content_node_id.in_(ids))
-            .group_by(KnowledgeNode.content_node_id)
+            select(KnowledgeNode.content_node_id, KnowledgeNode.id).where(
+                KnowledgeNode.content_node_id.in_(ids)
+            )
         )
     ).all()
-    for node_id, count in knowledge_rows:
-        bucket = counts.get(str(node_id))
+    for node_id, kn_id in knowledge_rows:
+        if node_id is not None:
+            seen_knowledge_pairs.add((str(node_id), str(kn_id)))
+
+    anchor_rows = (
+        await db.execute(
+            select(ConceptAnchor.content_node_id, ConceptAnchor.knowledge_node_id).where(
+                ConceptAnchor.content_node_id.in_(ids)
+            )
+        )
+    ).all()
+    for node_id, kn_id in anchor_rows:
+        if node_id is not None:
+            seen_knowledge_pairs.add((str(node_id), str(kn_id)))
+
+    for node_id_str, _kn_id_str in seen_knowledge_pairs:
+        bucket = counts.get(node_id_str)
         if bucket is not None:
-            bucket["knowledge"] += int(count)
+            bucket["knowledge"] += 1
 
     # A progress row with no evidence is bookkeeping, not a binding worth
     # blocking a sync for: only rows that actually recorded study/quiz/FSRS work

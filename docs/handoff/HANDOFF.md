@@ -5,7 +5,7 @@
 > **不在本文的东西**：部署发版 → `docs/ops/DEPLOY.md`；规则 vs LLM 边界 → `docs/design/rule-vs-llm-boundary.md`；
 > 概念驱动调度 → `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；历史快照与逐提交证据 → `docs/plans/HANDOFF-archive-2026-12.md`；
 > 所有文档的时效台账 → `docs/README.md`。
-> **最后核对 2026-12-16**：M1a（内容树身份稳定原地 Upsert、409/force/dry_run 同步门禁、跨源匹配与别名表、四条建树路径写 key、软退役读/写过滤、幂等回填与 0-NULL 校验脚本）已在分支完成并准备发版；下一步为排查线上 `POST /api/blocks/events` 报错及推进 M1b–M1d。
+> **最后核对 2026-12-16**：M1a（`v0.10.0` + `v0.10.1` 已上线，生产库 41/41 节点 0-NULL 校验通过）与 M1b（step-3 `uq_content_tree_course_identity_key` 唯一索引、`concept_anchors` 多锚点表、离线增量概念抽取服务/CLI、D7 概念改名/合并/删除与 §5 观测 API）已完成并准备发版 `v0.11.0`；下一步为 M1d（`quiz_round` 轮次与去前端锁）→ M1c（概念级 FSRS 调度切换）。
 
 ## 0. 一句话现状
 
