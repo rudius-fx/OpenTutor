@@ -89,6 +89,7 @@ export function useQuizSession({
   const [submitting, setSubmitting] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [extractStatus, setExtractStatus] = useState<string | null>(null);
+  const [generateError, setGenerateError] = useState<string | null>(null);
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
   const [selectedOptions, setSelectedOptions] = useState<string[]>([]);
   const [answerInput, setAnswerInput] = useState<string>("");
@@ -168,6 +169,7 @@ export function useQuizSession({
     setAnswerInput("");
     setSubmitError(null);
     setExtractStatus(null);
+    setGenerateError(null);
   }, [scopeKey]);
 
   const hydrateFromRound = useCallback((round: QuizRoundDetail | null, items: QuizProblem[]) => {
@@ -303,8 +305,11 @@ export function useQuizSession({
     if (onExtractOverride) {
       setExtracting(true);
       setExtractStatus(null);
+      setGenerateError(null);
       try {
         await onExtractOverride();
+      } catch (error) {
+        setGenerateError(error instanceof Error ? error.message : "");
       } finally {
         setExtracting(false);
       }
@@ -313,6 +318,7 @@ export function useQuizSession({
 
     setExtracting(true);
     setExtractStatus(null);
+    setGenerateError(null);
     try {
       const layoutMode = useWorkspaceStore.getState().spaceLayout.mode ?? undefined;
       const mode = modeHint ?? layoutMode;
@@ -328,8 +334,8 @@ export function useQuizSession({
       pendingFocusNewestRef.current = true;
       await fetchData();
     } catch (error) {
-      const message = (error as Error).message;
-      setExtractStatus(`${t("quiz.extract.failed")} ${message}`);
+      const message = error instanceof Error ? error.message : "";
+      setGenerateError(message);
     } finally {
       setExtracting(false);
     }
@@ -765,6 +771,7 @@ export function useQuizSession({
     submitting,
     extracting,
     extractStatus,
+    generateError,
     selectedOption,
     selectedOptions,
     setSelectedOptions,

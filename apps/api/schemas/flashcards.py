@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class GenerateRequest(BaseModel):
     course_id: uuid.UUID
     content_node_id: uuid.UUID | None = None
-    count: int = 5
+    count: int = Field(default=5, ge=1, le=20)
     mode: str | None = None  # learning mode: course_following, self_paced, exam_prep, maintenance
 
 

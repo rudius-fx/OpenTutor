@@ -40,6 +40,7 @@ function resetStore() {
     messagesByCourse: {},
     sessionIds: {},
     sessionsByCourse: {},
+    sessionsResolvedByCourse: {},
     planProgressByCourse: {},
     messages: [],
     activePlan: null,
@@ -121,7 +122,16 @@ describe("useChatStore", () => {
       await useChatStore.getState().loadSessions("c1");
 
       expect(useChatStore.getState().sessionsByCourse["c1"]).toEqual(sessions);
+      expect(useChatStore.getState().sessionsResolvedByCourse.c1).toBe(true);
       expect(useChatStore.getState().isLoadingSessions).toBe(false);
+    });
+
+    it("does not treat a failed load as an empty session list", async () => {
+      mockListChatSessions.mockRejectedValueOnce(new Error("offline"));
+
+      await useChatStore.getState().loadSessions("c1", { restoreLatest: true });
+
+      expect(useChatStore.getState().sessionsResolvedByCourse.c1).toBeUndefined();
     });
   });
 
@@ -165,12 +175,22 @@ describe("useChatStore", () => {
       expect(useChatStore.getState().errorCategory).toBeNull();
     });
 
+    it("records the session id before the stream finishes", async () => {
+      mockStreamChat.mockReturnValueOnce((async function* () {
+        yield { type: "session" as const, sessionId: "session-early" };
+        throw new DOMException("aborted", "AbortError");
+      })());
+
+      await useChatStore.getState().sendMessage("c1", "hello");
+
+      expect(useChatStore.getState().sessionIds.c1).toBe("session-early");
+    });
+
     it("emits a warning UI event when the stream emits a warning", async () => {
       const received: string[] = [];
       const unsubscribe = subscribeUiEvents((event) => {
         if (event.type === "warning") received.push(event.message);
       });
-
       mockStreamChat.mockReturnValueOnce((async function* () {
         yield {
           type: "warning" as const,

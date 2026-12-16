@@ -4,8 +4,8 @@ import { FlashcardView } from "./flashcard-view";
 
 function freshCards() {
   return [
-    { id: "c1", front: "What is 2+2?", back: "4", interval: 1, ease_factor: 2.5, repetitions: 0 },
-    { id: "c2", front: "Capital of France?", back: "Paris", interval: 1, ease_factor: 2.5, repetitions: 0 },
+    { id: "c1", front: "What is 2+2?", back: "4", interval: 1, ease_factor: 2.5, repetitions: 0, batch_id: "batch-1", card_index: 0 },
+    { id: "c2", front: "Capital of France?", back: "Paris", interval: 1, ease_factor: 2.5, repetitions: 0, batch_id: "batch-1", card_index: 1 },
   ];
 }
 
@@ -78,7 +78,7 @@ describe("FlashcardView", () => {
 
   it("renders loading state initially", async () => {
     render(<FlashcardView courseId="test-course" />);
-    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "block.loading" })).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
     });
@@ -139,7 +139,10 @@ describe("FlashcardView", () => {
 
     await waitFor(() => {
       expect(reviewFlashcard).toHaveBeenCalledWith(
-        expect.objectContaining({ id: "c1", front: "What is 2+2?" }), 3
+        expect.objectContaining({ id: "c1", front: "What is 2+2?", batch_id: "batch-1", card_index: 0 }),
+        3,
+        "batch-1",
+        0,
       );
     });
 
@@ -205,6 +208,8 @@ describe("FlashcardView", () => {
           card_index: 0,
         }),
         3,
+        "batch-auto-1",
+        0,
       );
     });
   });
@@ -285,6 +290,8 @@ describe("FlashcardView", () => {
       expect(api.reviewFlashcard).toHaveBeenCalledWith(
         expect.objectContaining({ batch_id: "b1", card_index: 2 }),
         3,
+        "b1",
+        2,
       );
     });
 
@@ -397,6 +404,8 @@ describe("FlashcardView", () => {
       expect(api.reviewFlashcard).toHaveBeenCalledWith(
         expect.objectContaining({ id: "c-null", content_node_id: null }),
         3,
+        "batch-auto-1",
+        0,
       );
     });
   });

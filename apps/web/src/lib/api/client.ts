@@ -92,9 +92,18 @@ export async function parseApiError(res: Response): Promise<ApiError> {
 const MAX_RETRIES = 4;
 const MAX_429_RETRIES = 1;
 const RETRY_BASE_MS = 1500;
+const IDEMPOTENT_METHODS = new Set(["GET", "HEAD"]);
 
 function isRetryable(status: number): boolean {
   return status >= 500 || status === 429;
+}
+
+function requestMethod(options?: RequestInit): string {
+  return (options?.method ?? "GET").toUpperCase();
+}
+
+function isIdempotentMethod(method: string): boolean {
+  return IDEMPOTENT_METHODS.has(method);
 }
 
 function isNetworkTypeError(err: TypeError): boolean {
@@ -104,6 +113,25 @@ function isNetworkTypeError(err: TypeError): boolean {
     err.message === "Failed to fetch" ||
     err.message.includes("NetworkError")
   );
+}
+
+function callerAbortError(): DOMException {
+  return new DOMException("The operation was aborted.", "AbortError");
+}
+
+async function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (signal?.aborted) throw callerAbortError();
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(callerAbortError());
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function retryDelay(attempt: number, retryAfterHeader?: string | null): number {
@@ -148,9 +176,12 @@ async function fetchWithRetry(
   includeJsonContentType: boolean,
 ): Promise<Response> {
   const { silent, ...fetchOptions } = options ?? {};
+  const retryable = isIdempotentMethod(requestMethod(fetchOptions));
+  const callerSignal = fetchOptions.signal;
   let lastError: Error | undefined;
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (callerSignal?.aborted) throw callerAbortError();
     try {
       // Built per attempt on purpose: `apiFetch` may have refreshed the token
       // in between, and headers created once outside the loop would be stale.
@@ -162,11 +193,9 @@ async function fetchWithRetry(
       if (!res.ok) {
         const err = await parseApiError(res);
         const maxAttempts = res.status === 429 ? MAX_429_RETRIES : MAX_RETRIES;
-        if (attempt < maxAttempts && isRetryable(res.status)) {
+        if (retryable && attempt < maxAttempts && isRetryable(res.status)) {
           lastError = err;
-          await new Promise((r) =>
-            setTimeout(r, retryDelay(attempt, res.headers.get("Retry-After"))),
-          );
+          await sleep(retryDelay(attempt, res.headers.get("Retry-After")), callerSignal);
           continue;
         }
         notifyApiError(err, silent);
@@ -175,24 +204,27 @@ async function fetchWithRetry(
 
       return res;
     } catch (err) {
-      // Abort errors are retryable (request timed out)
-      if (err instanceof DOMException && err.name === "AbortError" && attempt < MAX_RETRIES) {
+      if (callerSignal?.aborted) {
+        throw err instanceof Error ? err : callerAbortError();
+      }
+      // Abort errors from apiFetch's own timeout are retryable on idempotent methods
+      if (retryable && err instanceof DOMException && err.name === "AbortError" && attempt < MAX_RETRIES) {
         lastError = new TypeError("Request timed out");
-        await new Promise((r) => setTimeout(r, retryDelay(attempt)));
+        await sleep(retryDelay(attempt), callerSignal);
         continue;
       }
       // Network errors (fetch throws TypeError for network failures).
       // Only retry genuine network errors, not JSON.parse or other TypeErrors.
-      if (err instanceof TypeError && attempt < MAX_RETRIES && isNetworkTypeError(err)) {
+      if (retryable && err instanceof TypeError && attempt < MAX_RETRIES && isNetworkTypeError(err)) {
         lastError = err;
-        await new Promise((r) => setTimeout(r, retryDelay(attempt)));
+        await sleep(retryDelay(attempt), callerSignal);
         continue;
       }
       throw err;
     }
   }
 
-  throw lastError!;
+  throw lastError ?? new TypeError("Request failed");
 }
 
 export async function request<T>(path: string, options?: ApiRequestOptions): Promise<T> {
