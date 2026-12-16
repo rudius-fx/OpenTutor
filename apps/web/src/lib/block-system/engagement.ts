@@ -17,8 +17,10 @@ export interface EngagementEvent {
 const eventBuffer: EngagementEvent[] = [];
 let flushTimer: ReturnType<typeof setInterval> | null = null;
 let unloadListenerAdded = false;
+let consecutiveFailures = 0;
 
 const FLUSH_INTERVAL_MS = 30_000;
+const MAX_RETRY_FAILURES = 2;
 
 async function flushEvents(): Promise<void> {
   if (eventBuffer.length === 0) return;
@@ -29,9 +31,11 @@ async function flushEvents(): Promise<void> {
       body: JSON.stringify({ events: batch }),
       silent: true,
     });
+    consecutiveFailures = 0;
   } catch {
-    // 尽力而为：失败后重新入队（超出上限则丢弃避免内存膨胀）
-    if (eventBuffer.length < 100) {
+    consecutiveFailures += 1;
+    // 尽力而为：连续失败超过阈值直接丢弃坏批次，避免失效 course_id 造成无限重传风暴
+    if (consecutiveFailures <= MAX_RETRY_FAILURES && eventBuffer.length < 100) {
       eventBuffer.push(...batch);
     }
   }
