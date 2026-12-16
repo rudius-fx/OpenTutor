@@ -179,3 +179,44 @@ def test_database_does_not_import_models():
         elif isinstance(node, ast.ImportFrom) and node.module:
             if node.module == "models" or node.module.startswith("models."):
                 raise AssertionError("database.py 不得导入 models，请在 app_lifecycle / sqlite_migrations 按需注册")
+
+
+def test_concept_mastery_single_writer_boundary():
+    """M1c §9.7：ConceptMastery 仅允许由 services/loom_mastery.py 写入（实例化或 insert/update/delete）。"""
+    allowed_writers = {
+        "services/loom_mastery.py",
+        "models/knowledge_graph.py",
+    }
+    write_call_names = {"insert", "update", "delete", "sa_delete", "sa_update", "sa_insert"}
+    violations: list[str] = []
+
+    for rel, path in _iter_api_source_files():
+        if rel in allowed_writers:
+            continue
+        tree = _parse_ast(path, rel)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            # 1) 直接实例化 ConceptMastery(...)
+            if isinstance(node.func, ast.Name) and node.func.id == "ConceptMastery":
+                violations.append(f"{rel}:{node.lineno} 直接实例化 ConceptMastery(...)")
+            elif isinstance(node.func, ast.Attribute) and node.func.attr == "ConceptMastery":
+                violations.append(f"{rel}:{node.lineno} 直接实例化 ConceptMastery(...)")
+            # 2) insert/update/delete(ConceptMastery)
+            func_name = (
+                node.func.id
+                if isinstance(node.func, ast.Name)
+                else (node.func.attr if isinstance(node.func, ast.Attribute) else None)
+            )
+            if func_name in write_call_names and node.args:
+                first = node.args[0]
+                is_cm = (isinstance(first, ast.Name) and first.id == "ConceptMastery") or (
+                    isinstance(first, ast.Attribute) and first.attr == "ConceptMastery"
+                )
+                if is_cm:
+                    violations.append(f"{rel}:{node.lineno} 直接执行 {func_name}(ConceptMastery)")
+
+    assert not violations, (
+        "检测到 ConceptMastery 越界写操作，请统一收口至 services/loom_mastery.py：\n"
+        + "\n".join(violations)
+    )

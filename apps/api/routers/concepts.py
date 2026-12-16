@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -121,5 +121,34 @@ async def delete_course_concept(
 ):
     await get_course_or_404(db, course_id, user_id=user.id)
     result = await delete_concept(db, course_id=course_id, concept_id=concept_id)
+    await db.commit()
+    return result
+
+
+class ConceptSrsActionRequest(BaseModel):
+    action: Literal["easy", "suspend", "resume"]
+
+
+@router.post(
+    "/{course_id}/concepts/{concept_id}/srs-action",
+    summary="Apply concept-level SRS action (easy / suspend / resume)",
+)
+async def concept_srs_action(
+    course_id: uuid.UUID,
+    concept_id: uuid.UUID,
+    body: ConceptSrsActionRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from services.loom_mastery import apply_concept_srs_action
+
+    await get_course_or_404(db, course_id, user_id=user.id)
+    result = await apply_concept_srs_action(
+        db,
+        user_id=user.id,
+        course_id=course_id,
+        concept_id=concept_id,
+        action=body.action,
+    )
     await db.commit()
     return result

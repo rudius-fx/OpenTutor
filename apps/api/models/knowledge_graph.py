@@ -8,9 +8,9 @@ and inter-concept relationships (prerequisite, related, confused_with).
 
 import uuid
 from typing import Optional
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import String, DateTime, ForeignKey, Float, Integer, Boolean, Text, Index, func, UniqueConstraint
+from sqlalchemy import String, Date, DateTime, ForeignKey, Float, Integer, Boolean, Text, Index, func, UniqueConstraint
 from models.compat import CompatUUID, CompatJSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -116,6 +116,16 @@ class ConceptMastery(Base):
     last_practiced_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     next_review_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     stability_days: Mapped[float] = mapped_column(Float, default=0.0)
+
+    # M1c: 日粒度排期真相、会话重试阶梯、持久化 FSRS 难度、降级观测与概念级暂停
+    due_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    learning_step: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    retry_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    fsrs_difficulty: Mapped[float] = mapped_column(Float, default=5.0, server_default="5.0")
+    degraded_evidence_streak: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    needs_variant: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    review_suspended: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    suspended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(

@@ -45,6 +45,53 @@ async def _load_problem_srs(
     return result.scalar_one_or_none()
 
 
+async def _maybe_sync_primary_concept_easy(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    problem: PracticeProblem,
+    now: datetime,
+) -> None:
+    """当课程启用概念调度且题目关联主概念时，独立联动概念级 Easy（由概念层独立做同日防护）。"""
+    from config import settings
+    from models.course import Course
+    from services.loom_mastery import (
+        apply_concept_srs_action,
+        extract_problem_concept_names,
+        resolve_knowledge_node,
+    )
+
+    kp_list = extract_problem_concept_names(problem.knowledge_points)
+    if not kp_list:
+        return
+
+    course = (
+        await db.execute(select(Course).where(Course.id == problem.course_id))
+    ).scalars().first()
+    meta = course.metadata_ if (course is not None and isinstance(course.metadata_, dict)) else {}
+    raw_flag = meta.get("concept_scheduling_enabled")
+    enabled = raw_flag if isinstance(raw_flag, bool) else settings.concept_scheduling_enabled
+    if not enabled:
+        return
+
+    node = await resolve_knowledge_node(
+        db,
+        course_id=problem.course_id,
+        concept_name=kp_list[0],
+    )
+    if node is None:
+        return
+
+    await apply_concept_srs_action(
+        db,
+        user_id=user_id,
+        course_id=problem.course_id,
+        concept_id=node.id,
+        action="easy",
+        now=now,
+    )
+
+
 async def apply_problem_srs_action(
     db: AsyncSession,
     *,
@@ -86,6 +133,7 @@ async def apply_problem_srs_action(
         )
 
         if same_day:
+            await _maybe_sync_primary_concept_easy(db, user_id=user_id, problem=problem, now=now_dt)
             return {
                 "problem_id": problem.id,
                 "action": "easy",
@@ -113,6 +161,7 @@ async def apply_problem_srs_action(
             now_dt,
             rating=4,
         )
+        await _maybe_sync_primary_concept_easy(db, user_id=user_id, problem=problem, now=now_dt)
         updated_srs = await _load_problem_srs(db, user_id=user_id, problem_id=problem.id)
         return {
             "problem_id": problem.id,

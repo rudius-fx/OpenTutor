@@ -235,3 +235,65 @@ def test_known_revisions_are_ordered_and_end_with_the_head():
     for revision in KNOWN_REVISIONS:
         assert sqlite_migrations.is_supported_revision(revision)
     assert not sqlite_migrations.is_supported_revision("something-else")
+
+
+@pytest.mark.asyncio
+async def test_upgrade_from_20261217_01_preserves_existing_concept_mastery_rows(tmp_path):
+    """Upgrading from sqlite_20261217_01 -> sqlite_20261217_02 adds M1c columns without losing rows."""
+    path = tmp_path / "stamped-20261217-01.db"
+    _legacy_schema(path, drop_identity_columns=False, drop_m1b_schema=False, drop_m1d_schema=False)
+
+    # 插入一条存量 KnowledgeNode + ConceptMastery，并删除 M1c 新增 8 列模拟 sqlite_20261217_01
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "INSERT INTO knowledge_nodes (id, course_id, name, canonical_name) "
+            "VALUES ('66666666-6666-6666-6666-666666666661', '22222222-2222-2222-2222-222222222222', "
+            "'指针', '指针')"
+        )
+        conn.execute(
+            "INSERT INTO concept_mastery (id, user_id, knowledge_node_id, mastery_score, practice_count, correct_count, wrong_count, stability_days) "
+            "VALUES ('77777777-7777-7777-7777-777777777771', '11111111-1111-1111-1111-111111111111', "
+            "'66666666-6666-6666-6666-666666666661', 0.65, 3, 2, 1, 2.5)"
+        )
+        for col in (
+            "due_date",
+            "learning_step",
+            "retry_at",
+            "fsrs_difficulty",
+            "degraded_evidence_streak",
+            "needs_variant",
+            "review_suspended",
+            "suspended_at",
+        ):
+            conn.execute(f"ALTER TABLE concept_mastery DROP COLUMN {col}")
+    _stamp(path, "sqlite_20261217_01")
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+    try:
+        backup = await upgrade_sqlite(engine)
+        assert backup
+
+        async with engine.begin() as connection:
+            assert await connection.run_sync(current_revision) == REVISION
+            missing, rebuild, indexes = await connection.run_sync(sqlite_migrations.schema_changes)
+            assert (missing, rebuild, indexes) == ([], [], [])
+
+            row = (
+                await connection.exec_driver_sql(
+                    "SELECT mastery_score, practice_count, stability_days, due_date, "
+                    "learning_step, fsrs_difficulty, degraded_evidence_streak, needs_variant, review_suspended "
+                    "FROM concept_mastery WHERE id = '77777777-7777-7777-7777-777777777771'"
+                )
+            ).first()
+            assert row is not None
+            assert row[0] == pytest.approx(0.65)
+            assert row[1] == 3
+            assert row[2] == pytest.approx(2.5)
+            assert row[3] is None
+            assert row[4] == 0
+            assert row[5] == pytest.approx(5.0)
+            assert row[6] == 0
+            assert bool(row[7]) is False
+            assert bool(row[8]) is False
+    finally:
+        await engine.dispose()
