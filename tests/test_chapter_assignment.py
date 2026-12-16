@@ -492,45 +492,59 @@ async def test_chapter_change_two_iron_laws_markdown_and_dispatch(chapter_assign
         )
         await db.commit()
 
-        # 路径 A：replace_markdown_content_nodes 覆写 c_notes.md：
-        # - 《字符串》同名保留 → 题目与闪卡必须无损回挂到新《字符串》节点
-        # - 《指针》改名为《指针与地址》→ 旧绑定解绑为 None（绝无悬空死 UUID），旧 batch.metadata_["content_node_id"] 被清理
-        # - 新增《结构体》章节 → 后续 reconcile 让原未归属结构体题/卡和改名孤儿指针题/卡自动归位！
+        # 路径 A：replace_markdown_content_nodes 覆写 c_notes.md（M1a 身份稳定 Upsert + 门禁）：
+        # - 《字符串》同名保留 → 原地更新保留原 ID，题目与闪卡绑定不动
+        # - 《指针》改名为《指针与地址》且正文重写 → 不带 force 触发门禁阻断；带 force=True 后旧节点软退役
+        # - 新增《结构体》章节 → 后续 reconcile 自动识别指向软退役节点的孤儿与原未归属题/卡并归位
+        from services.ingestion.dispatch import SyncGateBlockedError
+
+        updated_md = (
+            "# 第1章 C语言核心\n\n"
+            "## 字符串\n字符数组末尾为 '\\0' 构成字符串。\n\n"
+            "## 指针与地址\n指针保存变量的内存地址，通过解引用 * 访问。\n\n"
+            "## 结构体\n使用 struct 关键字定义结构体，用 . 访问成员。\n"
+        )
+        with pytest.raises(SyncGateBlockedError):
+            await replace_markdown_content_nodes(
+                db,
+                course_id=cid,
+                source_file="c_notes.md",
+                normalized_content=updated_md,
+                archive_old_problems=False,
+            )
+
         rep = await replace_markdown_content_nodes(
             db,
             course_id=cid,
             source_file="c_notes.md",
-            normalized_content=(
-                "# 第1章 C语言核心\n\n"
-                "## 字符串\n字符数组末尾为 '\\0' 构成字符串。\n\n"
-                "## 指针与地址\n指针保存变量的内存地址，通过解引用 * 访问。\n\n"
-                "## 结构体\n使用 struct 关键字定义结构体，用 . 访问成员。\n"
-            ),
+            normalized_content=updated_md,
             archive_old_problems=False,
+            force=True,
         )
         await db.commit()
 
-        assert rep["relinked_problems"] == 1  # 《字符串》无损回挂
-        assert rep["relinked_flashcards"] == 1  # 《字符串》闪卡无损回挂
+        assert rep["nodes_updated"] >= 2
+        assert rep["nodes_retired"] == 1
 
         new_nodes = (
-            await db.execute(select(CourseContentTree).where(CourseContentTree.course_id == cid))
+            await db.execute(
+                select(CourseContentTree).where(
+                    CourseContentTree.course_id == cid,
+                    CourseContentTree.retired_at.is_(None),
+                )
+            )
         ).scalars().all()
         by_title = {n.title: n.id for n in new_nodes}
         new_str_id = by_title["字符串"]
         new_ptr_id = by_title["指针与地址"]
         new_struct_id = by_title["结构体"]
 
-        # 改名章节的题目/闪卡已被安全清空，无悬空死 UUID
+        # 同名《字符串》原地保留原 ID；旧《指针》已软退役，后续 reconcile 会自动将其题目/闪卡归位到新章节
+        assert new_str_id == leaf_str_id
+        retired_ptr = await db.get(CourseContentTree, leaf_ptr_id)
+        assert retired_ptr is not None and retired_ptr.retired_at is not None
         p_str = await db.get(PracticeProblem, p_str_id)
-        p_ptr = await db.get(PracticeProblem, p_ptr_manual_id)
         assert p_str.content_node_id == new_str_id
-        assert p_ptr.content_node_id is None
-
-        asset = (await db.execute(select(GeneratedAsset).where(GeneratedAsset.batch_id == batch_id))).scalar_one()
-        assert "content_node_id" not in (asset.metadata_ or {})
-        assert asset.content["cards"][0]["content_node_id"] == str(new_str_id)
-        assert asset.content["cards"][2]["content_node_id"] is None
 
     # 调用 API 手动触发 reconcile-chapters（铁律 1+2 验证）
     with patch("services.content.chapter_assignment.get_llm_client", return_value=mock_client):
@@ -587,14 +601,23 @@ async def test_chapter_change_two_iron_laws_markdown_and_dispatch(chapter_assign
         await db.commit()
 
         refreshed_nodes = (
-            await db.execute(select(CourseContentTree).where(CourseContentTree.course_id == cid))
+            await db.execute(
+                select(CourseContentTree).where(
+                    CourseContentTree.course_id == cid,
+                    CourseContentTree.retired_at.is_(None),
+                )
+            )
         ).scalars().all()
         refreshed_by_title = {n.title: n.id for n in refreshed_nodes}
-        assert (await db.get(PracticeProblem, p_str_id)).content_node_id == refreshed_by_title["字符串"]
-        assert (await db.get(PracticeProblem, p_unassigned_id)).content_node_id == refreshed_by_title["结构体"]
-        # 《指针与地址》在本次 dispatch 中被删除，绑定被干净置为 None
-        assert (await db.get(PracticeProblem, p_ptr_manual_id)).content_node_id is None
+        assert refreshed_by_title["字符串"] == new_str_id
+        assert refreshed_by_title["结构体"] == new_struct_id
+        assert "指针与地址" not in refreshed_by_title
+        assert (await db.get(PracticeProblem, p_str_id)).content_node_id == new_str_id
+        assert (await db.get(PracticeProblem, p_unassigned_id)).content_node_id == new_struct_id
+        # 《指针与地址》在本次 dispatch 中被软退役（不硬删），其引用可恢复且不再出现在活跃树中
+        retired_ptr2 = await db.get(CourseContentTree, new_ptr_id)
+        assert retired_ptr2 is not None and retired_ptr2.retired_at is not None
+        assert (await db.get(PracticeProblem, p_ptr_manual_id)).content_node_id == new_ptr_id
         asset2 = (await db.execute(select(GeneratedAsset).where(GeneratedAsset.batch_id == batch_id))).scalar_one()
-        assert asset2.content["cards"][0]["content_node_id"] == str(refreshed_by_title["字符串"])
-        assert asset2.content["cards"][1]["content_node_id"] == str(refreshed_by_title["结构体"])
-        assert asset2.content["cards"][2]["content_node_id"] is None
+        assert asset2.content["cards"][0]["content_node_id"] == str(new_str_id)
+        assert asset2.content["cards"][1]["content_node_id"] == str(new_struct_id)

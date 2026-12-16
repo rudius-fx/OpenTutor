@@ -232,6 +232,8 @@ async def seed_demo_course(db: AsyncSession) -> bool:
     await db.flush()
 
     # Seed content tree
+    from services.ingestion.identity_match import stamp_node_identities
+
     for node_data in _CONTENT_TREE:
         node = CourseContentTree(
             course_id=course.id,
@@ -242,6 +244,7 @@ async def seed_demo_course(db: AsyncSession) -> bool:
             source_type="manual",
             metadata_={"is_demo": True},
         )
+        stamp_node_identities([node])
         db.add(node)
     await db.flush()
 

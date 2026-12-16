@@ -88,6 +88,7 @@ async def list_course_overview(
             CourseContentTree.course_id.label("course_id"),
             func.count(CourseContentTree.id).label("content_node_count"),
         )
+        .where(CourseContentTree.retired_at.is_(None))
         .group_by(CourseContentTree.course_id)
         .subquery()
     )
@@ -267,7 +268,10 @@ async def get_content_tree(course_id: uuid.UUID, user: User = Depends(get_curren
     await get_course_or_404(db, course_id, user_id=user.id)
     result = await db.execute(
         select(CourseContentTree)
-        .where(CourseContentTree.course_id == course_id)
+        .where(
+            CourseContentTree.course_id == course_id,
+            CourseContentTree.retired_at.is_(None),
+        )
         .order_by(CourseContentTree.level, CourseContentTree.order_index, CourseContentTree.created_at)
     )
     return _serialize_content_tree(result.scalars().all())
@@ -285,6 +289,7 @@ async def get_course_info(course_id: uuid.UUID, user: User = Depends(get_current
         select(CourseContentTree)
         .where(
             CourseContentTree.course_id == course_id,
+            CourseContentTree.retired_at.is_(None),
             CourseContentTree.content_category == "syllabus",
             CourseContentTree.content.isnot(None),
         )

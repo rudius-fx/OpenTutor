@@ -570,7 +570,10 @@ async def load_course_knowledge_nodes(
     """加载课程下用于覆盖核对的非空知识节点（默认排除考纲/日程等 INFO_CATEGORIES）。"""
     result = await db.execute(
         select(CourseContentTree)
-        .where(CourseContentTree.course_id == course_id)
+        .where(
+            CourseContentTree.course_id == course_id,
+            CourseContentTree.retired_at.is_(None),
+        )
         .order_by(CourseContentTree.level, CourseContentTree.order_index)
     )
     all_nodes = list(result.scalars().all())

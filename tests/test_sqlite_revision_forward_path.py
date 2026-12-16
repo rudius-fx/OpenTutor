@@ -65,6 +65,8 @@ def _legacy_schema(path, *, drop_identity_columns=True):
                 connection.exec_driver_sql(
                     f"ALTER TABLE course_content_tree DROP COLUMN {column}"
                 )
+            for table_name in ("content_sync_run", "content_source_alias"):
+                connection.exec_driver_sql(f"DROP TABLE IF EXISTS {table_name}")
     engine.dispose()
 
 
@@ -93,6 +95,13 @@ async def test_stamped_older_revision_is_upgraded_instead_of_refused(tmp_path):
                 )
             }
             assert {"identity_key", "content_sha", "retired_at"} <= columns
+            tables = {
+                row[0]
+                for row in await connection.exec_driver_sql(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            assert {"content_sync_run", "content_source_alias"} <= tables
             # New columns are nullable, so existing rows survive with NULL.
             row = (
                 await connection.exec_driver_sql(

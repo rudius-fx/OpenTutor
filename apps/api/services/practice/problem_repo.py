@@ -206,6 +206,7 @@ async def update_problem_fields(
                 select(CourseContentTree.id).where(
                     CourseContentTree.id == payload.content_node_id,
                     CourseContentTree.course_id == problem.course_id,
+                    CourseContentTree.retired_at.is_(None),
                 )
             )
             if node_result.scalar_one_or_none() is None:

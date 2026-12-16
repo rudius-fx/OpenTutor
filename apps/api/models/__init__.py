@@ -2,7 +2,7 @@
 
 from models.user import User
 from models.course import Course
-from models.content import CourseContentTree
+from models.content import CourseContentTree, ContentSyncRun, ContentSourceAlias
 from models.preference import UserPreference, PreferenceSignal
 from models.practice import PracticeProblem, PracticeResult
 from models.problem_srs import ProblemSRS
@@ -31,6 +31,8 @@ __all__ = [
     "User",
     "Course",
     "CourseContentTree",
+    "ContentSyncRun",
+    "ContentSourceAlias",
     "UserPreference",
     "PreferenceSignal",
     "PracticeProblem",

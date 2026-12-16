@@ -29,9 +29,11 @@ the same input always produces the same mapping.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import hashlib
 import re
 import unicodedata
+import uuid
 from dataclasses import dataclass, field
 
 # Similarity thresholds. Exposed so tests and callers can reason about them.
@@ -226,3 +228,24 @@ def match_nodes(old: list[MatchNode], new: list[MatchNode]) -> MatchOutcome:
 
     outcome.unmatched_new = [node.key for node in by_key.values() if node.key not in claimed]
     return outcome
+
+
+def new_identity_key() -> str:
+    """生成不透明的稳定身份键（绝不从标题或路径推导）。"""
+    return f"node_{uuid.uuid4().hex[:16]}"
+
+
+def normalised_content_length(content: str | None) -> int:
+    """返回规范化后的正文字符数，用于跨源匹配的最小正文门槛判断。"""
+    if not content:
+        return 0
+    text = unicodedata.normalize("NFKC", content)
+    return len(_WHITESPACE.sub(" ", text).strip())
+
+
+def stamp_node_identities(nodes: Iterable) -> None:
+    """为建树节点补齐非空 identity_key 与最新 content_sha。"""
+    for node in nodes:
+        if not getattr(node, "identity_key", None):
+            node.identity_key = new_identity_key()
+        node.content_sha = content_fingerprint(getattr(node, "content", None))

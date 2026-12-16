@@ -4,7 +4,7 @@ import uuid
 from typing import Optional
 from datetime import datetime
 
-from sqlalchemy import String, DateTime, ForeignKey, Text, Integer, Index, func
+from sqlalchemy import String, DateTime, ForeignKey, Text, Integer, Index, func, Boolean, Float
 from models.compat import CompatUUID, CompatJSONB, CompatTSVECTOR, CompatVector
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -73,3 +73,57 @@ class CourseContentTree(Base):
 Index("ix_content_tree_search_vector", CourseContentTree.search_vector)
 Index("ix_content_tree_course_parent", CourseContentTree.course_id, CourseContentTree.parent_id)
 Index("ix_content_tree_course_order", CourseContentTree.course_id, CourseContentTree.order_index)
+
+
+class ContentSyncRun(Base):
+    """One Markdown sync attempt and the identity verdict it produced.
+
+    Written by the ingest gate (``services/ingestion/sync_gate.py``) so that a
+    409 refusal, a dry run and an applied sync all leave the same auditable row.
+    ``report_json`` holds the full old→new mapping; the scalar columns are the
+    parts you want to query in SQL without parsing JSON.
+    """
+
+    __tablename__ = "content_sync_run"
+
+    id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)
+    course_id: Mapped[uuid.UUID] = mapped_column(CompatUUID, ForeignKey("courses.id", ondelete="CASCADE"))
+    source_file: Mapped[str] = mapped_column(String(500))
+
+    # applied | blocked | dry_run
+    status: Mapped[str] = mapped_column(String(20), default="dry_run")
+    force: Mapped[bool] = mapped_column(Boolean, default=False)
+    needs_review: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    old_count: Mapped[int] = mapped_column(Integer, default=0)
+    new_count: Mapped[int] = mapped_column(Integer, default=0)
+    matched_count: Mapped[int] = mapped_column(Integer, default=0)
+    min_confidence: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+
+    report_json: Mapped[Optional[dict]] = mapped_column(CompatJSONB, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+Index("ix_content_sync_run_course_started", ContentSyncRun.course_id, ContentSyncRun.started_at)
+
+
+class ContentSourceAlias(Base):
+    """Old logical source path -> new one, after a note was moved between files.
+
+    Append-only by contract: the ingest gate only ever inserts here, and nothing
+    updates or deletes rows. It exists because a single ``source_file`` match
+    cannot see a rename of the file itself (docs/design/CONCEPT-SCHEDULING-DESIGN.md §8.1).
+    """
+
+    __tablename__ = "content_source_alias"
+
+    id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)
+    course_id: Mapped[uuid.UUID] = mapped_column(CompatUUID, ForeignKey("courses.id", ondelete="CASCADE"))
+    old_source_file: Mapped[str] = mapped_column(String(500))
+    new_source_file: Mapped[str] = mapped_column(String(500))
+    run_id: Mapped[Optional[uuid.UUID]] = mapped_column(CompatUUID, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+Index("ix_content_source_alias_course", ContentSourceAlias.course_id, ContentSourceAlias.old_source_file)

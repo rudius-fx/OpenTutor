@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, UploadFile, File, Form, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,6 +45,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _reconcile_course_locks: dict[uuid.UUID, asyncio.Lock] = {}
+_markdown_sync_locks: dict[uuid.UUID, asyncio.Lock] = {}
 
 
 def _get_reconcile_lock(course_id: uuid.UUID) -> asyncio.Lock:
@@ -53,6 +54,15 @@ def _get_reconcile_lock(course_id: uuid.UUID) -> asyncio.Lock:
     if lock is None:
         lock = asyncio.Lock()
         _reconcile_course_locks[course_id] = lock
+    return lock
+
+
+def _get_markdown_sync_lock(course_id: uuid.UUID) -> asyncio.Lock:
+    """按课程维度串行化 Markdown 推送写库，防止并发推送触发 TOCTOU 重复插入。"""
+    lock = _markdown_sync_locks.get(course_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _markdown_sync_locks[course_id] = lock
     return lock
 
 
@@ -458,6 +468,8 @@ class MarkdownPushRequest(BaseModel):
     replace: bool = True
     archive_old_problems: bool = False
     auto_generate: bool = False
+    dry_run: bool = False
+    force: bool = False
 
 
 def _normalize_markdown_path(raw_path: str) -> str:
@@ -488,7 +500,11 @@ async def push_markdown(
     """以 JSON 推送单篇 Markdown 笔记，默认只更新内容树、保留既有题目与学习进度。"""
     from models.content import CourseContentTree
     from services.embedding.registry import is_noop_provider
-    from services.ingestion.dispatch import replace_markdown_content_nodes
+    from services.ingestion.dispatch import (
+        SyncGateBlockedError,
+        replace_markdown_content_nodes,
+    )
+    from services.ingestion.sync_gate import record_sync_run
 
     try:
         cid = uuid.UUID(body.course_id)
@@ -509,85 +525,130 @@ async def push_markdown(
 
     content_hash = hashlib.sha256(content_bytes).hexdigest()
 
-    existing_node_id = (
-        await db.execute(
-            select(CourseContentTree.id)
-            .where(
-                CourseContentTree.course_id == cid,
-                CourseContentTree.source_file == norm_path,
-            )
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-
-    if existing_node_id is not None and not body.replace:
-        raise ConflictError(f"Markdown path already exists: {norm_path}")
-
-    # 内容哈希幂等短路：内容未变且不要求归档旧题/重新生成时，零副作用直接返回
-    if (
-        existing_node_id is not None
-        and not body.archive_old_problems
-        and not body.auto_generate
-    ):
-        latest_job = (
+    async with _get_markdown_sync_lock(cid):
+        existing_node_id = (
             await db.execute(
-                select(IngestionJob)
+                select(CourseContentTree.id)
                 .where(
-                    IngestionJob.user_id == user.id,
-                    IngestionJob.course_id == cid,
-                    IngestionJob.original_filename == norm_path,
-                    IngestionJob.source_type == "markdown",
-                    IngestionJob.status == "completed",
+                    CourseContentTree.course_id == cid,
+                    CourseContentTree.source_file == norm_path,
+                    CourseContentTree.retired_at.is_(None),
                 )
-                .order_by(IngestionJob.created_at.desc())
                 .limit(1)
             )
         ).scalar_one_or_none()
-        if latest_job is not None and latest_job.content_hash == content_hash:
+
+        if existing_node_id is not None and not body.replace:
+            raise ConflictError(f"Markdown path already exists: {norm_path}")
+
+        # 内容哈希幂等短路：内容未变且不要求预检/强制/归档旧题/重新生成时，零副作用直接返回
+        if (
+            existing_node_id is not None
+            and not body.dry_run
+            and not body.force
+            and not body.archive_old_problems
+            and not body.auto_generate
+        ):
+            latest_job = (
+                await db.execute(
+                    select(IngestionJob)
+                    .where(
+                        IngestionJob.user_id == user.id,
+                        IngestionJob.course_id == cid,
+                        IngestionJob.original_filename == norm_path,
+                        IngestionJob.source_type == "markdown",
+                        IngestionJob.status == "completed",
+                    )
+                    .order_by(IngestionJob.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if latest_job is not None and latest_job.content_hash == content_hash:
+                return {
+                    "status": "unchanged",
+                    "course_id": str(cid),
+                    "path": norm_path,
+                    "job_id": str(latest_job.id),
+                    "nodes_created": 0,
+                    "nodes_inserted": 0,
+                    "nodes_updated": 0,
+                    "nodes_retired": 0,
+                    "nodes_replaced": 0,
+                    "archived_problems": 0,
+                    "relinked_problems": 0,
+                    "relinked_progress": 0,
+                }
+
+        try:
+            replace_res = await replace_markdown_content_nodes(
+                db,
+                course_id=cid,
+                source_file=norm_path,
+                normalized_content=normalized_content,
+                archive_old_problems=body.archive_old_problems,
+                dry_run=body.dry_run,
+                force=body.force,
+            )
+        except SyncGateBlockedError as blocked_exc:
+            blocked_run = await record_sync_run(
+                db,
+                course_id=cid,
+                source_file=norm_path,
+                status="blocked",
+                force=body.force,
+                verdict=blocked_exc.verdict,
+            )
+            await db.commit()
+            report = blocked_exc.verdict.report()
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "code": "sync_blocked",
+                    "status": 409,
+                    "message": (
+                        f"Sync blocked for '{norm_path}': {len(report['blockers'])} "
+                        f"referenced section(s) would lose bindings or have low match confidence. "
+                        f"Review report or retry with force=true."
+                    ),
+                    "sync_run_id": str(blocked_run.id),
+                    "report": report,
+                },
+            )
+
+        if body.dry_run:
+            await db.commit()
             return {
-                "status": "unchanged",
+                "status": "dry_run",
                 "course_id": str(cid),
                 "path": norm_path,
-                "job_id": str(latest_job.id),
-                "nodes_created": 0,
-                "nodes_replaced": 0,
-                "archived_problems": 0,
-                "relinked_problems": 0,
-                "relinked_progress": 0,
+                "sync_run_id": replace_res["sync_run_id"],
+                "report": replace_res["verdict"].report(),
             }
 
-    replace_res = await replace_markdown_content_nodes(
-        db,
-        course_id=cid,
-        source_file=norm_path,
-        normalized_content=normalized_content,
-        archive_old_problems=body.archive_old_problems,
-    )
-
-    noop_embed = is_noop_provider()
-    job = IngestionJob(
-        user_id=user.id,
-        source_type="markdown",
-        original_filename=norm_path,
-        mime_type="text/markdown",
-        file_size=len(content_bytes),
-        content_hash=content_hash,
-        course_id=cid,
-        course_preset=True,
-        content_category="notes",
-        classification_method="markdown_push",
-        status="completed" if noop_embed else "embedding",
-        progress_percent=100 if noop_embed else 90,
-        phase_label="Ready" if noop_embed else "Building semantic index",
-        embedding_status="skipped" if noop_embed else "pending",
-        nodes_created=replace_res["nodes_created"],
-        dispatched=True,
-        dispatched_to={"content_tree": replace_res["nodes_created"]},
-        extracted_markdown=normalized_content,
-    )
-    db.add(job)
-    await db.commit()
-    await db.refresh(job)
+        noop_embed = is_noop_provider()
+        job = IngestionJob(
+            user_id=user.id,
+            source_type="markdown",
+            original_filename=norm_path,
+            mime_type="text/markdown",
+            file_size=len(content_bytes),
+            content_hash=content_hash,
+            course_id=cid,
+            course_preset=True,
+            content_category="notes",
+            classification_method="markdown_push",
+            status="completed" if noop_embed else "embedding",
+            progress_percent=100 if noop_embed else 90,
+            phase_label="Ready" if noop_embed else "Building semantic index",
+            embedding_status="skipped" if noop_embed else "pending",
+            nodes_created=replace_res["nodes_created"],
+            dispatched=True,
+            dispatched_to={"content_tree": replace_res["nodes_created"]},
+            extracted_markdown=normalized_content,
+        )
+        db.add(job)
+        await db.commit()
+        await db.refresh(job)
 
     is_test_request = request is not None and hasattr(request.app.state, "test_session_factory")
     if not is_test_request:
@@ -616,7 +677,12 @@ async def push_markdown(
         "course_id": str(cid),
         "path": norm_path,
         "job_id": str(job.id),
+        "sync_run_id": replace_res["sync_run_id"],
+        "needs_review": bool(replace_res["verdict"].report()["needs_review"]),
         "nodes_created": replace_res["nodes_created"],
+        "nodes_inserted": replace_res["nodes_inserted"],
+        "nodes_updated": replace_res["nodes_updated"],
+        "nodes_retired": replace_res["nodes_retired"],
         "nodes_replaced": replace_res["nodes_replaced"],
         "archived_problems": replace_res["archived_problems"],
         "relinked_problems": replace_res["relinked_problems"],

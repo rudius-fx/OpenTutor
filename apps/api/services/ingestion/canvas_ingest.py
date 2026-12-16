@@ -119,6 +119,7 @@ async def link_pdfs_to_canvas_topics(
             select(CourseContentTree).where(
                 CourseContentTree.course_id == course_id,
                 CourseContentTree.parent_id.is_(None),
+                CourseContentTree.retired_at.is_(None),
             )
         )
         root_nodes = result.scalars().all()
@@ -140,6 +141,7 @@ async def link_pdfs_to_canvas_topics(
             select(CourseContentTree).where(
                 CourseContentTree.course_id == course_id,
                 CourseContentTree.source_type.in_(["url", "canvas_module"]),
+                CourseContentTree.retired_at.is_(None),
             )
         )
         for topic_node in existing_topics.scalars().all():
@@ -157,6 +159,7 @@ async def link_pdfs_to_canvas_topics(
             select(func.max(CourseContentTree.order_index)).where(
                 CourseContentTree.course_id == course_id,
                 CourseContentTree.parent_id.is_(None),
+                CourseContentTree.retired_at.is_(None),
             )
         )
         next_order = (max_order.scalar() or 0) + 1
@@ -203,12 +206,15 @@ async def link_pdfs_to_canvas_topics(
                         CourseContentTree.course_id == course_id,
                         CourseContentTree.title == module_name,
                         CourseContentTree.source_type == "canvas_module",
+                        CourseContentTree.retired_at.is_(None),
                     ).limit(1)
                 )
                 existing_node = existing_result.scalar_one_or_none()
                 if existing_node is not None:
                     topic_cache[module_name] = existing_node
                 else:
+                    from services.ingestion.identity_match import stamp_node_identities
+
                     topic_node = CourseContentTree(
                         course_id=course_id,
                         title=module_name,
@@ -217,6 +223,7 @@ async def link_pdfs_to_canvas_topics(
                         source_type="canvas_module",
                         source_file="canvas_structure",
                     )
+                    stamp_node_identities([topic_node])
                     db.add(topic_node)
                     await db.flush()
                     topic_cache[module_name] = topic_node

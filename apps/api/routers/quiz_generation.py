@@ -101,7 +101,10 @@ async def save_generated_quiz(
     # 先在纯读阶段按知识点动态匹配章节，避免在修改 prior_problems 后持写锁等待 LLM
     nodes_result = await db.execute(
         select(CourseContentTree)
-        .where(CourseContentTree.course_id == body.course_id)
+        .where(
+            CourseContentTree.course_id == body.course_id,
+            CourseContentTree.retired_at.is_(None),
+        )
         .order_by(CourseContentTree.level, CourseContentTree.order_index, CourseContentTree.created_at)
     )
     course_nodes = list(nodes_result.scalars().all())
@@ -278,7 +281,10 @@ async def extract_quiz(body: ExtractRequest, user: User = Depends(get_current_us
             # Only generate quizzes from knowledge content, not syllabus/info
             result = await db.execute(
                 select(CourseContentTree)
-                .where(CourseContentTree.course_id == body.course_id)
+                .where(
+                    CourseContentTree.course_id == body.course_id,
+                    CourseContentTree.retired_at.is_(None),
+                )
                 .where(CourseContentTree.content.isnot(None))
             )
             nodes = result.scalars().all()

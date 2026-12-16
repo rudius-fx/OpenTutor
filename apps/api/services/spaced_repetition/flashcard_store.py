@@ -321,6 +321,7 @@ async def update_card_in_place(
                 select(CourseContentTree.id).where(
                     CourseContentTree.id == content_node_id,
                     CourseContentTree.course_id == asset.course_id,
+                    CourseContentTree.retired_at.is_(None),
                 )
             )
             if node_res.scalar_one_or_none() is None:

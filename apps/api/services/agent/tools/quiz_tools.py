@@ -182,6 +182,7 @@ async def record_comprehension_tool(parameters: dict[str, Any], ctx: Any, db: As
         result = await db.execute(
             select(CourseContentTree).where(
                 CourseContentTree.course_id == ctx.course_id,
+                CourseContentTree.retired_at.is_(None),
                 or_(
                     CourseContentTree.title.ilike(f"%{topic}%"),
                     CourseContentTree.content.ilike(f"%{topic}%"),
