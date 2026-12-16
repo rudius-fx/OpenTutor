@@ -834,6 +834,7 @@ async def import_practice_problems(
             select(CourseContentTree.id).where(
                 CourseContentTree.id == content_node_id,
                 CourseContentTree.course_id == course_id,
+                CourseContentTree.retired_at.is_(None),
             )
         )
         if node_check.scalar_one_or_none() is None:
@@ -903,7 +904,10 @@ async def import_practice_problems(
     if custom_node_ids:
         course_nodes = (
             await db.execute(
-                select(CourseContentTree.id).where(CourseContentTree.course_id == course_id)
+                select(CourseContentTree.id).where(
+                    CourseContentTree.course_id == course_id,
+                    CourseContentTree.retired_at.is_(None),
+                )
             )
         ).scalars().all()
         valid_node_ids = set(course_nodes)

@@ -20,7 +20,10 @@ async def collect_subtree_nodes(
     """
     result = await db.execute(
         select(CourseContentTree)
-        .where(CourseContentTree.course_id == course_id)
+        .where(
+            CourseContentTree.course_id == course_id,
+            CourseContentTree.retired_at.is_(None),
+        )
         .order_by(CourseContentTree.order_index, CourseContentTree.created_at)
     )
     all_nodes = result.scalars().all()

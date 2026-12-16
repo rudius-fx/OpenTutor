@@ -184,8 +184,10 @@ async def test_replace_preserves_problems_srs_and_learning_progress(markdown_env
         db.add_all([srs, progress])
         await db.commit()
         pid, srs_id, prog_id, old_title = problem.id, srs.id, progress.id, target_node.title
+        old_node_id, old_identity_key = target_node.id, target_node.identity_key
+        assert old_identity_key is not None
 
-    # 默认更新正文：不归档旧题，不销毁 LearningProgress，并按唯一标题回挂
+    # 默认更新正文：原地 Upsert 保留节点 id 与 identity_key，不归档旧题，不销毁 LearningProgress
     r2 = await client.post(
         "/api/content/markdown",
         json={"course_id": str(course.id), "path": "408/OS/vm.md", "content": v2},
@@ -194,20 +196,23 @@ async def test_replace_preserves_problems_srs_and_learning_progress(markdown_env
     b2 = r2.json()
     assert b2["status"] == "ok"
     assert b2["archived_problems"] == 0
-    assert b2["relinked_problems"] == 1
-    assert b2["relinked_progress"] == 1
+    assert b2["nodes_updated"] >= 1
+    assert b2["nodes_retired"] == 0
+    assert b2["sync_run_id"] is not None
 
     async with factory() as db:
         prob_after = await db.get(PracticeProblem, pid)
         srs_after = await db.get(ProblemSRS, srs_id)
         prog_after = await db.get(LearningProgress, prog_id)
         assert prob_after is not None and prob_after.is_archived is False
-        assert prob_after.content_node_id is not None
+        assert prob_after.content_node_id == old_node_id
         assert srs_after is not None and srs_after.fsrs_stability == pytest.approx(4.5)
         assert prog_after is not None and prog_after.mastery_score == pytest.approx(0.72)
-        assert prog_after.content_node_id == prob_after.content_node_id
-        new_node = await db.get(CourseContentTree, prog_after.content_node_id)
+        assert prog_after.content_node_id == old_node_id
+        new_node = await db.get(CourseContentTree, old_node_id)
         assert new_node is not None and new_node.title == old_title
+        assert new_node.identity_key == old_identity_key
+        assert new_node.retired_at is None
 
 
 @pytest.mark.asyncio

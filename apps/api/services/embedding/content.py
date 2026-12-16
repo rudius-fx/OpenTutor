@@ -35,6 +35,7 @@ async def embed_course_content(db: AsyncSession, course_id: uuid.UUID) -> int:
         select(CourseContentTree)
         .where(
             CourseContentTree.course_id == course_id,
+            CourseContentTree.retired_at.is_(None),
             CourseContentTree.embedding.is_(None),
             CourseContentTree.content.isnot(None),
         )

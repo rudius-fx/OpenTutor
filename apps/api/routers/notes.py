@@ -47,7 +47,10 @@ class SaveGeneratedNotesRequest(BaseModel):
 async def restructure_content(body: RestructureRequest, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """Restructure a content node based on user preferences."""
     result = await db.execute(
-        select(CourseContentTree).where(CourseContentTree.id == body.content_node_id)
+        select(CourseContentTree).where(
+            CourseContentTree.id == body.content_node_id,
+            CourseContentTree.retired_at.is_(None),
+        )
     )
     node = result.scalar_one_or_none()
     if not node or not node.content:

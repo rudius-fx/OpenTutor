@@ -23,7 +23,10 @@ async def get_course_progress(
     """Get overall progress for a course."""
     nodes_result = await db.execute(
         select(func.count(CourseContentTree.id))
-        .where(CourseContentTree.course_id == course_id)
+        .where(
+            CourseContentTree.course_id == course_id,
+            CourseContentTree.retired_at.is_(None),
+        )
     )
     total_nodes = nodes_result.scalar() or 0
 

@@ -4,10 +4,10 @@ Routes classified content into content_tree, assignments, or exam records,
 then triggers deadline extraction and auto-generation of learning content.
 """
 
+from datetime import datetime, timezone
 import logging
 import re
 import uuid
-from collections import Counter
 
 import sqlalchemy as sa
 from sqlalchemy import select
@@ -28,315 +28,243 @@ def strip_yaml_frontmatter(markdown: str) -> tuple[str, str | None]:
     return markdown[match.end():], match.group(1).strip()
 
 
-async def _snapshot_and_detach_node_bindings(
+class SyncGateBlockedError(Exception):
+    """同步门禁拦截异常（未带 force 时存在高风险变更，携带完整评估结论供 409 返回）。"""
+
+    def __init__(self, verdict) -> None:
+        self.verdict = verdict
+        super().__init__(f"Sync blocked by identity gate ({len(verdict.blockers)} blocker(s))")
+
+
+async def apply_identity_upsert(
     db: AsyncSession,
     *,
     course_id: uuid.UUID,
-    old_ids: list[uuid.UUID],
-    old_id_to_title: dict[uuid.UUID, str],
+    source_file: str,
+    source_type: str,
+    content_category: str | None,
+    new_nodes: list,
     archive_old_problems: bool = False,
+    dry_run: bool = False,
+    force: bool = False,
+    record_run: bool = True,
 ) -> dict:
-    """删除旧内容树节点前记录并安全断开题目、闪卡、知识点与学习进度的节点绑定。"""
-    from sqlalchemy import delete as sa_delete
-    from models.content import CourseContentTree
-    from models.knowledge_graph import KnowledgeNode
+    """基于确定性身份匹配执行内容树原地 Upsert、软退役与同步审计（M1a）。
+
+    - 匹配到的旧节点原地更新，保留原 ``id`` 与 ``identity_key``，题目/闪卡/知识节点/进度绑定无损保持；
+    - 标题或正文指纹变化时重置 ``embedding`` 与 ``search_vector``，避免向量索引陈旧；
+    - 未匹配旧节点执行软退役（写 ``retired_at``），绝不硬删除以规避 SQLite ON DELETE CASCADE 销毁进度；
+    - 采用两阶段写库（先插新节点并 flush，再统一回填 parent_id 与更新旧节点），兼容 ``PRAGMA foreign_keys=ON``。
+    """
+    from models.content import ContentSourceAlias, CourseContentTree
     from models.practice import PracticeProblem
-    from models.progress import LearningProgress
-    from services.spaced_repetition.flashcard_store import (
-        asset_metadata_dict,
-        extract_asset_content_and_cards,
-        iter_active_cards,
-        list_course_active_flashcard_batches,
-        resolve_card_node_id,
-        write_flashcard_batch_updates,
+    from services.ingestion.identity_match import (
+        content_fingerprint,
+        new_identity_key,
+        stamp_node_identities,
+    )
+    from services.ingestion.sync_gate import evaluate_markdown_sync, record_sync_run
+
+    verdict = await evaluate_markdown_sync(
+        db,
+        course_id=course_id,
+        source_file=source_file,
+        new_nodes=new_nodes,
     )
 
-    problem_old_titles: dict[uuid.UUID, str] = {}
-    flashcard_old_titles: dict[tuple[uuid.UUID, int], str] = {}
-    flashcard_batches_by_id: dict[uuid.UUID, object] = {}
-    progress_old_meta: list[tuple[uuid.UUID, uuid.UUID, str]] = []
-    knowledge_old_titles: dict[uuid.UUID, str] = {}
-    archived_problems = 0
-
-    if not old_ids:
-        return {
-            "problem_old_titles": problem_old_titles,
-            "flashcard_old_titles": flashcard_old_titles,
-            "flashcard_batches_by_id": flashcard_batches_by_id,
-            "progress_old_meta": progress_old_meta,
-            "knowledge_old_titles": knowledge_old_titles,
-            "archived_problems": archived_problems,
-        }
-
-    prob_rows = (
-        await db.execute(
-            select(
-                PracticeProblem.id,
-                PracticeProblem.content_node_id,
-                PracticeProblem.is_archived,
-                PracticeProblem.locked,
-                PracticeProblem.source,
-            ).where(PracticeProblem.content_node_id.in_(old_ids))
-        )
-    ).all()
-    # 关键保护：用户导入原题（source=="imported"）或显式锁定的题目绝不在同步笔记时自动归档
-    archivable_problem_ids = [
-        r.id
-        for r in prob_rows
-        if not r.is_archived and not r.locked and r.source != "imported"
-    ]
-    archivable_set = set(archivable_problem_ids)
-    for r in prob_rows:
-        will_archive = archive_old_problems and (r.id in archivable_set)
-        if not r.is_archived and not will_archive and r.content_node_id in old_id_to_title:
-            problem_old_titles[r.id] = old_id_to_title[r.content_node_id]
-
-    # 闪卡节点快照与安全解绑（统一经 flashcard_store，清除旧批次元数据避免悬空死 UUID）
-    old_id_str_to_title = {str(nid): title for nid, title in old_id_to_title.items()}
-    flashcard_batches = await list_course_active_flashcard_batches(db, course_id=course_id)
-    for batch in flashcard_batches:
-        raw_batch_nid = asset_metadata_dict(batch).get("content_node_id")
-        batch_nid_str = str(raw_batch_nid).strip() if raw_batch_nid is not None else ""
-        batch_had_old_meta = bool(batch_nid_str and batch_nid_str in old_id_str_to_title)
-
-        content, raw_cards = extract_asset_content_and_cards(batch)
-        cards_copy = list(raw_cards)
-        batch_mutated = batch_had_old_meta
-
-        for card_idx, card in iter_active_cards(batch):
-            resolved_nid = resolve_card_node_id(card, batch)
-            if resolved_nid is not None and resolved_nid in old_id_str_to_title:
-                flashcard_old_titles[(batch.batch_id, card_idx)] = old_id_str_to_title[resolved_nid]
-                flashcard_batches_by_id[batch.batch_id] = batch
-                cards_copy[card_idx] = {**card, "content_node_id": None}
-                batch_mutated = True
-
-        if batch_mutated:
-            write_flashcard_batch_updates(
-                batch,
-                content=content,
-                cards_copy=cards_copy,
-                clear_batch_node_id=batch_had_old_meta,
-                backfill_batch_node_id=not batch_had_old_meta,
+    if dry_run:
+        run = (
+            await record_sync_run(
+                db,
+                course_id=course_id,
+                source_file=source_file,
+                status="dry_run",
+                force=force,
+                verdict=verdict,
             )
-
-    prog_rows = (
-        await db.execute(
-            select(
-                LearningProgress.id,
-                LearningProgress.user_id,
-                LearningProgress.content_node_id,
-            ).where(LearningProgress.content_node_id.in_(old_ids))
+            if record_run
+            else None
         )
-    ).all()
-    for r in prog_rows:
-        if r.content_node_id in old_id_to_title:
-            progress_old_meta.append((r.id, r.user_id, old_id_to_title[r.content_node_id]))
-
-    kn_rows = (
-        await db.execute(
-            select(KnowledgeNode.id, KnowledgeNode.content_node_id).where(
-                KnowledgeNode.content_node_id.in_(old_ids)
-            )
-        )
-    ).all()
-    for r in kn_rows:
-        if r.content_node_id in old_id_to_title:
-            knowledge_old_titles[r.id] = old_id_to_title[r.content_node_id]
-
-    # 解除 PracticeProblem 外键（仅显式要求时才归档可归档旧题，跳过 locked/imported 原题）
-    if archive_old_problems and archivable_problem_ids:
-        await db.execute(
-            PracticeProblem.__table__.update()
-            .where(PracticeProblem.id.in_(archivable_problem_ids))
-            .values(is_archived=True, content_node_id=None)
-        )
-        archived_problems = len(archivable_problem_ids)
-    await db.execute(
-        PracticeProblem.__table__.update()
-        .where(PracticeProblem.content_node_id.in_(old_ids))
-        .values(content_node_id=None)
-    )
-
-    # 关键保护：显式置空 LearningProgress / KnowledgeNode 外键，阻断 ON DELETE CASCADE 删进度
-    await db.execute(
-        LearningProgress.__table__.update()
-        .where(LearningProgress.content_node_id.in_(old_ids))
-        .values(content_node_id=None)
-    )
-    await db.execute(
-        KnowledgeNode.__table__.update()
-        .where(KnowledgeNode.content_node_id.in_(old_ids))
-        .values(content_node_id=None)
-    )
-
-    # 断开自引用并删除旧内容节点
-    await db.execute(
-        CourseContentTree.__table__.update()
-        .where(CourseContentTree.id.in_(old_ids))
-        .values(parent_id=None)
-    )
-    await db.execute(
-        CourseContentTree.__table__.update()
-        .where(CourseContentTree.parent_id.in_(old_ids))
-        .values(parent_id=None)
-    )
-    await db.execute(
-        sa_delete(CourseContentTree).where(CourseContentTree.id.in_(old_ids))
-    )
-    await db.flush()
-
-    return {
-        "problem_old_titles": problem_old_titles,
-        "flashcard_old_titles": flashcard_old_titles,
-        "flashcard_batches_by_id": flashcard_batches_by_id,
-        "progress_old_meta": progress_old_meta,
-        "knowledge_old_titles": knowledge_old_titles,
-        "archived_problems": archived_problems,
-    }
-
-
-async def _relink_node_bindings_by_unique_title(
-    db: AsyncSession,
-    *,
-    course_id: uuid.UUID,
-    nodes: list,
-    snapshot: dict,
-) -> dict:
-    """新内容树入库后，按唯一标题无损回挂题目、闪卡、知识点与学习进度。"""
-    from models.knowledge_graph import KnowledgeNode
-    from models.practice import PracticeProblem
-    from models.progress import LearningProgress
-    from services.spaced_repetition.flashcard_store import (
-        extract_asset_content_and_cards,
-        write_flashcard_batch_updates,
-    )
-
-    if not nodes:
         return {
+            "status": "dry_run",
+            "verdict": verdict,
+            "sync_run_id": str(run.id) if run is not None else None,
+            "nodes": [],
+            "nodes_created": 0,
+            "nodes_inserted": 0,
+            "nodes_updated": 0,
+            "nodes_retired": 0,
+            "nodes_replaced": len(verdict.old_rows_by_id),
+            "archived_problems": 0,
             "relinked_problems": 0,
             "relinked_flashcards": 0,
             "relinked_progress": 0,
         }
 
-    title_counts = Counter(node.title for node in nodes)
-    unique_title_to_id = {
-        node.title: node.id for node in nodes if title_counts[node.title] == 1
+    if verdict.blocked and not force:
+        raise SyncGateBlockedError(verdict)
+
+    new_by_key = {str(node.id): node for node in new_nodes}
+    temp_parent_by_new_key = {
+        str(node.id): (str(node.parent_id) if node.parent_id is not None else None)
+        for node in new_nodes
     }
-    root_node_id = next((n.id for n in nodes if n.parent_id is None), nodes[0].id)
+    new_key_to_old_key = {
+        new_key: old_key for old_key, new_key in verdict.outcome.mapping.items()
+    }
+    new_key_to_final_id: dict[str, uuid.UUID] = {}
+    for node in new_nodes:
+        nk = str(node.id)
+        if nk in new_key_to_old_key:
+            new_key_to_final_id[nk] = verdict.old_rows_by_id[new_key_to_old_key[nk]].id
+        else:
+            new_key_to_final_id[nk] = node.id
 
-    problem_old_titles: dict[uuid.UUID, str] = snapshot["problem_old_titles"]
-    flashcard_old_titles: dict[tuple[uuid.UUID, int], str] = snapshot["flashcard_old_titles"]
-    flashcard_batches_by_id: dict[uuid.UUID, object] = snapshot["flashcard_batches_by_id"]
-    knowledge_old_titles: dict[uuid.UUID, str] = snapshot["knowledge_old_titles"]
-    progress_old_meta: list[tuple[uuid.UUID, uuid.UUID, str]] = snapshot["progress_old_meta"]
+    # 阶段 A：先插入全部新增节点（parent_id=None）并 flush，确保所有新父节点 ID 已入库
+    inserted_nodes: list[tuple[str, CourseContentTree]] = []
+    for node in new_nodes:
+        nk = str(node.id)
+        if nk in new_key_to_old_key:
+            continue
+        node.parent_id = None
+        node.source_type = source_type
+        node.source_file = source_file
+        node.content_category = content_category
+        node.retired_at = None
+        stamp_node_identities([node])
+        db.add(node)
+        inserted_nodes.append((nk, node))
+    await db.flush()
 
-    relinked_problems = 0
-    if problem_old_titles:
-        for pid, old_title in problem_old_titles.items():
-            target_id = unique_title_to_id.get(old_title)
-            if target_id is not None:
-                await db.execute(
-                    PracticeProblem.__table__.update()
-                    .where(PracticeProblem.id == pid)
-                    .values(content_node_id=target_id)
-                )
-                relinked_problems += 1
+    # 阶段 B：回填新节点父指针、原地更新匹配旧节点、软退役未匹配旧节点
+    for nk, node in inserted_nodes:
+        tp = temp_parent_by_new_key.get(nk)
+        node.parent_id = new_key_to_final_id.get(tp) if tp else None
 
-    relinked_flashcards = 0
-    if flashcard_old_titles:
-        by_batch: dict[uuid.UUID, list[tuple[int, str]]] = {}
-        for (batch_id, card_idx), old_title in flashcard_old_titles.items():
-            by_batch.setdefault(batch_id, []).append((card_idx, old_title))
+    nodes_updated = 0
+    for old_key, new_key in verdict.outcome.mapping.items():
+        old_row = verdict.old_rows_by_id[old_key]
+        new_node = new_by_key[new_key]
+        new_sha = content_fingerprint(new_node.content)
+        content_changed = (old_row.title != new_node.title) or (old_row.content_sha != new_sha)
 
-        for batch_id, card_entries in by_batch.items():
-            batch = flashcard_batches_by_id.get(batch_id)
-            if batch is None:
-                continue
-            content, raw_cards = extract_asset_content_and_cards(batch)  # type: ignore[arg-type]
-            cards_copy = list(raw_cards)
-            mutated = False
-            for card_idx, old_title in card_entries:
-                target_id = unique_title_to_id.get(old_title)
-                if (
-                    target_id is not None
-                    and 0 <= card_idx < len(cards_copy)
-                    and isinstance(cards_copy[card_idx], dict)
-                ):
-                    cards_copy[card_idx] = {
-                        **cards_copy[card_idx],
-                        "content_node_id": str(target_id),
-                    }
-                    relinked_flashcards += 1
-                    mutated = True
-            if mutated:
-                write_flashcard_batch_updates(
-                    batch,  # type: ignore[arg-type]
-                    content=content,
-                    cards_copy=cards_copy,
-                    clear_batch_node_id=False,
-                )
+        old_row.title = new_node.title
+        old_row.content = new_node.content
+        old_row.level = new_node.level
+        old_row.order_index = new_node.order_index
+        tp = temp_parent_by_new_key.get(new_key)
+        old_row.parent_id = new_key_to_final_id.get(tp) if tp else None
+        old_row.source_file = source_file
+        old_row.source_type = source_type
+        old_row.content_category = content_category
+        old_row.content_sha = new_sha
+        old_row.retired_at = None
+        if not old_row.identity_key:
+            old_row.identity_key = new_identity_key()
+        if new_node.metadata_ is not None:
+            old_row.metadata_ = {**(old_row.metadata_ or {}), **new_node.metadata_}
+        if content_changed:
+            old_row.embedding = None
+            old_row.search_vector = None
+        nodes_updated += 1
 
-    if knowledge_old_titles:
-        for kn_id, old_title in knowledge_old_titles.items():
-            target_id = unique_title_to_id.get(old_title)
-            if target_id is not None:
-                await db.execute(
-                    KnowledgeNode.__table__.update()
-                    .where(KnowledgeNode.id == kn_id)
-                    .values(content_node_id=target_id)
-                )
+    now_utc = datetime.now(timezone.utc)
+    nodes_retired = 0
+    for old_key in verdict.outcome.unmatched_old:
+        old_row = verdict.old_rows_by_id.get(old_key)
+        if old_row is not None:
+            old_row.retired_at = now_utc
+            nodes_retired += 1
 
-    relinked_progress = 0
-    if progress_old_meta:
-        existing_prog_rows = (
+    # 若显式 force=True 放行了局部跨源父子分裂，将留守在旧源的孤儿子节点提升为根节点，防止跨源悬空指针
+    orphan_child_ids: list[uuid.UUID] = []
+    for blocker in verdict.blockers:
+        if blocker.get("reason") == "cross-source-split-children":
+            for cid_str in blocker.get("remaining_children") or []:
+                try:
+                    orphan_child_ids.append(uuid.UUID(cid_str))
+                except ValueError:
+                    continue
+    if orphan_child_ids:
+        await db.execute(
+            CourseContentTree.__table__.update()
+            .where(CourseContentTree.id.in_(orphan_child_ids))
+            .values(parent_id=None)
+        )
+
+    # 显式归档旧题：严格保留 not locked and source != "imported" 原题保护铁律
+    archived_problems = 0
+    old_uuids = [row.id for row in verdict.old_rows_by_id.values()]
+    if archive_old_problems and old_uuids:
+        prob_rows = (
             await db.execute(
-                select(
-                    LearningProgress.id,
-                    LearningProgress.user_id,
-                    LearningProgress.content_node_id,
-                ).where(LearningProgress.course_id == course_id)
+                select(PracticeProblem).where(
+                    PracticeProblem.content_node_id.in_(old_uuids),
+                    PracticeProblem.is_archived.is_(False),
+                )
             )
-        ).all()
-        occupied_node_keys: set[tuple[uuid.UUID, uuid.UUID]] = {
-            (r.user_id, r.content_node_id)
-            for r in existing_prog_rows
-            if r.content_node_id is not None
-        }
-        null_progress_ids_by_user: dict[uuid.UUID, set[uuid.UUID]] = {}
-        for r in existing_prog_rows:
-            if r.content_node_id is None:
-                null_progress_ids_by_user.setdefault(r.user_id, set()).add(r.id)
+        ).scalars().all()
+        for prob in prob_rows:
+            if prob.locked or prob.source == "imported":
+                continue
+            prob.is_archived = True
+            prob.content_node_id = None
+            archived_problems += 1
 
-        for prog_id, uid, old_title in progress_old_meta:
-            target_id = unique_title_to_id.get(old_title)
-            if target_id is not None and (uid, target_id) not in occupied_node_keys:
-                await db.execute(
-                    LearningProgress.__table__.update()
-                    .where(LearningProgress.id == prog_id)
-                    .values(content_node_id=target_id)
-                )
-                occupied_node_keys.add((uid, target_id))
-                null_progress_ids_by_user.get(uid, set()).discard(prog_id)
-                relinked_progress += 1
-            elif (
-                len(null_progress_ids_by_user.get(uid, set())) > 1
-                and (uid, root_node_id) not in occupied_node_keys
-            ):
-                await db.execute(
-                    LearningProgress.__table__.update()
-                    .where(LearningProgress.id == prog_id)
-                    .values(content_node_id=root_node_id)
-                )
-                occupied_node_keys.add((uid, root_node_id))
-                null_progress_ids_by_user.get(uid, set()).discard(prog_id)
-                relinked_progress += 1
+    run = (
+        await record_sync_run(
+            db,
+            course_id=course_id,
+            source_file=source_file,
+            status="applied",
+            force=force,
+            verdict=verdict,
+        )
+        if record_run
+        else None
+    )
+
+    # 跨源别名表 append-only 记录
+    alias_pairs = sorted(
+        {
+            (move["old_source_file"], move["new_source_file"])
+            for move in verdict.cross_source_moves
+            if move.get("old_source_file") and move["old_source_file"] != move.get("new_source_file")
+        }
+    )
+    for old_src, new_src in alias_pairs:
+        db.add(
+            ContentSourceAlias(
+                id=uuid.uuid4(),
+                course_id=course_id,
+                old_source_file=old_src,
+                new_source_file=new_src,
+                run_id=run.id if run is not None else None,
+            )
+        )
 
     await db.flush()
+
+    final_nodes = [
+        verdict.old_rows_by_id[new_key_to_old_key[str(node.id)]]
+        if str(node.id) in new_key_to_old_key
+        else node
+        for node in new_nodes
+    ]
     return {
-        "relinked_problems": relinked_problems,
-        "relinked_flashcards": relinked_flashcards,
-        "relinked_progress": relinked_progress,
+        "status": "ok",
+        "verdict": verdict,
+        "sync_run_id": str(run.id) if run is not None else None,
+        "nodes": final_nodes,
+        "nodes_created": len(final_nodes),
+        "nodes_inserted": len(inserted_nodes),
+        "nodes_updated": nodes_updated,
+        "nodes_retired": nodes_retired,
+        "nodes_replaced": len(verdict.old_rows_by_id),
+        "archived_problems": archived_problems,
+        "relinked_problems": 0,
+        "relinked_flashcards": 0,
+        "relinked_progress": 0,
     }
 
 
@@ -347,39 +275,13 @@ async def replace_markdown_content_nodes(
     source_file: str,
     normalized_content: str,
     archive_old_problems: bool = False,
+    dry_run: bool = False,
+    force: bool = False,
 ) -> dict:
-    """按 (course_id, source_file) 替换 Markdown 内容树节点，保护既有题目、闪卡与学习进度。
-
-    与完整 dispatch_content 不同，本函数专为 JSON 推送接口设计：
-    - 绝不无条件触发后台 LLM 出题或截止日期提取；
-    - 删旧节点前显式断开 LearningProgress / KnowledgeNode / PracticeProblem / Flashcards 绑定，
-      避免 SQLite ON DELETE CASCADE 静默销毁章节级学习进度或残留悬空死 UUID；
-    - 建新树后按唯一标题无损回挂关系，保住题库、闪卡与进度绑定。
-    """
+    """按 (course_id, source_file) 执行 Markdown 内容树身份稳定 Upsert（支持 dry_run 与 409 门禁）。"""
     from models.content import CourseContentTree
     from services.parser.pdf import _markdown_to_tree
 
-    # 1. 查找并记录旧节点及其关联实体
-    old_rows = (
-        await db.execute(
-            select(CourseContentTree.id, CourseContentTree.title).where(
-                CourseContentTree.course_id == course_id,
-                CourseContentTree.source_file == source_file,
-            )
-        )
-    ).all()
-    old_id_to_title = {row.id: row.title for row in old_rows}
-    old_ids = list(old_id_to_title.keys())
-
-    snapshot = await _snapshot_and_detach_node_bindings(
-        db,
-        course_id=course_id,
-        old_ids=old_ids,
-        old_id_to_title=old_id_to_title,
-        archive_old_problems=archive_old_problems,
-    )
-
-    # 2. 剥离 Frontmatter 并构建新内容树（含空树兜底）
     body, frontmatter = strip_yaml_frontmatter(normalized_content)
     effective_body = body.strip()
     nodes = (
@@ -410,25 +312,19 @@ async def replace_markdown_content_nodes(
         node.content_category = "notes"
         if idx == 0 and frontmatter is not None:
             node.metadata_ = {**(node.metadata_ or {}), "frontmatter": frontmatter}
-        db.add(node)
-    await db.flush()
 
-    # 3. 按唯一标题无损回挂题目、闪卡、知识点与学习进度
-    relink_res = await _relink_node_bindings_by_unique_title(
+    return await apply_identity_upsert(
         db,
         course_id=course_id,
-        nodes=nodes,
-        snapshot=snapshot,
+        source_file=source_file,
+        source_type="markdown",
+        content_category="notes",
+        new_nodes=nodes,
+        archive_old_problems=archive_old_problems,
+        dry_run=dry_run,
+        force=force,
+        record_run=True,
     )
-    return {
-        "nodes": nodes,
-        "nodes_created": len(nodes),
-        "nodes_replaced": len(old_ids),
-        "archived_problems": snapshot["archived_problems"],
-        "relinked_problems": relink_res["relinked_problems"],
-        "relinked_flashcards": relink_res["relinked_flashcards"],
-        "relinked_progress": relink_res["relinked_progress"],
-    }
 
 
 async def dispatch_content(db: AsyncSession, job: IngestionJob) -> dict:
@@ -457,27 +353,6 @@ async def dispatch_content(db: AsyncSession, job: IngestionJob) -> dict:
         # provenance must retain the original URL, while the tree uses its title.
         source_file = job.url if job.source_type == "url" and job.url else source_label
 
-        # Dedup: remove existing content tree nodes from the same source
-        # before inserting new ones (prevents duplicates on re-ingestion)
-        existing_res = await db.execute(
-            select(CourseContentTree).where(
-                CourseContentTree.course_id == job.course_id,
-                CourseContentTree.source_file == source_file,
-            )
-        )
-        existing_nodes = list(existing_res.scalars().all())
-        old_id_to_title = {node.id: node.title for node in existing_nodes}
-        old_ids = list(old_id_to_title.keys())
-        snapshot = await _snapshot_and_detach_node_bindings(
-            db,
-            course_id=job.course_id,
-            old_ids=old_ids,
-            old_id_to_title=old_id_to_title,
-            archive_old_problems=False,
-        )
-        if old_ids:
-            logger.info("Dedup: removed %d existing nodes for source %s", len(old_ids), source_label)
-
         # PPT files: split per slide for precise search
         is_pptx = source_name.endswith((".pptx", ".ppt"))
         if is_pptx:
@@ -498,7 +373,7 @@ async def dispatch_content(db: AsyncSession, job: IngestionJob) -> dict:
                 source_file=source_file,
                 source_type=job.source_type,
             )
-            nodes = [root]
+            raw_nodes = [root]
 
             for i, slide_content in enumerate(slide_chunks):
                 lines = slide_content.split("\n")
@@ -516,28 +391,33 @@ async def dispatch_content(db: AsyncSession, job: IngestionJob) -> dict:
                     source_file=source_file,
                     source_type=job.source_type,
                 )
-                nodes.append(child)
+                raw_nodes.append(child)
             logger.info("PPT split into %d slide nodes for %s", len(slide_chunks), source_label)
         else:
-            nodes = _markdown_to_tree(
+            raw_nodes = _markdown_to_tree(
                 markdown=job.extracted_markdown,
                 course_id=job.course_id,
                 source_file=source_label,
             )
-        for node in nodes:
-            # Normalize source metadata to the ingestion source (file/url).
-            node.source_type = job.source_type
-            node.source_file = source_file
-            node.content_category = category
-            db.add(node)
-        await db.flush()  # Assign IDs before indexing
 
-        if old_ids and nodes:
-            await _relink_node_bindings_by_unique_title(
-                db,
-                course_id=job.course_id,
-                nodes=nodes,
-                snapshot=snapshot,
+        upsert_res = await apply_identity_upsert(
+            db,
+            course_id=job.course_id,
+            source_file=source_file,
+            source_type=job.source_type,
+            content_category=category,
+            new_nodes=raw_nodes,
+            archive_old_problems=False,
+            dry_run=False,
+            force=True,
+            record_run=True,
+        )
+        nodes = upsert_res["nodes"]
+        if upsert_res["nodes_retired"]:
+            logger.info(
+                "Identity upsert retired %d unmatched nodes for source %s",
+                upsert_res["nodes_retired"],
+                source_label,
             )
 
         result["content_tree"] = len(nodes)
