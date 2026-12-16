@@ -29,8 +29,8 @@ def _stamp(path, revision):
         )
 
 
-def _legacy_schema(path, *, drop_identity_columns=True):
-    """A populated database as it looked *before* the identity columns existed."""
+def _legacy_schema(path, *, drop_identity_columns=True, drop_m1b_schema=True):
+    """A populated database as it looked *before* the identity / M1b columns existed."""
     engine = sa.create_engine(f"sqlite:///{path}")
     metadata = sa.MetaData()
     for table in Base.metadata.tables.values():
@@ -58,15 +58,30 @@ def _legacy_schema(path, *, drop_identity_columns=True):
                 title="字符串",
                 content="strcpy 会越界",
                 source_file="C基础.md",
+                identity_key=None if drop_identity_columns else "node_0000000000000001",
             )
         )
         if drop_identity_columns:
+            connection.exec_driver_sql(
+                "DROP INDEX IF EXISTS uq_content_tree_course_identity_key"
+            )
             for column in ("identity_key", "content_sha", "retired_at"):
                 connection.exec_driver_sql(
                     f"ALTER TABLE course_content_tree DROP COLUMN {column}"
                 )
             for table_name in ("content_sync_run", "content_source_alias"):
                 connection.exec_driver_sql(f"DROP TABLE IF EXISTS {table_name}")
+        if drop_m1b_schema:
+            connection.exec_driver_sql(
+                "DROP INDEX IF EXISTS uq_content_tree_course_identity_key"
+            )
+            connection.exec_driver_sql(
+                "DROP INDEX IF EXISTS ix_knowledge_node_course_canonical"
+            )
+            connection.exec_driver_sql("DROP TABLE IF EXISTS concept_anchors")
+            connection.exec_driver_sql(
+                "ALTER TABLE knowledge_nodes DROP COLUMN canonical_name"
+            )
     engine.dispose()
 
 
@@ -101,7 +116,14 @@ async def test_stamped_older_revision_is_upgraded_instead_of_refused(tmp_path):
                     "SELECT name FROM sqlite_master WHERE type='table'"
                 )
             }
-            assert {"content_sync_run", "content_source_alias"} <= tables
+            assert {"content_sync_run", "content_source_alias", "concept_anchors"} <= tables
+            kn_columns = {
+                row[1]
+                for row in await connection.exec_driver_sql(
+                    "PRAGMA table_info(knowledge_nodes)"
+                )
+            }
+            assert "canonical_name" in kn_columns
             # New columns are nullable, so existing rows survive with NULL.
             row = (
                 await connection.exec_driver_sql(
@@ -126,6 +148,38 @@ async def test_unknown_revision_still_fails_closed(tmp_path):
     try:
         with pytest.raises(RuntimeError, match="Unsupported SQLite schema revision"):
             await upgrade_sqlite(engine)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_upgrade_from_20261211_creates_unique_identity_index_and_concept_anchors(tmp_path):
+    """Upgrading from sqlite_20261211_01 adds M1a unique index and M1b concept tables."""
+    path = tmp_path / "stamped-20261211.db"
+    _legacy_schema(path, drop_identity_columns=False, drop_m1b_schema=True)
+    _stamp(path, "sqlite_20261211_01")
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{path}")
+    try:
+        backup = await upgrade_sqlite(engine)
+        assert backup
+
+        async with engine.begin() as connection:
+            assert await connection.run_sync(current_revision) == REVISION
+            indexes = {
+                row[1]: row[2]
+                for row in await connection.exec_driver_sql(
+                    "PRAGMA index_list(course_content_tree)"
+                )
+            }
+            assert indexes.get("uq_content_tree_course_identity_key") == 1
+            # Inserting duplicate (course_id, identity_key) must now raise IntegrityError
+            with pytest.raises(sa.exc.IntegrityError):
+                await connection.exec_driver_sql(
+                    "INSERT INTO course_content_tree (id, course_id, title, level, order_index, source_type, identity_key) "
+                    "VALUES ('44444444-4444-4444-4444-444444444444', '22222222-2222-2222-2222-222222222222', "
+                    "'重复键', 0, 1, 'markdown', 'node_0000000000000001')"
+                )
     finally:
         await engine.dispose()
 

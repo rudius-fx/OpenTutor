@@ -21,7 +21,7 @@ from models.agenda_run import AgendaRun
 from models.agent_kv import AgentKV
 from models.mastery_snapshot import MasterySnapshot
 from models.integration_credential import IntegrationCredential
-from models.knowledge_graph import KnowledgeNode, KnowledgeEdge, ConceptMastery
+from models.knowledge_graph import KnowledgeNode, KnowledgeEdge, ConceptMastery, ConceptAnchor
 from models.notification import Notification
 from models.cognitive_baseline import CognitiveBaseline
 from models.usage_event import UsageEvent
@@ -62,6 +62,7 @@ __all__ = [
     "KnowledgeNode",
     "KnowledgeEdge",
     "ConceptMastery",
+    "ConceptAnchor",
     "Notification",
     "CognitiveBaseline",
     "UsageEvent",

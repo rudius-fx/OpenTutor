@@ -10,7 +10,7 @@ import uuid
 from typing import Optional
 from datetime import datetime
 
-from sqlalchemy import String, DateTime, ForeignKey, Float, Integer, func, UniqueConstraint
+from sqlalchemy import String, DateTime, ForeignKey, Float, Integer, Boolean, Text, Index, func, UniqueConstraint
 from models.compat import CompatUUID, CompatJSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -28,6 +28,7 @@ class KnowledgeNode(Base):
     id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)
     course_id: Mapped[uuid.UUID] = mapped_column(CompatUUID, ForeignKey("courses.id", ondelete="CASCADE"))
     name: Mapped[str] = mapped_column(String(200))
+    canonical_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     description: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
 
     # Linked content node (optional — maps concept to curriculum position)
@@ -40,6 +41,33 @@ class KnowledgeNode(Base):
     # e.g. {"bloom_level": 2, "source": "auto_extracted", "frequency": 5}
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+Index("ix_knowledge_node_course_canonical", KnowledgeNode.course_id, KnowledgeNode.canonical_name)
+
+
+class ConceptAnchor(Base):
+    """概念在内容树中的多锚点关联（解决同一概念跨章节出现，每条锚点携带经原文校验的逐字引用）。"""
+
+    __tablename__ = "concept_anchors"
+    __table_args__ = (
+        UniqueConstraint("knowledge_node_id", "content_node_id", name="uq_concept_anchor_node_content"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)
+    knowledge_node_id: Mapped[uuid.UUID] = mapped_column(
+        CompatUUID, ForeignKey("knowledge_nodes.id", ondelete="CASCADE")
+    )
+    content_node_id: Mapped[uuid.UUID] = mapped_column(
+        CompatUUID, ForeignKey("course_content_tree.id", ondelete="CASCADE")
+    )
+    source_anchor: Mapped[str] = mapped_column(Text)
+    content_sha: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+Index("ix_concept_anchor_content_node", ConceptAnchor.content_node_id)
 
 
 class KnowledgeEdge(Base):

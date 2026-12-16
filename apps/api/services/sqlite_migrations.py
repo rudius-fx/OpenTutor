@@ -23,8 +23,8 @@ import models  # noqa: F401  # 确保所有 ORM 模型已注册到 Base.metadata
 # still upgradeable — that is the whole point of a forward path. Only a revision
 # we have never heard of fails closed, because that could be a newer build's
 # schema and silently "upgrading" it would corrupt data.
-REVISION_HISTORY = ("sqlite_20261029_01",)
-REVISION = "sqlite_20261211_01"
+REVISION_HISTORY = ("sqlite_20261029_01", "sqlite_20261211_01")
+REVISION = "sqlite_20261216_01"
 KNOWN_REVISIONS = (*REVISION_HISTORY, REVISION)
 VERSION_TABLE = "opentutor_schema_version"
 
