@@ -1,7 +1,7 @@
 # 概念驱动调度 · 设计规格与实施计划（v2，经严审修订）
 
-> 状态：**设计 v2，待用户确认；代码未动**
-> 日期：2026-12-11
+> 状态：**M1a 已完成实现与全量测试（待发版并执行线上回填 0-NULL 校验后进入 step-3 UNIQUE 约束）；M1b–M1d 待开始**
+> 更新日期：2026-12-16
 > v1 被独立严审判为「不通过」，本版按审查意见重切分期、修正事实错误、补齐缺失设计。
 > 决策来源：[`docs/decisions/DECISIONS-2026-12-11.md`](../decisions/DECISIONS-2026-12-11.md)（D1–D23，冲突以该文件为准）
 
@@ -222,9 +222,9 @@ due 概念 = concept.next_review_at <= 今天日切点
 
 单源匹配救不了**改文件名**：`dispatch.py:363-370` 只按 `source_file ==` 取旧节点，插件又不监听 rename/delete，于是旧 path 的子树会原样留下 → 整篇笔记重复、题目挂在旧树上。
 
-- 匹配读**整课节点**（不只同 `source_file`），用「标题 + 内容指纹 + 父级顺序」跨源匹配
-- 新增 `content_source_alias`（旧 path → 新 path）处理跨文件移动
-- 源级对账：上次出现过、这次没出现的 source 全部进报告
+- 匹配读**整课节点**（不只同 `source_file`），用「强内容指纹（非空且满足最小长度或短正文+标题唯一一致）」跨源匹配，杜绝纯标题 `0.90` 跨文件误抢同名节；整文件改名把旧源剩余节点并入 `unmatched_old` 走同一门禁与软退役，局部迁移残留活跃子节点触发 `cross-source-split-children` 409 阻断
+- 新增 `content_source_alias`（旧 path → 新 path，append-only）处理跨文件移动
+- 源级对账边界说明：单文件推送 `POST /api/content/markdown` 仅携带单篇笔记，报告已覆盖 `cross_source_moves` 并落库别名；「整库缺失 source 列表对账（检测 Obsidian 本地已删除文件）」留待后续批量清单同步接口补齐
 
 ### 8.2 失败处置：从"报告"升级为"门禁"
 
