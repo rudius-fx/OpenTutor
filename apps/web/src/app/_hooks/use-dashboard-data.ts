@@ -188,7 +188,7 @@ export function useDashboardData() {
     return () => { cancelled = true; };
   }, [courses]);
 
-  // Cross-course knowledge density（仅当 LOOM 特性开启时才查询，避免关闭时逐课刷 404）
+  // Cross-course knowledge density（v0.14.0: LOOM 已合并转正，无需再受实验开关门控）
   useEffect(() => {
     if (courses.length < 2) {
       setKnowledgeDensity(null);
@@ -196,15 +196,6 @@ export function useDashboardData() {
     }
     let cancelled = false;
     const fetchDensity = async () => {
-      try {
-        const flags = await getFeatureFlags();
-        if (cancelled || !flags.loom) {
-          if (!cancelled) setKnowledgeDensity(null);
-          return;
-        }
-      } catch {
-        return;
-      }
       const conceptFreq = new Map<string, { count: number; display: string }>();
       for (const course of courses) {
         if (cancelled) return;

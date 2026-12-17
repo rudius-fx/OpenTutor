@@ -130,6 +130,8 @@ async def save_preference(
                 "value": value,
                 "source": source,
                 "confidence": confidence,
+                "dismissed_at": None,
+                "dismissal_reason": None,
                 "updated_at": func.now(),
             },
         )

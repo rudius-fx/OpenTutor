@@ -22,6 +22,7 @@ import {
   TemplatesSection,
   AccountSection,
   DeviceTokensSection,
+  SchedulingSettingsSection,
 } from "./sections";
 import { RuntimeAlert } from "@/components/shared/runtime-alert";
 
@@ -185,6 +186,8 @@ export default function SettingsPage() {
         </div>
 
         <div id="settings-preferences" className="scroll-mt-20 space-y-8">
+          <SchedulingSettingsSection />
+
           <AppearanceSection />
 
           <NotificationsSection />

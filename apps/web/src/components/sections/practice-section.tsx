@@ -102,7 +102,14 @@ export function PracticeSection({
               includeDescendants={includeDescendants}
             />
           ) : null}
-          {activeTab === "review" && showReview ? <ReviewView courseId={courseId} aiActionsEnabled={aiActionsEnabled} /> : null}
+          {activeTab === "review" && showReview ? (
+            <ReviewView
+              courseId={courseId}
+              aiActionsEnabled={aiActionsEnabled}
+              contentNodeId={contentNodeId}
+              includeDescendants={includeDescendants}
+            />
+          ) : null}
         </>
       )}
     </TabbedSection>

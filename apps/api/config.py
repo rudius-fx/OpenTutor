@@ -82,7 +82,8 @@ class Settings(BaseSettings):
     app_run_scheduler: bool = False
     app_run_activity_engine: bool = False
     ambient_monitor_enabled: bool = True
-    enable_experimental_loom: bool = False
+    # v0.14.0: LOOM 概念图谱已合并转正，保留字段仅用于兼容旧配置与测试
+    enable_experimental_loom: bool = True
     enable_experimental_lector: bool = False
     enable_experimental_notion_export: bool = False
     enable_experimental_cat: bool = False              # CAT adaptive diagnostic pretest

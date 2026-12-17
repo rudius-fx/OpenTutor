@@ -50,8 +50,6 @@ async def get_knowledge_graph(
     db: AsyncSession = Depends(get_db),
 ):
     """Get knowledge graph for a course (D3-compatible format)."""
-    if not settings.enable_experimental_loom:
-        raise HTTPException(404, "LOOM knowledge graph is experimental. Set ENABLE_EXPERIMENTAL_LOOM=true to enable.")
     try:
         return await build_knowledge_graph(db, course_id, user.id)
     except KnowledgeGraphUnavailableError:
@@ -71,8 +69,6 @@ async def get_learning_path(
     db: AsyncSession = Depends(get_db),
 ):
     """Get prerequisite-respecting study order for unmastered concepts (Kahn's algorithm)."""
-    if not settings.enable_experimental_loom:
-        raise HTTPException(404, "LOOM knowledge graph is experimental. Set ENABLE_EXPERIMENTAL_LOOM=true to enable.")
     from services.loom_graph import generate_learning_path
 
     path = await generate_learning_path(db, course_id, user.id)
@@ -357,8 +353,6 @@ async def get_loom_graph(
     db: AsyncSession = Depends(get_db),
 ):
     """Get LOOM concept mastery graph with nodes, edges, and recommendations."""
-    if not settings.enable_experimental_loom:
-        raise HTTPException(404, "LOOM knowledge graph is experimental. Set ENABLE_EXPERIMENTAL_LOOM=true to enable.")
     from services.loom_graph import get_mastery_graph
 
     graph = await get_mastery_graph(db, user.id, course_id)

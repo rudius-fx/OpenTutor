@@ -1,9 +1,9 @@
 """Progress analytics endpoints — trends, weekly reports, templates, forecasting."""
 
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -158,6 +158,194 @@ async def get_global_trends(
         )
 
     return {"days": days, "trend": trend_data}
+
+
+# ── Daily Memory Timeline (v0.14.0) ──
+
+
+@router.get(
+    "/memory-timeline",
+    summary="Get daily new-vs-reviewed concept memory timeline",
+    description="Return per-day newly learned and reviewed concepts computed against all-time first study day.",
+)
+async def get_memory_timeline(
+    days: int = Query(default=30, ge=1, le=365),
+    course_id: uuid.UUID | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """按用户本地日切时钟聚合每日新学概念与复习概念明细（全量首学日防 30 天截断误判）。"""
+    from libs.datetime_utils import as_utc
+    from libs.schedule_clock import study_day_for
+    from models.course import Course
+    from models.knowledge_graph import ConceptMastery, KnowledgeNode
+    from models.practice import PracticeProblem, PracticeResult
+    from services.knowledge.concept_extractor import canonicalize_concept_name
+    from services.loom_mastery import extract_problem_concept_names
+    from services.spaced_repetition.retention import resolve_user_scheduling_prefs
+
+    if course_id is not None:
+        await get_course_or_404(db, course_id, user_id=user.id)
+
+    now = datetime.now(timezone.utc)
+    prefs = await resolve_user_scheduling_prefs(db, user.id)
+    tz_name = prefs.schedule_timezone
+    cutoff_hour = prefs.day_cutoff_hour
+
+    today = study_day_for(now, tz_name=tz_name, cutoff_hour=cutoff_hour)
+    start_day = today - timedelta(days=days - 1)
+
+    # 第一段：全量历史作答投影（不限时间窗口、不排除 is_archived=True）
+    stmt = (
+        select(
+            PracticeResult.answered_at,
+            PracticeResult.is_correct,
+            PracticeProblem.course_id,
+            Course.name,
+            PracticeProblem.knowledge_points,
+        )
+        .join(PracticeProblem, PracticeResult.problem_id == PracticeProblem.id)
+        .join(Course, PracticeProblem.course_id == Course.id)
+        .where(
+            PracticeResult.user_id == user.id,
+            Course.user_id == user.id,
+        )
+    )
+    if course_id is not None:
+        stmt = stmt.where(PracticeProblem.course_id == course_id)
+
+    all_rows = (await db.execute(stmt)).all()
+
+    first_study_day: dict[tuple[uuid.UUID, str], date] = {}
+    parsed_window_rows: list[tuple[date, bool, uuid.UUID, str, list[tuple[str, str]]]] = []
+
+    for answered_at, is_correct, cid, cname, raw_kps in all_rows:
+        if answered_at is None:
+            continue
+        day = study_day_for(as_utc(answered_at), tz_name=tz_name, cutoff_hour=cutoff_hour)
+        kp_names = extract_problem_concept_names(raw_kps)
+        canon_pairs: list[tuple[str, str]] = []
+        for kp in kp_names:
+            canon = canonicalize_concept_name(kp)
+            if not canon:
+                continue
+            canon_pairs.append((canon, kp))
+            key = (cid, canon)
+            prev_first = first_study_day.get(key)
+            if prev_first is None or day < prev_first:
+                first_study_day[key] = day
+
+        if start_day <= day <= today:
+            parsed_window_rows.append((day, bool(is_correct), cid, cname or "", canon_pairs))
+
+    # 读取概念节点与掌握度用于丰富当前 stability / due_date / mastery_score
+    kn_stmt = (
+        select(KnowledgeNode, ConceptMastery)
+        .outerjoin(
+            ConceptMastery,
+            (ConceptMastery.knowledge_node_id == KnowledgeNode.id)
+            & (ConceptMastery.user_id == user.id),
+        )
+        .join(Course, KnowledgeNode.course_id == Course.id)
+        .where(Course.user_id == user.id)
+    )
+    if course_id is not None:
+        kn_stmt = kn_stmt.where(KnowledgeNode.course_id == course_id)
+    kn_rows = (await db.execute(kn_stmt)).all()
+
+    meta_by_key: dict[tuple[uuid.UUID, str], dict] = {}
+    for kn, cm in kn_rows:
+        canon = kn.canonical_name or canonicalize_concept_name(kn.name)
+        if not canon:
+            continue
+        meta_by_key[(kn.course_id, canon)] = {
+            "concept_id": str(kn.id),
+            "concept_name": kn.name,
+            "stability_days": round(cm.stability_days, 1) if (cm and cm.stability_days is not None) else None,
+            "due_date": cm.due_date.isoformat() if (cm and cm.due_date is not None) else None,
+            "mastery_score": round(cm.mastery_score, 3) if (cm and cm.mastery_score is not None) else None,
+        }
+
+    # 第二段：按窗口内本地学习日聚合
+    daily_practice: dict[date, dict[str, int]] = {}
+    daily_concepts: dict[date, dict[tuple[uuid.UUID, str], dict]] = {}
+
+    for day, is_correct, cid, cname, canon_pairs in parsed_window_rows:
+        pstat = daily_practice.setdefault(day, {"total": 0, "correct": 0})
+        pstat["total"] += 1
+        if is_correct:
+            pstat["correct"] += 1
+
+        c_bucket = daily_concepts.setdefault(day, {})
+        for canon, raw_label in canon_pairs:
+            key = (cid, canon)
+            entry = c_bucket.get(key)
+            if entry is None:
+                km = meta_by_key.get(key)
+                entry = {
+                    "concept_id": km["concept_id"] if km else None,
+                    "concept_name": km["concept_name"] if km else raw_label,
+                    "course_id": str(cid),
+                    "course_name": cname,
+                    "attempts": 0,
+                    "correct": 0,
+                    "stability_days": km["stability_days"] if km else None,
+                    "due_date": km["due_date"] if km else None,
+                    "mastery_score": km["mastery_score"] if km else None,
+                }
+                c_bucket[key] = entry
+            entry["attempts"] += 1
+            if is_correct:
+                entry["correct"] += 1
+
+    timeline: list[dict] = []
+    total_new_concepts = 0
+    total_reviewed_concepts = 0
+    active_days = 0
+
+    for i in range(days):
+        day = today - timedelta(days=i)
+        pstat = daily_practice.get(day, {"total": 0, "correct": 0})
+        c_bucket = daily_concepts.get(day, {})
+        new_concepts: list[dict] = []
+        reviewed_concepts: list[dict] = []
+
+        for key, entry in c_bucket.items():
+            if first_study_day.get(key) == day:
+                new_concepts.append(entry)
+            else:
+                reviewed_concepts.append(entry)
+
+        new_concepts.sort(key=lambda x: (x["course_name"], x["concept_name"]))
+        reviewed_concepts.sort(key=lambda x: (x["course_name"], x["concept_name"]))
+
+        if pstat["total"] > 0:
+            active_days += 1
+        total_new_concepts += len(new_concepts)
+        total_reviewed_concepts += len(reviewed_concepts)
+
+        timeline.append({
+            "date": day.isoformat(),
+            "practice_total": pstat["total"],
+            "practice_correct": pstat["correct"],
+            "new_concepts_count": len(new_concepts),
+            "reviewed_concepts_count": len(reviewed_concepts),
+            "new_concepts": new_concepts,
+            "reviewed_concepts": reviewed_concepts,
+        })
+
+    return {
+        "days": days,
+        "course_id": str(course_id) if course_id else None,
+        "timezone": tz_name,
+        "day_cutoff_hour": cutoff_hour,
+        "summary": {
+            "active_days": active_days,
+            "total_new_concepts": total_new_concepts,
+            "total_reviewed_concepts": total_reviewed_concepts,
+        },
+        "timeline": timeline,
+    }
 
 
 # ── Weekly Report ──

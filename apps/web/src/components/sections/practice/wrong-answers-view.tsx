@@ -13,6 +13,8 @@ import { toast } from "sonner";
 
 interface WrongAnswersViewProps {
   courseId: string;
+  contentNodeId?: string;
+  includeDescendants?: boolean;
 }
 
 interface RetryState {
@@ -190,7 +192,11 @@ function WrongAnswerRow({
   );
 }
 
-export function WrongAnswersView({ courseId }: WrongAnswersViewProps) {
+export function WrongAnswersView({
+  courseId,
+  contentNodeId,
+  includeDescendants = true,
+}: WrongAnswersViewProps) {
   const t = useT();
   const [items, setItems] = useState<WrongAnswer[]>([]);
   const [stats, setStats] = useState<{
@@ -204,8 +210,14 @@ export function WrongAnswersView({ courseId }: WrongAnswersViewProps) {
   const loadWrongAnswers = useCallback(async () => {
     try {
       const [wrongAnswers, summary] = await Promise.all([
-        listWrongAnswers(courseId, { mastered: false }),
-        getWrongAnswerStats(courseId),
+        listWrongAnswers(courseId, {
+          mastered: false,
+          ...(contentNodeId ? { contentNodeId, includeDescendants } : {}),
+        }),
+        getWrongAnswerStats(
+          courseId,
+          contentNodeId ? { contentNodeId, includeDescendants } : undefined,
+        ),
       ]);
       setItems(wrongAnswers);
       setStats(summary);
@@ -215,7 +227,7 @@ export function WrongAnswersView({ courseId }: WrongAnswersViewProps) {
     } finally {
       setLoading(false);
     }
-  }, [courseId]);
+  }, [courseId, contentNodeId, includeDescendants]);
 
   useEffect(() => {
     void loadWrongAnswers();

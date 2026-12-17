@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 from libs.exceptions import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,9 +25,107 @@ from schemas.preference import (
     ResolvedPreferences,
 )
 from services.auth.dependency import get_current_user
-from services.preference.engine import resolve_preferences
+from services.preference.engine import resolve_preferences, save_preference
+from services.spaced_repetition.retention import (
+    MAX_DESIRED_RETENTION,
+    MIN_DESIRED_RETENTION,
+    SCHEDULING_PREF_DIMENSIONS,
+    normalize_desired_retention,
+    resolve_user_scheduling_prefs,
+)
 
 router = APIRouter()
+
+
+class SchedulingPreferencesResponse(BaseModel):
+    day_cutoff_hour: int = Field(ge=0, le=6)
+    schedule_timezone: str
+    default_desired_retention: float = Field(ge=MIN_DESIRED_RETENTION, le=MAX_DESIRED_RETENTION)
+
+
+class SchedulingPreferencesUpdateRequest(BaseModel):
+    day_cutoff_hour: int | None = Field(default=None, ge=0, le=6)
+    schedule_timezone: str | None = Field(default=None, min_length=1, max_length=64)
+    default_desired_retention: float | None = Field(
+        default=None, ge=MIN_DESIRED_RETENTION, le=MAX_DESIRED_RETENTION
+    )
+
+
+@router.get(
+    "/scheduling",
+    response_model=SchedulingPreferencesResponse,
+    summary="Get global scheduling and retention preferences",
+)
+async def get_scheduling_preferences(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    prefs = await resolve_user_scheduling_prefs(db, user.id)
+    return SchedulingPreferencesResponse(
+        day_cutoff_hour=prefs.day_cutoff_hour,
+        schedule_timezone=prefs.schedule_timezone,
+        default_desired_retention=prefs.default_desired_retention,
+    )
+
+
+@router.put(
+    "/scheduling",
+    response_model=SchedulingPreferencesResponse,
+    summary="Update global scheduling and retention preferences",
+)
+async def update_scheduling_preferences(
+    body: SchedulingPreferencesUpdateRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if body.day_cutoff_hour is not None:
+        await save_preference(
+            db,
+            user_id=user.id,
+            dimension="day_cutoff_hour",
+            value=str(int(body.day_cutoff_hour)),
+            scope="global",
+            course_id=None,
+            source="settings",
+            confidence=1.0,
+            scene=None,
+        )
+    if body.schedule_timezone is not None:
+        tz_clean = body.schedule_timezone.strip()
+        if not tz_clean:
+            raise ValidationError("schedule_timezone cannot be empty")
+        await save_preference(
+            db,
+            user_id=user.id,
+            dimension="schedule_timezone",
+            value=tz_clean,
+            scope="global",
+            course_id=None,
+            source="settings",
+            confidence=1.0,
+            scene=None,
+        )
+    if body.default_desired_retention is not None:
+        norm_ret = normalize_desired_retention(body.default_desired_retention)
+        await save_preference(
+            db,
+            user_id=user.id,
+            dimension="default_desired_retention",
+            value=f"{norm_ret:.4f}",
+            scope="global",
+            course_id=None,
+            source="settings",
+            confidence=1.0,
+            scene=None,
+        )
+
+    await db.commit()
+    prefs = await resolve_user_scheduling_prefs(db, user.id)
+    return SchedulingPreferencesResponse(
+        day_cutoff_hour=prefs.day_cutoff_hour,
+        schedule_timezone=prefs.schedule_timezone,
+        default_desired_retention=prefs.default_desired_retention,
+    )
 
 
 def _serialize_signal(signal: PreferenceSignal) -> PreferenceSignalResponse:
@@ -95,7 +194,10 @@ async def list_preferences(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    query = select(UserPreference).where(UserPreference.user_id == user.id)
+    query = select(UserPreference).where(
+        UserPreference.user_id == user.id,
+        UserPreference.dimension.notin_(SCHEDULING_PREF_DIMENSIONS),
+    )
     if scope:
         query = query.where(UserPreference.scope == scope)
     if course_id:

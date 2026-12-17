@@ -9,6 +9,7 @@ import { TodayQueueSection } from "./today-queue-section";
 const { MESSAGES } = vi.hoisted(() => ({
   MESSAGES: {
     "today.title": "Today's review",
+    "today.courseTitle": "Course Review Queue",
     "today.refresh": "Refresh",
     "today.start": "Start",
     "today.loading": "Loading today's queue…",
@@ -23,6 +24,12 @@ const { MESSAGES } = vi.hoisted(() => ({
     "today.sprint.forced": "Sprint: {course}",
     "today.summary": "{due} due · about {minutes} min",
     "today.summaryWithCards": "{problems} problems · {cards} cards · about {minutes} min",
+    "today.globalSummary": "{courses} course(s) due · {due} item(s) · ~{minutes} min",
+    "today.courseCard.due": "{count} due",
+    "today.courseCard.overdue": "{count} overdue",
+    "today.courseCard.cards": "{count} card(s)",
+    "today.courseCard.estMinutes": "~{minutes} min",
+    "today.courseCard.enter": "Review",
   } as Record<string, string>,
 }));
 
@@ -140,11 +147,11 @@ beforeEach(() => {
 
 // ── A5: the scheduling badge has three states, not two ──
 
-describe("TodayQueueSection — scheduling badge", () => {
+describe("TodayQueueSection — scheduling badge (course mode)", () => {
   it("calls a never-reviewed card unscheduled rather than on time", async () => {
     mockGetTodayQueue.mockResolvedValue(queue({ due: [card()] }));
 
-    render(<TodayQueueSection />);
+    render(<TodayQueueSection courseId="c1" />);
 
     expect(await screen.findByText("not scheduled yet")).toBeInTheDocument();
     expect(screen.queryByText("on time")).not.toBeInTheDocument();
@@ -153,7 +160,7 @@ describe("TodayQueueSection — scheduling badge", () => {
   it("says on time for an item that has a schedule and met it", async () => {
     mockGetTodayQueue.mockResolvedValue(queue({ due: [problem()] }));
 
-    render(<TodayQueueSection />);
+    render(<TodayQueueSection courseId="c1" />);
 
     expect(await screen.findByText("on time")).toBeInTheDocument();
   });
@@ -163,7 +170,7 @@ describe("TodayQueueSection — scheduling badge", () => {
       queue({ due: [problem({ overdue: true, overdue_days: 2.5 })] }),
     );
 
-    render(<TodayQueueSection />);
+    render(<TodayQueueSection courseId="c1" />);
 
     expect(await screen.findByText("2.5d late")).toBeInTheDocument();
     expect(screen.queryByText("on time")).not.toBeInTheDocument();
@@ -278,7 +285,7 @@ describe("TodayQueueSection — out-of-order responses", () => {
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise);
 
-    render(<TodayQueueSection />);
+    render(<TodayQueueSection courseId="c1" />);
     await waitFor(() => expect(mockGetTodayQueue).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
@@ -309,7 +316,7 @@ describe("TodayQueueSection — out-of-order responses", () => {
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise);
 
-    render(<TodayQueueSection />);
+    render(<TodayQueueSection courseId="c1" />);
     await waitFor(() => expect(mockGetTodayQueue).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
@@ -324,10 +331,57 @@ describe("TodayQueueSection — out-of-order responses", () => {
   });
 });
 
-// ── Phase 2B: budget controls, anti-avalanche toggles, and transparent summary ──
+// ── v0.14.0: homepage course-summary mode vs single-course detail mode (no hard budget) ──
 
-describe("TodayQueueSection — Phase 2B review strategy controls", () => {
-  it("sends default strategy params, allows switching budget/toggles, and renders collapse summary", async () => {
+describe("TodayQueueSection — v0.14.0 IA layered modes", () => {
+  it("renders course summary cards linking to /course/{id}#today on homepage without budget clipping", async () => {
+    mockGetTodayQueue.mockResolvedValue(
+      queue({
+        counts: {
+          due: 5,
+          overdue: 1,
+          upcoming: 0,
+          cards_due: 2,
+          cards_new: 0,
+          cards_held_back: 0,
+          total_due: 7,
+        },
+        est_minutes: 8,
+        by_course: [
+          {
+            course_id: "c1",
+            course_name: "C Language",
+            due: 5,
+            overdue: 1,
+            upcoming: 0,
+            cards_due: 2,
+            est_minutes: 8,
+            sprint: false,
+            days_to_exam: null,
+          },
+        ],
+        due: [problem({ question: "Should not render raw question on homepage" })],
+      }),
+    );
+
+    render(<TodayQueueSection />);
+
+    await waitFor(() => {
+      expect(mockGetTodayQueue).toHaveBeenCalledWith({
+        limit: 200,
+        maxPerConcept: 1,
+        courseQuota: false,
+      });
+    });
+
+    const cardLink = await screen.findByTestId("today-course-card-c1");
+    expect(cardLink).toHaveAttribute("href", "/course/c1#today");
+    expect(screen.getByText("C Language")).toBeInTheDocument();
+    expect(screen.queryByText("Should not render raw question on homepage")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("today-strategy-bar")).not.toBeInTheDocument();
+  });
+
+  it("renders detailed items and collapse summary in course mode without hard budget bar", async () => {
     mockGetTodayQueue.mockResolvedValue(
       queue({
         counts: {
@@ -339,10 +393,9 @@ describe("TodayQueueSection — Phase 2B review strategy controls", () => {
           cards_held_back: 0,
           total_due: 1,
           collapsed_by_concept: 4,
-          deferred_by_budget: 2,
           suspended_excluded: 1,
           out_of_scope_excluded: 0,
-          raw_due_total: 7,
+          raw_due_total: 5,
         },
         due: [
           problem({
@@ -353,37 +406,20 @@ describe("TodayQueueSection — Phase 2B review strategy controls", () => {
       }),
     );
 
-    render(<TodayQueueSection />);
+    render(<TodayQueueSection courseId="c1" />);
 
     await waitFor(() => {
       expect(mockGetTodayQueue).toHaveBeenCalledWith({
         limit: 200,
-        budgetMinutes: 30,
+        courseId: "c1",
         maxPerConcept: 1,
-        courseQuota: true,
+        courseQuota: false,
       });
     });
 
     expect(await screen.findByTestId("today-row-imported")).toBeInTheDocument();
     expect(screen.getByTestId("today-row-collapsed")).toBeInTheDocument();
     expect(screen.getByTestId("today-budget-summary")).toBeInTheDocument();
-
-    // 切换预算为“不限”并关闭“按知识点防雪崩”
-    fireEvent.click(screen.getByTestId("today-budget-unlimited"));
-    await waitFor(() => {
-      expect(mockGetTodayQueue).toHaveBeenLastCalledWith({
-        limit: 200,
-        maxPerConcept: 1,
-        courseQuota: true,
-      });
-    });
-
-    fireEvent.click(screen.getByTestId("today-toggle-collapse"));
-    await waitFor(() => {
-      expect(mockGetTodayQueue).toHaveBeenLastCalledWith({
-        limit: 200,
-        courseQuota: true,
-      });
-    });
+    expect(screen.queryByTestId("today-strategy-bar")).not.toBeInTheDocument();
   });
 });
