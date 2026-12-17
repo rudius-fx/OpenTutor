@@ -1526,5 +1526,15 @@
   "analytics.timeline.newBadge": "新学 +{count}",
   "analytics.timeline.reviewedBadge": "复习 {count}",
   "analytics.timeline.newHeading": "当日新学概念",
-  "analytics.timeline.reviewedHeading": "当日复习概念"
+  "analytics.timeline.reviewedHeading": "当日复习概念",
+  "graph.zoomIn": "放大",
+  "graph.zoomOut": "缩小",
+  "graph.resetView": "居中复位",
+  "graph.panZoomHint": "滚轮缩放 · 拖拽平移",
+  "graph.legend.notStarted": "未练习",
+  "graph.legend.weak": "薄弱",
+  "graph.legend.learning": "巩固中",
+  "graph.legend.mastered": "已掌握",
+  "concepts.filterByChapter": "按章节筛选",
+  "concepts.allChapters": "全部章节"
 }

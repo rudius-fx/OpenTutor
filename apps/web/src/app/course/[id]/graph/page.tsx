@@ -54,6 +54,7 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
   const [loading, setLoading] = useState(true);
   const [extracting, setExtracting] = useState(false);
   const [search, setSearch] = useState("");
+  const [selectedChapterId, setSelectedChapterId] = useState<string>("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [graphRefreshKey, setGraphRefreshKey] = useState(0);
 
@@ -96,16 +97,44 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
     }
   }, [selectedConcept]);
 
+  const chapterOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of concepts) {
+      for (const a of c.anchors) {
+        if (a.content_node_id && a.chapter_title && !map.has(a.content_node_id)) {
+          map.set(a.content_node_id, a.chapter_title);
+        }
+      }
+    }
+    return [...map.entries()].map(([id, title]) => ({ id, title }));
+  }, [concepts]);
+
+  const chapterAllowedIds = useMemo(() => {
+    if (!selectedChapterId) return null;
+    const ids = new Set<string>();
+    for (const c of concepts) {
+      if (
+        c.content_node_id === selectedChapterId ||
+        c.anchors.some((a) => a.content_node_id === selectedChapterId)
+      ) {
+        ids.add(c.id);
+      }
+    }
+    return ids;
+  }, [concepts, selectedChapterId]);
+
   const filteredConcepts = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return concepts;
-    return concepts.filter(
-      (c) =>
+    return concepts.filter((c) => {
+      if (chapterAllowedIds && !chapterAllowedIds.has(c.id)) return false;
+      if (!q) return true;
+      return (
         c.name.toLowerCase().includes(q) ||
         (c.description ?? "").toLowerCase().includes(q) ||
-        c.anchors.some((a) => (a.chapter_title ?? "").toLowerCase().includes(q)),
-    );
-  }, [concepts, search]);
+        c.anchors.some((a) => (a.chapter_title ?? "").toLowerCase().includes(q))
+      );
+    });
+  }, [concepts, search, chapterAllowedIds]);
 
   const conceptSchedulingEnabled = Boolean(course?.metadata?.concept_scheduling_enabled);
   const courseRetention =
@@ -251,9 +280,27 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
               }`}
             >
               <List className="size-3.5" />
-              {t("concepts.view.list")} ({concepts.length})
+              {t("concepts.view.list")} ({filteredConcepts.length})
             </button>
           </div>
+
+          {chapterOptions.length > 0 && (
+            <select
+              value={selectedChapterId}
+              onChange={(e) => setSelectedChapterId(e.target.value)}
+              aria-label={t("concepts.filterByChapter")}
+              className="rounded-xl border border-border bg-background px-3 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-brand/40"
+            >
+              <option value="">
+                {t("concepts.allChapters")} ({concepts.length})
+              </option>
+              {chapterOptions.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  {ch.title}
+                </option>
+              ))}
+            </select>
+          )}
 
           <div className="flex flex-wrap items-center gap-2">
             {metrics && (
@@ -338,6 +385,7 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
                 key={graphRefreshKey}
                 courseId={courseId}
                 maxNodes={60}
+                allowedNodeIds={chapterAllowedIds}
                 selectedNodeId={selectedId}
                 onSelectNodeId={setSelectedId}
               />
