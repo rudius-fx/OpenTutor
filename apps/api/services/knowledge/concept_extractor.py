@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 MIN_EXTRACTABLE_CHARS = 50
 MAX_SOURCE_CHARS = 3500
 MAX_ANCHOR_SNIPPET_CHARS = 160
+MAX_EXISTING_CONCEPTS_HINT = 80
+MAX_EXISTING_CONCEPTS_CHARS = 1500
 _WHITESPACE_RE = re.compile(r"\s+")
 _SENTENCE_BOUNDARY_CHARS = frozenset("\n。！？!?;；")
 
@@ -32,32 +34,79 @@ _BLOOM_LEVELS: dict[str, int] = {
     "create": 6,
 }
 
-_INCREMENTAL_EXTRACT_PROMPT = """你是一位严谨的课程知识点抽取专家。请从下面这一节课程笔记中抽取最核心的可考察概念（最多 {max_concepts} 个）。
+_INCREMENTAL_EXTRACT_PROMPT = """你是一位严谨的课程知识点抽取专家。请从下面这一节课程笔记中抽取最核心、值得单独做 FSRS 间隔复习（制作闪卡或测验题）的独立考点概念（最多 {max_concepts} 个）。
+
+抽取原则（务必严格遵守）：
+1. 宁缺毋滥：{max_concepts} 只是上限而非必须凑满的目标。若本节只围绕 1 个核心主题（例如单个库函数、单个语法点或速查表），只抽 1 个概念即可；若本节无实质可考察知识点，允许返回空数组 []。
+2. 禁止碎片化拆条：
+   - 不要把单个函数的多条细节拆成多个概念（如把函数的返回值含义、ASCII 差值、操作系统平台差异拆开——应合并为 1 个概念，细节写入 description）。
+   - 不要把同类枚举项逐个拆条（如把 %d/%f 等单个格式符、__LINE__/__FILE__ 等单个预定义宏分别拆成概念——应合并为 1 个整体概念）。
+   - 不要把一句话类比（如“与 Java/C#/C++ 类似”）、单句平台差异备注或纯代码演示拆成独立概念。
+   - 同一节内严禁输出同义重复或高度重叠的概念。
+3. 优先复用已有概念：参考下方“本课程已有概念”，若本节内容属于已有概念的深化、补充或新用例，请**原样复用**其概念名（不要另起近义词）；若确属新知识点再起新名。prerequisites 和 related 也可引用已有概念名。
 
 每个概念必须输出如下 JSON 字段：
 1. name：简明规范的概念名（中英文均可，与笔记语言一致，2~30 字）
-2. description：一句话清晰说明该概念的核心定义或考点（<= 120 字）
-3. source_anchor：必须从下方原文中**逐字摘录**的一段短句（6~120 字，不要改写、不要编造）
+2. description：一句话清晰说明该概念的核心定义、关键规则或易错考点（<= 120 字）
+3. source_anchor：必须从下方“章节原文”中**逐字连续摘录**的一段短句（6~120 字，严禁改写、省略中间字符或编造，优先摘录正文说明句）
 4. bloom_level：remember | understand | apply | analyze | evaluate | create
-5. prerequisites：本节内该概念依赖的前置概念名列表（可为空）
-6. related：本节内与该概念紧密相关的概念名列表（可为空）
+5. prerequisites：该概念依赖的前置概念名列表（可为空）
+6. related：与该概念紧密相关的概念名列表（可为空）
 
 严格只输出合法的 JSON 数组，不要输出任何额外说明文字。示例：
 [
   {{
     "name": "字符串结束符",
-    "description": "C 语言中以 '\\0' 结尾的字符数组才构成字符串。",
-    "source_anchor": "当一个字符数组的最后一项为 0 或 '\\0' 时，意味着这个字符数组为字符串",
+    "description": "C 语言中以 '\\\\0' 结尾的字符数组才构成字符串，缺失结束符会导致字符串处理函数越界。",
+    "source_anchor": "当一个字符数组的最后一项为 0 或 '\\\\0' 时，意味着这个字符数组为字符串",
     "bloom_level": "understand",
     "prerequisites": ["字符数组"],
     "related": ["string.h"]
   }}
 ]
 
+本课程已有概念：
+{existing_concepts}
+
 章节标题：{title}
 
 章节原文：
 {content}"""
+
+
+def compute_node_concept_cap(content_len: int, max_concepts_per_node: int = 5) -> int:
+    """按节点正文长度动态计算概念抽取上限，避免短小节硬凑碎片概念。"""
+    if content_len <= 0 or max_concepts_per_node <= 0:
+        return 0
+    if content_len < 180:
+        cap = 1
+    elif content_len < 450:
+        cap = 2
+    elif content_len < 900:
+        cap = 3
+    elif content_len < 1600:
+        cap = 4
+    else:
+        cap = 5
+    return min(cap, max_concepts_per_node)
+
+
+def _format_existing_concepts_hint(names: list[str]) -> str:
+    """将已有概念名格式化为受长度与条数保护的提示串，供跨节复用。"""
+    if not names:
+        return "（暂无）"
+    parts: list[str] = []
+    total_chars = 0
+    for name in names[:MAX_EXISTING_CONCEPTS_HINT]:
+        cleaned = name.strip()
+        if not cleaned:
+            continue
+        sep = 1 if parts else 0
+        if total_chars + sep + len(cleaned) > MAX_EXISTING_CONCEPTS_CHARS:
+            break
+        parts.append(cleaned)
+        total_chars += sep + len(cleaned)
+    return "、".join(parts) if parts else "（暂无）"
 
 
 def canonicalize_concept_name(name: str | None) -> str:
@@ -210,9 +259,11 @@ async def _extract_node_via_llm(
     title: str,
     content: str,
     max_concepts: int,
+    existing_concepts: list[str] | None = None,
 ) -> list[dict]:
     prompt = _INCREMENTAL_EXTRACT_PROMPT.format(
         max_concepts=max_concepts,
+        existing_concepts=_format_existing_concepts_hint(existing_concepts or []),
         title=title or "Untitled",
         content=content[:MAX_SOURCE_CHARS],
     )
@@ -336,16 +387,21 @@ async def extract_course_concepts_incremental(
 
     # dry_run 模拟集合，避免在同一次 dry_run 内重复计为 created
     dry_seen_canonicals: set[str] = set(canonical_to_node.keys())
+    known_concept_names: list[str] = [kn.name for kn in canonical_to_node.values() if kn.name]
 
     for content_node in selected:
         source_text = content_node.content or ""
         eff_sha = effective_node_sha(content_node)
+        node_cap = compute_node_concept_cap(len(source_text.strip()), max_concepts_per_node)
+        if node_cap <= 0:
+            continue
         try:
             raw_items = await _extract_node_via_llm(
                 client,
                 title=content_node.title or "",
                 content=source_text,
-                max_concepts=max_concepts_per_node,
+                max_concepts=node_cap,
+                existing_concepts=known_concept_names,
             )
         except Exception as exc:
             logger.warning("Concept extraction failed for node %s: %s", content_node.id, exc)
@@ -356,7 +412,7 @@ async def extract_course_concepts_incremental(
         touched_kn_ids: set[uuid.UUID] = set()
         seen_in_node: set[str] = set()
 
-        for item in raw_items[:max_concepts_per_node]:
+        for item in raw_items[:node_cap]:
             raw_name = (item.get("name") or "").strip()
             canon = canonicalize_concept_name(raw_name)
             if not raw_name or not canon or len(raw_name) > 200 or canon in seen_in_node:
@@ -389,6 +445,7 @@ async def extract_course_concepts_incremental(
                         break
                     concepts_created += 1
                     dry_seen_canonicals.add(canon)
+                    known_concept_names.append(raw_name)
                 preview_concepts.append(
                     {
                         "name": raw_name,
@@ -425,6 +482,7 @@ async def extract_course_concepts_incremental(
                 db.add(kn)
                 await db.flush()
                 canonical_to_node[canon] = kn
+                known_concept_names.append(kn.name)
                 concepts_created += 1
                 is_primary_anchor = True
             else:

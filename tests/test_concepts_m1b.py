@@ -121,8 +121,22 @@ def test_verify_source_anchor_nfkc_case_and_rejection():
 @pytest.mark.asyncio
 async def test_incremental_extraction_multi_anchor_skip_prune_truncation_and_dry_run(m1b_env):
     _client, factory, _user, course = m1b_env
-    text_ch1 = "指针是 C 语言中最核心的概念，指针变量保存的是另一个变量的内存地址，通过解引用运算符 * 可以访问目标值。此外数组名在表达式中通常会退化为首元素指针。"
-    text_ch2 = "链表节点之间通过指针串联，结构体中的 next 指针指向下一个节点，从而实现动态内存分配与 O(1) 插入删除操作。"
+    text_ch1 = (
+        "指针是 C 语言中最核心的概念，指针变量保存的是另一个变量的内存地址，通过解引用运算符 * 可以访问目标值。"
+        "此外数组名在表达式中通常会退化为首元素指针。"
+        "理解指针与数组之间的关系、空指针检查、指针算术运算以及函数参数按地址传递，是掌握 C 语言内存模型与底层编程的关键基础。"
+        "在实际编写程序时，还需要注意区分指向常量的指针与常量指针，避免野指针和悬空指针引发未定义行为。"
+        "同时在多维数组传参和字符串遍历场景中，灵活结合指针偏移与下标访问能够显著提升代码的可读性与执行效率。"
+        "在结构体和动态内存管理章节中，指针更是串联复杂数据结构的核心桥梁，建议结合内存示意图反复练习解引用与取地址操作，"
+        "确保对每一级间接寻址、类型转换规则以及数组退化触发条件都能做出准确判断，避免常见的越界访问和类型不匹配编译警告。"
+        "进一步在函数指针回调、缓冲区读写和链表节点操作中，正确区分指针自身的值与指向目标的值尤为重要，这也是考试与工程面试的高频考点。"
+        "最后还需要熟悉 sizeof 运算符作用于数组名与指针变量时的本质差异，以及 const 修饰符在不同位置对读写权限的精确限制，避免误改只读内存区域。"
+    )
+    text_ch2 = (
+        "链表节点之间通过指针串联，结构体中的 next 指针指向下一个节点，从而实现动态内存分配与 O(1) 插入删除操作。"
+        "与定长数组相比，链表在运行期按需调用 malloc 申请节点空间并在删除时及时 free 释放，能够灵活应对长度变化的数据集合，"
+        "但在随机访问时需要从头节点顺序遍历，且每个节点需要额外存储指针域并维护头尾边界条件，避免断链、悬空指针或内存泄漏问题，在工程中常配合哨兵节点简化边界处理。"
+    )
 
     async with factory() as db:
         ch1 = CourseContentTree(
@@ -436,3 +450,41 @@ async def test_concepts_api_list_rename_merge_and_delete(m1b_env):
 
     r_list2 = await client.get(f"/api/courses/{course.id}/concepts")
     assert r_list2.json()["metrics"]["problems_without_concept"] == 2
+
+
+def test_compute_node_concept_cap_and_prompt_json_validity():
+    import json
+    from services.knowledge.concept_extractor import (
+        _INCREMENTAL_EXTRACT_PROMPT,
+        _format_existing_concepts_hint,
+        compute_node_concept_cap,
+    )
+
+    assert compute_node_concept_cap(0, 5) == 0
+    assert compute_node_concept_cap(100, 0) == 0
+    assert compute_node_concept_cap(86, 5) == 1
+    assert compute_node_concept_cap(179, 5) == 1
+    assert compute_node_concept_cap(180, 5) == 2
+    assert compute_node_concept_cap(449, 5) == 2
+    assert compute_node_concept_cap(450, 5) == 3
+    assert compute_node_concept_cap(900, 5) == 4
+    assert compute_node_concept_cap(1600, 5) == 5
+    assert compute_node_concept_cap(1600, 2) == 2
+
+    assert _format_existing_concepts_hint([]) == "（暂无）"
+    assert _format_existing_concepts_hint(["指针", "结构体"]) == "指针、结构体"
+    long_hint = _format_existing_concepts_hint([f"概念名称很长_{i}" * 5 for i in range(100)])
+    assert len(long_hint) <= 1500
+
+    # 确保渲染后的 Prompt 中 JSON 示例本身可被 json.loads 严格解析
+    rendered = _INCREMENTAL_EXTRACT_PROMPT.format(
+        max_concepts=2,
+        existing_concepts="（暂无）",
+        title="测试章节",
+        content="测试正文内容",
+    )
+    start = rendered.find("[\n")
+    end = rendered.find("\n]", start) + 2
+    sample = json.loads(rendered[start:end])
+    assert isinstance(sample, list) and len(sample) == 1
+    assert sample[0]["name"] == "字符串结束符"
