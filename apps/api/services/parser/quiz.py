@@ -680,6 +680,7 @@ async def extract_questions(
     content_node_id: uuid.UUID | None = None,
     mode: str | None = None,
     difficulty: str | None = None,
+    known_concepts: list[str] | None = None,
 ) -> QuizExtractionOutcome:
     """Extract practice questions from content using LLM.
 
@@ -689,6 +690,8 @@ async def extract_questions(
         course_id: Course UUID
         content_node_id: Optional reference to content tree node
         mode: Learning mode hint for question generation style
+        difficulty: Optional difficulty hint
+        known_concepts: Optional canonical course concepts to anchor knowledge_points
 
     Returns:
         QuizExtractionOutcome with validated PracticeProblem objects and stats.
@@ -700,6 +703,10 @@ async def extract_questions(
         user_msg += _MODE_QUIZ_HINTS[mode]
     if difficulty and difficulty in _DIFFICULTY_HINTS:
         user_msg += _DIFFICULTY_HINTS[difficulty]
+    if known_concepts:
+        from services.knowledge.problem_concept_aligner import format_known_concepts_prompt_hint
+
+        user_msg += format_known_concepts_prompt_hint(known_concepts)
 
     response, _ = await client.chat(
         EXTRACTION_PROMPT,
