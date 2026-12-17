@@ -26,6 +26,8 @@ export interface CourseMetadata {
   layout?: Record<string, unknown> | null;
   spaceLayout?: SpaceLayout | Record<string, unknown> | null;
   learning_mode?: string | null;
+  concept_scheduling_enabled?: boolean | null;
+  desired_retention?: number | null;
   [key: string]: unknown;
 }
 

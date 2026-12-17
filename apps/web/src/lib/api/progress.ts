@@ -64,6 +64,54 @@ export async function getGlobalTrends(days = 30): Promise<LearningTrends> {
   return request(`/progress/trends?days=${days}`);
 }
 
+// ── Daily Memory Timeline (v0.14.0) ──
+
+export interface MemoryTimelineConceptItem {
+  concept_id: string | null;
+  concept_name: string;
+  course_id: string;
+  course_name: string;
+  attempts: number;
+  correct: number;
+  stability_days: number | null;
+  due_date: string | null;
+  mastery_score: number | null;
+}
+
+export interface MemoryTimelineDay {
+  date: string;
+  practice_total: number;
+  practice_correct: number;
+  new_concepts_count: number;
+  reviewed_concepts_count: number;
+  new_concepts: MemoryTimelineConceptItem[];
+  reviewed_concepts: MemoryTimelineConceptItem[];
+}
+
+export interface MemoryTimelineResponse {
+  days: number;
+  course_id: string | null;
+  timezone: string;
+  day_cutoff_hour: number;
+  summary: {
+    active_days: number;
+    total_new_concepts: number;
+    total_reviewed_concepts: number;
+  };
+  timeline: MemoryTimelineDay[];
+}
+
+export async function getMemoryTimeline(params?: {
+  days?: number;
+  courseId?: string;
+}): Promise<MemoryTimelineResponse> {
+  const search = new URLSearchParams();
+  if (params?.days != null) search.set("days", String(params.days));
+  if (params?.courseId) search.set("course_id", params.courseId);
+  const qs = search.toString();
+  return request(`/progress/memory-timeline${qs ? `?${qs}` : ""}`);
+}
+
 // ── Weekly Report ──
 
 interface WeekStats {
@@ -112,13 +160,18 @@ export async function triggerConsolidation(courseId?: string): Promise<Record<st
 // ── Forgetting Forecast ──
 
 export interface ForgettingPrediction {
+  concept_id?: string | null;
   content_node_id: string | null;
   title: string;
+  chapter_title?: string | null;
   current_retrievability: number;
   stability_days: number;
   days_until_threshold: number;
   predicted_drop_date: string;
-  urgency: "ok" | "warning" | "urgent" | "overdue";
+  due_date?: string | null;
+  needs_variant?: boolean;
+  review_suspended?: boolean;
+  urgency: "ok" | "warning" | "urgent" | "overdue" | "suspended";
   last_reviewed: string | null;
   mastery_score: number;
 }
@@ -126,6 +179,8 @@ export interface ForgettingPrediction {
 export interface ForgettingForecast {
   course_id: string;
   generated_at: string;
+  source?: "concept" | "progress";
+  desired_retention?: number;
   total_items: number;
   urgent_count: number;
   warning_count: number;

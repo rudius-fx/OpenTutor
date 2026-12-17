@@ -57,6 +57,7 @@ export interface WrongAnswerStats {
 export interface WrongAnswer {
   id: string;
   problem_id: string;
+  content_node_id?: string | null;
   question: string | null;
   question_type: string | null;
   options: Record<string, string> | null;
@@ -74,11 +75,20 @@ export interface WrongAnswer {
 
 export async function listWrongAnswers(
   courseId: string,
-  params?: { mastered?: boolean; error_category?: string },
+  params?: {
+    mastered?: boolean;
+    error_category?: string;
+    contentNodeId?: string;
+    includeDescendants?: boolean;
+  },
 ): Promise<WrongAnswer[]> {
   const search = new URLSearchParams();
   if (params?.mastered !== undefined) search.set("mastered", String(params.mastered));
   if (params?.error_category) search.set("error_category", params.error_category);
+  if (params?.contentNodeId) search.set("content_node_id", params.contentNodeId);
+  if (params?.includeDescendants !== undefined) {
+    search.set("include_descendants", String(params.includeDescendants));
+  }
   const qs = search.toString();
   return request(`/wrong-answers/${courseId}${qs ? `?${qs}` : ""}`);
 }
@@ -103,8 +113,20 @@ export async function diagnoseWrongAnswer(id: string): Promise<WrongAnswerDiagno
   });
 }
 
-export async function getWrongAnswerStats(courseId: string): Promise<WrongAnswerStats> {
-  return request(`/wrong-answers/${courseId}/stats`);
+export async function getWrongAnswerStats(
+  courseId: string,
+  params?: {
+    contentNodeId?: string;
+    includeDescendants?: boolean;
+  },
+): Promise<WrongAnswerStats> {
+  const search = new URLSearchParams();
+  if (params?.contentNodeId) search.set("content_node_id", params.contentNodeId);
+  if (params?.includeDescendants !== undefined) {
+    search.set("include_descendants", String(params.includeDescendants));
+  }
+  const qs = search.toString();
+  return request(`/wrong-answers/${courseId}/stats${qs ? `?${qs}` : ""}`);
 }
 
 // ── Quiz ──

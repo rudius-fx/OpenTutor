@@ -150,6 +150,7 @@ export {
   getCourseProgress,
   getLearningOverview,
   getGlobalTrends,
+  getMemoryTimeline,
   getMemoryStats,
   triggerConsolidation,
   getKnowledgeGraph,
@@ -186,6 +187,9 @@ export type {
   MisconceptionDashboard,
   LearningOverview,
   LearningTrends,
+  MemoryTimelineConceptItem,
+  MemoryTimelineDay,
+  MemoryTimelineResponse,
   MemoryStats,
   ForgettingPrediction,
   ForgettingForecast,
@@ -224,6 +228,8 @@ export {
   restoreSignal,
   dismissMemory,
   restoreMemory,
+  getSchedulingPreferences,
+  updateSchedulingPreferences,
 } from "./preferences";
 
 export type {
@@ -234,7 +240,28 @@ export type {
   LlmConnectionTestResult,
   OllamaModel,
   PreferenceSignal,
+  SchedulingPreferences,
 } from "./preferences";
+
+export {
+  listCourseConcepts,
+  extractCourseConcepts,
+  renameCourseConcept,
+  mergeCourseConcepts,
+  deleteCourseConcept,
+  applyConceptSrsAction,
+} from "./concepts";
+
+export type {
+  ConceptAnchorItem,
+  ConceptMasterySummary,
+  CourseConceptItem,
+  CourseConceptMetrics,
+  CourseConceptsResponse,
+  ConceptExtractResult,
+  ConceptSrsAction,
+  ConceptSrsActionResponse,
+} from "./concepts";
 
 export {
   getUsageSummary,

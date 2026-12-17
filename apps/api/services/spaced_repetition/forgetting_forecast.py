@@ -12,8 +12,14 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.progress import LearningProgress
 from models.content import CourseContentTree
+from models.course import Course
+from models.knowledge_graph import ConceptMastery, KnowledgeNode
+from models.progress import LearningProgress
+from services.spaced_repetition.retention import (
+    DEFAULT_DESIRED_RETENTION,
+    resolve_user_scheduling_prefs,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -64,72 +70,151 @@ async def predict_forgetting(
     user_id: uuid.UUID,
     course_id: uuid.UUID,
 ) -> dict:
-    """Generate forgetting forecast for all reviewed knowledge points in a course."""
-    # Get all progress entries with FSRS data
-    result = await db.execute(
-        select(LearningProgress, CourseContentTree.title)
-        .outerjoin(CourseContentTree, LearningProgress.content_node_id == CourseContentTree.id)
-        .where(
-            LearningProgress.user_id == user_id,
-            LearningProgress.course_id == course_id,
-            LearningProgress.fsrs_reps > 0,  # Only items that have been reviewed
-        )
-    )
-    rows = result.all()
+    """Generate forgetting forecast for a course.
 
+    v0.14.0: 优先基于概念级 ConceptMastery + KnowledgeNode 预测（使用课程/全局 desired_retention，
+    已暂停概念不计入 urgent_count）；若课程尚无概念练习记录则回退到 LearningProgress。
+    """
     now = datetime.now(timezone.utc)
+    retention_threshold = _RETENTION_THRESHOLD
+    if isinstance(db, AsyncSession):
+        course = (
+            await db.execute(select(Course).where(Course.id == course_id))
+        ).scalars().first()
+        prefs = await resolve_user_scheduling_prefs(db, user_id, course=course)
+        retention_threshold = prefs.desired_retention
+
     predictions: list[dict] = []
     urgent_count = 0
     warning_count = 0
+    source = "progress"
 
-    for progress, title in rows:
-        stability = progress.fsrs_stability
-        last_review = progress.last_studied_at
+    # 1. 优先读取概念级 ConceptMastery
+    concept_rows = []
+    if isinstance(db, AsyncSession):
+        concept_res = await db.execute(
+            select(ConceptMastery, KnowledgeNode, CourseContentTree.title)
+            .join(KnowledgeNode, ConceptMastery.knowledge_node_id == KnowledgeNode.id)
+            .outerjoin(CourseContentTree, KnowledgeNode.content_node_id == CourseContentTree.id)
+            .where(
+                ConceptMastery.user_id == user_id,
+                KnowledgeNode.course_id == course_id,
+                ConceptMastery.practice_count > 0,
+            )
+        )
+        concept_rows = list(concept_res.all())
 
-        if not last_review or stability <= 0:
-            continue
+    if concept_rows:
+        source = "concept"
+        for cm, node, chapter_title in concept_rows:
+            stability = float(cm.stability_days or 0.0)
+            last_review = cm.last_practiced_at
+            if not last_review or stability <= 0:
+                continue
 
-        elapsed_days = max((now - _as_utc(last_review)).total_seconds() / 86400, 0)
-        current_r = _retrievability(elapsed_days, stability)
+            elapsed_days = max((now - _as_utc(last_review)).total_seconds() / 86400, 0.0)
+            current_r = _retrievability(elapsed_days, stability)
+            total_days_to_threshold = _days_until_retention(stability, retention_threshold)
+            remaining_days = max(total_days_to_threshold - elapsed_days, 0.0)
 
-        # Days from last review until threshold
-        total_days_to_threshold = _days_until_retention(stability, _RETENTION_THRESHOLD)
-        remaining_days = max(total_days_to_threshold - elapsed_days, 0)
+            is_suspended = bool(cm.review_suspended)
+            if is_suspended:
+                urgency = "suspended"
+            elif current_r < _URGENT_THRESHOLD:
+                urgency = "overdue"
+                urgent_count += 1
+            elif current_r < retention_threshold:
+                urgency = "urgent"
+                urgent_count += 1
+            elif remaining_days < 2:
+                urgency = "warning"
+                warning_count += 1
+            else:
+                urgency = "ok"
 
-        # Determine urgency
-        if current_r < _URGENT_THRESHOLD:
-            urgency = "overdue"
-            urgent_count += 1
-        elif current_r < _RETENTION_THRESHOLD:
-            urgency = "urgent"
-            urgent_count += 1
-        elif remaining_days < 2:
-            urgency = "warning"
-            warning_count += 1
-        else:
-            urgency = "ok"
+            predicted_drop_date = (now + timedelta(days=remaining_days)).isoformat()
+            predictions.append({
+                "concept_id": str(node.id),
+                "content_node_id": str(node.content_node_id) if node.content_node_id else None,
+                "title": node.name,
+                "chapter_title": chapter_title,
+                "current_retrievability": round(current_r, 3),
+                "stability_days": round(stability, 1),
+                "days_until_threshold": round(remaining_days, 1),
+                "predicted_drop_date": predicted_drop_date,
+                "due_date": cm.due_date.isoformat() if cm.due_date else None,
+                "needs_variant": bool(cm.needs_variant),
+                "review_suspended": is_suspended,
+                "urgency": urgency,
+                "last_reviewed": _as_utc(last_review).isoformat() if last_review else None,
+                "mastery_score": round(cm.mastery_score or 0.0, 3),
+            })
+    else:
+        # 2. 回退到传统章节级 LearningProgress
+        result = await db.execute(
+            select(LearningProgress, CourseContentTree.title)
+            .outerjoin(CourseContentTree, LearningProgress.content_node_id == CourseContentTree.id)
+            .where(
+                LearningProgress.user_id == user_id,
+                LearningProgress.course_id == course_id,
+                LearningProgress.fsrs_reps > 0,
+            )
+        )
+        rows = result.all()
 
-        predicted_drop_date = (now + timedelta(days=remaining_days)).isoformat()
+        for progress, title in rows:
+            stability = progress.fsrs_stability
+            last_review = progress.last_studied_at
 
-        predictions.append({
-            "content_node_id": str(progress.content_node_id) if progress.content_node_id else None,
-            "title": title or "Course-level",
-            "current_retrievability": round(current_r, 3),
-            "stability_days": round(stability, 1),
-            "days_until_threshold": round(remaining_days, 1),
-            "predicted_drop_date": predicted_drop_date,
-            "urgency": urgency,
-            "last_reviewed": _as_utc(last_review).isoformat() if last_review else None,
-            "mastery_score": round(progress.mastery_score, 3),
-        })
+            if not last_review or stability <= 0:
+                continue
 
-    # Sort by urgency (overdue first, then by days_until_threshold ascending)
-    urgency_order = {"overdue": 0, "urgent": 1, "warning": 2, "ok": 3}
-    predictions.sort(key=lambda p: (urgency_order.get(p["urgency"], 4), p["days_until_threshold"]))
+            elapsed_days = max((now - _as_utc(last_review)).total_seconds() / 86400, 0.0)
+            current_r = _retrievability(elapsed_days, stability)
+
+            total_days_to_threshold = _days_until_retention(stability, retention_threshold)
+            remaining_days = max(total_days_to_threshold - elapsed_days, 0.0)
+
+            if current_r < _URGENT_THRESHOLD:
+                urgency = "overdue"
+                urgent_count += 1
+            elif current_r < retention_threshold:
+                urgency = "urgent"
+                urgent_count += 1
+            elif remaining_days < 2:
+                urgency = "warning"
+                warning_count += 1
+            else:
+                urgency = "ok"
+
+            predicted_drop_date = (now + timedelta(days=remaining_days)).isoformat()
+
+            predictions.append({
+                "concept_id": None,
+                "content_node_id": str(progress.content_node_id) if progress.content_node_id else None,
+                "title": title or "Course-level",
+                "chapter_title": title,
+                "current_retrievability": round(current_r, 3),
+                "stability_days": round(stability, 1),
+                "days_until_threshold": round(remaining_days, 1),
+                "predicted_drop_date": predicted_drop_date,
+                "due_date": None,
+                "needs_variant": False,
+                "review_suspended": False,
+                "urgency": urgency,
+                "last_reviewed": _as_utc(last_review).isoformat() if last_review else None,
+                "mastery_score": round(progress.mastery_score, 3),
+            })
+
+    # Sort by urgency (overdue first, suspended last, then by days_until_threshold ascending)
+    urgency_order = {"overdue": 0, "urgent": 1, "warning": 2, "ok": 3, "suspended": 4}
+    predictions.sort(key=lambda p: (urgency_order.get(p["urgency"], 5), p["days_until_threshold"]))
 
     return {
         "course_id": str(course_id),
         "generated_at": now.isoformat(),
+        "source": source,
+        "desired_retention": round(retention_threshold, 4),
         "total_items": len(predictions),
         "urgent_count": urgent_count,
         "warning_count": warning_count,

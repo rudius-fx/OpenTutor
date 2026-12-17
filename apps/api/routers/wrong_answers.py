@@ -25,6 +25,7 @@ from schemas.wrong_answer import (
     WrongAnswerStatsResponse,
 )
 from services.auth.dependency import get_current_user
+from services.content.subtree import resolve_allowed_node_ids
 from services.course_access import get_course_or_404
 from services.diagnosis.derive import derive_diagnostic
 from services.practice.grading import grade_problem_answer
@@ -42,13 +43,26 @@ async def list_wrong_answers(
     course_id: uuid.UUID,
     mastered: bool | None = None,
     error_category: str | None = None,
+    content_node_id: uuid.UUID | None = Query(default=None),
+    include_descendants: bool = Query(default=True),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """List wrong answers for a course, optionally filtered."""
+    """List wrong answers for a course, optionally filtered by chapter subtree."""
     await get_course_or_404(db, course_id, user_id=user.id)
+    allowed_node_ids: set[uuid.UUID] | None = None
+    if content_node_id is not None:
+        allowed_node_ids = await resolve_allowed_node_ids(
+            db,
+            course_id,
+            content_node_id,
+            include_descendants=include_descendants,
+        )
+        if not allowed_node_ids:
+            return []
+
     query = (
         select(WrongAnswer, PracticeProblem)
         .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
@@ -60,6 +74,8 @@ async def list_wrong_answers(
         .order_by(WrongAnswer.created_at.desc())
     )
 
+    if allowed_node_ids is not None:
+        query = query.where(PracticeProblem.content_node_id.in_(allowed_node_ids))
     if mastered is not None:
         query = query.where(WrongAnswer.mastered == mastered)
     if error_category:
@@ -73,6 +89,7 @@ async def list_wrong_answers(
         WrongAnswerResponse(
             id=wa.id,
             problem_id=wa.problem_id,
+            content_node_id=prob.content_node_id,
             question=prob.question,
             question_type=prob.question_type,
             options=prob.options,
@@ -356,42 +373,56 @@ async def diagnose_from_pair(
 @router.get("/{course_id}/stats", response_model=WrongAnswerStatsResponse)
 async def wrong_answer_stats(
     course_id: uuid.UUID,
+    content_node_id: uuid.UUID | None = Query(default=None),
+    include_descendants: bool = Query(default=True),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Get wrong answer statistics for a course."""
+    """Get wrong answer statistics for a course (or chapter subtree)."""
     await get_course_or_404(db, course_id, user_id=user.id)
+    allowed_node_ids: set[uuid.UUID] | None = None
+    if content_node_id is not None:
+        allowed_node_ids = await resolve_allowed_node_ids(
+            db,
+            course_id,
+            content_node_id,
+            include_descendants=include_descendants,
+        )
+        if not allowed_node_ids:
+            return {
+                "total": 0,
+                "mastered": 0,
+                "unmastered": 0,
+                "by_category": {},
+                "by_diagnosis": {},
+            }
+
+    base_filters = [
+        WrongAnswer.course_id == course_id,
+        WrongAnswer.user_id == user.id,
+        PracticeProblem.is_archived.is_(False),
+    ]
+    if allowed_node_ids is not None:
+        base_filters.append(PracticeProblem.content_node_id.in_(allowed_node_ids))
+
     total_result = await db.execute(
         select(func.count(WrongAnswer.id))
         .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
-        .where(
-            WrongAnswer.course_id == course_id,
-            WrongAnswer.user_id == user.id,
-            PracticeProblem.is_archived.is_(False),
-        )
+        .where(*base_filters)
     )
     total = total_result.scalar() or 0
 
     mastered_result = await db.execute(
         select(func.count(WrongAnswer.id))
         .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
-        .where(
-            WrongAnswer.course_id == course_id,
-            WrongAnswer.user_id == user.id,
-            WrongAnswer.mastered == True,
-            PracticeProblem.is_archived.is_(False),
-        )
+        .where(*base_filters, WrongAnswer.mastered == True)
     )
     mastered = mastered_result.scalar() or 0
 
     category_result = await db.execute(
         select(WrongAnswer.error_category, func.count(WrongAnswer.id))
         .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
-        .where(
-            WrongAnswer.course_id == course_id,
-            WrongAnswer.user_id == user.id,
-            PracticeProblem.is_archived.is_(False),
-        )
+        .where(*base_filters)
         .group_by(WrongAnswer.error_category)
     )
     by_category = {cat or "uncategorized": count for cat, count in category_result.all()}
@@ -399,12 +430,7 @@ async def wrong_answer_stats(
     diagnosis_result = await db.execute(
         select(WrongAnswer.diagnosis, func.count(WrongAnswer.id))
         .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
-        .where(
-            WrongAnswer.course_id == course_id,
-            WrongAnswer.user_id == user.id,
-            WrongAnswer.diagnosis.isnot(None),
-            PracticeProblem.is_archived.is_(False),
-        )
+        .where(*base_filters, WrongAnswer.diagnosis.isnot(None))
         .group_by(WrongAnswer.diagnosis)
     )
     by_diagnosis = {diagnosis: count for diagnosis, count in diagnosis_result.all() if diagnosis}

@@ -82,11 +82,16 @@ class ConceptQueueSelection:
     concept_stuck_max_days: int = 0
 
 
-def _effective_due_date(cm: ConceptMastery) -> date | None:
+def _effective_due_date(
+    cm: ConceptMastery,
+    *,
+    tz_name: str | None = None,
+    cutoff_hour: int | None = None,
+) -> date | None:
     if cm.due_date is not None:
         return cm.due_date
     if cm.next_review_at is not None:
-        return study_day_for(cm.next_review_at)
+        return study_day_for(cm.next_review_at, tz_name=tz_name, cutoff_hour=cutoff_hour)
     return None
 
 
@@ -156,6 +161,8 @@ async def collect_concept_queue_entries(
     exclude_suspended: bool,
     exclude_out_of_scope: bool,
     sprint_lookup: Callable[[Course, date], SprintInfo],
+    tz_name: str | None = None,
+    cutoff_hour: int | None = None,
 ) -> ConceptQueueSelection:
     """为启用了概念调度的课程只读构建待合并队列条目与观测指标。"""
     selection = ConceptQueueSelection(entries=[])
@@ -164,8 +171,8 @@ async def collect_concept_queue_entries(
 
     course_by_id = {c.id: c for c in courses}
     course_ids = list(course_by_id.keys())
-    today = study_day_for(now)
-    horizon_day = horizon_study_day(now, ahead_hours)
+    today = study_day_for(now, tz_name=tz_name, cutoff_hour=cutoff_hour)
+    horizon_day = horizon_study_day(now, ahead_hours, tz_name=tz_name, cutoff_hour=cutoff_hour)
     horizon_dt = now + timedelta(hours=max(0, ahead_hours))
 
     # 1. 查询课程下所有概念节点 + 用户 ConceptMastery + 多锚点
@@ -286,7 +293,7 @@ async def collect_concept_queue_entries(
             selection.suspended_excluded += 1
             continue
 
-        eff_due = _effective_due_date(cm)
+        eff_due = _effective_due_date(cm, tz_name=tz_name, cutoff_hour=cutoff_hour)
         if eff_due is None:
             continue
 
@@ -358,10 +365,10 @@ async def collect_concept_queue_entries(
         info = sprint_lookup(course, today)
         srs = srs_by_pid.get(chosen.id)
         retry_at = as_utc(cm.retry_at) if cm.retry_at is not None else None
-        if retry_at is not None and study_day_for(retry_at) <= today:
+        if retry_at is not None and study_day_for(retry_at, tz_name=tz_name, cutoff_hour=cutoff_hour) <= today:
             when = retry_at
         else:
-            when = study_day_cutoff_utc(eff_due)
+            when = study_day_cutoff_utc(eff_due, tz_name=tz_name, cutoff_hour=cutoff_hour)
 
         reviews = cm.practice_count or 0
         accuracy = (cm.correct_count / reviews) if reviews else None
@@ -442,8 +449,10 @@ async def build_shadow_diff(
 ) -> dict[str, Any]:
     """只读影子对账：同时运行题目轨与概念轨队列，输出差异报告与观测指标（100% 只读）。"""
     from services.review.queue_builder import build_today_queue
+    from services.spaced_repetition.retention import resolve_user_scheduling_prefs
 
     now_dt = as_utc(now) if now is not None else datetime.now(timezone.utc)
+    prefs = await resolve_user_scheduling_prefs(db, user_id)
     common_kwargs: dict[str, Any] = {
         "user_id": user_id,
         "limit": limit,
@@ -479,9 +488,11 @@ async def build_shadow_diff(
 
     return {
         "generated_at": now_dt.isoformat(),
-        "study_day": study_day_for(now_dt).isoformat(),
-        "day_cutoff_hour": normalize_cutoff_hour(),
-        "timezone": settings.schedule_timezone,
+        "study_day": study_day_for(
+            now_dt, tz_name=prefs.schedule_timezone, cutoff_hour=prefs.day_cutoff_hour,
+        ).isoformat(),
+        "day_cutoff_hour": prefs.day_cutoff_hour,
+        "timezone": prefs.schedule_timezone,
         "global_concept_scheduling_enabled": settings.concept_scheduling_enabled,
         "problem_queue": {
             "due_count": len(problem_ids),

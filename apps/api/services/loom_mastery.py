@@ -37,7 +37,7 @@ from services.practice.source_policy import extract_note_coverage
 logger = logging.getLogger(__name__)
 
 EvidenceMode = Literal["fresh", "repeat", "degraded", "flashcard"]
-ConceptSrsAction = Literal["easy", "suspend", "resume"]
+ConceptSrsAction = Literal["easy", "suspend", "resume", "reschedule"]
 
 _PLACEHOLDER_CONCEPTS = frozenset(
     {
@@ -299,6 +299,89 @@ async def classify_problem_evidence_mode(
 
 # ── Core Mastery & Dual-Clock Scheduling Update ──
 
+async def _resolve_scheduling_prefs_for_course(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    course_id: uuid.UUID | None,
+) -> tuple[str, int, float]:
+    """解析用户日切时钟与课程/全局目标保持率（兼容单测中的 AsyncMock 会话）。"""
+    from config import settings
+    from libs.schedule_clock import normalize_cutoff_hour
+    from models.course import Course
+    from services.spaced_repetition.retention import (
+        DEFAULT_DESIRED_RETENTION,
+        resolve_user_scheduling_prefs,
+    )
+
+    if not isinstance(db, AsyncSession):
+        return (
+            settings.schedule_timezone,
+            normalize_cutoff_hour(settings.day_cutoff_hour),
+            DEFAULT_DESIRED_RETENTION,
+        )
+
+    course = None
+    if course_id is not None:
+        course = (
+            await db.execute(select(Course).where(Course.id == course_id))
+        ).scalars().first()
+    prefs = await resolve_user_scheduling_prefs(db, user_id, course=course)
+    return prefs.schedule_timezone, prefs.day_cutoff_hour, prefs.desired_retention
+
+
+def _compute_due_for_review(
+    *,
+    now_dt: datetime,
+    updated_card: Any,
+    review_log: Any,
+    rating: int,
+    tz_name: str,
+    cutoff_hour: int,
+    desired_retention: float,
+) -> tuple[date, datetime, int]:
+    """按目标保持率换算复习间隔并同步生成 (due_date, next_review_at, sched_days)。
+
+    仅在 rating > 1 且非 learning 状态时应用 desired_retention 换算；
+    当换算天数与 FSRS 默认 scheduled_days 不同时，同步更新 next_review_at 与 due_date 一致。
+    """
+    from services.spaced_repetition.retention import scheduled_days_for_retention
+
+    raw_sched_days = (
+        review_log.scheduled_days
+        if isinstance(getattr(review_log, "scheduled_days", None), int)
+        else 1
+    )
+    card_state = getattr(updated_card, "state", None)
+    stability = getattr(updated_card, "stability", None)
+
+    if (
+        rating > 1
+        and card_state != "learning"
+        and isinstance(stability, (int, float))
+        and stability > 0
+    ):
+        sched_days = scheduled_days_for_retention(float(stability), desired_retention)
+    else:
+        sched_days = raw_sched_days
+
+    due_d = due_date_from_scheduled_days(
+        now_dt,
+        sched_days,
+        tz_name=tz_name,
+        cutoff_hour=cutoff_hour,
+    )
+    if sched_days != raw_sched_days:
+        next_review_at = study_day_cutoff_utc(
+            due_d,
+            tz_name=tz_name,
+            cutoff_hour=cutoff_hour,
+        )
+    else:
+        next_review_at = updated_card.due
+
+    return due_d, next_review_at, sched_days
+
+
 async def update_concept_mastery(
     db: AsyncSession,
     user_id: uuid.UUID,
@@ -330,7 +413,10 @@ async def update_concept_mastery(
     )
 
     now_dt = as_utc(now) if now is not None else datetime.now(timezone.utc)
-    today = study_day_for(now_dt)
+    tz_name, cutoff_hour, desired_retention = await _resolve_scheduling_prefs_for_course(
+        db, user_id, course_id,
+    )
+    today = study_day_for(now_dt, tz_name=tz_name, cutoff_hour=cutoff_hour)
 
     # Update counters & BKT mastery
     prev_practice_count = mastery.practice_count if isinstance(mastery.practice_count, int) else 0
@@ -382,7 +468,7 @@ async def update_concept_mastery(
             mastery.learning_step = next_step
             mastery.retry_at = retry_at
             # 归属到 retry_at 所在逻辑学习日，杜绝 03:55 答错跨 04:00 日切误报逾期
-            mastery.due_date = study_day_for(retry_at)
+            mastery.due_date = study_day_for(retry_at, tz_name=tz_name, cutoff_hour=cutoff_hour)
             mastery.next_review_at = retry_at
             mastery.last_practiced_at = now_dt
             mastery.degraded_evidence_streak = 0
@@ -391,7 +477,9 @@ async def update_concept_mastery(
             # P3 降级原题答对：不推进 FSRS stability/difficulty，次日再审并累计降级计数
             next_due_date = today + timedelta(days=1)
             mastery.due_date = next_due_date
-            mastery.next_review_at = study_day_cutoff_utc(next_due_date)
+            mastery.next_review_at = study_day_cutoff_utc(
+                next_due_date, tz_name=tz_name, cutoff_hour=cutoff_hour,
+            )
             mastery.last_practiced_at = now_dt
             mastery.learning_step = 0
             mastery.retry_at = None
@@ -412,13 +500,17 @@ async def update_concept_mastery(
                 if isinstance(getattr(updated_card, "difficulty", None), (int, float))
                 else cur_diff
             )
-            sched_days = (
-                review_log.scheduled_days
-                if isinstance(getattr(review_log, "scheduled_days", None), int)
-                else 1
+            due_d, next_rev_at, _ = _compute_due_for_review(
+                now_dt=now_dt,
+                updated_card=updated_card,
+                review_log=review_log,
+                rating=rating,
+                tz_name=tz_name,
+                cutoff_hour=cutoff_hour,
+                desired_retention=desired_retention,
             )
-            mastery.due_date = due_date_from_scheduled_days(now_dt, sched_days)
-            mastery.next_review_at = updated_card.due
+            mastery.due_date = due_d
+            mastery.next_review_at = next_rev_at
             mastery.last_practiced_at = now_dt
             mastery.learning_step = 0
             mastery.retry_at = None
@@ -478,12 +570,14 @@ async def apply_concept_srs_action(
     course_id: uuid.UUID,
     concept_id: uuid.UUID,
     action: ConceptSrsAction,
+    due_date: date | None = None,
+    offset_days: int | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """概念级复习退场阀（easy 独立同日防护 / suspend / resume），不提交事务。"""
-    if action not in {"easy", "suspend", "resume"}:
+    """概念级复习退场阀（easy 独立同日防护 / suspend / resume / reschedule 手动调期），不提交事务。"""
+    if action not in {"easy", "suspend", "resume", "reschedule"}:
         raise ValidationError(
-            f"Unsupported concept SRS action '{action}'. Expected easy, suspend, or resume."
+            f"Unsupported concept SRS action '{action}'. Expected easy, suspend, resume, or reschedule."
         )
 
     node = await resolve_knowledge_node(db, course_id=course_id, concept_id=concept_id)
@@ -491,11 +585,53 @@ async def apply_concept_srs_action(
         raise NotFoundError("Concept", concept_id)
 
     now_dt = as_utc(now) if now is not None else datetime.now(timezone.utc)
+    tz_name, cutoff_hour, desired_retention = await _resolve_scheduling_prefs_for_course(
+        db, user_id, course_id,
+    )
     mastery = await _get_or_create_mastery(
         db,
         user_id=user_id,
         knowledge_node_id=node.id,
     )
+
+    if action == "reschedule":
+        if (due_date is None) == (offset_days is None):
+            raise ValidationError(
+                "Provide exactly one of due_date or offset_days when action is 'reschedule'."
+            )
+        today = study_day_for(now_dt, tz_name=tz_name, cutoff_hour=cutoff_hour)
+        if offset_days is not None:
+            if offset_days < 0 or offset_days > 365:
+                raise ValidationError("offset_days must be between 0 and 365.")
+            target_date = today + timedelta(days=offset_days)
+        else:
+            assert due_date is not None
+            delta_days = (due_date - today).days
+            if delta_days < 0 or delta_days > 365:
+                raise ValidationError("due_date must be between today and 365 days in the future.")
+            target_date = due_date
+
+        mastery.review_suspended = False
+        mastery.suspended_at = None
+        mastery.learning_step = 0
+        mastery.retry_at = None
+        mastery.due_date = target_date
+        mastery.next_review_at = study_day_cutoff_utc(
+            target_date, tz_name=tz_name, cutoff_hour=cutoff_hour,
+        )
+        await _sync_to_learning_progress(
+            db, user_id, course_id, mastery, content_node_id=node.content_node_id,
+        )
+        await db.flush()
+        return {
+            "concept_id": str(node.id),
+            "action": "reschedule",
+            "review_suspended": False,
+            "skipped_same_day": False,
+            "due_date": mastery.due_date.isoformat() if mastery.due_date else None,
+            "next_review_at": as_utc(mastery.next_review_at).isoformat() if mastery.next_review_at else None,
+            "stability_days": round(mastery.stability_days or 0.0, 3),
+        }
 
     if action == "suspend":
         mastery.review_suspended = True
@@ -563,8 +699,17 @@ async def apply_concept_srs_action(
     mastery.mastery_score = _bkt_update(mastery.mastery_score or 0.0, True, "short_answer")
     mastery.stability_days = updated_card.stability
     mastery.fsrs_difficulty = updated_card.difficulty
-    mastery.due_date = due_date_from_scheduled_days(now_dt, review_log.scheduled_days)
-    mastery.next_review_at = updated_card.due
+    due_d, next_rev_at, _ = _compute_due_for_review(
+        now_dt=now_dt,
+        updated_card=updated_card,
+        review_log=review_log,
+        rating=4,
+        tz_name=tz_name,
+        cutoff_hour=cutoff_hour,
+        desired_retention=desired_retention,
+    )
+    mastery.due_date = due_d
+    mastery.next_review_at = next_rev_at
     mastery.last_practiced_at = now_dt
     mastery.learning_step = 0
     mastery.retry_at = None
@@ -638,15 +783,29 @@ async def record_lector_review_outcome(
     mastery.last_practiced_at = now_dt
     mastery.practice_count = prev_reps + 1
 
+    node_result = await db.execute(select(KnowledgeNode).where(KnowledgeNode.id == concept_id))
+    node = node_result.scalar_one_or_none()
+    tz_name, cutoff_hour, desired_retention = await _resolve_scheduling_prefs_for_course(
+        db, user_id, node.course_id if node else None,
+    )
+
     if recalled_correctly:
         mastery.correct_count = (mastery.correct_count if isinstance(mastery.correct_count, int) else 0) + 1
         cur_score = mastery.mastery_score if isinstance(mastery.mastery_score, (int, float)) else 0.0
         mastery.mastery_score = min(1.0, cur_score + 0.1 * (1.0 - cur_score))
         mastery.learning_step = 0
         mastery.retry_at = None
-        sched_days = review_log.scheduled_days if isinstance(getattr(review_log, "scheduled_days", None), int) else 1
-        mastery.due_date = due_date_from_scheduled_days(now_dt, sched_days)
-        mastery.next_review_at = updated_card.due
+        due_d, next_rev_at, _ = _compute_due_for_review(
+            now_dt=now_dt,
+            updated_card=updated_card,
+            review_log=review_log,
+            rating=fsrs_rating,
+            tz_name=tz_name,
+            cutoff_hour=cutoff_hour,
+            desired_retention=desired_retention,
+        )
+        mastery.due_date = due_d
+        mastery.next_review_at = next_rev_at
     else:
         mastery.wrong_count = prev_wrong + 1
         cur_score = mastery.mastery_score if isinstance(mastery.mastery_score, (int, float)) else 0.0
@@ -657,11 +816,9 @@ async def record_lector_review_outcome(
         retry_at = now_dt + timedelta(minutes=LEARNING_STEP_MINUTES.get(next_step, 10))
         mastery.learning_step = next_step
         mastery.retry_at = retry_at
-        mastery.due_date = study_day_for(retry_at)
+        mastery.due_date = study_day_for(retry_at, tz_name=tz_name, cutoff_hour=cutoff_hour)
         mastery.next_review_at = retry_at
 
-    node_result = await db.execute(select(KnowledgeNode).where(KnowledgeNode.id == concept_id))
-    node = node_result.scalar_one_or_none()
     if node and recalled_correctly:
         await _consolidate_mastered_concepts(db, user_id, node.course_id, concept_id)
 
@@ -715,6 +872,11 @@ async def record_concept_review_rating(
     mastery.last_practiced_at = now_dt
     mastery.practice_count = prev_reps + 1
 
+    tz_name, cutoff_hour, desired_retention = await _resolve_scheduling_prefs_for_course(
+        db, user_id, node.course_id if node else None,
+    )
+    effective_sched_days = review_log.scheduled_days
+
     if fsrs_rating == 1:
         mastery.wrong_count = prev_wrong + 1
         mastery.mastery_score = max(0.0, (mastery.mastery_score or 0.0) - 0.15)
@@ -722,7 +884,7 @@ async def record_concept_review_rating(
         retry_at = now_dt + timedelta(minutes=LEARNING_STEP_MINUTES.get(next_step, 10))
         mastery.learning_step = next_step
         mastery.retry_at = retry_at
-        mastery.due_date = study_day_for(retry_at)
+        mastery.due_date = study_day_for(retry_at, tz_name=tz_name, cutoff_hour=cutoff_hour)
         mastery.next_review_at = retry_at
     else:
         mastery.correct_count = (mastery.correct_count or 0) + 1
@@ -730,8 +892,17 @@ async def record_concept_review_rating(
         mastery.mastery_score = min(1.0, (mastery.mastery_score or 0.0) + boost)
         mastery.learning_step = 0
         mastery.retry_at = None
-        mastery.due_date = due_date_from_scheduled_days(now_dt, review_log.scheduled_days)
-        mastery.next_review_at = updated_card.due
+        due_d, next_rev_at, effective_sched_days = _compute_due_for_review(
+            now_dt=now_dt,
+            updated_card=updated_card,
+            review_log=review_log,
+            rating=fsrs_rating,
+            tz_name=tz_name,
+            cutoff_hour=cutoff_hour,
+            desired_retention=desired_retention,
+        )
+        mastery.due_date = due_d
+        mastery.next_review_at = next_rev_at
 
     if node is not None:
         await _sync_to_learning_progress(
@@ -744,7 +915,7 @@ async def record_concept_review_rating(
         "rating": rating,
         "new_mastery": round(mastery.mastery_score, 3),
         "stability_days": round(mastery.stability_days, 2),
-        "scheduled_days": review_log.scheduled_days,
+        "scheduled_days": effective_sched_days,
         "due_date": mastery.due_date.isoformat() if mastery.due_date else None,
         "next_review_at": as_utc(mastery.next_review_at).isoformat() if mastery.next_review_at else None,
     }

@@ -217,8 +217,12 @@ async def update_course(
         course.description = body.description
     if body.metadata is not None:
         existing_metadata = dict(course.metadata_ or {})
-        incoming_metadata = body.metadata.model_dump(exclude_none=True)
-        existing_metadata.update(incoming_metadata)
+        incoming_metadata = body.metadata.model_dump(exclude_unset=True)
+        for key, value in incoming_metadata.items():
+            if value is None:
+                existing_metadata.pop(key, None)
+            else:
+                existing_metadata[key] = value
         course.metadata_ = existing_metadata
     await db.commit()
     await db.refresh(course)

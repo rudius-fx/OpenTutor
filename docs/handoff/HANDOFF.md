@@ -2,7 +2,7 @@
 
 > **写给谁**：接手这个仓库的下一个人 / 下一个 AI。
 > **阅读顺序**：本文 → `docs/archive/PRD.md`（上游原意）→ `apps/api/services/progress/tracker.py`（第一刀改动所在）。
-> **不在本文的东西**：部署发版 → `docs/ops/DEPLOY.md`；规则 vs LLM 边界 → `docs/design/rule-vs-llm-boundary.md`；
+> **不在本文的东西**：部署发版 → `docs/ops/DEPLOY.md`；三层信息架构 → `docs/design/INFORMATION-ARCHITECTURE.md`；规则 vs LLM 边界 → `docs/design/rule-vs-llm-boundary.md`；
 > 概念驱动调度 → `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；历史快照与逐提交证据 → `docs/plans/HANDOFF-archive-2026-12.md`；
 > 所有文档的时效台账 → `docs/README.md`。
 > **最后核对 2026-12-17**：M1a（`v0.10.0`/`v0.10.1`）、M1b（`v0.11.0`）、M1d（`v0.12.0`）、上游同步（`v0.12.1` @ `39fd008`）以及 **M1c（`v0.13.0`：概念级 FSRS + 04:00 日切双时钟、单写者收口与 AST 守卫、P3 选代表题、跨课混合分流、`GET /api/today/shadow-diff` 只读影子对账与幂等回填脚本，默认 `CONCEPT_SCHEDULING_ENABLED=false` 灰度保护）** 已全部完成。

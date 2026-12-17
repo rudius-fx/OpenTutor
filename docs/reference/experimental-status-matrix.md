@@ -12,7 +12,7 @@
 
 | 集成 | 开关（`apps/api/config.py`） | 源码默认 | 线上 `/api/features` |
 |---|---|---|---|
-| `loom` | `ENABLE_EXPERIMENTAL_LOOM` | `False` | `false` |
+| `loom`（知识图谱 / 遗忘预测） | `ENABLE_EXPERIMENTAL_LOOM`（**v0.14.0 已与 M1b/M1c 合并转正**） | `True` | `true`（正式功能，不再门控） |
 | `lector` | `ENABLE_EXPERIMENTAL_LECTOR` | `False` | `false` |
 | `cat_pretest` | `ENABLE_EXPERIMENTAL_CAT` | `False` | `false` |
 | `browser` | `ENABLE_EXPERIMENTAL_BROWSER` | `False` | `false` |

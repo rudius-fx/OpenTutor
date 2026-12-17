@@ -200,3 +200,24 @@ export async function getOllamaModels(baseUrl?: string): Promise<OllamaModel[]> 
   const params = baseUrl ? `?base_url=${encodeURIComponent(baseUrl)}` : "";
   return request(`/preferences/runtime/ollama/models${params}`);
 }
+
+// ── Scheduling Preferences (v0.14.0) ──
+
+export interface SchedulingPreferences {
+  day_cutoff_hour: number;
+  schedule_timezone: string;
+  default_desired_retention: number;
+}
+
+export async function getSchedulingPreferences(): Promise<SchedulingPreferences> {
+  return request("/preferences/scheduling");
+}
+
+export async function updateSchedulingPreferences(
+  body: Partial<SchedulingPreferences>,
+): Promise<SchedulingPreferences> {
+  return request("/preferences/scheduling", {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}

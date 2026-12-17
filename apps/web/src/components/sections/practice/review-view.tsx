@@ -25,11 +25,15 @@ import { toast } from "sonner";
 interface ReviewViewProps {
   courseId: string;
   aiActionsEnabled?: boolean;
+  contentNodeId?: string;
+  includeDescendants?: boolean;
 }
 
 export function ReviewView({
   courseId,
   aiActionsEnabled = true,
+  contentNodeId,
+  includeDescendants = true,
 }: ReviewViewProps) {
   const t = useT();
   const [wrongAnswers, setWrongAnswers] = useState<WrongAnswer[]>([]);
@@ -64,8 +68,14 @@ export function ReviewView({
   const loadWrongAnswers = useCallback(async () => {
     try {
       const [items, summary, confusion] = await Promise.all([
-        listWrongAnswers(courseId, { mastered: false }),
-        getWrongAnswerStats(courseId),
+        listWrongAnswers(courseId, {
+          mastered: false,
+          ...(contentNodeId ? { contentNodeId, includeDescendants } : {}),
+        }),
+        getWrongAnswerStats(
+          courseId,
+          contentNodeId ? { contentNodeId, includeDescendants } : undefined,
+        ),
         getConfusionPairs(courseId).catch(() => ({ pairs: [], count: 0 })),
       ]);
       setWrongAnswers(items);
@@ -77,7 +87,7 @@ export function ReviewView({
     } finally {
       setLoading(false);
     }
-  }, [courseId]);
+  }, [courseId, contentNodeId, includeDescendants]);
 
   useEffect(() => {
     void loadWrongAnswers();

@@ -366,10 +366,21 @@ async def build_today_queue(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """只读编排今日复习队列（7 步单向流水线，支持跨课程混合分流概念轨与题目轨）。"""
+    from services.spaced_repetition.retention import resolve_user_scheduling_prefs
+
     now = as_utc(now) if now is not None else datetime.now(timezone.utc)
     horizon = now + timedelta(hours=ahead_hours)
     today_date = now.date()
-    study_day = study_day_for(now)
+
+    if isinstance(db, AsyncSession):
+        user_prefs = await resolve_user_scheduling_prefs(db, user_id)
+        tz_name = user_prefs.schedule_timezone
+        cutoff_hour = user_prefs.day_cutoff_hour
+    else:
+        tz_name = settings.schedule_timezone
+        cutoff_hour = normalize_cutoff_hour(settings.day_cutoff_hour)
+
+    study_day = study_day_for(now, tz_name=tz_name, cutoff_hour=cutoff_hour)
 
     # --- Step 0: 按课程开关分流（auto=按课程覆盖/全局开关，problem/concept=强制模式供影子对账） ---
     course_stmt = select(Course).where(Course.user_id == user_id)
@@ -457,6 +468,8 @@ async def build_today_queue(
             exclude_suspended=exclude_suspended,
             exclude_out_of_scope=exclude_out_of_scope,
             sprint_lookup=sprint_of,
+            tz_name=tz_name,
+            cutoff_hour=cutoff_hour,
         )
         suspended_excluded += concept_selection.suspended_excluded
         out_of_scope_excluded += concept_selection.out_of_scope_excluded
@@ -649,6 +662,7 @@ async def build_today_queue(
     ]
 
     by_course: dict[str, dict[str, Any]] = {}
+    course_est_seconds: dict[str, int] = {}
 
     def course_bucket(cid: str, name: str | None) -> dict[str, Any]:
         info = sprint_by_course.get(cid)
@@ -661,6 +675,7 @@ async def build_today_queue(
                 "overdue": 0,
                 "upcoming": 0,
                 "cards_due": 0,
+                "est_minutes": 0,
                 "sprint": info.active if info is not None else False,
                 "days_to_exam": info.days_left if info is not None else None,
             },
@@ -669,7 +684,9 @@ async def build_today_queue(
 
     for entry in due_entries:
         item = entry.item
-        cb = course_bucket(str(item["course_id"]), item.get("course_name"))
+        cid_str = str(item["course_id"])
+        cb = course_bucket(cid_str, item.get("course_name"))
+        course_est_seconds[cid_str] = course_est_seconds.get(cid_str, 0) + int(item.get("est_seconds") or 0)
         if item["kind"] == "problem":
             cb["due"] += 1
             if item.get("overdue"):
@@ -679,12 +696,18 @@ async def build_today_queue(
 
     for entry in upcoming_entries:
         item = entry.item
-        cb = course_bucket(str(item["course_id"]), item.get("course_name"))
+        cid_str = str(item["course_id"])
+        cb = course_bucket(cid_str, item.get("course_name"))
+        course_est_seconds[cid_str] = course_est_seconds.get(cid_str, 0) + int(item.get("est_seconds") or 0)
         if item["kind"] == "problem":
             cb["upcoming"] += 1
         else:
             cb["cards_due"] += 1
             cb["upcoming"] += 1
+
+    for cid_str, cb in by_course.items():
+        sec = course_est_seconds.get(cid_str, 0)
+        cb["est_minutes"] = int(math.ceil(sec / 60.0)) if sec else 0
 
     problem_due = [item for item in due if item["kind"] == "problem"]
     card_due = [item for item in due if item["kind"] == "card"]
@@ -747,8 +770,8 @@ async def build_today_queue(
         "observability": {
             "scheduling_mode": effective_mode,
             "study_day": study_day.isoformat(),
-            "day_cutoff_hour": normalize_cutoff_hour(),
-            "timezone": settings.schedule_timezone,
+            "day_cutoff_hour": cutoff_hour,
+            "timezone": tz_name,
             "concepts_due": concept_selection.concepts_due,
             "concepts_upcoming": concept_selection.concepts_upcoming,
             "concepts_without_problem": concept_selection.concepts_without_problem,

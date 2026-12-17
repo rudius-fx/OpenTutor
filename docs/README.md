@@ -28,6 +28,7 @@
 |---|---|---|---|---|---|
 | `handoff/HANDOFF.md` (298 行) | 本地 | **现行** | 保留 | 已拆分 | 2026-12-11 拆完：§11 部署并入 `ops/DEPLOY.md §0.1`、§12 抽成 `design/rule-vs-llm-boundary.md`、快照与证据进 `plans/HANDOFF-archive-2026-12.md`。**以后新内容先往外拆，别让它再长回 800 行** |
 | `handoff/HANDOFF-AGENT-PROMPT.md` (118 行) | 本地 | **现行** | 保留 | 否 | 2026-12-11 重写：只留「环境硬约束 / 不要重开的决策 / 操作手册 / 坑 / 协作约定」，状态与待办交还 HANDOFF。顺手修掉写错的 `jam01/OpenTutor`（实际 `zijinz456/OpenTutor`） |
+| `design/INFORMATION-ARCHITECTURE.md` | 本地 12-17 | **现行** | 保留 | 否 | 三层信息架构与作用域规范（全局 / 课程 / 章节）、首页仅列课程汇总、去硬预算配置与 LOOM 合并转正 |
 | `design/CONCEPT-SCHEDULING-DESIGN.md` (319 行) | 本地 12-11 | **现行** | 保留 | 暂不拆 | 概念调度 v2：§0 纠错、§1 四轨真相表、§3 分期 M1a–M1d、§8/§9 前置规格。装着"设计+实施计划+验收"三种东西，等 M1a 落地后再拆 |
 | `design/CODE-PRACTICE-PLUGIN.md` (163 行) | 本地 12-08 | **现行**（未实现） | 保留 | 否 | 结论型讨论记录，只记结论与依据；属于路线图"阶段 3" |
 | `design/rule-vs-llm-boundary.md` (38 行) | 本地 12-11 | **现行** | 保留 | 否 | 从 HANDOFF §12 抽出：哪些点走「规则快速路径 + LLM 语义层」、哪些必须永久保留确定性规则 |

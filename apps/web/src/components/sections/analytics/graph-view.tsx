@@ -4,7 +4,6 @@ import { useCallback, useEffect, useState } from "react";
 import { useT } from "@/lib/i18n-context";
 import {
   getKnowledgeGraph,
-  getFeatureFlags,
   type KnowledgeGraphEdge,
 } from "@/lib/api";
 import { trackApiFailure } from "@/lib/error-telemetry";
@@ -22,31 +21,27 @@ interface GraphViewProps {
   courseId: string;
   focusTerms?: string[];
   maxNodes?: number;
+  selectedNodeId?: string | null;
+  onSelectNodeId?: (id: string | null) => void;
 }
 
-export function GraphView({ courseId, focusTerms, maxNodes = 20 }: GraphViewProps) {
+export function GraphView({
+  courseId,
+  focusTerms,
+  maxNodes = 20,
+  selectedNodeId,
+  onSelectNodeId,
+}: GraphViewProps) {
   const t = useT();
   const [nodes, setNodes] = useState<SimNode[]>([]);
   const [edges, setEdges] = useState<KnowledgeGraphEdge[]>([]);
   const [selected, setSelected] = useState<SimNode | null>(null);
-  const [featureEnabled, setFeatureEnabled] = useState<boolean | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [empty, setEmpty] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
-    getFeatureFlags()
-      .then((flags) => setFeatureEnabled(flags.loom))
-      .catch(() => setFeatureEnabled(false));
-  }, []);
-
-  useEffect(() => {
-    if (featureEnabled !== true) {
-      setLoading(false);
-      return;
-    }
-
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -99,10 +94,10 @@ export function GraphView({ courseId, focusTerms, maxNodes = 20 }: GraphViewProp
     return () => {
       cancelled = true;
     };
-  }, [courseId, featureEnabled, focusTerms, maxNodes, reloadTick, t]);
+  }, [courseId, focusTerms, maxNodes, reloadTick, t]);
 
   useEffect(() => {
-    if (featureEnabled !== true || nodes.length === 0) return;
+    if (nodes.length === 0) return;
     let iter = 0;
     let frame: number;
     const nodeMap = new Map<string, number>();
@@ -119,28 +114,18 @@ export function GraphView({ courseId, focusTerms, maxNodes = 20 }: GraphViewProp
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- nodes identity changes every frame; depend only on length
-  }, [featureEnabled, nodes.length, edges]);
+  }, [nodes.length, edges]);
+
+  const activeSelectedId = selectedNodeId !== undefined ? selectedNodeId : (selected?.id ?? null);
 
   const handleNodeClick = useCallback(
     (node: SimNode) => {
-      setSelected(selected?.id === node.id ? null : node);
+      const next = activeSelectedId === node.id ? null : node;
+      setSelected(next);
+      onSelectNodeId?.(next?.id ?? null);
     },
-    [selected],
+    [activeSelectedId, onSelectNodeId],
   );
-
-  if (featureEnabled === null) return <div className="p-4 text-muted-foreground text-sm">Loading...</div>;
-  if (!featureEnabled) {
-    return (
-      <div className="p-8 text-center text-muted-foreground">
-        <p className="text-sm">{t("analytics.loomExperimental")}</p>
-        <p className="text-xs mt-1">
-          {t("analytics.enableHint")}{" "}
-          <code className="bg-muted px-1 rounded">ENABLE_EXPERIMENTAL_LOOM=true</code>{" "}
-          {t("analytics.enableHintSuffix")}
-        </p>
-      </div>
-    );
-  }
 
   if (loading) {
     return (
@@ -220,8 +205,8 @@ export function GraphView({ courseId, focusTerms, maxNodes = 20 }: GraphViewProp
               cy={node.y}
               r={Math.max(8, node.size ?? 12)}
               fill={`hsl(0 0% ${Math.round(20 + node.mastery * 60)}%)`}
-              stroke={selected?.id === node.id ? "#fff" : "none"}
-              strokeWidth={selected?.id === node.id ? 3 : 0}
+              stroke={activeSelectedId === node.id ? "var(--brand, #6366f1)" : "none"}
+              strokeWidth={activeSelectedId === node.id ? 3 : 0}
               opacity={0.9}
             />
             <text
@@ -237,7 +222,7 @@ export function GraphView({ courseId, focusTerms, maxNodes = 20 }: GraphViewProp
         ))}
       </svg>
 
-      {selected ? (
+      {!onSelectNodeId && selected ? (
         <div className="absolute bottom-4 left-4 bg-card rounded-2xl card-shadow p-3.5 max-w-xs">
           <h4 className="text-sm font-semibold mb-1">{selected.label}</h4>
           <p className="text-xs text-muted-foreground">
