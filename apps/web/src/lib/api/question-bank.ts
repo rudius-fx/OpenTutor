@@ -1,0 +1,169 @@
+/**
+ * 独立题库 API 层（v0.15.0：D14 / D15 / D16 / D23）。
+ *
+ * 对应后端 `apps/api/routers/question_bank.py`。
+ */
+
+import { apiFetch } from "./fetch";
+import { parseApiError, request } from "./client";
+import type { NoteCoverage, QuizRoundDetail } from "./practice";
+
+export type SourcePriority =
+  | "past_exam"
+  | "predicted"
+  | "mock"
+  | "exercise"
+  | "ai_generated";
+
+export type BankStatus = "in_bank" | "staging";
+
+export interface QuestionBankItem {
+  id: string;
+  course_id: string;
+  content_node_id: string | null;
+  chapter_title: string | null;
+  question_type: string;
+  question: string;
+  options: Record<string, string> | null;
+  difficulty_layer: number;
+  knowledge_points: string[];
+  source: string | null;
+  source_category: "imported" | "ai_generated";
+  source_priority: SourcePriority;
+  source_weight: number;
+  bank_status: BankStatus;
+  is_daily_eligible: boolean;
+  has_answer: boolean;
+  has_explanation: boolean;
+  is_unclassified: boolean;
+  review_suspended: boolean;
+  note_coverage: NoteCoverage | null;
+  total_attempts: number;
+  correct_attempts: number;
+  accuracy: number | null;
+  created_at: string | null;
+}
+
+export interface QuestionBankListResponse {
+  course_id: string;
+  total: number;
+  limit: number;
+  offset: number;
+  items: QuestionBankItem[];
+}
+
+export interface QuestionBankSummary {
+  course_id: string;
+  total_in_bank: number;
+  staging_ai_count: number;
+  unclassified_count: number;
+  missing_solution_count: number;
+  by_type: Record<string, number>;
+  by_difficulty: Record<string, number>;
+  by_priority: Record<string, number>;
+  difficulty_structure: Record<string, number>;
+}
+
+export interface AlignConceptsResult {
+  course_id: string;
+  dry_run?: boolean;
+  total_problems?: number;
+  already_aligned?: number;
+  aligned?: number;
+  unmatched?: number;
+  wrong_answers_updated?: number;
+}
+
+export interface PullForConceptResponse {
+  course_id: string;
+  concept_id: string;
+  concept_name: string;
+  difficulty_structure: Record<string, number>;
+  available_unanswered: Record<string, number>;
+  selected_count: number;
+  generated_count: number;
+  missing_by_difficulty: Record<string, number>;
+  problem_ids: string[];
+  round: QuizRoundDetail | null;
+  warnings: string[];
+}
+
+export async function getQuestionBankSummary(courseId: string): Promise<QuestionBankSummary> {
+  return request(`/question-bank/${courseId}/summary`);
+}
+
+export async function listQuestionBank(
+  courseId: string,
+  params?: {
+    contentNodeId?: string;
+    includeDescendants?: boolean;
+    concept?: string;
+    questionType?: string;
+    difficultyLayer?: number;
+    sourcePriority?: "all" | SourcePriority;
+    unclassifiedOnly?: boolean;
+    missingSolutionOnly?: boolean;
+    includeStaging?: boolean;
+    q?: string;
+    sortBy?: "question_type" | "priority" | "difficulty" | "accuracy" | "created_at";
+    limit?: number;
+    offset?: number;
+  },
+): Promise<QuestionBankListResponse> {
+  const search = new URLSearchParams();
+  if (params?.contentNodeId) search.set("content_node_id", params.contentNodeId);
+  if (params?.includeDescendants !== undefined) {
+    search.set("include_descendants", String(params.includeDescendants));
+  }
+  if (params?.concept) search.set("concept", params.concept);
+  if (params?.questionType && params.questionType !== "all") {
+    search.set("question_type", params.questionType);
+  }
+  if (params?.difficultyLayer != null) {
+    search.set("difficulty_layer", String(params.difficultyLayer));
+  }
+  if (params?.sourcePriority && params.sourcePriority !== "all") {
+    search.set("source_priority", params.sourcePriority);
+  }
+  if (params?.unclassifiedOnly) search.set("unclassified_only", "true");
+  if (params?.missingSolutionOnly) search.set("missing_solution_only", "true");
+  if (params?.includeStaging) search.set("include_staging", "true");
+  if (params?.q && params.q.trim()) search.set("q", params.q.trim());
+  if (params?.sortBy) search.set("sort_by", params.sortBy);
+  if (params?.limit != null) search.set("limit", String(params.limit));
+  if (params?.offset != null) search.set("offset", String(params.offset));
+  const qs = search.toString();
+  return request(`/question-bank/${courseId}${qs ? `?${qs}` : ""}`);
+}
+
+export async function alignQuestionBankConcepts(courseId: string): Promise<AlignConceptsResult> {
+  const res = await apiFetch(`/question-bank/${courseId}/align-concepts`, {
+    method: "POST",
+    timeoutMs: 120_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export async function pullProblemsForConcept(
+  courseId: string,
+  payload: {
+    concept_id: string;
+    auto_generate_missing?: boolean;
+    start_round?: boolean;
+    replace_active_round?: boolean;
+    type_order?: string[];
+  },
+): Promise<PullForConceptResponse> {
+  const res = await apiFetch(`/question-bank/${courseId}/pull-for-concept`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+    timeoutMs: 120_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}

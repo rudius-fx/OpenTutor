@@ -28,6 +28,7 @@ export interface CourseMetadata {
   learning_mode?: string | null;
   concept_scheduling_enabled?: boolean | null;
   desired_retention?: number | null;
+  difficulty_structure?: Record<string, number> | null;
   [key: string]: unknown;
 }
 
