@@ -199,6 +199,16 @@ async def extract_quiz(body: ExtractRequest, user: User = Depends(get_current_us
     await get_course_or_404(db, body.course_id, user_id=user.id)
     await ensure_llm_ready("Quiz generation")
 
+    from services.knowledge.problem_concept_aligner import (
+        load_course_concept_map,
+        select_prompt_concepts_for_node,
+    )
+
+    all_course_concepts, concepts_by_cnode = await load_course_concept_map(
+        db,
+        course_id=body.course_id,
+    )
+
     outcome = QuizExtractionOutcome()
     failures: list[Exception] = []
     results: list[QuizExtractionOutcome] = []
@@ -219,6 +229,11 @@ async def extract_quiz(body: ExtractRequest, user: User = Depends(get_current_us
                                 n.id,
                                 mode=body.mode,
                                 difficulty=body.difficulty,
+                                known_concepts=select_prompt_concepts_for_node(
+                                    all_course_concepts,
+                                    concepts_by_cnode,
+                                    n.id,
+                                ),
                             ),
                             timeout=60,
                         )
@@ -267,6 +282,11 @@ async def extract_quiz(body: ExtractRequest, user: User = Depends(get_current_us
                     root_node.id,
                     mode=body.mode,
                     difficulty=body.difficulty,
+                    known_concepts=select_prompt_concepts_for_node(
+                        all_course_concepts,
+                        concepts_by_cnode,
+                        root_node.id,
+                    ),
                 )
             else:
                 rich_candidates = [n for n in selected_nodes if len((n.content or "").strip()) > 100]
