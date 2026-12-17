@@ -21,6 +21,7 @@ import { useUnlockSuggestions, useReviewCheck } from "./_components/use-agent-au
 import { useModeEvaluator, useInitPrompt, useGreeting } from "./_components/use-agent-lifecycle";
 import { TemplatePicker } from "./_components/template-picker";
 import { SyncSettingsPanel } from "@/components/course/sync-settings-panel";
+import { TodayQueueSection } from "@/components/sections/today-queue-section";
 
 export default function CoursePage() {
   const params = useParams();
@@ -77,6 +78,12 @@ export default function CoursePage() {
       </div>
 
       <main className="flex-1 max-w-7xl mx-auto w-full px-5 py-6 space-y-6">
+        <div id="today" className="scroll-mt-20">
+          <ErrorBoundary section="today-queue">
+            <TodayQueueSection courseId={courseId} />
+          </ErrorBoundary>
+        </div>
+
         <ErrorBoundary section="workspace">
           {hasBlocks ? (
             <BlockGrid courseId={courseId} aiActionsEnabled={aiActionsEnabled} />

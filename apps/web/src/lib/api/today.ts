@@ -68,6 +68,7 @@ export interface TodayCourseBreakdown {
   overdue: number;
   upcoming: number;
   cards_due: number;
+  est_minutes?: number;
   sprint: boolean;
   days_to_exam: number | null;
 }

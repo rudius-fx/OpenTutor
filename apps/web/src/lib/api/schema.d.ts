@@ -798,7 +798,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Apply concept-level SRS action (easy / suspend / resume) */
+        /** Apply concept-level SRS action (easy / suspend / resume / reschedule) */
         post: operations["concept_srs_action_api_courses__course_id__concepts__concept_id__srs_action_post"];
         delete?: never;
         options?: never;
@@ -1701,6 +1701,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/preferences/scheduling": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get global scheduling and retention preferences */
+        get: operations["get_scheduling_preferences_api_preferences_scheduling_get"];
+        /** Update global scheduling and retention preferences */
+        put: operations["update_scheduling_preferences_api_preferences_scheduling_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/preferences/signals": {
         parameters: {
             query?: never;
@@ -2073,6 +2091,26 @@ export interface paths {
          * @description Return memory consolidation statistics for the current user.
          */
         get: operations["get_memory_stats_endpoint_api_progress_memory_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/progress/memory-timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get daily new-vs-reviewed concept memory timeline
+         * @description Return per-day newly learned and reviewed concepts computed against all-time first study day.
+         */
+        get: operations["get_memory_timeline_api_progress_memory_timeline_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3138,7 +3176,7 @@ export interface paths {
         };
         /**
          * List Wrong Answers
-         * @description List wrong answers for a course, optionally filtered.
+         * @description List wrong answers for a course, optionally filtered by chapter subtree.
          */
         get: operations["list_wrong_answers_api_wrong_answers__course_id__get"];
         put?: never;
@@ -3158,7 +3196,7 @@ export interface paths {
         };
         /**
          * Wrong Answer Stats
-         * @description Get wrong answer statistics for a course.
+         * @description Get wrong answer statistics for a course (or chapter subtree).
          */
         get: operations["wrong_answer_stats_api_wrong_answers__course_id__stats_get"];
         put?: never;
@@ -3844,7 +3882,11 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "easy" | "suspend" | "resume";
+            action: "easy" | "suspend" | "resume" | "reschedule";
+            /** Due Date */
+            due_date?: string | null;
+            /** Offset Days */
+            offset_days?: number | null;
         };
         /** ContentNodeResponse */
         ContentNodeResponse: {
@@ -5457,6 +5499,24 @@ export interface components {
             /** Title */
             title?: string | null;
         };
+        /** SchedulingPreferencesResponse */
+        SchedulingPreferencesResponse: {
+            /** Day Cutoff Hour */
+            day_cutoff_hour: number;
+            /** Default Desired Retention */
+            default_desired_retention: number;
+            /** Schedule Timezone */
+            schedule_timezone: string;
+        };
+        /** SchedulingPreferencesUpdateRequest */
+        SchedulingPreferencesUpdateRequest: {
+            /** Day Cutoff Hour */
+            day_cutoff_hour?: number | null;
+            /** Default Desired Retention */
+            default_desired_retention?: number | null;
+            /** Schedule Timezone */
+            schedule_timezone?: string | null;
+        };
         /** ScrapeSourceCreate */
         ScrapeSourceCreate: {
             /** Auth Domain */
@@ -5756,6 +5816,8 @@ export interface components {
         };
         /** WrongAnswerResponse */
         WrongAnswerResponse: {
+            /** Content Node Id */
+            content_node_id?: string | null;
             /** Correct Answer */
             correct_answer: string | null;
             /** Created At */
@@ -12534,6 +12596,143 @@ export interface operations {
             };
         };
     };
+    get_scheduling_preferences_api_preferences_scheduling_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SchedulingPreferencesResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    update_scheduling_preferences_api_preferences_scheduling_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SchedulingPreferencesUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SchedulingPreferencesResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     list_preference_signals_api_preferences_signals_get: {
         parameters: {
             query?: {
@@ -13902,6 +14101,80 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_memory_timeline_api_progress_memory_timeline_get: {
+        parameters: {
+            query?: {
+                days?: number;
+                course_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
             /** @description Internal server error */
             500: {
@@ -18204,6 +18477,8 @@ export interface operations {
             query?: {
                 mastered?: boolean | null;
                 error_category?: string | null;
+                content_node_id?: string | null;
+                include_descendants?: boolean;
                 limit?: number;
                 offset?: number;
             };
@@ -18279,7 +18554,10 @@ export interface operations {
     };
     wrong_answer_stats_api_wrong_answers__course_id__stats_get: {
         parameters: {
-            query?: never;
+            query?: {
+                content_node_id?: string | null;
+                include_descendants?: boolean;
+            };
             header?: never;
             path: {
                 course_id: string;

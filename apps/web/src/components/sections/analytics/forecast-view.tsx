@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { getForgettingForecast, getFeatureFlags, type ForgettingForecast, type ForgettingPrediction } from "@/lib/api";
+import { getForgettingForecast, type ForgettingForecast, type ForgettingPrediction } from "@/lib/api";
 import { useT } from "@/lib/i18n-context";
 
 interface ForecastViewProps {
@@ -13,6 +13,7 @@ const URGENCY_STYLES: Record<string, { bg: string; text: string; label: string }
   urgent: { bg: "bg-orange-100 dark:bg-orange-900/30", text: "text-orange-700 dark:text-orange-400", label: "Urgent" },
   warning: { bg: "bg-yellow-100 dark:bg-yellow-900/30", text: "text-yellow-700 dark:text-yellow-400", label: "Soon" },
   ok: { bg: "bg-zinc-100 dark:bg-zinc-800", text: "text-zinc-600 dark:text-zinc-400", label: "OK" },
+  suspended: { bg: "bg-muted", text: "text-muted-foreground", label: "Paused" },
 };
 
 function RetrievabilityBar({ value }: { value: number }) {
@@ -50,9 +51,17 @@ function PredictionRow({ prediction }: { prediction: ForgettingPrediction }) {
   return (
     <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-muted/30 hover:bg-muted/50 transition-colors">
       <div className="flex-1 min-w-0">
-        <p className="text-xs font-medium truncate">{prediction.title}</p>
+        <div className="flex items-center gap-1.5">
+          <p className="text-xs font-medium truncate">{prediction.title}</p>
+          {prediction.needs_variant && (
+            <span className="shrink-0 rounded-full bg-amber-100 dark:bg-amber-900/30 px-1.5 py-0.5 text-[9px] font-medium text-amber-700 dark:text-amber-300">
+              Variant
+            </span>
+          )}
+        </div>
         <p className="text-[10px] text-muted-foreground">
           Last: {lastReviewed} · Stability: {prediction.stability_days}d
+          {prediction.due_date ? ` · Due: ${prediction.due_date}` : ""}
         </p>
       </div>
       <RetrievabilityBar value={prediction.current_retrievability} />
@@ -69,35 +78,14 @@ export function ForecastView({ courseId }: ForecastViewProps) {
   const t = useT();
   const [data, setData] = useState<ForgettingForecast | null>(null);
   const [error, setError] = useState(false);
-  const [featureEnabled, setFeatureEnabled] = useState<boolean | null>(null);
 
   useEffect(() => {
-    getFeatureFlags()
-      .then((flags) => setFeatureEnabled(flags.loom))
-      .catch(() => setFeatureEnabled(false));
-  }, []);
-
-  useEffect(() => {
-    if (featureEnabled === false) return;
     let cancelled = false;
     getForgettingForecast(courseId)
       .then((d) => { if (!cancelled) setData(d); })
       .catch(() => { if (!cancelled) setError(true); });
     return () => { cancelled = true; };
-  }, [courseId, featureEnabled]);
-
-  if (featureEnabled === false) {
-    return (
-      <div className="p-6 text-center text-muted-foreground">
-        <p className="text-sm">{t("analytics.loomRequired")}</p>
-        <p className="text-xs mt-1">
-          {t("analytics.enableHint")}{" "}
-          <code className="bg-muted px-1 rounded">ENABLE_EXPERIMENTAL_LOOM=true</code>{" "}
-          {t("analytics.enableHintToEnable")}
-        </p>
-      </div>
-    );
-  }
+  }, [courseId]);
 
   if (error) {
     return (
@@ -128,8 +116,10 @@ export function ForecastView({ courseId }: ForecastViewProps) {
     );
   }
 
-  const needsAttention = data.predictions.filter((p) => p.urgency !== "ok");
-  const okItems = data.predictions.filter((p) => p.urgency === "ok");
+  const needsAttention = data.predictions.filter(
+    (p) => p.urgency === "overdue" || p.urgency === "urgent" || p.urgency === "warning",
+  );
+  const okItems = data.predictions.filter((p) => p.urgency === "ok" || p.urgency === "suspended");
 
   return (
     <div role="region" aria-label={t("analytics.forecastPanel")} className="flex-1 flex flex-col overflow-y-auto" data-testid="forecast-panel">
@@ -161,7 +151,7 @@ export function ForecastView({ courseId }: ForecastViewProps) {
           </h4>
           <div className="space-y-0.5">
             {needsAttention.map((p, i) => (
-              <PredictionRow key={p.content_node_id ?? i} prediction={p} />
+              <PredictionRow key={p.concept_id ?? p.content_node_id ?? i} prediction={p} />
             ))}
           </div>
         </div>
@@ -175,7 +165,7 @@ export function ForecastView({ courseId }: ForecastViewProps) {
           </h4>
           <div className="space-y-0.5">
             {okItems.map((p, i) => (
-              <PredictionRow key={p.content_node_id ?? i} prediction={p} />
+              <PredictionRow key={p.concept_id ?? p.content_node_id ?? i} prediction={p} />
             ))}
           </div>
         </div>

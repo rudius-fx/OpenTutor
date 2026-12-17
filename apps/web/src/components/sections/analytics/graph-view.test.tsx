@@ -2,11 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@/test-utils";
 import { GraphView } from "./graph-view";
 
-const getFeatureFlags = vi.fn();
 const getKnowledgeGraph = vi.fn();
 
 vi.mock("@/lib/api", () => ({
-  getFeatureFlags: (...args: unknown[]) => getFeatureFlags(...args),
   getKnowledgeGraph: (...args: unknown[]) => getKnowledgeGraph(...args),
 }));
 
@@ -23,8 +21,7 @@ describe("GraphView", () => {
     vi.clearAllMocks();
   });
 
-  it("renders empty state when LOOM is enabled but graph has no nodes", async () => {
-    getFeatureFlags.mockResolvedValue({ loom: true });
+  it("renders empty state directly without LOOM feature flag gating", async () => {
     getKnowledgeGraph.mockResolvedValue({ nodes: [], edges: [] });
 
     render(<GraphView courseId="course-1" />);
@@ -33,12 +30,12 @@ describe("GraphView", () => {
     expect(getKnowledgeGraph).toHaveBeenCalledWith("course-1");
   });
 
-  it("shows experimental-gated message when LOOM is disabled", async () => {
-    getFeatureFlags.mockResolvedValue({ loom: false });
+  it("renders error state when knowledge graph request fails", async () => {
+    getKnowledgeGraph.mockRejectedValue(new Error("graph unavailable"));
 
     render(<GraphView courseId="course-1" />);
 
-    await screen.findByText("analytics.loomExperimental");
-    expect(getKnowledgeGraph).not.toHaveBeenCalled();
+    await screen.findByText("graph.loadFailed");
+    expect(getKnowledgeGraph).toHaveBeenCalledWith("course-1");
   });
 });

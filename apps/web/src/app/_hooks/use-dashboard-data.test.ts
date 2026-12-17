@@ -73,16 +73,16 @@ describe("dashboard navigation and review capability", () => {
     renderHook(() => useDashboardData());
     await waitFor(() => expect(mocks.review).toHaveBeenCalledWith("one", 50));
   });
-  it("skips disabled LOOM knowledge graph and batches tasks/goals to O(1) calls", async () => {
+  it("fetches knowledge graph for cross-course density (LOOM promoted) and batches tasks/goals to O(1) calls", async () => {
     mocks.state.courses = [
       { id: "c1", name: "Course 1" },
       { id: "c2", name: "Course 2" },
       { id: "c3", name: "Course 3" },
     ];
-    mocks.flags.mockResolvedValue({ lector: false, loom: false });
+    mocks.flags.mockResolvedValue({ lector: false, loom: true });
     renderHook(() => useDashboardData());
     await waitFor(() => expect(mocks.listGoals).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(mocks.listTasks).toHaveBeenCalledTimes(1));
-    expect(mocks.knowledgeGraph).not.toHaveBeenCalled();
+    await waitFor(() => expect(mocks.knowledgeGraph).toHaveBeenCalledTimes(3));
   });
 });

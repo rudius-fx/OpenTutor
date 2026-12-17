@@ -1,63 +1,20 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { getTodayQueue, type TodayQueue, type TodayQueueItem } from "@/lib/api";
+import Link from "next/link";
+import { ArrowRight } from "lucide-react";
+import {
+  getTodayQueue,
+  type TodayCourseBreakdown,
+  type TodayQueue,
+  type TodayQueueItem,
+} from "@/lib/api";
 import { useT } from "@/lib/i18n-context";
 import { createRequestSequencer } from "@/lib/latest-request";
 import { TodaySessionRunner } from "./today-session-runner";
 
-/** How many items to show before the "show all" toggle. */
+/** How many items to show before the "show all" toggle in single-course mode. */
 const PREVIEW_COUNT = 6;
-const STRATEGY_STORAGE_KEY = "opentutor:today-strategy:v1";
-const BUDGET_PRESETS: Array<number | null> = [15, 30, 45, 60, null];
-
-interface TodayStrategyPrefs {
-  budgetMinutes: number | null;
-  collapseByConcept: boolean;
-  courseQuota: boolean;
-}
-
-const DEFAULT_STRATEGY_PREFS: TodayStrategyPrefs = {
-  budgetMinutes: 30,
-  collapseByConcept: true,
-  courseQuota: true,
-};
-
-function readStoredStrategy(): TodayStrategyPrefs {
-  if (typeof window === "undefined") return DEFAULT_STRATEGY_PREFS;
-  try {
-    const raw = window.localStorage.getItem(STRATEGY_STORAGE_KEY);
-    if (!raw) return DEFAULT_STRATEGY_PREFS;
-    const parsed = JSON.parse(raw) as Partial<TodayStrategyPrefs>;
-    const budget =
-      parsed.budgetMinutes === null ||
-      (typeof parsed.budgetMinutes === "number" && BUDGET_PRESETS.includes(parsed.budgetMinutes))
-        ? parsed.budgetMinutes
-        : DEFAULT_STRATEGY_PREFS.budgetMinutes;
-    return {
-      budgetMinutes: budget,
-      collapseByConcept:
-        typeof parsed.collapseByConcept === "boolean"
-          ? parsed.collapseByConcept
-          : DEFAULT_STRATEGY_PREFS.collapseByConcept,
-      courseQuota:
-        typeof parsed.courseQuota === "boolean"
-          ? parsed.courseQuota
-          : DEFAULT_STRATEGY_PREFS.courseQuota,
-    };
-  } catch {
-    return DEFAULT_STRATEGY_PREFS;
-  }
-}
-
-function writeStoredStrategy(prefs: TodayStrategyPrefs): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(STRATEGY_STORAGE_KEY, JSON.stringify(prefs));
-  } catch {
-    // 隐私模式或配额受限时静默忽略
-  }
-}
 
 const STATE_LABEL: Record<string, string> = {
   new: "today.state.new",
@@ -72,13 +29,6 @@ function formatOverdue(days: number, t: (key: string) => string): string {
   return `${Math.round(days)}${t("today.unitDays")}`;
 }
 
-/**
- * Scheduling badge — three states, not two.
- *
- * A never-reviewed card has no `due_at` at all. Calling that "on time" claims a
- * schedule exists and was met, which is the opposite of the truth, so it gets
- * its own neutral state instead.
- */
 function DueBadge({ item }: { item: TodayQueueItem }) {
   const t = useT();
 
@@ -155,13 +105,16 @@ function QueueItemRow({
                 {t("today.row.collapsedBadge").replace("{count}", String(item.collapsed_count))}
               </span>
             )}
+            {!isCard && item.concept_label && (
+              <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground/80">
+                {item.concept_label}
+              </span>
+            )}
             {item.sprint && (
               <span className="rounded-full bg-warning-muted px-1.5 py-0.5 text-[10px] font-medium text-warning">
                 {t("today.sprint.badge")}
               </span>
             )}
-            <span className="truncate">{item.course_name}</span>
-            <span aria-hidden="true">·</span>
             <span>
               {isCard && item.new ? t("today.newCard") : t(stateKey)}
             </span>
@@ -187,27 +140,77 @@ function QueueItemRow({
   );
 }
 
-export function TodayQueueSection() {
+function CourseSummaryCard({ entry }: { entry: TodayCourseBreakdown }) {
   const t = useT();
+  const estMinutes = entry.est_minutes ?? 0;
+
+  return (
+    <li>
+      <Link
+        href={`/course/${entry.course_id}#today`}
+        data-testid={`today-course-card-${entry.course_id}`}
+        className="group flex items-center justify-between gap-4 rounded-xl border border-border bg-card px-4 py-3.5 transition-colors hover:border-brand/40 hover:bg-muted/40"
+      >
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="truncate text-sm font-medium text-foreground group-hover:text-brand transition-colors">
+              {entry.course_name}
+            </span>
+            {entry.sprint && (
+              <span className="rounded-full bg-warning-muted px-2 py-0.5 text-[10px] font-medium text-warning">
+                {entry.days_to_exam != null && entry.days_to_exam > 0
+                  ? t("today.sprint.daysBadge").replace("{days}", String(entry.days_to_exam))
+                  : t("today.sprint.badge")}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground tabular-nums">
+            <span>
+              {t("today.courseCard.due").replace("{count}", String(entry.due))}
+            </span>
+            {entry.overdue > 0 && (
+              <span className="text-destructive font-medium">
+                {t("today.courseCard.overdue").replace("{count}", String(entry.overdue))}
+              </span>
+            )}
+            {entry.cards_due > 0 && (
+              <span>
+                {t("today.courseCard.cards").replace("{count}", String(entry.cards_due))}
+              </span>
+            )}
+            {estMinutes > 0 && (
+              <span>
+                · {t("today.courseCard.estMinutes").replace("{minutes}", String(estMinutes))}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-brand/10 px-3 py-1.5 text-xs font-medium text-brand group-hover:bg-brand group-hover:text-brand-foreground transition-colors">
+          <span>{t("today.courseCard.enter")}</span>
+          <ArrowRight className="size-3.5" />
+        </span>
+      </Link>
+    </li>
+  );
+}
+
+export interface TodayQueueSectionProps {
+  /** 传入 courseId 时为单课详细复习队列；省略时为首页跨课汇总卡片列表。 */
+  courseId?: string;
+}
+
+export function TodayQueueSection({ courseId }: TodayQueueSectionProps) {
+  const t = useT();
+  const isCourseMode = Boolean(courseId);
 
   const [queue, setQueue] = useState<TodayQueue | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
-  const [strategy, setStrategy] = useState<TodayStrategyPrefs>(readStoredStrategy);
-  // 原地连刷模式：null 表示列表视图，非 null 为当前启动下标
+  // 单课原地连刷模式：null 表示列表视图，非 null 为当前启动下标
   const [runnerStartIndex, setRunnerStartIndex] = useState<number | null>(null);
-  // Mount, refresh and retry all call load(), so two responses can arrive out
-  // of order. Only the most recently started request may write state.
   const [requests] = useState(createRequestSequencer);
-
-  const updateStrategy = useCallback((patch: Partial<TodayStrategyPrefs>) => {
-    setStrategy((prev) => {
-      const next = { ...prev, ...patch };
-      writeStoredStrategy(next);
-      return next;
-    });
-  }, []);
 
   const load = useCallback(async () => {
     const ticket = requests.begin();
@@ -216,9 +219,9 @@ export function TodayQueueSection() {
     try {
       const next = await getTodayQueue({
         limit: 200,
-        ...(strategy.budgetMinutes != null ? { budgetMinutes: strategy.budgetMinutes } : {}),
-        ...(strategy.collapseByConcept ? { maxPerConcept: 1 } : {}),
-        courseQuota: strategy.courseQuota,
+        ...(courseId ? { courseId } : {}),
+        maxPerConcept: 1,
+        courseQuota: false,
       });
       if (!requests.isLatest(ticket)) return;
       setQueue(next);
@@ -228,7 +231,7 @@ export function TodayQueueSection() {
     } finally {
       if (requests.isLatest(ticket)) setLoading(false);
     }
-  }, [requests, strategy.budgetMinutes, strategy.collapseByConcept, strategy.courseQuota]);
+  }, [requests, courseId]);
 
   useEffect(() => {
     void load();
@@ -239,10 +242,13 @@ export function TodayQueueSection() {
     () => [...(queue?.due ?? []), ...(queue?.upcoming ?? [])],
     [queue],
   );
+  const courseSummaries = useMemo(
+    () => (queue?.by_course ?? []).filter((c) => c.due > 0 || c.cards_due > 0 || c.upcoming > 0),
+    [queue],
+  );
   const visible = showAll ? allItems : allItems.slice(0, PREVIEW_COUNT);
-  const canStart = allItems.length > 0;
+  const canStart = isCourseMode && allItems.length > 0;
 
-  // 点列表项或「开始」直接按同一份 allItems 下标启动原地连刷
   const openItem = useCallback(
     (item: TodayQueueItem) => {
       const idx = allItems.findIndex((candidate) =>
@@ -269,6 +275,13 @@ export function TodayQueueSection() {
   const summary = (() => {
     if (loading) return t("today.loading");
     if (!counts) return t("today.subtitle");
+    if (!isCourseMode) {
+      if (courseSummaries.length === 0) return t("today.empty.title");
+      return t("today.globalSummary")
+        .replace("{courses}", String(courseSummaries.length))
+        .replace("{due}", String(counts.due + counts.cards_due))
+        .replace("{minutes}", String(queue?.est_minutes ?? 0));
+    }
     if (counts.cards_due > 0) {
       return t("today.summaryWithCards")
         .replace("{problems}", String(counts.due))
@@ -280,19 +293,14 @@ export function TodayQueueSection() {
       .replace("{minutes}", String(queue?.est_minutes ?? 0));
   })();
 
-  // The overlay only re-ranks, so all we surface is "this course is sprinting".
   const sprintBanner = (() => {
     const sprint = queue?.sprint;
     if (!sprint?.active || sprint.courses.length === 0) return null;
     const entry = sprint.courses[0];
-    // The server sends the name with the entry. The breakdown is only a
-    // fallback for a response from an older build; a sprinting course can be
-    // absent from it when none of its items made today's queue.
     const courseName =
       entry.course_name ||
       queue?.by_course.find((c) => c.course_id === entry.course_id)?.course_name ||
       "";
-    // No name at all means an unrenderable banner: "Sprint: " says nothing.
     if (!courseName) return null;
     const days = entry.days_to_exam;
     if (days == null) return t("today.sprint.forced").replace("{course}", courseName);
@@ -303,11 +311,14 @@ export function TodayQueueSection() {
   })();
 
   return (
-    <section className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-5 card-shadow sm:p-6">
+    <section
+      data-testid={isCourseMode ? "course-today-queue-section" : "global-today-queue-section"}
+      className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-5 card-shadow sm:p-6"
+    >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex flex-col gap-1">
           <h2 className="text-lg font-semibold tracking-tight text-foreground">
-            {t("today.title")}
+            {isCourseMode ? t("today.courseTitle") : t("today.title")}
           </h2>
           <p className="text-sm text-muted-foreground">{summary}</p>
           {sprintBanner && (
@@ -325,18 +336,20 @@ export function TodayQueueSection() {
           >
             {t("today.refresh")}
           </button>
-          <button
-            type="button"
-            onClick={start}
-            disabled={!canStart || runnerStartIndex !== null}
-            className="h-10 rounded-full bg-brand px-6 text-sm font-medium text-brand-foreground transition-all hover:opacity-90 hover:shadow-md disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {t("today.start")}
-          </button>
+          {isCourseMode && (
+            <button
+              type="button"
+              onClick={start}
+              disabled={!canStart || runnerStartIndex !== null}
+              className="h-10 rounded-full bg-brand px-6 text-sm font-medium text-brand-foreground transition-all hover:opacity-90 hover:shadow-md disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {t("today.start")}
+            </button>
+          )}
         </div>
       </div>
 
-      {runnerStartIndex !== null && allItems.length > 0 ? (
+      {isCourseMode && runnerStartIndex !== null && allItems.length > 0 ? (
         <TodaySessionRunner
           items={allItems}
           cards={queue?.cards ?? []}
@@ -346,96 +359,6 @@ export function TodayQueueSection() {
         />
       ) : (
         <>
-          <div
-            data-testid="today-strategy-bar"
-            className="flex flex-wrap items-center gap-2 rounded-xl border border-border/60 bg-muted/20 px-3 py-2 text-xs"
-          >
-            <span className="text-muted-foreground font-medium">{t("today.strategy.budgetLabel")}</span>
-            <div className="inline-flex flex-wrap items-center gap-1" role="group" aria-label={t("today.strategy.budgetLabel")}>
-              {BUDGET_PRESETS.map((preset) => {
-                const active = strategy.budgetMinutes === preset;
-                const key = preset == null ? "unlimited" : String(preset);
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    aria-pressed={active}
-                    data-testid={`today-budget-${key}`}
-                    onClick={() => updateStrategy({ budgetMinutes: preset })}
-                    className={`h-6 rounded-md px-2 text-[11px] transition-colors ${
-                      active
-                        ? "bg-primary text-primary-foreground font-medium"
-                        : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                    }`}
-                  >
-                    {preset == null ? t("today.strategy.unlimited") : `${preset}m`}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 sm:ml-auto text-muted-foreground">
-              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={strategy.collapseByConcept}
-                  onChange={(e) => updateStrategy({ collapseByConcept: e.target.checked })}
-                  data-testid="today-toggle-collapse"
-                />
-                <span>{t("today.strategy.collapseByConcept")}</span>
-              </label>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={strategy.courseQuota}
-                  onChange={(e) => updateStrategy({ courseQuota: e.target.checked })}
-                  data-testid="today-toggle-quota"
-                />
-                <span>{t("today.strategy.courseQuota")}</span>
-              </label>
-            </div>
-          </div>
-
-          {counts != null &&
-            ((counts.collapsed_by_concept ?? 0) > 0 ||
-              (counts.deferred_by_budget ?? 0) > 0 ||
-              (counts.suspended_excluded ?? 0) > 0 ||
-              (counts.out_of_scope_excluded ?? 0) > 0) && (
-              <p
-                data-testid="today-budget-summary"
-                className="text-xs text-muted-foreground"
-              >
-                {[
-                  (counts.collapsed_by_concept ?? 0) > 0
-                    ? t("today.strategy.collapsedHint").replace(
-                        "{count}",
-                        String(counts.collapsed_by_concept),
-                      )
-                    : null,
-                  (counts.deferred_by_budget ?? 0) > 0
-                    ? t("today.strategy.deferredHint").replace(
-                        "{count}",
-                        String(counts.deferred_by_budget),
-                      )
-                    : null,
-                  (counts.suspended_excluded ?? 0) > 0
-                    ? t("today.strategy.suspendedHint").replace(
-                        "{count}",
-                        String(counts.suspended_excluded),
-                      )
-                    : null,
-                  (counts.out_of_scope_excluded ?? 0) > 0
-                    ? t("today.strategy.outOfScopeHint").replace(
-                        "{count}",
-                        String(counts.out_of_scope_excluded),
-                      )
-                    : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </p>
-            )}
-
           {error && (
             <div className="flex flex-col gap-2 rounded-xl bg-destructive/5 px-4 py-3 text-sm text-destructive">
               <span>
@@ -451,42 +374,96 @@ export function TodayQueueSection() {
             </div>
           )}
 
-          {!loading && !error && allItems.length === 0 && (
-            <div className="flex flex-col items-center gap-1 rounded-xl border border-dashed border-border px-4 py-10 text-center">
-              <p className="text-sm font-medium text-foreground">{t("today.empty.title")}</p>
-              <p className="max-w-sm text-sm text-muted-foreground">{t("today.empty.hint")}</p>
-            </div>
-          )}
+          {!isCourseMode ? (
+            <>
+              {!loading && !error && courseSummaries.length === 0 && (
+                <div className="flex flex-col items-center gap-1 rounded-xl border border-dashed border-border px-4 py-10 text-center">
+                  <p className="text-sm font-medium text-foreground">{t("today.empty.title")}</p>
+                  <p className="max-w-sm text-sm text-muted-foreground">{t("today.empty.hint")}</p>
+                </div>
+              )}
 
-          {visible.length > 0 && (
-            <ul className="flex flex-col gap-2">
-              {visible.map((item, index) => (
-                <QueueItemRow
-                  key={item.kind === "card" ? item.card_key : item.problem_id}
-                  item={item}
-                  index={index}
-                  onOpen={openItem}
-                />
-              ))}
-            </ul>
-          )}
+              {courseSummaries.length > 0 && (
+                <ul className="flex flex-col gap-2" data-testid="today-course-summary-list">
+                  {courseSummaries.map((entry) => (
+                    <CourseSummaryCard key={entry.course_id} entry={entry} />
+                  ))}
+                </ul>
+              )}
+            </>
+          ) : (
+            <>
+              {counts != null &&
+                ((counts.collapsed_by_concept ?? 0) > 0 ||
+                  (counts.suspended_excluded ?? 0) > 0 ||
+                  (counts.out_of_scope_excluded ?? 0) > 0) && (
+                  <p
+                    data-testid="today-budget-summary"
+                    className="text-xs text-muted-foreground"
+                  >
+                    {[
+                      (counts.collapsed_by_concept ?? 0) > 0
+                        ? t("today.strategy.collapsedHint").replace(
+                            "{count}",
+                            String(counts.collapsed_by_concept),
+                          )
+                        : null,
+                      (counts.suspended_excluded ?? 0) > 0
+                        ? t("today.strategy.suspendedHint").replace(
+                            "{count}",
+                            String(counts.suspended_excluded),
+                          )
+                        : null,
+                      (counts.out_of_scope_excluded ?? 0) > 0
+                        ? t("today.strategy.outOfScopeHint").replace(
+                            "{count}",
+                            String(counts.out_of_scope_excluded),
+                          )
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                )}
 
-          {allItems.length > PREVIEW_COUNT && (
-            <button
-              type="button"
-              onClick={() => setShowAll((v) => !v)}
-              className="self-start text-sm font-medium text-brand hover:underline"
-            >
-              {showAll
-                ? t("today.showLess")
-                : t("today.showAll").replace("{count}", String(allItems.length))}
-            </button>
-          )}
+              {!loading && !error && allItems.length === 0 && (
+                <div className="flex flex-col items-center gap-1 rounded-xl border border-dashed border-border px-4 py-10 text-center">
+                  <p className="text-sm font-medium text-foreground">{t("today.empty.title")}</p>
+                  <p className="max-w-sm text-sm text-muted-foreground">{t("today.empty.hint")}</p>
+                </div>
+              )}
 
-          {counts != null && counts.cards_held_back > 0 && (
-            <p className="text-xs text-muted-foreground">
-              {t("today.cardsHeldBack").replace("{count}", String(counts.cards_held_back))}
-            </p>
+              {visible.length > 0 && (
+                <ul className="flex flex-col gap-2">
+                  {visible.map((item, index) => (
+                    <QueueItemRow
+                      key={item.kind === "card" ? item.card_key : item.problem_id}
+                      item={item}
+                      index={index}
+                      onOpen={openItem}
+                    />
+                  ))}
+                </ul>
+              )}
+
+              {allItems.length > PREVIEW_COUNT && (
+                <button
+                  type="button"
+                  onClick={() => setShowAll((v) => !v)}
+                  className="self-start text-sm font-medium text-brand hover:underline"
+                >
+                  {showAll
+                    ? t("today.showLess")
+                    : t("today.showAll").replace("{count}", String(allItems.length))}
+                </button>
+              )}
+
+              {counts != null && counts.cards_held_back > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {t("today.cardsHeldBack").replace("{count}", String(counts.cards_held_back))}
+                </p>
+              )}
+            </>
           )}
         </>
       )}

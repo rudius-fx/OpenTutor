@@ -35,7 +35,8 @@ export function useUnitData(courseId: string, nodeId: string) {
   const [wrongAnswers, setWrongAnswers] = useState<WrongAnswer[]>([]);
   const [trendBaseAnswers, setTrendBaseAnswers] = useState<WrongAnswer[]>([]);
   const [reviewItems, setReviewItems] = useState<ReviewItem[]>([]);
-  const [loomEnabled, setLoomEnabled] = useState(false);
+  // v0.14.0: LOOM 概念图谱已合并转正，不再受实验开关门控
+  const loomEnabled = true;
   const [lectorEnabled, setLectorEnabled] = useState(false);
   const [loadedSignalsKey, setLoadedSignalsKey] = useState<string | null>(null);
 
@@ -96,19 +97,19 @@ export function useUnitData(courseId: string, nodeId: string) {
   useEffect(() => {
     if (!node) return;
 
-    listWrongAnswers(courseId)
+    // v0.14.0: 严格按选中章节（含子章节）过滤本章错题，不再回退到全课程错题
+    listWrongAnswers(courseId, { contentNodeId: nodeId, includeDescendants: true })
       .then((items) => {
-        if (!items) {
+        if (!items || items.length === 0) {
+          setTrendBaseAnswers([]);
           setWrongAnswers([]);
           return;
         }
-        const scored = items
-          .map((item) => ({ item, score: scoreWrongAnswerFocus(item, focusTerms) }))
-          .sort((a, b) => b.score - a.score);
-        const matched = scored.filter((entry) => entry.score > 0).map((entry) => entry.item);
-        const focused = matched.length > 0 ? matched : items;
-        setTrendBaseAnswers(focused);
-        setWrongAnswers(focused.slice(0, 12));
+        const sorted = [...items].sort(
+          (a, b) => scoreWrongAnswerFocus(b, focusTerms) - scoreWrongAnswerFocus(a, focusTerms),
+        );
+        setTrendBaseAnswers(sorted);
+        setWrongAnswers(sorted.slice(0, 12));
       })
       .catch((e) => {
         console.error("[Unit] wrong answers fetch failed:", e);
@@ -118,7 +119,6 @@ export function useUnitData(courseId: string, nodeId: string) {
 
     getFeatureFlags()
       .then((flags) => {
-        setLoomEnabled(Boolean(flags?.loom));
         setLectorEnabled(Boolean(flags?.lector));
         if (!flags?.lector) {
           setReviewItems([]);
@@ -137,7 +137,7 @@ export function useUnitData(courseId: string, nodeId: string) {
         setReviewItems([]);
       })
       .finally(() => setLoadedSignalsKey(signalsKey));
-  }, [courseId, focusTerms, node, signalsKey]);
+  }, [courseId, focusTerms, node, nodeId, signalsKey]);
 
   const loadingSignals = Boolean(node) && loadedSignalsKey !== signalsKey;
 

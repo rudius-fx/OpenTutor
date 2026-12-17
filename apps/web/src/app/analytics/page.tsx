@@ -19,6 +19,7 @@ import { GapDistributionChart } from "./gap-distribution-chart";
 import { ErrorBreakdownChart } from "./error-breakdown-chart";
 import { DiagnosedPatterns } from "./diagnosed-patterns";
 import { MemoryHealthSection } from "./memory-health-section";
+import { MemoryTimelineSection } from "./memory-timeline-section";
 import { CourseSummaries } from "./course-summaries";
 
 export default function AnalyticsPage() {
@@ -138,6 +139,14 @@ export default function AnalyticsPage() {
             onConsolidate={handleConsolidate}
           />
         )}
+
+        {/* Daily Memory Timeline (v0.14.0) */}
+        <MemoryTimelineSection
+          courses={(overview?.course_summaries ?? []).map((c) => ({
+            course_id: c.course_id,
+            course_name: c.course_name,
+          }))}
+        />
 
         {/* Course Summaries */}
         <CourseSummaries courseSummaries={overview?.course_summaries ?? []} />
