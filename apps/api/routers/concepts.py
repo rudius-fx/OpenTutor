@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import date
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends
@@ -126,12 +127,14 @@ async def delete_course_concept(
 
 
 class ConceptSrsActionRequest(BaseModel):
-    action: Literal["easy", "suspend", "resume"]
+    action: Literal["easy", "suspend", "resume", "reschedule"]
+    due_date: Optional[date] = None
+    offset_days: Optional[int] = Field(default=None, ge=0, le=365)
 
 
 @router.post(
     "/{course_id}/concepts/{concept_id}/srs-action",
-    summary="Apply concept-level SRS action (easy / suspend / resume)",
+    summary="Apply concept-level SRS action (easy / suspend / resume / reschedule)",
 )
 async def concept_srs_action(
     course_id: uuid.UUID,
@@ -149,6 +152,8 @@ async def concept_srs_action(
         course_id=course_id,
         concept_id=concept_id,
         action=body.action,
+        due_date=body.due_date,
+        offset_days=body.offset_days,
     )
     await db.commit()
     return result
