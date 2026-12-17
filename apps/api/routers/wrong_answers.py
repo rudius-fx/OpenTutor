@@ -152,6 +152,9 @@ async def retry_wrong_answer(
             difficulty_layer=problem.difficulty_layer,
         )
     )
+    from services.practice.source_policy import promote_staging_problem_if_needed
+
+    promote_staging_problem_if_needed(problem)
 
     wa.review_count += 1
     wa.last_reviewed_at = now

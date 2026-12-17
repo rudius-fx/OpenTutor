@@ -8,8 +8,11 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from services.practice.annotation import normalize_question_options
 from services.practice.source_policy import (
+    SourcePriority,
     extract_note_coverage,
+    problem_bank_status,
     problem_source_category,
+    problem_source_priority,
     problem_source_weight,
 )
 
@@ -76,6 +79,8 @@ class ProblemResponse(BaseModel):
     problem_metadata: dict[str, Any] | None = None
     source: str | None = None
     source_category: Literal["imported", "ai_generated"] = "ai_generated"
+    source_priority: SourcePriority = "ai_generated"
+    bank_status: Literal["in_bank", "staging"] = "in_bank"
     source_weight: float = 1.0
     has_explanation: bool = False
     review_suspended: bool = False
@@ -91,7 +96,9 @@ class ProblemResponse(BaseModel):
             source = data.get("source")
             metadata = data.get("problem_metadata")
             data.setdefault("source_category", problem_source_category(source))
-            data.setdefault("source_weight", problem_source_weight(source))
+            data.setdefault("source_priority", problem_source_priority(source, metadata))
+            data.setdefault("bank_status", problem_bank_status(source, metadata))
+            data.setdefault("source_weight", problem_source_weight(source, metadata))
             if "has_explanation" not in data:
                 data["has_explanation"] = bool((data.get("explanation") or "").strip())
             if "review_suspended" not in data:
@@ -118,7 +125,9 @@ class ProblemResponse(BaseModel):
                 "problem_metadata": metadata,
                 "source": source,
                 "source_category": problem_source_category(source),
-                "source_weight": problem_source_weight(source),
+                "source_priority": problem_source_priority(source, metadata),
+                "bank_status": problem_bank_status(source, metadata),
+                "source_weight": problem_source_weight(source, metadata),
                 "has_explanation": bool((explanation or "").strip()),
                 "review_suspended": isinstance(metadata, dict) and metadata.get("review_suspended") is True,
                 "note_coverage": extract_note_coverage(metadata),
@@ -150,6 +159,8 @@ class ProblemUpdateRequest(BaseModel):
     explanation: str | None = Field(default=None, max_length=10000)
     difficulty_layer: int | None = Field(default=None, ge=1, le=3)
     content_node_id: uuid.UUID | None = None
+    source_priority: SourcePriority | None = None
+    knowledge_points: list[str] | None = Field(default=None, max_length=15)
 
 
 class BatchArchiveRequest(BaseModel):
@@ -244,12 +255,14 @@ class ImportProblemItem(BaseModel):
     knowledge_points: list[str] | str | None = None
     difficulty_layer: int | None = Field(default=None, ge=1, le=3)
     content_node_id: uuid.UUID | None = None
+    source_priority: SourcePriority | None = None
 
 
 class ImportProblemsRequest(BaseModel):
     course_id: uuid.UUID
     content_node_id: uuid.UUID | None = None
     assignment_mode: Literal["auto", "fixed"] = "auto"
+    source_priority: SourcePriority | None = None
     items: list[ImportProblemItem] | None = Field(default=None, max_length=200)
     raw_text: str | None = Field(default=None, max_length=200000)
     format: Literal["auto", "json", "csv", "text"] = "auto"

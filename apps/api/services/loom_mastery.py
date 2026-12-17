@@ -32,7 +32,10 @@ from models.knowledge_graph import ConceptMastery, KnowledgeEdge, KnowledgeNode
 from models.practice import PracticeProblem
 from models.problem_srs import ProblemSRS
 from services.knowledge.concept_extractor import canonicalize_concept_name
-from services.practice.source_policy import extract_note_coverage
+from services.practice.source_policy import (
+    extract_note_coverage,
+    is_daily_eligible_priority,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +206,8 @@ def _is_problem_eligible_for_concept(problem: PracticeProblem) -> bool:
     if problem.is_archived or problem.question_type == "free_response":
         return False
     meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
+    if not is_daily_eligible_priority(problem.source, meta):
+        return False
     if meta.get("review_suspended") is True:
         return False
     coverage = extract_note_coverage(meta)

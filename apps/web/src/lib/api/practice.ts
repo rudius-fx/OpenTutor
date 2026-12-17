@@ -147,6 +147,8 @@ export interface QuizProblem {
   problem_metadata?: Record<string, unknown> | null;
   source?: string | null;
   source_category?: ProblemSourceCategory;
+  source_priority?: "past_exam" | "predicted" | "mock" | "exercise" | "ai_generated";
+  bank_status?: "in_bank" | "staging";
   source_weight?: number;
   has_explanation?: boolean;
   review_suspended?: boolean;
@@ -178,6 +180,8 @@ export interface UpdateProblemPayload {
   explanation?: string | null;
   difficulty_layer?: number;
   content_node_id?: string | null;
+  source_priority?: "past_exam" | "predicted" | "mock" | "exercise" | "ai_generated";
+  knowledge_points?: string[];
 }
 
 export interface GeneratedQuizBatchSummary {

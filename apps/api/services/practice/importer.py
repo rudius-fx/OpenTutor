@@ -161,6 +161,8 @@ class NormalizedImportItem:
     explicit_node: bool = False
     answer_provided: bool = False
     explanation_provided: bool = False
+    difficulty_provided: bool = False
+    source_priority: str = "exercise"
 
 
 @dataclass
@@ -759,6 +761,12 @@ def _normalize_single_item(
         except (ValueError, TypeError):
             return None, ImportParseFailure(index=index, reason="Invalid content_node_id UUID.", snippet=snippet)
 
+    raw_diff = raw.get("difficulty_layer")
+    difficulty_provided = raw_diff is not None and str(raw_diff).strip() != ""
+    from services.practice.source_policy import normalize_source_priority
+
+    item_priority = normalize_source_priority(raw.get("source_priority"), source=SOURCE_IMPORTED)
+
     return (
         NormalizedImportItem(
             index=index,
@@ -768,12 +776,14 @@ def _normalize_single_item(
             correct_answer=answer,
             explanation=explanation,
             knowledge_points=_parse_knowledge_points(raw.get("knowledge_points")),
-            difficulty_layer=_parse_difficulty_layer(raw.get("difficulty_layer")),
+            difficulty_layer=_parse_difficulty_layer(raw_diff),
             content_node_id=item_node_id,
             dedupe_key=_build_safe_dedupe_key(question),
             explicit_node=explicit_node,
             answer_provided=bool(answer),
             explanation_provided=bool(explanation),
+            difficulty_provided=difficulty_provided,
+            source_priority=item_priority,
         ),
         None,
     )
@@ -812,6 +822,50 @@ def _detect_format(raw_text: str, requested_format: str) -> str:
     return "text"
 
 
+async def _batch_tag_import_difficulties(items: list[NormalizedImportItem]) -> None:
+    """D15: 批量调用轻量 LLM 为未显式标注难度的导入题标记 1/2/3 级难度（无 LLM 时静默保留 2）。"""
+    from services.llm.router import get_llm_client
+
+    client = get_llm_client("fast")
+    if client.__class__.__name__.startswith("Mock"):
+        return
+
+    chunk_size = 25
+    for start in range(0, len(items), chunk_size):
+        chunk = items[start : start + chunk_size]
+        payload = [
+            {
+                "id": str(it.index),
+                "type": it.question_type,
+                "question": it.question[:300],
+            }
+            for it in chunk
+        ]
+        prompt = (
+            "Rate each question's difficulty layer as integer 1, 2, or 3:\n"
+            "- 1: basic concept recall / definition\n"
+            "- 2: standard application / routine calculation\n"
+            "- 3: edge case / trap / multi-step synthesis\n"
+            "Output ONLY a JSON object mapping string id to integer 1, 2, or 3.\n"
+            f"Questions:\n{json.dumps(payload, ensure_ascii=False)}"
+        )
+        raw, _ = await client.extract(
+            "You are a concise question difficulty classifier. Output valid JSON object only.",
+            prompt,
+        )
+        s = raw.find("{")
+        e = raw.rfind("}") + 1
+        if s < 0 or e <= s:
+            continue
+        mapping = json.loads(raw[s:e])
+        if not isinstance(mapping, dict):
+            continue
+        for it in chunk:
+            val = mapping.get(str(it.index))
+            if isinstance(val, int) and val in (1, 2, 3):
+                it.difficulty_layer = val
+
+
 async def import_practice_problems(
     db: AsyncSession,
     *,
@@ -826,6 +880,7 @@ async def import_practice_problems(
     check_coverage: bool = True,
     use_llm_parser: bool = True,
     auto_complete_solutions: bool = True,
+    source_priority: str = "exercise",
     filename: str | None = None,
 ) -> ImportResult:
     """解析、校验、去重并可选落库原题（不提交事务，由路由统一 commit）。"""
@@ -920,10 +975,16 @@ async def import_practice_problems(
     effective_default_node_id = content_node_id if assignment_mode == "fixed" else None
     allow_missing_answer = bool(auto_complete_solutions)
 
+    from services.practice.source_policy import normalize_source_priority
+
+    default_import_priority = normalize_source_priority(source_priority, source=SOURCE_IMPORTED)
+
     for idx, raw_item in enumerate(raw_items, start=1):
         if not isinstance(raw_item, dict):
             failures.append(ImportParseFailure(index=idx, reason="Entry must be a JSON object."))
             continue
+        if not raw_item.get("source_priority"):
+            raw_item = {**raw_item, "source_priority": default_import_priority}
         norm, failure = _normalize_single_item(
             raw_item,
             index=idx,
@@ -1025,6 +1086,14 @@ async def import_practice_problems(
                 if not item.explanation_provided and patch.explanation is not None:
                     item.explanation = patch.explanation
 
+    # D15: 对导入时未显式标定难度的题目批量交由轻量 LLM 标记 1/2/3 级（失败静默保留默认 2）
+    unlabeled_diff_items = [item for item in accepted if not item.difficulty_provided]
+    if unlabeled_diff_items:
+        try:
+            await _batch_tag_import_difficulties(unlabeled_diff_items)
+        except Exception:
+            logger.debug("Batch difficulty tagging skipped/fallback to default layer 2")
+
     # 最终客观题完整性复检：仍缺答案的客观题移入 failed_items，绝不落库不可判分脏题
     final_accepted: list[NormalizedImportItem] = []
     filled_answers_count = 0
@@ -1059,6 +1128,8 @@ async def import_practice_problems(
         meta: dict[str, Any] = {
             "question_type": item.question_type,
             "chapter_assignment_source": "manual" if item.explicit_node else "auto",
+            "source_priority": item.source_priority,
+            "bank_status": "in_bank",
             "import_meta": {
                 "format": detected_format,
                 "filename": filename,

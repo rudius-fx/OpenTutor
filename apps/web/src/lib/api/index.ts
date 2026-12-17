@@ -338,3 +338,20 @@ export type {
   DevicePairingCodeResponse,
   DeviceTokenItem,
 } from "./device-tokens";
+
+export {
+  getQuestionBankSummary,
+  listQuestionBank,
+  alignQuestionBankConcepts,
+  pullProblemsForConcept,
+} from "./question-bank";
+
+export type {
+  SourcePriority,
+  BankStatus,
+  QuestionBankItem,
+  QuestionBankListResponse,
+  QuestionBankSummary,
+  AlignConceptsResult,
+  PullForConceptResponse,
+} from "./question-bank";

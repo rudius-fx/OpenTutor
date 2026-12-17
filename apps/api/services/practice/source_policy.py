@@ -1,7 +1,12 @@
-"""练习题来源分类、权重与笔记覆盖状态策略（纯函数模块，无 IO）。
+"""练习题来源分类、五级优先级、入库状态与笔记覆盖策略（纯函数模块，无 IO）。
 
-用于统一识别用户导入原题（``imported``，默认权重 1.5）与 AI 生成题
-（``ai_generated``，默认权重 1.0），以及读取规范化后的笔记覆盖核对信息。
+遵循决策 D14 / D15：
+- 五级来源优先级：``past_exam``（真题）> ``predicted``（押题）> ``mock``（模拟题）>
+  ``exercise``（练习题）> ``ai_generated``（AI 生成题）；
+- D14 日常隔离：``past_exam`` / ``predicted`` / ``mock`` 仅限模拟考试使用，
+  日常测验与今日复习队列只拉取 ``exercise`` 及以下；
+- D15 AI 题入库规则：外部导入题默认 ``in_bank``；新 AI 生成题默认 ``staging``，
+  首次作答后自动升格为 ``in_bank``；历史未标记 ``bank_status`` 的存量题向后兼容视为 ``in_bank``。
 """
 
 from __future__ import annotations
@@ -9,14 +14,37 @@ from __future__ import annotations
 from typing import Any, Literal
 
 SourceCategory = Literal["imported", "ai_generated"]
+SourcePriority = Literal["past_exam", "predicted", "mock", "exercise", "ai_generated"]
+BankStatus = Literal["in_bank", "staging"]
 CoverageStatus = Literal["covered", "uncovered", "out_of_scope", "missing_note"]
 CoverageFilterStatus = Literal["covered", "uncovered", "out_of_scope", "missing_note", "unchecked"]
 
 SOURCE_IMPORTED = "imported"
+SOURCE_CANVAS_IMPORT = "canvas_import"
 SOURCE_AI_GENERATED = "ai_generated"
+EXTERNAL_IMPORT_SOURCES: frozenset[str] = frozenset({SOURCE_IMPORTED, SOURCE_CANVAS_IMPORT})
 
 IMPORTED_SOURCE_WEIGHT = 1.5
 AI_SOURCE_WEIGHT = 1.0
+
+SOURCE_PRIORITY_WEIGHTS: dict[SourcePriority, float] = {
+    "past_exam": 2.2,
+    "predicted": 2.0,
+    "mock": 1.8,
+    "exercise": 1.5,
+    "ai_generated": 1.0,
+}
+
+SOURCE_PRIORITY_ORDER: tuple[SourcePriority, ...] = (
+    "past_exam",
+    "predicted",
+    "mock",
+    "exercise",
+    "ai_generated",
+)
+
+VALID_SOURCE_PRIORITIES: frozenset[str] = frozenset(SOURCE_PRIORITY_ORDER)
+EXAM_ONLY_PRIORITIES: frozenset[str] = frozenset({"past_exam", "predicted", "mock"})
 
 VALID_COVERAGE_STATUSES: frozenset[str] = frozenset(
     {"covered", "uncovered", "out_of_scope", "missing_note"}
@@ -26,10 +54,12 @@ USER_DECIDABLE_COVERAGE_STATUSES: frozenset[str] = frozenset(
 )
 VALID_COVERAGE_FILTER_STATUSES: frozenset[str] = VALID_COVERAGE_STATUSES | {"unchecked"}
 
+DEFAULT_DIFFICULTY_STRUCTURE: dict[str, int] = {"1": 5, "2": 3, "3": 2}
+
 
 def is_imported_problem(source: str | None) -> bool:
-    """判断题目是否属于用户导入的原题/真题/模拟题。"""
-    return (source or "").strip().lower() == SOURCE_IMPORTED
+    """判断题目是否属于用户/外部导入的原题（含 imported 与 canvas_import）。"""
+    return (source or "").strip().lower() in EXTERNAL_IMPORT_SOURCES
 
 
 def problem_source_category(source: str | None) -> SourceCategory:
@@ -39,9 +69,89 @@ def problem_source_category(source: str | None) -> SourceCategory:
     return SOURCE_AI_GENERATED
 
 
-def problem_source_weight(source: str | None) -> float:
-    """返回题源默认权重（导入原题高于 AI 生成题）。"""
-    return IMPORTED_SOURCE_WEIGHT if is_imported_problem(source) else AI_SOURCE_WEIGHT
+def normalize_source_priority(
+    raw: Any,
+    *,
+    source: str | None = None,
+) -> SourcePriority:
+    """规范化五级来源优先级；缺失或非法时按 source 推断默认值。"""
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if cleaned in VALID_SOURCE_PRIORITIES:
+            return cleaned  # type: ignore[return-value]
+    return "exercise" if is_imported_problem(source) else "ai_generated"
+
+
+def problem_source_priority(
+    source: str | None,
+    metadata: dict[str, Any] | None = None,
+) -> SourcePriority:
+    """读取题目的五级来源优先级（metadata 显式值优先，否则按 source 回退）。"""
+    raw = metadata.get("source_priority") if isinstance(metadata, dict) else None
+    return normalize_source_priority(raw, source=source)
+
+
+def is_daily_eligible_priority(
+    source: str | None,
+    metadata: dict[str, Any] | None = None,
+) -> bool:
+    """D14 守卫：日常测验与今日复习队列仅允许练习题及以下，真题/押题/模拟题仅限考试。"""
+    return problem_source_priority(source, metadata) not in EXAM_ONLY_PRIORITIES
+
+
+def problem_source_weight(
+    source: str | None,
+    metadata: dict[str, Any] | None = None,
+) -> float:
+    """返回题源优先级权重（向后兼容单参数调用）。"""
+    priority = problem_source_priority(source, metadata)
+    return SOURCE_PRIORITY_WEIGHTS.get(priority, AI_SOURCE_WEIGHT)
+
+
+def problem_bank_status(
+    source: str | None,
+    metadata: dict[str, Any] | None = None,
+    *,
+    total_attempts: int = 0,
+) -> BankStatus:
+    """D15 入库状态判定：外部导入题恒入库；新 AI 题默认 staging、首次作答后入库；老题兼容入库。"""
+    if is_imported_problem(source):
+        return "in_bank"
+    raw = metadata.get("bank_status") if isinstance(metadata, dict) else None
+    if raw == "in_bank":
+        return "in_bank"
+    if raw == "staging":
+        return "in_bank" if total_attempts > 0 else "staging"
+    # 兼容历史存量 AI 题（未写 bank_status 字段）：默认视为已入库
+    return "in_bank"
+
+
+def promote_staging_problem_if_needed(problem: Any) -> bool:
+    """首次作答后将处于 staging 状态的 AI 题自动升格为 in_bank（构造新 dict 触发脏检查）。"""
+    meta = getattr(problem, "problem_metadata", None)
+    if not isinstance(meta, dict) or meta.get("bank_status") != "staging":
+        return False
+    updated = dict(meta)
+    updated["bank_status"] = "in_bank"
+    problem.problem_metadata = updated
+    return True
+
+
+def extract_difficulty_structure(course_metadata: dict[str, Any] | None) -> dict[str, int]:
+    """从课程 metadata 提取单知识点 1/2/3 级难度结构（D16），缺失时返回默认 5/3/2。"""
+    result = dict(DEFAULT_DIFFICULTY_STRUCTURE)
+    if not isinstance(course_metadata, dict):
+        return result
+    raw = course_metadata.get("difficulty_structure")
+    if not isinstance(raw, dict):
+        return result
+    for key in ("1", "2", "3"):
+        val = raw.get(key)
+        if val is None and int(key) in raw:
+            val = raw[int(key)]
+        if isinstance(val, int) and not isinstance(val, bool):
+            result[key] = max(0, min(20, val))
+    return result
 
 
 def extract_note_coverage(metadata: dict[str, Any] | None) -> dict[str, Any] | None:

@@ -1,0 +1,579 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
+import {
+  CheckCircle2,
+  Database,
+  Layers,
+  RefreshCw,
+  Sparkles,
+  Tag,
+  Trash2,
+  Wand2,
+} from "lucide-react";
+import { CourseSubpageShell } from "@/components/shell/course-subpage-shell";
+import {
+  alignQuestionBankConcepts,
+  batchArchiveProblems,
+  batchCompleteCourseSolutions,
+  getQuestionBankSummary,
+  listCourseConcepts,
+  listQuestionBank,
+  type ContentNode,
+  type CourseConceptItem,
+  type QuestionBankItem,
+  type QuestionBankSummary,
+  type SourcePriority,
+} from "@/lib/api";
+import { EMPTY_CONTENT_TREE, useCourseStore } from "@/store/course";
+import { useT } from "@/lib/i18n-context";
+import { BankDetailDrawer } from "./_components/bank-detail-drawer";
+import { ConceptPullDialog } from "./_components/concept-pull-dialog";
+
+const PRIORITY_BADGE_STYLE: Record<SourcePriority, string> = {
+  past_exam: "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300",
+  predicted: "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-300",
+  mock: "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300",
+  exercise: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300",
+  ai_generated: "bg-muted text-muted-foreground",
+};
+
+function flattenTree(nodes: ContentNode[], depth = 0): Array<{ id: string; label: string }> {
+  const out: Array<{ id: string; label: string }> = [];
+  for (const n of nodes) {
+    out.push({ id: n.id, label: `${"— ".repeat(depth)}${n.title}` });
+    if (n.children && n.children.length > 0) {
+      out.push(...flattenTree(n.children, depth + 1));
+    }
+  }
+  return out;
+}
+
+function QuestionBankWorkspace({ courseId }: { courseId: string }) {
+  const t = useT();
+  const contentTree = useCourseStore((s) => s.contentTrees[courseId] ?? EMPTY_CONTENT_TREE);
+  const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
+
+  const [summary, setSummary] = useState<QuestionBankSummary | null>(null);
+  const [items, setItems] = useState<QuestionBankItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [concepts, setConcepts] = useState<CourseConceptItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [acting, setActing] = useState(false);
+
+  // 组合筛选状态
+  const [chapterId, setChapterId] = useState("");
+  const [conceptFilter, setConceptFilter] = useState("");
+  const [questionType, setQuestionType] = useState("all");
+  const [difficulty, setDifficulty] = useState<string>("all");
+  const [sourcePriority, setSourcePriority] = useState<"all" | SourcePriority>("all");
+  const [quickFilter, setQuickFilter] = useState<"all" | "missing_solution" | "unclassified">("all");
+  const [includeStaging, setIncludeStaging] = useState(false);
+  const [search, setSearch] = useState("");
+  const [sortBy, setSortBy] = useState<
+    "question_type" | "priority" | "difficulty" | "accuracy" | "created_at"
+  >("question_type");
+
+  // 选中与抽屉/弹窗
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [detailProblemId, setDetailProblemId] = useState<string | null>(null);
+  const [pullOpen, setPullOpen] = useState(false);
+
+  useEffect(() => {
+    void fetchContentTree(courseId);
+  }, [courseId, fetchContentTree]);
+
+  const loadMeta = useCallback(async () => {
+    try {
+      const [sumRes, conceptRes] = await Promise.all([
+        getQuestionBankSummary(courseId),
+        listCourseConcepts(courseId).catch(() => ({ concepts: [] as CourseConceptItem[] })),
+      ]);
+      setSummary(sumRes);
+      setConcepts(conceptRes.concepts ?? []);
+    } catch {
+      // ignore
+    }
+  }, [courseId]);
+
+  const loadList = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await listQuestionBank(courseId, {
+        contentNodeId: chapterId || undefined,
+        includeDescendants: true,
+        concept: conceptFilter || undefined,
+        questionType: questionType === "all" ? undefined : questionType,
+        difficultyLayer: difficulty === "all" ? undefined : Number(difficulty),
+        sourcePriority,
+        unclassifiedOnly: quickFilter === "unclassified",
+        missingSolutionOnly: quickFilter === "missing_solution",
+        includeStaging,
+        q: search.trim() || undefined,
+        sortBy,
+        limit: 100,
+        offset: 0,
+      });
+      setItems(res.items);
+      setTotal(res.total);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("bank.loadFailed"));
+    } finally {
+      setLoading(false);
+    }
+  }, [
+    courseId,
+    chapterId,
+    conceptFilter,
+    questionType,
+    difficulty,
+    sourcePriority,
+    quickFilter,
+    includeStaging,
+    search,
+    sortBy,
+    t,
+  ]);
+
+  useEffect(() => {
+    void loadMeta();
+  }, [loadMeta]);
+
+  useEffect(() => {
+    void loadList();
+  }, [loadList]);
+
+  const refreshAll = useCallback(() => {
+    setSelectedIds(new Set());
+    void loadMeta();
+    void loadList();
+  }, [loadMeta, loadList]);
+
+  const handleBatchCompleteSolutions = async () => {
+    setActing(true);
+    try {
+      const res = await batchCompleteCourseSolutions(courseId, { onlyImported: true });
+      toast.success(
+        t("bank.actions.solutionsDone")
+          .replace("{updated}", String(res.updated_problems))
+          .replace("{answers}", String(res.filled_answers))
+          .replace("{explanations}", String(res.filled_explanations)),
+      );
+      refreshAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("bank.actions.failed"));
+    } finally {
+      setActing(false);
+    }
+  };
+
+  const handleAlignConcepts = async () => {
+    setActing(true);
+    try {
+      const res = await alignQuestionBankConcepts(courseId);
+      toast.success(
+        t("bank.actions.alignDone")
+          .replace("{aligned}", String(res.aligned ?? 0))
+          .replace("{unmatched}", String(res.unmatched ?? 0)),
+      );
+      refreshAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("bank.actions.failed"));
+    } finally {
+      setActing(false);
+    }
+  };
+
+  const handleBatchArchive = async () => {
+    if (selectedIds.size === 0) return;
+    setActing(true);
+    try {
+      const res = await batchArchiveProblems([...selectedIds]);
+      toast.success(
+        t("bank.actions.archivedDone").replace("{count}", String(res.archived_count)),
+      );
+      refreshAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("bank.actions.failed"));
+    } finally {
+      setActing(false);
+    }
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const chapterOptions = useMemo(() => flattenTree(contentTree), [contentTree]);
+
+  return (
+    <div className="space-y-4" data-testid="question-bank-workspace">
+      {/* 顶部概览卡片 */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="rounded-2xl border border-border bg-card p-4 card-shadow">
+          <span className="text-xs text-muted-foreground flex items-center gap-1.5">
+            <Database className="size-3.5 text-brand" />
+            {t("bank.kpi.inBank")}
+          </span>
+          <p className="mt-1 text-2xl font-semibold tabular-nums">
+            {summary?.total_in_bank ?? 0}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-border bg-card p-4 card-shadow">
+          <span className="text-xs text-muted-foreground">{t("bank.kpi.unclassified")}</span>
+          <p className="mt-1 text-2xl font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+            {summary?.unclassified_count ?? 0}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-border bg-card p-4 card-shadow">
+          <span className="text-xs text-muted-foreground">{t("bank.kpi.missingSolutions")}</span>
+          <p className="mt-1 text-2xl font-semibold tabular-nums text-orange-600 dark:text-orange-400">
+            {summary?.missing_solution_count ?? 0}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-border bg-card p-4 card-shadow">
+          <span className="text-xs text-muted-foreground">{t("bank.kpi.stagingAi")}</span>
+          <p className="mt-1 text-2xl font-semibold tabular-nums text-muted-foreground">
+            {summary?.staging_ai_count ?? 0}
+          </p>
+        </div>
+      </div>
+
+      {/* 批量维护与 D16 取题工具条 */}
+      <div className="rounded-2xl border border-border bg-card p-4 card-shadow space-y-3">
+        <div className="flex flex-wrap items-center gap-2 justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={acting || concepts.length === 0}
+              onClick={() => setPullOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-xs font-medium text-brand-foreground hover:opacity-90 disabled:opacity-40"
+            >
+              <Layers className="size-3.5" />
+              {t("bank.actions.pullForConcept")}
+            </button>
+            <button
+              type="button"
+              disabled={acting}
+              onClick={() => void handleBatchCompleteSolutions()}
+              className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs hover:bg-muted disabled:opacity-40"
+            >
+              <Wand2 className="size-3.5" />
+              {t("bank.actions.completeSolutions")}
+            </button>
+            <button
+              type="button"
+              disabled={acting}
+              onClick={() => void handleAlignConcepts()}
+              className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs hover:bg-muted disabled:opacity-40"
+            >
+              <Tag className="size-3.5" />
+              {t("bank.actions.alignConcepts")}
+            </button>
+            {selectedIds.size > 0 && (
+              <button
+                type="button"
+                disabled={acting}
+                onClick={() => void handleBatchArchive()}
+                className="inline-flex items-center gap-1.5 rounded-full border border-destructive/40 px-3 py-1.5 text-xs text-destructive hover:bg-destructive/10"
+              >
+                <Trash2 className="size-3.5" />
+                {t("bank.actions.archiveSelected").replace("{count}", String(selectedIds.size))}
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={refreshAll}
+            className="inline-flex items-center gap-1 rounded-full border border-border px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted"
+          >
+            <RefreshCw className="size-3.5" />
+            {t("today.refresh")}
+          </button>
+        </div>
+
+        {/* 多条件组合筛选栏 */}
+        <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6 text-xs pt-2 border-t border-border/60">
+          <select
+            value={chapterId}
+            onChange={(e) => setChapterId(e.target.value)}
+            aria-label={t("bank.filter.chapter")}
+            className="rounded-xl border border-border bg-background px-2.5 py-1.5"
+          >
+            <option value="">{t("concepts.allChapters")}</option>
+            {chapterOptions.map((ch) => (
+              <option key={ch.id} value={ch.id}>
+                {ch.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={conceptFilter}
+            onChange={(e) => setConceptFilter(e.target.value)}
+            aria-label={t("bank.filter.concept")}
+            className="rounded-xl border border-border bg-background px-2.5 py-1.5"
+          >
+            <option value="">{t("bank.filter.allConcepts")}</option>
+            {concepts.map((c) => (
+              <option key={c.id} value={c.name}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={questionType}
+            onChange={(e) => setQuestionType(e.target.value)}
+            aria-label={t("bank.filter.type")}
+            className="rounded-xl border border-border bg-background px-2.5 py-1.5"
+          >
+            <option value="all">{t("bank.filter.allTypes")}</option>
+            {["mc", "select_all", "tf", "fill_blank", "short_answer", "matching", "coding"].map(
+              (qt) => (
+                <option key={qt} value={qt}>
+                  {qt}
+                </option>
+              ),
+            )}
+          </select>
+
+          <select
+            value={difficulty}
+            onChange={(e) => setDifficulty(e.target.value)}
+            aria-label={t("bank.filter.difficulty")}
+            className="rounded-xl border border-border bg-background px-2.5 py-1.5"
+          >
+            <option value="all">{t("bank.filter.allDifficulties")}</option>
+            <option value="1">{t("bank.difficulty.1")}</option>
+            <option value="2">{t("bank.difficulty.2")}</option>
+            <option value="3">{t("bank.difficulty.3")}</option>
+          </select>
+
+          <select
+            value={sourcePriority}
+            onChange={(e) => setSourcePriority(e.target.value as "all" | SourcePriority)}
+            aria-label={t("bank.filter.priority")}
+            className="rounded-xl border border-border bg-background px-2.5 py-1.5"
+          >
+            <option value="all">{t("bank.filter.allPriorities")}</option>
+            {(["past_exam", "predicted", "mock", "exercise", "ai_generated"] as SourcePriority[]).map(
+              (p) => (
+                <option key={p} value={p}>
+                  {t(`bank.priority.${p}`)}
+                </option>
+              ),
+            )}
+          </select>
+
+          <select
+            value={sortBy}
+            onChange={(e) =>
+              setSortBy(
+                e.target.value as
+                  | "question_type"
+                  | "priority"
+                  | "difficulty"
+                  | "accuracy"
+                  | "created_at",
+              )
+            }
+            aria-label={t("bank.filter.sortBy")}
+            className="rounded-xl border border-border bg-background px-2.5 py-1.5"
+          >
+            <option value="question_type">{t("bank.sort.questionType")}</option>
+            <option value="priority">{t("bank.sort.priority")}</option>
+            <option value="difficulty">{t("bank.sort.difficulty")}</option>
+            <option value="accuracy">{t("bank.sort.accuracy")}</option>
+            <option value="created_at">{t("bank.sort.newest")}</option>
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t("bank.filter.searchPlaceholder")}
+            className="flex-1 min-w-[200px] rounded-xl border border-border bg-background px-3 py-1.5"
+          />
+
+          <div className="inline-flex rounded-xl border border-border bg-muted/40 p-0.5">
+            {(
+              [
+                ["all", "bank.quick.all"],
+                ["unclassified", "bank.quick.unclassified"],
+                ["missing_solution", "bank.quick.missingSolution"],
+              ] as const
+            ).map(([key, labelKey]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setQuickFilter(key)}
+                className={`rounded-lg px-2.5 py-1 text-[11px] transition-colors ${
+                  quickFilter === key
+                    ? "bg-background font-medium text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {t(labelKey)}
+              </button>
+            ))}
+          </div>
+
+          <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={includeStaging}
+              onChange={(e) => setIncludeStaging(e.target.checked)}
+            />
+            <span>{t("bank.filter.includeStaging")}</span>
+          </label>
+        </div>
+      </div>
+
+      {/* 题目列表 */}
+      <div className="rounded-2xl border border-border bg-card card-shadow overflow-hidden">
+        <div className="border-b border-border/60 px-4 py-2.5 flex items-center justify-between text-xs text-muted-foreground">
+          <span>
+            {t("bank.list.count").replace("{count}", String(total))}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Sparkles className="size-3 text-brand" />
+            {t("bank.list.hiddenAnswerNotice")}
+          </span>
+        </div>
+
+        {loading ? (
+          <div className="py-12 text-center text-xs text-muted-foreground">{t("today.loading")}</div>
+        ) : items.length === 0 ? (
+          <div className="py-12 text-center text-xs text-muted-foreground">{t("bank.list.empty")}</div>
+        ) : (
+          <ul className="divide-y divide-border/60">
+            {items.map((item) => {
+              const accText =
+                item.accuracy == null
+                  ? t("today.noEvidence")
+                  : `${Math.round(item.accuracy * 100)}%`;
+              return (
+                <li
+                  key={item.id}
+                  className="px-4 py-3 flex items-start gap-3 hover:bg-muted/30 transition-colors"
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.has(item.id)}
+                    onChange={() => toggleSelect(item.id)}
+                    aria-label={item.question.slice(0, 40)}
+                    className="mt-1 shrink-0"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => setDetailProblemId(item.id)}
+                    className="min-w-0 flex-1 text-left space-y-1.5"
+                  >
+                    <p className="text-sm font-medium text-foreground line-clamp-2">
+                      {item.question}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-medium ${PRIORITY_BADGE_STYLE[item.source_priority]}`}
+                      >
+                        {t(`bank.priority.${item.source_priority}`)}
+                      </span>
+                      <span className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
+                        {item.question_type}
+                      </span>
+                      <span className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
+                        L{item.difficulty_layer}
+                      </span>
+                      {!item.is_daily_eligible && (
+                        <span className="rounded-full bg-red-50 dark:bg-red-900/20 px-2 py-0.5 text-red-600 dark:text-red-400">
+                          {t("bank.badge.examOnly")}
+                        </span>
+                      )}
+                      {item.bank_status === "staging" && (
+                        <span className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
+                          {t("bank.badge.staging")}
+                        </span>
+                      )}
+                      {item.knowledge_points.map((kp) => (
+                        <span
+                          key={kp}
+                          className="rounded-full bg-brand/10 px-2 py-0.5 text-brand"
+                        >
+                          {kp}
+                        </span>
+                      ))}
+                      {item.chapter_title && (
+                        <span className="text-muted-foreground truncate max-w-[180px]">
+                          · {item.chapter_title}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+
+                  <div className="shrink-0 text-right text-[11px] tabular-nums space-y-1">
+                    <div className="font-medium text-foreground">
+                      {item.total_attempts > 0
+                        ? `${item.correct_attempts}/${item.total_attempts} (${accText})`
+                        : accText}
+                    </div>
+                    <div className="flex items-center justify-end gap-1 text-muted-foreground">
+                      {item.has_answer && item.has_explanation ? (
+                        <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
+                          <CheckCircle2 className="size-3" />
+                          {t("bank.badge.complete")}
+                        </span>
+                      ) : (
+                        <span className="text-orange-600 dark:text-orange-400">
+                          {t("bank.badge.missingSolution")}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      <BankDetailDrawer
+        problemId={detailProblemId}
+        chapters={contentTree}
+        onClose={() => setDetailProblemId(null)}
+        onUpdated={refreshAll}
+      />
+
+      <ConceptPullDialog
+        open={pullOpen}
+        courseId={courseId}
+        concepts={concepts}
+        difficultyStructure={summary?.difficulty_structure ?? { "1": 5, "2": 3, "3": 2 }}
+        onClose={() => setPullOpen(false)}
+        onStructureSaved={(next) =>
+          setSummary((prev) => (prev ? { ...prev, difficulty_structure: next } : prev))
+        }
+        onPulled={refreshAll}
+      />
+    </div>
+  );
+}
+
+export default function QuestionBankPage() {
+  const t = useT();
+  return (
+    <CourseSubpageShell fallbackTitle={t("nav.questionBank")} logTag="QuestionBank">
+      {({ courseId }) => <QuestionBankWorkspace courseId={courseId} />}
+    </CourseSubpageShell>
+  );
+}

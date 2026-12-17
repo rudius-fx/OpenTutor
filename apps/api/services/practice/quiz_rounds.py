@@ -15,6 +15,7 @@ from libs.exceptions import ConflictError, NotFoundError, ValidationError
 from models.practice import PracticeProblem
 from models.quiz_round import QuizRound, QuizRoundItem
 from services.content.subtree import resolve_allowed_node_ids
+from services.practice.source_policy import is_daily_eligible_priority
 
 DEFAULT_ROUND_TTL_DAYS = 7
 
@@ -164,7 +165,12 @@ async def start_quiz_round(
                 )
             )
         ).scalars().all()
-        by_id = {p.id: p for p in rows if is_gradable_problem(p)}
+        by_id = {
+            p.id: p
+            for p in rows
+            if is_gradable_problem(p)
+            and (kind != "quiz" or is_daily_eligible_priority(p.source, p.problem_metadata))
+        }
         selected_problems = [by_id[pid] for pid in dedup_ids if pid in by_id]
     else:
         stmt = select(PracticeProblem).where(
@@ -179,7 +185,12 @@ async def start_quiz_round(
                 stmt = stmt.where(PracticeProblem.content_node_id.in_(allowed_ids))
         stmt = stmt.order_by(PracticeProblem.order_index.asc(), PracticeProblem.created_at.asc())
         candidates = (await db.execute(stmt)).scalars().all()
-        selected_problems = [p for p in candidates if is_gradable_problem(p)][: max(1, limit)]
+        selected_problems = [
+            p
+            for p in candidates
+            if is_gradable_problem(p)
+            and (kind != "quiz" or is_daily_eligible_priority(p.source, p.problem_metadata))
+        ][: max(1, limit)]
 
     if not selected_problems:
         raise ValidationError("No gradable active problems available to start a round.")
