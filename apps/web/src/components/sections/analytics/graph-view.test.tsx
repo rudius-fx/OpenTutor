@@ -38,4 +38,26 @@ describe("GraphView", () => {
     await screen.findByText("graph.loadFailed");
     expect(getKnowledgeGraph).toHaveBeenCalledWith("course-1");
   });
+
+  it("filters nodes by allowedNodeIds and renders pan/zoom controls", async () => {
+    getKnowledgeGraph.mockResolvedValue({
+      nodes: [
+        { id: "n1", label: "Pointers", level: 1, size: 12, color: "#000", status: "in_progress", mastery: 0.6 },
+        { id: "n2", label: "Arrays", level: 1, size: 12, color: "#000", status: "mastered", mastery: 0.9 },
+        { id: "n3", label: "File IO", level: 1, size: 12, color: "#000", status: "not_started", mastery: 0 },
+      ],
+      edges: [
+        { source: "n1", target: "n2", type: "prerequisite" },
+        { source: "n2", target: "n3", type: "related" },
+      ],
+    });
+
+    render(<GraphView courseId="course-1" allowedNodeIds={new Set(["n1", "n2"])} />);
+
+    expect(await screen.findByText("Pointers")).toBeInTheDocument();
+    expect(screen.getByText("Arrays")).toBeInTheDocument();
+    expect(screen.queryByText("File IO")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("graph.zoomIn")).toBeInTheDocument();
+    expect(screen.getByLabelText("graph.resetView")).toBeInTheDocument();
+  });
 });

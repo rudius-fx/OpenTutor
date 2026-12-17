@@ -1526,5 +1526,15 @@
   "analytics.timeline.newBadge": "+{count} new",
   "analytics.timeline.reviewedBadge": "{count} reviewed",
   "analytics.timeline.newHeading": "Newly Learned",
-  "analytics.timeline.reviewedHeading": "Reviewed"
+  "analytics.timeline.reviewedHeading": "Reviewed",
+  "graph.zoomIn": "Zoom in",
+  "graph.zoomOut": "Zoom out",
+  "graph.resetView": "Fit to view",
+  "graph.panZoomHint": "Scroll to zoom · Drag to pan",
+  "graph.legend.notStarted": "Unpracticed",
+  "graph.legend.weak": "Weak",
+  "graph.legend.learning": "Learning",
+  "graph.legend.mastered": "Mastered",
+  "concepts.filterByChapter": "Filter by chapter",
+  "concepts.allChapters": "All chapters"
 }
