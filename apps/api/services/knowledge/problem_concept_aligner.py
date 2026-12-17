@@ -272,7 +272,7 @@ async def align_course_problems_to_concepts(
                 "Questions to align:\n"
                 f"{json.dumps(payload_items, ensure_ascii=False, indent=2)}"
             )
-            raw_resp, _ = await client.chat(_ALIGN_SYSTEM_PROMPT, user_msg, temperature=0.0)
+            raw_resp, _ = await client.chat(_ALIGN_SYSTEM_PROMPT, user_msg)
             parsed = _parse_json_array(raw_resp)
 
             mapped_by_pid: dict[str, list[str]] = {}
