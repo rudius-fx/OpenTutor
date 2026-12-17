@@ -220,6 +220,9 @@ async def list_course_concepts_with_metrics(
                         "correct_count": mastery.correct_count,
                         "wrong_count": mastery.wrong_count,
                         "stability_days": round(mastery.stability_days, 2),
+                        "due_date": mastery.due_date.isoformat() if mastery.due_date else None,
+                        "review_suspended": bool(mastery.review_suspended),
+                        "needs_variant": bool(mastery.needs_variant),
                         "next_review_at": mastery.next_review_at.isoformat() if mastery.next_review_at else None,
                     }
                     if mastery is not None
