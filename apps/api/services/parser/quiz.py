@@ -863,7 +863,16 @@ async def generate_concept_questions(
         logger.warning("Concept gap question generation failed for '%s': %s", concept_name, exc)
         return [], [f"concept_gap_generation_failed:{type(exc).__name__}"]
 
-    parsed = _parse_json_response(raw)
+    parsed: list = []
+    start = raw.find("[")
+    end = raw.rfind("]") + 1
+    if start >= 0 and end > start:
+        try:
+            loaded = json.loads(raw[start:end])
+            if isinstance(loaded, list):
+                parsed = loaded
+        except json.JSONDecodeError:
+            parsed = []
     if not parsed:
         return [], ["concept_gap_generation_empty_response"]
 
@@ -882,8 +891,8 @@ async def generate_concept_questions(
                 break
             lvl = open_lvls[0]
 
-        val = validate_question_payload(item, difficulty_layer_default=lvl)
-        if val.errors:
+        val = validate_question_payload(item, title=concept_name, difficulty_layer_default=lvl)
+        if not val.is_valid or not val.question:
             continue
         q_dict = dict(val.question)
         q_dict["difficulty_layer"] = lvl

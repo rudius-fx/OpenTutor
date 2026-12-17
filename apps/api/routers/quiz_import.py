@@ -102,7 +102,7 @@ async def import_problems(
         check_coverage=body.check_coverage,
         use_llm_parser=body.use_llm_parser,
         auto_complete_solutions=body.auto_complete_solutions,
-        source_priority=body.source_priority,
+        source_priority=body.source_priority or "exercise",
     )
     if not body.dry_run and result.created_count > 0:
         await db.commit()

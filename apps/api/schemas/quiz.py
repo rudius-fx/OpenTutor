@@ -262,7 +262,7 @@ class ImportProblemsRequest(BaseModel):
     course_id: uuid.UUID
     content_node_id: uuid.UUID | None = None
     assignment_mode: Literal["auto", "fixed"] = "auto"
-    source_priority: SourcePriority = "exercise"
+    source_priority: SourcePriority | None = None
     items: list[ImportProblemItem] | None = Field(default=None, max_length=200)
     raw_text: str | None = Field(default=None, max_length=200000)
     format: Literal["auto", "json", "csv", "text"] = "auto"
