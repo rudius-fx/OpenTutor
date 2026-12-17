@@ -798,3 +798,112 @@ async def extract_all_questions(
             )
             all_problems.extend(outcome.problems)
     return all_problems
+
+
+_CONCEPT_GAP_PROMPT = """你是一位严谨的课程出题专家。请严格围绕以下单个核心概念，按指定的难度层级与题量生成高质量测验题。
+
+核心概念：{concept_name}
+概念说明：{concept_description}
+
+目标题量分布（严格遵守）：
+{quota_lines}
+
+出题要求：
+1. 每道题必须精准考察「{concept_name}」，禁止照搬参考片段中的原变量名/原例子（请替换新场景与新标识符以检验迁移能力）。
+2. 每道题必须同时提供 `question_type`（仅限 mc / tf / fill_blank / short_answer）、`question`、`options`（仅 mc 需填 {{"A": "...", "B": "...", "C": "...", "D": "..."}}，其他题型填 null）、`correct_answer`、`explanation`（简洁清晰解析）、`difficulty_layer`（1=基础概念记忆，2=标准应用，3=边界/易错陷阱）。
+3. 保持与参考笔记一致的语言，严格只输出合法 JSON 数组，不要输出任何额外说明。
+
+参考笔记上下文：
+{context_excerpt}"""
+
+
+async def generate_concept_questions(
+    *,
+    concept_name: str,
+    concept_description: str | None,
+    context_excerpt: str,
+    course_id: uuid.UUID,
+    content_node_id: uuid.UUID | None,
+    missing_by_difficulty: dict[str, int],
+    llm_client=None,
+) -> tuple[list[PracticeProblem], list[str]]:
+    """D16 专用单概念精准缺口出题器（不改动既有 extract_questions 契约，调用时不持有 DB 写锁）。"""
+    quotas: dict[int, int] = {}
+    for k in ("1", "2", "3"):
+        n = int(missing_by_difficulty.get(k, 0) or 0)
+        if n > 0:
+            quotas[int(k)] = min(n, 10)
+    if not quotas:
+        return [], []
+
+    warnings: list[str] = []
+    client = llm_client or get_llm_client("standard")
+    if client.__class__.__name__.startswith("Mock"):
+        return [], ["llm_unavailable_for_concept_gap_generation"]
+
+    level_desc = {
+        1: "1 级（基础概念与定义）",
+        2: "2 级（标准应用与常规分析）",
+        3: "3 级（边界条件、易错陷阱与综合辨析）",
+    }
+    quota_lines = "\n".join(f"- {level_desc[lvl]}：{cnt} 道" for lvl, cnt in sorted(quotas.items()))
+    prompt = _CONCEPT_GAP_PROMPT.format(
+        concept_name=concept_name,
+        concept_description=(concept_description or "无补充说明")[:300],
+        quota_lines=quota_lines,
+        context_excerpt=(context_excerpt or concept_name)[:3000],
+    )
+
+    try:
+        raw, _ = await client.extract(
+            "You are a precise curriculum quiz author. Output a valid JSON array only.",
+            prompt,
+        )
+    except Exception as exc:
+        logger.warning("Concept gap question generation failed for '%s': %s", concept_name, exc)
+        return [], [f"concept_gap_generation_failed:{type(exc).__name__}"]
+
+    parsed = _parse_json_response(raw)
+    if not parsed:
+        return [], ["concept_gap_generation_empty_response"]
+
+    # 按各难度层配额收集有效题（复用 validate_question_payload + build_practice_problem）
+    created: list[PracticeProblem] = []
+    remaining = dict(quotas)
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        raw_lvl = item.get("difficulty_layer")
+        lvl = int(raw_lvl) if isinstance(raw_lvl, int) and raw_lvl in (1, 2, 3) else None
+        if lvl is None or remaining.get(lvl, 0) <= 0:
+            # 若模型未标明或超出该层配额，分配给仍有缺口的最低层
+            open_lvls = [l for l in (1, 2, 3) if remaining.get(l, 0) > 0]
+            if not open_lvls:
+                break
+            lvl = open_lvls[0]
+
+        val = validate_question_payload(item, difficulty_layer_default=lvl)
+        if val.errors:
+            continue
+        q_dict = dict(val.question)
+        q_dict["difficulty_layer"] = lvl
+        q_dict["knowledge_points"] = [concept_name]
+        prob = build_practice_problem(
+            course_id=course_id,
+            content_node_id=content_node_id,
+            title=concept_name,
+            question=q_dict,
+            order_index=len(created),
+            source="ai_generated",
+            knowledge_points=[concept_name],
+            difficulty_layer_default=lvl,
+            extra_metadata={
+                "answer_source": "ai_generated",
+                "explanation_source": "ai_cached",
+                "generated_for_concept": concept_name,
+            },
+        )
+        created.append(prob)
+        remaining[lvl] -= 1
+
+    return created, warnings

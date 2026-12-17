@@ -579,6 +579,22 @@ def build_practice_problem(
 
     resolved_kps = knowledge_points if knowledge_points is not None else normalized.get("knowledge_points")
 
+    # D15 统一建题收口：外部导入题默认 in_bank / exercise，其余 AI 题默认 staging / ai_generated
+    from services.practice.source_policy import (
+        is_imported_problem,
+        normalize_source_priority,
+    )
+
+    merged_meta = dict(normalized["problem_metadata"] or {})
+    if "source_priority" not in merged_meta or merged_meta.get("source_priority") is None:
+        merged_meta["source_priority"] = normalize_source_priority(None, source=source)
+    else:
+        merged_meta["source_priority"] = normalize_source_priority(
+            merged_meta.get("source_priority"), source=source,
+        )
+    if "bank_status" not in merged_meta or merged_meta.get("bank_status") not in ("in_bank", "staging"):
+        merged_meta["bank_status"] = "in_bank" if is_imported_problem(source) else "staging"
+
     return PracticeProblem(
         course_id=course_id,
         content_node_id=content_node_id,
@@ -591,7 +607,7 @@ def build_practice_problem(
         knowledge_points=resolved_kps or None,
         source=source,
         difficulty_layer=normalized["difficulty_layer"],
-        problem_metadata=normalized["problem_metadata"],
+        problem_metadata=merged_meta,
         parent_problem_id=parent_problem_id,
         is_diagnostic=is_diagnostic,
         source_batch_id=source_batch_id,

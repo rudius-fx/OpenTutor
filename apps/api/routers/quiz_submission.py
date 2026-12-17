@@ -53,6 +53,7 @@ from services.practice.quiz_rounds import (
     reconcile_rounds_after_problem_archive,
     validate_round_submission,
 )
+from services.practice.source_policy import promote_staging_problem_if_needed
 from services.practice.srs_actions import apply_problem_srs_action
 
 router = APIRouter()
@@ -235,6 +236,7 @@ async def list_problems(
         include_diagnostic=False,
         source_category=None if source == "all" else source,
         coverage_status=None if coverage_status == "all" else coverage_status,
+        exclude_exam_only=True,
         limit=limit,
         offset=offset,
     )
@@ -384,6 +386,8 @@ async def submit_answer(
     )
 
     db.add(pr)
+    # D15: AI 题首次作答后自动由 staging 升格为 in_bank
+    promote_staging_problem_if_needed(problem)
 
     wa = None
     if not is_correct:

@@ -102,6 +102,7 @@ async def import_problems(
         check_coverage=body.check_coverage,
         use_llm_parser=body.use_llm_parser,
         auto_complete_solutions=body.auto_complete_solutions,
+        source_priority=body.source_priority,
     )
     if not body.dry_run and result.created_count > 0:
         await db.commit()
@@ -124,6 +125,7 @@ async def import_problems_file(
     check_coverage: bool = Form(default=True),
     use_llm_parser: bool = Form(default=True),
     auto_complete_solutions: bool = Form(default=True),
+    source_priority: Literal["past_exam", "predicted", "mock", "exercise", "ai_generated"] = Form(default="exercise"),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -142,6 +144,7 @@ async def import_problems_file(
         check_coverage=check_coverage,
         use_llm_parser=use_llm_parser,
         auto_complete_solutions=auto_complete_solutions,
+        source_priority=source_priority,
         filename=file.filename,
     )
     if not dry_run and result.created_count > 0:

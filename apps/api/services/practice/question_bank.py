@@ -1,0 +1,527 @@
+"""独立题库领域服务（v0.15.0：D14 / D15 / D16 / D23）。
+
+职责：
+1. 多条件组合筛选题库列表 + 单条 ``GROUP BY`` 聚合当前用户作答统计（严禁 N+1，严禁泄漏答案解析）；
+2. 题库概览统计（按题型、难度、五级来源优先级、未分类知识点、缺答案解析导入题、AI 草稿数）；
+3. D16 按单知识点难度结构抽取未答原题，支持可选 LLM 精准补齐与一键创建 ``quiz`` 轮次。
+"""
+
+from __future__ import annotations
+
+import random
+import uuid
+from typing import Any
+
+from sqlalchemy import case, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from libs.exceptions import ConflictError, NotFoundError, ValidationError
+from models.content import CourseContentTree
+from models.course import Course
+from models.knowledge_graph import ConceptAnchor, KnowledgeNode
+from models.practice import PracticeProblem, PracticeResult
+from models.quiz_round import QuizRound
+from services.content.subtree import resolve_allowed_node_ids
+from services.knowledge.concept_extractor import canonicalize_concept_name
+from services.loom_mastery import extract_problem_concept_names
+from services.parser.quiz import generate_concept_questions
+from services.practice.quiz_rounds import abandon_quiz_round, start_quiz_round
+from services.practice.source_policy import (
+    SOURCE_PRIORITY_ORDER,
+    extract_difficulty_structure,
+    extract_note_coverage,
+    is_daily_eligible_priority,
+    is_imported_problem,
+    problem_bank_status,
+    problem_source_category,
+    problem_source_priority,
+    problem_source_weight,
+)
+
+DEFAULT_TYPE_ORDER: tuple[str, ...] = (
+    "tf",
+    "mc",
+    "select_all",
+    "fill_blank",
+    "matching",
+    "short_answer",
+    "coding",
+    "free_response",
+)
+
+
+async def _load_user_problem_stats(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    problem_ids: list[uuid.UUID],
+) -> dict[uuid.UUID, tuple[int, int]]:
+    """单条 GROUP BY SQL 聚合当前用户在目标题目集合上的 (total_attempts, correct_attempts)。"""
+    if not problem_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(
+                PracticeResult.problem_id,
+                func.count(PracticeResult.id),
+                func.sum(case((PracticeResult.is_correct.is_(True), 1), else_=0)),
+            )
+            .where(
+                PracticeResult.user_id == user_id,
+                PracticeResult.problem_id.in_(problem_ids),
+            )
+            .group_by(PracticeResult.problem_id)
+        )
+    ).all()
+    return {pid: (int(total or 0), int(correct or 0)) for pid, total, correct in rows}
+
+
+async def _load_course_concept_canonicals(
+    db: AsyncSession,
+    course_id: uuid.UUID,
+) -> set[str]:
+    nodes = (
+        await db.execute(
+            select(KnowledgeNode.name, KnowledgeNode.canonical_name).where(
+                KnowledgeNode.course_id == course_id
+            )
+        )
+    ).all()
+    out: set[str] = set()
+    for name, canon in nodes:
+        c = canon or canonicalize_concept_name(name)
+        if c:
+            out.add(c)
+    return out
+
+
+def _is_unclassified_problem(problem: PracticeProblem, known_canonicals: set[str]) -> bool:
+    kps = extract_problem_concept_names(problem.knowledge_points)
+    if not kps:
+        return True
+    if not known_canonicals:
+        return False
+    return not any(canonicalize_concept_name(kp) in known_canonicals for kp in kps)
+
+
+def _is_missing_solution_imported(problem: PracticeProblem) -> bool:
+    if not is_imported_problem(problem.source):
+        return False
+    has_answer = bool((problem.correct_answer or "").strip())
+    has_exp = bool((problem.explanation or "").strip())
+    return (not has_answer) or (not has_exp)
+
+
+def _serialize_bank_item(
+    problem: PracticeProblem,
+    *,
+    chapter_titles: dict[uuid.UUID, str],
+    stats_by_pid: dict[uuid.UUID, tuple[int, int]],
+    known_canonicals: set[str],
+) -> dict[str, Any]:
+    """D23 零泄露序列化：列表项绝不返回 correct_answer / explanation 正文。"""
+    total, correct = stats_by_pid.get(problem.id, (0, 0))
+    accuracy = round(correct / total, 4) if total > 0 else None
+    meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
+    priority = problem_source_priority(problem.source, meta)
+    bank_status = problem_bank_status(problem.source, meta, total_attempts=total)
+    kps = extract_problem_concept_names(problem.knowledge_points)
+
+    return {
+        "id": str(problem.id),
+        "course_id": str(problem.course_id),
+        "content_node_id": str(problem.content_node_id) if problem.content_node_id else None,
+        "chapter_title": chapter_titles.get(problem.content_node_id) if problem.content_node_id else None,
+        "question_type": problem.question_type,
+        "question": problem.question,
+        "options": problem.options,
+        "difficulty_layer": problem.difficulty_layer or 2,
+        "knowledge_points": kps,
+        "source": problem.source,
+        "source_category": problem_source_category(problem.source),
+        "source_priority": priority,
+        "source_weight": problem_source_weight(problem.source, meta),
+        "bank_status": bank_status,
+        "is_daily_eligible": is_daily_eligible_priority(problem.source, meta),
+        "has_answer": bool((problem.correct_answer or "").strip()),
+        "has_explanation": bool((problem.explanation or "").strip()),
+        "is_unclassified": _is_unclassified_problem(problem, known_canonicals),
+        "review_suspended": bool(meta.get("review_suspended") is True),
+        "note_coverage": extract_note_coverage(meta),
+        "total_attempts": total,
+        "correct_attempts": correct,
+        "accuracy": accuracy,
+        "created_at": problem.created_at.isoformat() if problem.created_at else None,
+    }
+
+
+def _type_sort_rank(qtype: str, custom_order: list[str] | None = None) -> int:
+    order = tuple(custom_order) if custom_order else DEFAULT_TYPE_ORDER
+    try:
+        return order.index(qtype)
+    except ValueError:
+        return len(order)
+
+
+async def list_question_bank(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    course_id: uuid.UUID,
+    content_node_id: uuid.UUID | None = None,
+    include_descendants: bool = True,
+    concept: str | None = None,
+    question_type: str | None = None,
+    difficulty_layer: int | None = None,
+    source_priority: str | None = None,
+    unclassified_only: bool = False,
+    missing_solution_only: bool = False,
+    include_staging: bool = False,
+    q: str | None = None,
+    sort_by: str = "question_type",
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """查询课程独立题库（含组合筛选、单条 GROUP BY 作答统计、D23 零泄露）。"""
+    stmt = select(PracticeProblem).where(
+        PracticeProblem.course_id == course_id,
+        PracticeProblem.is_archived.is_(False),
+        PracticeProblem.is_diagnostic.is_(False),
+    )
+
+    if question_type and question_type != "all":
+        stmt = stmt.where(PracticeProblem.question_type == question_type)
+    if difficulty_layer is not None:
+        stmt = stmt.where(PracticeProblem.difficulty_layer == difficulty_layer)
+
+    allowed_node_ids = await resolve_allowed_node_ids(
+        db, course_id, content_node_id, include_descendants=include_descendants,
+    )
+    if allowed_node_ids is not None:
+        stmt = stmt.where(PracticeProblem.content_node_id.in_(list(allowed_node_ids)))
+
+    problems = list((await db.execute(stmt)).scalars().all())
+    problem_ids = [p.id for p in problems]
+
+    stats_by_pid = await _load_user_problem_stats(db, user_id=user_id, problem_ids=problem_ids)
+    known_canonicals = await _load_course_concept_canonicals(db, course_id)
+
+    chapter_rows = (
+        await db.execute(
+            select(CourseContentTree.id, CourseContentTree.title).where(
+                CourseContentTree.course_id == course_id
+            )
+        )
+    ).all()
+    chapter_titles = {cid: title for cid, title in chapter_rows}
+
+    concept_canon = canonicalize_concept_name(concept) if concept else ""
+    q_norm = (q or "").strip().lower()
+
+    items: list[dict[str, Any]] = []
+    for p in problems:
+        total, _correct = stats_by_pid.get(p.id, (0, 0))
+        meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
+        b_status = problem_bank_status(p.source, meta, total_attempts=total)
+        if not include_staging and b_status != "in_bank":
+            continue
+
+        prio = problem_source_priority(p.source, meta)
+        if source_priority and source_priority != "all" and prio != source_priority:
+            continue
+
+        if concept_canon:
+            kps = extract_problem_concept_names(p.knowledge_points)
+            if not any(canonicalize_concept_name(kp) == concept_canon for kp in kps):
+                continue
+
+        if unclassified_only and not _is_unclassified_problem(p, known_canonicals):
+            continue
+
+        if missing_solution_only and not _is_missing_solution_imported(p):
+            continue
+
+        if q_norm:
+            haystack = (p.question or "").lower()
+            kp_text = " ".join(extract_problem_concept_names(p.knowledge_points)).lower()
+            if q_norm not in haystack and q_norm not in kp_text:
+                continue
+
+        items.append(
+            _serialize_bank_item(
+                p,
+                chapter_titles=chapter_titles,
+                stats_by_pid=stats_by_pid,
+                known_canonicals=known_canonicals,
+            )
+        )
+
+    # 排序（默认按题型排序，符合 D16）
+    priority_rank = {p: idx for idx, p in enumerate(SOURCE_PRIORITY_ORDER)}
+    if sort_by == "priority":
+        items.sort(key=lambda x: (priority_rank.get(x["source_priority"], 99), x["difficulty_layer"], x["id"]))
+    elif sort_by == "difficulty":
+        items.sort(key=lambda x: (x["difficulty_layer"], _type_sort_rank(x["question_type"]), x["id"]))
+    elif sort_by == "accuracy":
+        items.sort(key=lambda x: (x["accuracy"] is None, x["accuracy"] if x["accuracy"] is not None else 2.0, x["id"]))
+    elif sort_by == "created_at":
+        items.sort(key=lambda x: (x["created_at"] or ""), reverse=True)
+    else:
+        items.sort(key=lambda x: (_type_sort_rank(x["question_type"]), priority_rank.get(x["source_priority"], 99), x["difficulty_layer"], x["id"]))
+
+    total_count = len(items)
+    page = items[offset : offset + limit]
+    return {
+        "course_id": str(course_id),
+        "total": total_count,
+        "limit": limit,
+        "offset": offset,
+        "items": page,
+    }
+
+
+async def get_question_bank_summary(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    course: Course,
+) -> dict[str, Any]:
+    """返回课程题库概览统计与当前课程 D16 难度结构配置。"""
+    problems = list(
+        (
+            await db.execute(
+                select(PracticeProblem).where(
+                    PracticeProblem.course_id == course.id,
+                    PracticeProblem.is_archived.is_(False),
+                    PracticeProblem.is_diagnostic.is_(False),
+                )
+            )
+        ).scalars().all()
+    )
+    stats_by_pid = await _load_user_problem_stats(
+        db, user_id=user_id, problem_ids=[p.id for p in problems]
+    )
+    known_canonicals = await _load_course_concept_canonicals(db, course.id)
+
+    in_bank_count = 0
+    staging_count = 0
+    unclassified_count = 0
+    missing_solution_count = 0
+    by_type: dict[str, int] = {}
+    by_difficulty: dict[str, int] = {"1": 0, "2": 0, "3": 0}
+    by_priority: dict[str, int] = {p: 0 for p in SOURCE_PRIORITY_ORDER}
+
+    for p in problems:
+        total, _ = stats_by_pid.get(p.id, (0, 0))
+        meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
+        b_status = problem_bank_status(p.source, meta, total_attempts=total)
+        if b_status == "staging":
+            staging_count += 1
+            continue
+
+        in_bank_count += 1
+        by_type[p.question_type] = by_type.get(p.question_type, 0) + 1
+        lvl_key = str(p.difficulty_layer if p.difficulty_layer in (1, 2, 3) else 2)
+        by_difficulty[lvl_key] = by_difficulty.get(lvl_key, 0) + 1
+        prio = problem_source_priority(p.source, meta)
+        by_priority[prio] = by_priority.get(prio, 0) + 1
+        if _is_unclassified_problem(p, known_canonicals):
+            unclassified_count += 1
+        if _is_missing_solution_imported(p):
+            missing_solution_count += 1
+
+    return {
+        "course_id": str(course.id),
+        "total_in_bank": in_bank_count,
+        "staging_ai_count": staging_count,
+        "unclassified_count": unclassified_count,
+        "missing_solution_count": missing_solution_count,
+        "by_type": by_type,
+        "by_difficulty": by_difficulty,
+        "by_priority": by_priority,
+        "difficulty_structure": extract_difficulty_structure(course.metadata_),
+    }
+
+
+async def pull_problems_for_concept(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    course: Course,
+    concept_id: uuid.UUID,
+    auto_generate_missing: bool = False,
+    start_round: bool = False,
+    replace_active_round: bool = False,
+    type_order: list[str] | None = None,
+    llm_client=None,
+) -> dict[str, Any]:
+    """D16 按知识点难度结构抽取未答日常原题，可选精准补齐与直接开启 quiz 轮次。"""
+    node = (
+        await db.execute(
+            select(KnowledgeNode).where(
+                KnowledgeNode.id == concept_id,
+                KnowledgeNode.course_id == course.id,
+            )
+        )
+    ).scalars().first()
+    if node is None:
+        raise NotFoundError("Concept", concept_id)
+
+    # 前置只读检查：若 start_round=True 且不允许替换，先校验有无进行中轮次，避免白花 LLM 成本
+    active_round_id: uuid.UUID | None = None
+    if start_round:
+        active_round_id = (
+            await db.execute(
+                select(QuizRound.id)
+                .where(
+                    QuizRound.user_id == user_id,
+                    QuizRound.course_id == course.id,
+                    QuizRound.kind == "quiz",
+                    QuizRound.status == "in_progress",
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if active_round_id is not None and not replace_active_round:
+            raise ConflictError(
+                "An active quiz round already exists for this course; resume or abandon it first, or pass replace_active_round=true."
+            )
+
+    structure = extract_difficulty_structure(course.metadata_)
+    target_canon = node.canonical_name or canonicalize_concept_name(node.name)
+
+    all_probs = list(
+        (
+            await db.execute(
+                select(PracticeProblem).where(
+                    PracticeProblem.course_id == course.id,
+                    PracticeProblem.is_archived.is_(False),
+                    PracticeProblem.is_diagnostic.is_(False),
+                )
+            )
+        ).scalars().all()
+    )
+    stats_by_pid = await _load_user_problem_stats(
+        db, user_id=user_id, problem_ids=[p.id for p in all_probs]
+    )
+
+    # 筛选该概念下：作答 0 次 + 日常可用（非真题/押题/模拟题）+ 非 free_response
+    unanswered_by_lvl: dict[str, list[PracticeProblem]] = {"1": [], "2": [], "3": []}
+    for p in all_probs:
+        if p.question_type == "free_response":
+            continue
+        meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
+        if not is_daily_eligible_priority(p.source, meta):
+            continue
+        if meta.get("review_suspended") is True:
+            continue
+        total, _ = stats_by_pid.get(p.id, (0, 0))
+        if total > 0:
+            continue
+        kps = extract_problem_concept_names(p.knowledge_points)
+        if not any(canonicalize_concept_name(kp) == target_canon for kp in kps):
+            continue
+        lvl_key = str(p.difficulty_layer if p.difficulty_layer in (1, 2, 3) else 2)
+        unanswered_by_lvl[lvl_key].append(p)
+
+    selected: list[PracticeProblem] = []
+    missing_by_difficulty: dict[str, int] = {"1": 0, "2": 0, "3": 0}
+    available_unanswered: dict[str, int] = {k: len(v) for k, v in unanswered_by_lvl.items()}
+
+    for lvl_key in ("1", "2", "3"):
+        quota = structure.get(lvl_key, 0)
+        pool = list(unanswered_by_lvl[lvl_key])
+        if quota <= 0:
+            continue
+        if len(pool) <= quota:
+            selected.extend(pool)
+            missing_by_difficulty[lvl_key] = quota - len(pool)
+        else:
+            selected.extend(random.sample(pool, quota))
+            missing_by_difficulty[lvl_key] = 0
+
+    generated_problems: list[PracticeProblem] = []
+    warnings: list[str] = []
+
+    if auto_generate_missing and any(v > 0 for v in missing_by_difficulty.values()):
+        # 只读收集概念关联原文片段，在无 DB 写锁状态下调 LLM 补齐
+        anchor_rows = (
+            await db.execute(
+                select(ConceptAnchor.source_anchor, CourseContentTree.content)
+                .outerjoin(CourseContentTree, ConceptAnchor.content_node_id == CourseContentTree.id)
+                .where(ConceptAnchor.knowledge_node_id == node.id)
+            )
+        ).all()
+        excerpts: list[str] = []
+        for anc, content in anchor_rows:
+            if content and content.strip():
+                excerpts.append(content.strip()[:1200])
+            elif anc and anc.strip():
+                excerpts.append(anc.strip())
+        if not excerpts and node.content_node_id is not None:
+            cn_content = (
+                await db.execute(
+                    select(CourseContentTree.content).where(CourseContentTree.id == node.content_node_id)
+                )
+            ).scalar_one_or_none()
+            if cn_content:
+                excerpts.append(cn_content.strip()[:2000])
+        context_excerpt = "\n\n".join(excerpts)[:3000] or (node.description or node.name)
+
+        generated_problems, gen_warnings = await generate_concept_questions(
+            concept_name=node.name,
+            concept_description=node.description,
+            context_excerpt=context_excerpt,
+            course_id=course.id,
+            content_node_id=node.content_node_id,
+            missing_by_difficulty=missing_by_difficulty,
+            llm_client=llm_client,
+        )
+        warnings.extend(gen_warnings)
+        if generated_problems:
+            for gp in generated_problems:
+                db.add(gp)
+                lvl_key = str(gp.difficulty_layer if gp.difficulty_layer in (1, 2, 3) else 2)
+                missing_by_difficulty[lvl_key] = max(0, missing_by_difficulty.get(lvl_key, 0) - 1)
+            await db.flush()
+            selected.extend(generated_problems)
+
+    # 按题型排序（支持前端自定义题型顺序）
+    selected.sort(
+        key=lambda p: (
+            _type_sort_rank(p.question_type, type_order),
+            p.difficulty_layer or 2,
+            str(p.id),
+        )
+    )
+
+    round_detail: dict[str, Any] | None = None
+    if start_round:
+        if not selected:
+            raise ValidationError("No unanswered problems available for this concept to start a round.")
+        # 在 LLM 补齐成功返回之后、最终短事务内再放弃旧进行中轮次
+        if active_round_id is not None and replace_active_round:
+            await abandon_quiz_round(db, user_id=user_id, round_id=active_round_id)
+        round_detail = await start_quiz_round(
+            db,
+            user_id=user_id,
+            course_id=course.id,
+            kind="quiz",
+            content_node_id=node.content_node_id,
+            problem_ids=[p.id for p in selected],
+            limit=max(1, len(selected)),
+        )
+
+    return {
+        "course_id": str(course.id),
+        "concept_id": str(node.id),
+        "concept_name": node.name,
+        "difficulty_structure": structure,
+        "available_unanswered": available_unanswered,
+        "selected_count": len(selected),
+        "generated_count": len(generated_problems),
+        "missing_by_difficulty": missing_by_difficulty,
+        "problem_ids": [str(p.id) for p in selected],
+        "round": round_detail,
+        "warnings": warnings,
+    }
