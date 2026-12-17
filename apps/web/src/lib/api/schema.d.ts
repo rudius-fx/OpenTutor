@@ -2259,6 +2259,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/question-bank/{course_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List course question bank with combined filters and per-user stats */
+        get: operations["question_bank_list_api_question_bank__course_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/question-bank/{course_id}/align-concepts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Batch align unclassified problems to course concepts */
+        post: operations["question_bank_align_concepts_api_question_bank__course_id__align_concepts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/question-bank/{course_id}/pull-for-concept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pull unanswered problems for a concept by difficulty structure (D16) */
+        post: operations["question_bank_pull_for_concept_api_question_bank__course_id__pull_for_concept_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/question-bank/{course_id}/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get question bank summary and difficulty structure */
+        get: operations["question_bank_summary_api_question_bank__course_id__summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/quiz/extract": {
         parameters: {
             query?: never;
@@ -3662,6 +3730,12 @@ export interface components {
              */
             skip_duplicates: boolean;
             /**
+             * Source Priority
+             * @default exercise
+             * @enum {string}
+             */
+            source_priority: "past_exam" | "predicted" | "mock" | "exercise" | "ai_generated";
+            /**
              * Use Llm Parser
              * @default true
              */
@@ -3960,6 +4034,10 @@ export interface components {
         /** CourseMetadata */
         CourseMetadata: {
             auto_scrape?: components["schemas"]["CourseAutoScrapeSettings"] | null;
+            /** Difficulty Structure */
+            difficulty_structure?: {
+                [key: string]: number;
+            } | null;
             /** Learning Mode */
             learning_mode?: string | null;
             /** Spacelayout */
@@ -4431,6 +4509,8 @@ export interface components {
             question: string;
             /** Question Type */
             question_type?: string | null;
+            /** Source Priority */
+            source_priority?: ("past_exam" | "predicted" | "mock" | "exercise" | "ai_generated") | null;
         };
         /** ImportProblemsRequest */
         ImportProblemsRequest: {
@@ -4477,6 +4557,8 @@ export interface components {
              * @default true
              */
             skip_duplicates: boolean;
+            /** Source Priority */
+            source_priority?: ("past_exam" | "predicted" | "mock" | "exercise" | "ai_generated") | null;
             /**
              * Use Llm Parser
              * @default true
@@ -4990,6 +5072,12 @@ export interface components {
         };
         /** ProblemDetailResponse */
         ProblemDetailResponse: {
+            /**
+             * Bank Status
+             * @default in_bank
+             * @enum {string}
+             */
+            bank_status: "in_bank" | "staging";
             /** Content Node Id */
             content_node_id?: string | null;
             /** Correct Answer */
@@ -5039,6 +5127,12 @@ export interface components {
              */
             source_category: "imported" | "ai_generated";
             /**
+             * Source Priority
+             * @default ai_generated
+             * @enum {string}
+             */
+            source_priority: "past_exam" | "predicted" | "mock" | "exercise" | "ai_generated";
+            /**
              * Source Weight
              * @default 1
              */
@@ -5046,6 +5140,12 @@ export interface components {
         };
         /** ProblemResponse */
         ProblemResponse: {
+            /**
+             * Bank Status
+             * @default in_bank
+             * @enum {string}
+             */
+            bank_status: "in_bank" | "staging";
             /** Content Node Id */
             content_node_id?: string | null;
             /** Difficulty Layer */
@@ -5088,6 +5188,12 @@ export interface components {
              * @enum {string}
              */
             source_category: "imported" | "ai_generated";
+            /**
+             * Source Priority
+             * @default ai_generated
+             * @enum {string}
+             */
+            source_priority: "past_exam" | "predicted" | "mock" | "exercise" | "ai_generated";
             /**
              * Source Weight
              * @default 1
@@ -5138,12 +5244,41 @@ export interface components {
             difficulty_layer?: number | null;
             /** Explanation */
             explanation?: string | null;
+            /** Knowledge Points */
+            knowledge_points?: string[] | null;
             /** Options */
             options?: {
                 [key: string]: string;
             } | null;
             /** Question */
             question?: string | null;
+            /** Source Priority */
+            source_priority?: ("past_exam" | "predicted" | "mock" | "exercise" | "ai_generated") | null;
+        };
+        /** PullForConceptRequest */
+        PullForConceptRequest: {
+            /**
+             * Auto Generate Missing
+             * @default false
+             */
+            auto_generate_missing: boolean;
+            /**
+             * Concept Id
+             * Format: uuid
+             */
+            concept_id: string;
+            /**
+             * Replace Active Round
+             * @default false
+             */
+            replace_active_round: boolean;
+            /**
+             * Start Round
+             * @default false
+             */
+            start_round: boolean;
+            /** Type Order */
+            type_order?: string[] | null;
         };
         /** QuizNodeFailureResponse */
         QuizNodeFailureResponse: {
@@ -14633,6 +14768,316 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    question_bank_list_api_question_bank__course_id__get: {
+        parameters: {
+            query?: {
+                content_node_id?: string | null;
+                include_descendants?: boolean;
+                concept?: string | null;
+                question_type?: string | null;
+                difficulty_layer?: number | null;
+                source_priority?: "all" | "past_exam" | "predicted" | "mock" | "exercise" | "ai_generated";
+                unclassified_only?: boolean;
+                missing_solution_only?: boolean;
+                include_staging?: boolean;
+                q?: string | null;
+                sort_by?: "question_type" | "priority" | "difficulty" | "accuracy" | "created_at";
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    question_bank_align_concepts_api_question_bank__course_id__align_concepts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    question_bank_pull_for_concept_api_question_bank__course_id__pull_for_concept_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PullForConceptRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    question_bank_summary_api_question_bank__course_id__summary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
             /** @description Internal server error */
             500: {

@@ -27,6 +27,8 @@ from services.practice.source_policy import (
     SOURCE_AI_GENERATED,
     SOURCE_IMPORTED,
     VALID_COVERAGE_FILTER_STATUSES,
+    VALID_SOURCE_PRIORITIES,
+    is_daily_eligible_priority,
     problem_coverage_status,
 )
 
@@ -67,6 +69,7 @@ async def list_active_problems(
     batch_id: uuid.UUID | None = None,
     source_category: str | None = None,
     coverage_status: str | None = None,
+    exclude_exam_only: bool = False,
     limit: int | None = None,
     offset: int = 0,
 ) -> list[PracticeProblem]:
@@ -111,14 +114,22 @@ async def list_active_problems(
 
     stmt = stmt.order_by(PracticeProblem.order_index)
 
-    # 覆盖状态存储在 JSON 字段中：需要过滤时先取全量有序行在内存过滤后再切片，避免 SQL 分页截断
-    if coverage_status and coverage_status != "all":
+    # 覆盖状态与来源优先级存储在 JSON 字段中：需要过滤时先取全量有序行在内存过滤后再切片，避免 SQL 分页截断
+    if (coverage_status and coverage_status != "all") or exclude_exam_only:
         result = await db.execute(stmt)
-        filtered = [
-            problem
-            for problem in result.scalars().all()
-            if problem_coverage_status(problem.problem_metadata) == coverage_status
-        ]
+        filtered = list(result.scalars().all())
+        if exclude_exam_only:
+            filtered = [
+                problem
+                for problem in filtered
+                if is_daily_eligible_priority(problem.source, problem.problem_metadata)
+            ]
+        if coverage_status and coverage_status != "all":
+            filtered = [
+                problem
+                for problem in filtered
+                if problem_coverage_status(problem.problem_metadata) == coverage_status
+            ]
         if offset:
             filtered = filtered[offset:]
         if limit is not None:
@@ -195,6 +206,24 @@ async def update_problem_fields(
         if payload.difficulty_layer is None:
             raise ValidationError("difficulty_layer cannot be null.")
         problem.difficulty_layer = payload.difficulty_layer
+
+    if "source_priority" in fields_set:
+        if payload.source_priority not in VALID_SOURCE_PRIORITIES:
+            raise ValidationError(f"Invalid source_priority '{payload.source_priority}'.")
+        meta = dict(problem.problem_metadata or {})
+        meta["source_priority"] = payload.source_priority
+        problem.problem_metadata = meta
+
+    if "knowledge_points" in fields_set:
+        raw_kps = payload.knowledge_points or []
+        cleaned_kps: list[str] = []
+        seen_kps: set[str] = set()
+        for kp in raw_kps:
+            text = str(kp or "").strip()
+            if text and text.lower() not in seen_kps:
+                seen_kps.add(text.lower())
+                cleaned_kps.append(text)
+        problem.knowledge_points = cleaned_kps or None
 
     if "content_node_id" in fields_set:
         meta = dict(problem.problem_metadata or {})

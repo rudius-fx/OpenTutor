@@ -218,6 +218,7 @@ async def align_course_problems_to_concepts(
             select(PracticeProblem).where(
                 PracticeProblem.course_id == course_id,
                 PracticeProblem.is_archived.is_(False),
+                PracticeProblem.is_diagnostic.is_(False),
             )
         )
     ).scalars().all()

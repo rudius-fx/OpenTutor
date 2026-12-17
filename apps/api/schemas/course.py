@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class CourseWorkspaceFeatures(BaseModel):
@@ -27,6 +27,24 @@ class CourseMetadata(BaseModel):
     spaceLayout: dict[str, Any] | None = None
     # Optional explicit learning mode marker for dashboard fallback
     learning_mode: str | None = None
+    # D16: 单知识点难度结构配置（默认 {"1": 5, "2": 3, "3": 2}，每级 0..20）
+    difficulty_structure: dict[str, int] | None = None
+
+    @field_validator("difficulty_structure")
+    @classmethod
+    def validate_difficulty_structure(cls, value: dict[str, int] | None) -> dict[str, int] | None:
+        if value is None:
+            return None
+        allowed_keys = {"1", "2", "3"}
+        cleaned: dict[str, int] = {}
+        for k, v in value.items():
+            sk = str(k)
+            if sk not in allowed_keys:
+                raise ValueError(f"Unsupported difficulty level key '{k}'; expected '1', '2', or '3'.")
+            if isinstance(v, bool) or not isinstance(v, int) or v < 0 or v > 20:
+                raise ValueError(f"Difficulty quota for level '{sk}' must be an integer between 0 and 20.")
+            cleaned[sk] = v
+        return cleaned
 
     # Preserve unknown metadata keys so frontend experiments don't get dropped.
     model_config = {"extra": "allow"}

@@ -38,6 +38,7 @@ from services.knowledge.concept_extractor import canonicalize_concept_name
 from services.loom_mastery import extract_problem_concept_names
 from services.practice.source_policy import (
     extract_note_coverage,
+    is_daily_eligible_priority,
     problem_source_category,
     problem_source_weight,
 )
@@ -108,7 +109,7 @@ def _pick_representative_problem(
     if wa_candidates:
         wa_candidates.sort(
             key=lambda p: (
-                -problem_source_weight(p.source),
+                -problem_source_weight(p.source, p.problem_metadata),
                 0 if p.parent_problem_id is not None else 1,
                 str(p.id),
             )
@@ -130,7 +131,7 @@ def _pick_representative_problem(
             srs = srs_by_pid.get(p.id)
             last_rev = as_utc(srs.last_reviewed_at).timestamp() if (srs and srs.last_reviewed_at) else -1.0
             return (
-                -problem_source_weight(p.source),
+                -problem_source_weight(p.source, p.problem_metadata),
                 0 if p.parent_problem_id is not None else 1,
                 last_rev,
                 str(p.id),
@@ -256,6 +257,8 @@ async def collect_concept_queue_entries(
         if p.question_type == "free_response":
             continue
         meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
+        if not is_daily_eligible_priority(p.source, meta):
+            continue
         if exclude_suspended and meta.get("review_suspended") is True:
             selection.suspended_excluded += 1
             continue
@@ -401,7 +404,7 @@ async def collect_concept_queue_entries(
             "accuracy": accuracy,
             "est_seconds": _TIME_BUDGET.get(chosen.question_type, _DEFAULT_BUDGET),
             "source_category": problem_source_category(chosen.source),
-            "source_weight": problem_source_weight(chosen.source),
+            "source_weight": problem_source_weight(chosen.source, chosen.problem_metadata),
             "review_suspended": bool(cm.review_suspended),
             "collapsed_count": 0,
             "concept_label": node.name,

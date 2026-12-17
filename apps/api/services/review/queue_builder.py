@@ -26,6 +26,7 @@ from models.practice import PracticeProblem
 from models.problem_srs import ProblemSRS
 from services.practice.source_policy import (
     extract_note_coverage,
+    is_daily_eligible_priority,
     problem_source_category,
     problem_source_weight,
 )
@@ -189,7 +190,7 @@ def _serialize_problem(
         "accuracy": accuracy,
         "est_seconds": _TIME_BUDGET.get(problem.question_type, _DEFAULT_BUDGET),
         "source_category": problem_source_category(problem.source),
-        "source_weight": problem_source_weight(problem.source),
+        "source_weight": problem_source_weight(problem.source, problem.problem_metadata),
         "review_suspended": is_suspended,
         "collapsed_count": 0,
         "concept_label": concept_label,
@@ -487,6 +488,8 @@ async def build_today_queue(
 
     for srs, problem, course in problem_rows:
         meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
+        if not is_daily_eligible_priority(problem.source, meta):
+            continue
         is_suspended = meta.get("review_suspended") is True
         if exclude_suspended and is_suspended:
             suspended_excluded += 1
