@@ -379,11 +379,14 @@ async def test_concept_queue_p3_dedup_mixed_mode_readonly_and_shadow_diff(factor
         assert due_by_pid[str(p_b_alt.id)]["selection_mode"] == "degraded_cooldown"
         assert str(p_legacy.id) in due_by_pid
 
-        # 影子对账端点
+        # 影子对账端点（同时覆盖 now=None 默认分支，确保不缺 timezone 导入）
         diff = await build_shadow_diff(db, user_id=user.id, course_id=c_concept.id, now=now)
         assert diff["problem_queue"]["due_count"] == 0
         assert diff["concept_queue"]["due_count"] == 2
         assert len(diff["diff"]["only_in_concept_queue"]) == 2
+
+        diff_default_now = await build_shadow_diff(db, user_id=user.id, course_id=c_concept.id)
+        assert "observability" in diff_default_now
 
         # 确认 100% 只读不变量：problem_srs 与 concept_mastery 逐字节不变
         srs_after = [(r.id, r.next_review_at, r.fsrs_stability, r.fsrs_reps) for r in (await db.execute(select(ProblemSRS).order_by(ProblemSRS.id))).scalars().all()]
