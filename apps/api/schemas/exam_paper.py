@@ -175,7 +175,7 @@ class ExamPaperImportRequest(BaseModel):
     """整卷导入入试卷库（JSON / Markdown / 纯文本）请求。"""
 
     title: str = Field(..., min_length=1, max_length=200)
-    raw_text: str = Field(..., min_length=5, max_length=200000)
+    raw_text: str = Field(..., min_length=5, max_length=2000000)
     input_format: Literal["auto", "json", "csv", "text"] = "auto"
     duration_minutes: int | None = Field(default=120, ge=5, le=360)
     source_priority: SourcePriority = "past_exam"

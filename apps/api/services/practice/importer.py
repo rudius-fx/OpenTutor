@@ -55,9 +55,9 @@ from services.practice.source_policy import SOURCE_IMPORTED
 
 logger = logging.getLogger(__name__)
 
-MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
-MAX_IMPORT_PROBLEMS = 200
-MAX_PDF_PAGES = 200
+MAX_IMPORT_FILE_BYTES = 50 * 1024 * 1024  # 50 MB（与 Nginx client_max_body_size 对齐）
+MAX_IMPORT_PROBLEMS = 3000
+MAX_PDF_PAGES = 1000
 MAX_DOCX_ENTRIES = 500
 MAX_DOCX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB
 
