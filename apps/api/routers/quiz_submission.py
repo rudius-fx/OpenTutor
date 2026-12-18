@@ -53,7 +53,10 @@ from services.practice.quiz_rounds import (
     reconcile_rounds_after_problem_archive,
     validate_round_submission,
 )
-from services.practice.source_policy import promote_staging_problem_if_needed
+from services.practice.source_policy import (
+    promote_staging_problem_if_needed,
+    register_course_source_label,
+)
 from services.practice.srs_actions import apply_problem_srs_action
 
 router = APIRouter()
@@ -120,6 +123,9 @@ async def update_problem(
         fields_set=body.model_fields_set,
         payload=body,
     )
+    if "source_label" in body.model_fields_set and body.source_label:
+        course = await get_course_or_404(db, problem.course_id, user_id=user.id)
+        register_course_source_label(course, body.source_label)
     await db.commit()
     await db.refresh(problem)
     return problem

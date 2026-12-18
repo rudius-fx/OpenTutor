@@ -7,6 +7,7 @@ export interface ExamFilterPayload {
   question_types?: string[] | null;
   difficulty_layers?: number[] | null;
   source_priorities?: SourcePriority[] | null;
+  source_labels?: string[] | null;
   unanswered_only?: boolean;
 }
 
@@ -33,9 +34,21 @@ export interface ExamQuestionItem {
   options: Record<string, string> | null;
   difficulty_layer: number | null;
   source_priority: SourcePriority;
+  source_label?: string | null;
   knowledge_points: string[];
   content_node_id: string | null;
   chapter_title: string | null;
+  section_id?: string | null;
+  section_title?: string | null;
+  max_points?: number | null;
+}
+
+export interface ExamActiveSection {
+  id: string;
+  title: string;
+  question_type: string;
+  points_per_question: number;
+  problem_ids: string[];
 }
 
 export interface ExamRoundActive {
@@ -43,6 +56,10 @@ export interface ExamRoundActive {
   course_id: string;
   kind: "exam";
   status: "in_progress";
+  paper_id?: string | null;
+  paper_title?: string | null;
+  total_points?: number | null;
+  sections?: ExamActiveSection[];
   created_at: string;
   expires_at: string | null;
   time_limit_minutes: number | null;
@@ -64,6 +81,15 @@ export interface ExamReportBreakdownItem {
   accuracy: number;
 }
 
+export interface ExamSectionScoreBreakdown {
+  section_id: string;
+  title: string;
+  question_type: string;
+  total_questions: number;
+  max_points: number;
+  earned_points: number;
+}
+
 export interface ExamReportItem {
   problem_id: string;
   order_index: number;
@@ -72,7 +98,13 @@ export interface ExamReportItem {
   options: Record<string, string> | null;
   difficulty_layer: number | null;
   source_priority: SourcePriority;
+  source_label?: string | null;
   knowledge_points: string[];
+  section_title?: string | null;
+  max_points?: number;
+  earned_points?: number;
+  is_score_overridden?: boolean;
+  needs_manual_grading?: boolean;
   user_answer: string | null;
   is_correct: boolean | null;
   answered_at: string | null;
@@ -85,6 +117,10 @@ export interface ExamReport {
   course_id: string;
   kind: "exam";
   status: "completed" | "abandoned";
+  paper_title?: string | null;
+  total_points?: number | null;
+  earned_points?: number | null;
+  by_section?: ExamSectionScoreBreakdown[];
   created_at: string;
   completed_at: string | null;
   expires_at: string | null;
@@ -107,6 +143,9 @@ export interface ExamHistoryItem {
   id: string;
   course_id: string;
   status: "completed" | "abandoned";
+  paper_title?: string | null;
+  total_points?: number | null;
+  earned_points?: number | null;
   created_at: string;
   completed_at: string | null;
   time_limit_minutes: number | null;
@@ -167,5 +206,15 @@ export async function abandonExam(
 ): Promise<{ id: string; status: string }> {
   return request(`/exams/rounds/${roundId}/abandon`, {
     method: "POST",
+  });
+}
+
+export async function overrideExamScores(
+  roundId: string,
+  overrides: { problem_id: string; earned_points: number }[],
+): Promise<ExamReport> {
+  return request(`/exams/rounds/${roundId}/scores`, {
+    method: "PATCH",
+    body: JSON.stringify({ overrides }),
   });
 }

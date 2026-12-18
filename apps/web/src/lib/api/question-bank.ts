@@ -30,6 +30,7 @@ export interface QuestionBankItem {
   source: string | null;
   source_category: "imported" | "ai_generated";
   source_priority: SourcePriority;
+  source_label?: string | null;
   source_weight: number;
   bank_status: BankStatus;
   is_daily_eligible: boolean;
@@ -88,6 +89,27 @@ export interface PullForConceptResponse {
   warnings: string[];
 }
 
+export interface SourceLabelItem {
+  label: string;
+  count: number;
+}
+
+export async function listSourceLabels(
+  courseId: string,
+): Promise<{ course_id: string; labels: SourceLabelItem[] }> {
+  return request(`/question-bank/${courseId}/source-labels`);
+}
+
+export async function createSourceLabel(
+  courseId: string,
+  label: string,
+): Promise<{ label: string; created: boolean; labels: SourceLabelItem[] }> {
+  return request(`/question-bank/${courseId}/source-labels`, {
+    method: "POST",
+    body: JSON.stringify({ label }),
+  });
+}
+
 export async function getQuestionBankSummary(courseId: string): Promise<QuestionBankSummary> {
   return request(`/question-bank/${courseId}/summary`);
 }
@@ -101,6 +123,7 @@ export async function listQuestionBank(
     questionType?: string;
     difficultyLayer?: number;
     sourcePriority?: "all" | SourcePriority;
+    sourceLabel?: string;
     unclassifiedOnly?: boolean;
     missingSolutionOnly?: boolean;
     includeStaging?: boolean;
@@ -124,6 +147,9 @@ export async function listQuestionBank(
   }
   if (params?.sourcePriority && params.sourcePriority !== "all") {
     search.set("source_priority", params.sourcePriority);
+  }
+  if (params?.sourceLabel && params.sourceLabel.trim()) {
+    search.set("source_label", params.sourceLabel.trim());
   }
   if (params?.unclassifiedOnly) search.set("unclassified_only", "true");
   if (params?.missingSolutionOnly) search.set("missing_solution_only", "true");

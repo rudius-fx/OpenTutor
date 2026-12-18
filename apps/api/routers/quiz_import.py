@@ -36,6 +36,7 @@ from services.practice.importer import (
     import_practice_problems,
 )
 from services.practice.note_coverage import check_course_note_coverage
+from services.practice.source_policy import register_course_source_label
 
 router = APIRouter()
 
@@ -88,7 +89,7 @@ async def import_problems(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, body.course_id, user_id=user.id)
+    course = await get_course_or_404(db, body.course_id, user_id=user.id)
     result = await import_practice_problems(
         db,
         course_id=body.course_id,
@@ -103,8 +104,12 @@ async def import_problems(
         use_llm_parser=body.use_llm_parser,
         auto_complete_solutions=body.auto_complete_solutions,
         source_priority=body.source_priority or "exercise",
+        source_label=body.source_label,
     )
-    if not body.dry_run and result.created_count > 0:
+    label_registered = False
+    if not body.dry_run and body.source_label:
+        label_registered = register_course_source_label(course, body.source_label)
+    if not body.dry_run and (result.created_count > 0 or label_registered):
         await db.commit()
     return _serialize_import_result(result)
 
@@ -126,10 +131,11 @@ async def import_problems_file(
     use_llm_parser: bool = Form(default=True),
     auto_complete_solutions: bool = Form(default=True),
     source_priority: Literal["past_exam", "predicted", "mock", "exercise", "ai_generated"] = Form(default="exercise"),
+    source_label: str | None = Form(default=None),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, course_id, user_id=user.id)
+    course = await get_course_or_404(db, course_id, user_id=user.id)
     data = await _read_upload_bounded(file)
     raw_text, format_hint = await extract_text_from_upload_bytes(file.filename, data)
     result = await import_practice_problems(
@@ -145,9 +151,13 @@ async def import_problems_file(
         use_llm_parser=use_llm_parser,
         auto_complete_solutions=auto_complete_solutions,
         source_priority=source_priority,
+        source_label=source_label,
         filename=file.filename,
     )
-    if not dry_run and result.created_count > 0:
+    label_registered = False
+    if not dry_run and source_label:
+        label_registered = register_course_source_label(course, source_label)
+    if not dry_run and (result.created_count > 0 or label_registered):
         await db.commit()
     return _serialize_import_result(result)
 

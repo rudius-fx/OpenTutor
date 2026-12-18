@@ -32,10 +32,13 @@ from services.practice.source_policy import (
     extract_note_coverage,
     is_daily_eligible_priority,
     is_imported_problem,
+    normalize_source_label,
     problem_bank_status,
     problem_source_category,
+    problem_source_label,
     problem_source_priority,
     problem_source_weight,
+    register_course_source_label,
 )
 
 DEFAULT_TYPE_ORDER: tuple[str, ...] = (
@@ -140,6 +143,7 @@ def _serialize_bank_item(
         "source": problem.source,
         "source_category": problem_source_category(problem.source),
         "source_priority": priority,
+        "source_label": problem_source_label(meta),
         "source_weight": problem_source_weight(problem.source, meta),
         "bank_status": bank_status,
         "is_daily_eligible": is_daily_eligible_priority(problem.source, meta),
@@ -174,6 +178,7 @@ async def list_question_bank(
     question_type: str | None = None,
     difficulty_layer: int | None = None,
     source_priority: str | None = None,
+    source_label: str | None = None,
     unclassified_only: bool = False,
     missing_solution_only: bool = False,
     include_staging: bool = False,
@@ -216,6 +221,7 @@ async def list_question_bank(
     chapter_titles = {cid: title for cid, title in chapter_rows}
 
     concept_canon = canonicalize_concept_name(concept) if concept else ""
+    label_filter = normalize_source_label(source_label) if source_label else None
     q_norm = (q or "").strip().lower()
 
     items: list[dict[str, Any]] = []
@@ -229,6 +235,11 @@ async def list_question_bank(
         prio = problem_source_priority(p.source, meta)
         if source_priority and source_priority != "all" and prio != source_priority:
             continue
+
+        if label_filter is not None:
+            p_label = problem_source_label(meta)
+            if not p_label or p_label.lower() != label_filter.lower():
+                continue
 
         if concept_canon:
             kps = extract_problem_concept_names(p.knowledge_points)
@@ -524,4 +535,71 @@ async def pull_problems_for_concept(
         "problem_ids": [str(p.id) for p in selected],
         "round": round_detail,
         "warnings": warnings,
+    }
+
+
+async def list_course_source_labels(
+    db: AsyncSession,
+    *,
+    course: Course,
+) -> list[dict[str, Any]]:
+    """聚合本课程出处标签目录（Course.metadata_['source_labels'] ∪ 活跃题目的去重 source_label）。"""
+    counts: dict[str, int] = {}
+    canonical_display: dict[str, str] = {}
+
+    # 1. 先加载课程已登记的预设/新建标签（保留用户规范拼写）
+    meta = course.metadata_ if isinstance(course.metadata_, dict) else {}
+    raw_registered = meta.get("source_labels")
+    if isinstance(raw_registered, list):
+        for item in raw_registered:
+            norm = normalize_source_label(item)
+            if norm:
+                key = norm.lower()
+                canonical_display.setdefault(key, norm)
+                counts.setdefault(key, 0)
+
+    # 2. 聚合当前课程未归档、非诊断题目的实际 source_label 题数
+    rows = (
+        await db.execute(
+            select(PracticeProblem.problem_metadata).where(
+                PracticeProblem.course_id == course.id,
+                PracticeProblem.is_archived.is_(False),
+                PracticeProblem.is_diagnostic.is_(False),
+            )
+        )
+    ).scalars().all()
+    for p_meta in rows:
+        lbl = problem_source_label(p_meta if isinstance(p_meta, dict) else None)
+        if not lbl:
+            continue
+        key = lbl.lower()
+        canonical_display.setdefault(key, lbl)
+        counts[key] = counts.get(key, 0) + 1
+
+    items = [
+        {"label": canonical_display[k], "count": counts[k]}
+        for k in canonical_display
+    ]
+    items.sort(key=lambda x: (-x["count"], x["label"].lower()))
+    return items
+
+
+async def create_course_source_label(
+    db: AsyncSession,
+    *,
+    course: Course,
+    label: str,
+) -> dict[str, Any]:
+    """新建并登记课程出处标签（幂等，若已存在则直接返回，仅 flush）。"""
+    cleaned = normalize_source_label(label)
+    if not cleaned:
+        raise ValidationError("Source label cannot be empty.")
+    created = register_course_source_label(course, cleaned)
+    if created:
+        await db.flush()
+    labels = await list_course_source_labels(db, course=course)
+    return {
+        "label": cleaned,
+        "created": created,
+        "labels": labels,
     }

@@ -29,6 +29,7 @@ from services.practice.source_policy import (
     VALID_COVERAGE_FILTER_STATUSES,
     VALID_SOURCE_PRIORITIES,
     is_daily_eligible_priority,
+    normalize_source_label,
     problem_coverage_status,
 )
 
@@ -212,6 +213,15 @@ async def update_problem_fields(
             raise ValidationError(f"Invalid source_priority '{payload.source_priority}'.")
         meta = dict(problem.problem_metadata or {})
         meta["source_priority"] = payload.source_priority
+        problem.problem_metadata = meta
+
+    if "source_label" in fields_set:
+        cleaned_label = normalize_source_label(payload.source_label)
+        meta = dict(problem.problem_metadata or {})
+        if cleaned_label:
+            meta["source_label"] = cleaned_label
+        else:
+            meta.pop("source_label", None)
         problem.problem_metadata = meta
 
     if "knowledge_points" in fields_set:

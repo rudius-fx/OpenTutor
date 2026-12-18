@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from libs.datetime_utils import as_utc
 from libs.exceptions import ConflictError, NotFoundError, ValidationError
 from models.content import CourseContentTree
+from models.generated_asset import GeneratedAsset
 from models.ingestion import WrongAnswer
 from models.knowledge_graph import KnowledgeNode
 from models.practice import PracticeProblem, PracticeResult
@@ -35,6 +36,11 @@ from services.loom_mastery import (
     extract_problem_concept_names,
     record_problem_concept_evidence,
 )
+from services.practice.exam_papers import (
+    ASSET_TYPE_EXAM_ROUND_META,
+    get_exam_paper_asset_or_404,
+    is_exam_paper_eligible_problem,
+)
 from services.practice.grading import grade_problem_answer
 from services.practice.quiz_rounds import (
     DEFAULT_ROUND_TTL_DAYS,
@@ -45,7 +51,9 @@ from services.practice.quiz_rounds import (
 from services.practice.source_policy import (
     SOURCE_PRIORITY_ORDER,
     SourcePriority,
+    normalize_source_label,
     problem_bank_status,
+    problem_source_label,
     problem_source_priority,
     promote_staging_problem_if_needed,
 )
@@ -84,6 +92,55 @@ def _compute_timed_out(round_obj: QuizRound, ref_time: datetime | None = None) -
     return check_dt > as_utc(round_obj.expires_at)
 
 
+async def _load_single_round_meta(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    round_id: uuid.UUID,
+) -> GeneratedAsset | None:
+    """并发安全读取单场考试的 exam_round_meta（按更新时间倒序取最新 1 条，永不抛 MultipleResultsFound）。"""
+    return (
+        await db.execute(
+            select(GeneratedAsset)
+            .where(
+                GeneratedAsset.user_id == user_id,
+                GeneratedAsset.asset_type == ASSET_TYPE_EXAM_ROUND_META,
+                GeneratedAsset.batch_id == round_id,
+                GeneratedAsset.is_archived.is_(False),
+            )
+            .order_by(GeneratedAsset.updated_at.desc(), GeneratedAsset.created_at.desc())
+            .limit(1)
+        )
+    ).scalars().first()
+
+
+async def _load_round_meta_map(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    round_ids: list[uuid.UUID],
+) -> dict[uuid.UUID, GeneratedAsset]:
+    """单条 IN 查询批量加载多场考试的 exam_round_meta（零 N+1）。"""
+    if not round_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(GeneratedAsset)
+            .where(
+                GeneratedAsset.user_id == user_id,
+                GeneratedAsset.asset_type == ASSET_TYPE_EXAM_ROUND_META,
+                GeneratedAsset.batch_id.in_(round_ids),
+                GeneratedAsset.is_archived.is_(False),
+            )
+            .order_by(GeneratedAsset.updated_at.desc(), GeneratedAsset.created_at.desc())
+        )
+    ).scalars().all()
+    out: dict[uuid.UUID, GeneratedAsset] = {}
+    for row in rows:
+        out.setdefault(row.batch_id, row)
+    return out
+
+
 async def _load_candidate_exam_problems(
     db: AsyncSession,
     *,
@@ -94,6 +151,7 @@ async def _load_candidate_exam_problems(
     question_types: list[str] | None = None,
     difficulty_layers: list[int] | None = None,
     source_priorities: list[SourcePriority] | None = None,
+    source_labels: list[str] | None = None,
     unanswered_only: bool = False,
 ) -> list[PracticeProblem]:
     """按多条件加载可用于模拟考试的正式可判题目列表。"""
@@ -151,6 +209,11 @@ async def _load_candidate_exam_problems(
             return []
 
     priority_set = set(source_priorities) if source_priorities else None
+    label_set = (
+        {normalize_source_label(x).lower() for x in source_labels if normalize_source_label(x)}
+        if source_labels
+        else None
+    )
 
     filtered: list[PracticeProblem] = []
     for prob in rows:
@@ -161,6 +224,10 @@ async def _load_candidate_exam_problems(
         prio = problem_source_priority(prob.source, prob.problem_metadata)
         if priority_set is not None and prio not in priority_set:
             continue
+        if label_set is not None:
+            p_lbl = problem_source_label(prob.problem_metadata)
+            if not p_lbl or p_lbl.lower() not in label_set:
+                continue
         if target_canonicals is not None:
             kps = extract_problem_concept_names(prob.knowledge_points)
             if not any(canonicalize_concept_name(kp) in target_canonicals for kp in kps):
@@ -268,6 +335,48 @@ async def _serialize_active_exam(
 
     node_ids = {p.content_node_id for _, p in rows if p.content_node_id is not None}
     chapter_titles = await _load_chapter_titles(db, round_obj.course_id, node_ids)
+    live_pid_set = {prob.id for _, prob in rows}
+
+    # 读取并按当前存活 QuizRoundItem 动态过滤大题快照与总分
+    meta_asset = await _load_single_round_meta(db, user_id=round_obj.user_id, round_id=round_obj.id)
+    meta_content = meta_asset.content if (meta_asset and isinstance(meta_asset.content, dict)) else {}
+    raw_sections = meta_content.get("sections") if isinstance(meta_content.get("sections"), list) else []
+    item_points_raw = meta_content.get("item_points") if isinstance(meta_content.get("item_points"), dict) else {}
+
+    active_sections: list[dict[str, Any]] = []
+    sec_by_pid: dict[uuid.UUID, tuple[str, str, float]] = {}
+    computed_total_points: float | None = None
+    if raw_sections:
+        total_pts_acc = 0.0
+        for s_idx, sec in enumerate(raw_sections, start=1):
+            if not isinstance(sec, dict):
+                continue
+            sid = str(sec.get("id") or f"sec-{s_idx}")
+            stitle = str(sec.get("title") or f"Section {s_idx}")
+            sqtype = str(sec.get("question_type") or "mc")
+            spts = round(float(sec.get("points_per_question", 1.0) or 1.0), 2)
+            kept_pids: list[uuid.UUID] = []
+            for raw_pid in sec.get("problem_ids") or []:
+                try:
+                    pid = uuid.UUID(str(raw_pid))
+                except ValueError:
+                    continue
+                if pid in live_pid_set:
+                    kept_pids.append(pid)
+                    pts_val = round(float(item_points_raw.get(str(pid), spts)), 2)
+                    sec_by_pid[pid] = (sid, stitle, pts_val)
+                    total_pts_acc += pts_val
+            if kept_pids:
+                active_sections.append(
+                    {
+                        "id": sid,
+                        "title": stitle,
+                        "question_type": sqtype,
+                        "points_per_question": spts,
+                        "problem_ids": kept_pids,
+                    }
+                )
+        computed_total_points = round(total_pts_acc, 2)
 
     time_limit_minutes = _derive_time_limit_minutes(round_obj)
     remaining_seconds: int | None = None
@@ -286,18 +395,29 @@ async def _serialize_active_exam(
             "options": prob.options if isinstance(prob.options, dict) else None,
             "difficulty_layer": prob.difficulty_layer,
             "source_priority": problem_source_priority(prob.source, prob.problem_metadata),
+            "source_label": problem_source_label(prob.problem_metadata),
             "knowledge_points": extract_problem_concept_names(prob.knowledge_points),
             "content_node_id": prob.content_node_id,
             "chapter_title": chapter_titles.get(prob.content_node_id) if prob.content_node_id else None,
+            "section_id": sec_by_pid[prob.id][0] if prob.id in sec_by_pid else None,
+            "section_title": sec_by_pid[prob.id][1] if prob.id in sec_by_pid else None,
+            "max_points": sec_by_pid[prob.id][2] if prob.id in sec_by_pid else None,
         }
         for item, prob in rows
     ]
+
+    raw_paper_id = meta_content.get("paper_id")
+    paper_id = uuid.UUID(str(raw_paper_id)) if raw_paper_id else None
 
     return {
         "id": round_obj.id,
         "course_id": round_obj.course_id,
         "kind": "exam",
         "status": "in_progress",
+        "paper_id": paper_id,
+        "paper_title": meta_content.get("paper_title"),
+        "total_points": computed_total_points,
+        "sections": active_sections,
         "created_at": as_utc(round_obj.created_at),
         "expires_at": as_utc(round_obj.expires_at) if round_obj.expires_at is not None else None,
         "time_limit_minutes": time_limit_minutes,
@@ -332,22 +452,76 @@ async def _serialize_exam_report(
         )
     ).all()
 
+    meta_asset = await _load_single_round_meta(db, user_id=round_obj.user_id, round_id=round_obj.id)
+    meta_content = meta_asset.content if (meta_asset and isinstance(meta_asset.content, dict)) else {}
+    raw_sections = meta_content.get("sections") if isinstance(meta_content.get("sections"), list) else []
+    item_points_raw = meta_content.get("item_points") if isinstance(meta_content.get("item_points"), dict) else {}
+    overrides_raw = meta_content.get("score_overrides") if isinstance(meta_content.get("score_overrides"), dict) else {}
+
+    sec_info_by_pid: dict[str, tuple[str, str, str, float]] = {}
+    for s_idx, sec in enumerate(raw_sections, start=1):
+        if not isinstance(sec, dict):
+            continue
+        sid = str(sec.get("id") or f"sec-{s_idx}")
+        stitle = str(sec.get("title") or f"Section {s_idx}")
+        sqtype = str(sec.get("question_type") or "mc")
+        spts = round(float(sec.get("points_per_question", 1.0) or 1.0), 2)
+        for raw_pid in sec.get("problem_ids") or []:
+            sec_info_by_pid[str(raw_pid)] = (sid, stitle, sqtype, spts)
+
     by_type: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     by_diff: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     by_prio: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     by_concept: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    sec_scores: dict[str, dict[str, Any]] = {}
 
     answered_count = 0
     correct_count = 0
+    total_points_acc = 0.0
+    earned_points_acc = 0.0
     items: list[dict[str, Any]] = []
 
     for item, prob in rows:
+        pid_str = str(prob.id)
         is_answered = item.answered_at is not None and bool((item.user_answer or "").strip())
         if is_answered:
             answered_count += 1
         is_ok = item.is_correct is True
         if is_ok:
             correct_count += 1
+
+        sec_tuple = sec_info_by_pid.get(pid_str)
+        max_pts = round(
+            float(item_points_raw.get(pid_str, sec_tuple[3] if sec_tuple else 1.0)),
+            2,
+        )
+        is_overridden = pid_str in overrides_raw
+        earned_pts = (
+            round(float(overrides_raw[pid_str]), 2)
+            if is_overridden
+            else (max_pts if is_ok else 0.0)
+        )
+        needs_manual = prob.question_type == "free_response" and not is_overridden
+
+        total_points_acc += max_pts
+        earned_points_acc += earned_pts
+
+        if sec_tuple is not None:
+            sid, stitle, sqtype, _ = sec_tuple
+            entry = sec_scores.setdefault(
+                sid,
+                {
+                    "section_id": sid,
+                    "title": stitle,
+                    "question_type": sqtype,
+                    "total_questions": 0,
+                    "max_points": 0.0,
+                    "earned_points": 0.0,
+                },
+            )
+            entry["total_questions"] += 1
+            entry["max_points"] = round(entry["max_points"] + max_pts, 2)
+            entry["earned_points"] = round(entry["earned_points"] + earned_pts, 2)
 
         prio = problem_source_priority(prob.source, prob.problem_metadata)
         kps = extract_problem_concept_names(prob.knowledge_points)
@@ -375,7 +549,13 @@ async def _serialize_exam_report(
                 "options": prob.options if isinstance(prob.options, dict) else None,
                 "difficulty_layer": prob.difficulty_layer,
                 "source_priority": prio,
+                "source_label": problem_source_label(prob.problem_metadata),
                 "knowledge_points": kps,
+                "section_title": sec_tuple[1] if sec_tuple else None,
+                "max_points": max_pts,
+                "earned_points": earned_pts,
+                "is_score_overridden": is_overridden,
+                "needs_manual_grading": needs_manual,
                 "user_answer": item.user_answer,
                 "is_correct": item.is_correct,
                 "answered_at": as_utc(item.answered_at) if item.answered_at is not None else None,
@@ -389,12 +569,22 @@ async def _serialize_exam_report(
 
     ordered_prio = {k: by_prio[k] for k in SOURCE_PRIORITY_ORDER if k in by_prio}
     ordered_diff = {k: by_diff[k] for k in ("1", "2", "3") if k in by_diff}
+    by_section = [
+        sec_scores[str(sec.get("id") or f"sec-{idx}")]
+        for idx, sec in enumerate(raw_sections, start=1)
+        if isinstance(sec, dict) and str(sec.get("id") or f"sec-{idx}") in sec_scores
+    ]
+    has_scoring = meta_asset is not None
 
     return {
         "id": round_obj.id,
         "course_id": round_obj.course_id,
         "kind": "exam",
         "status": round_obj.status,
+        "paper_title": meta_content.get("paper_title"),
+        "total_points": round(total_points_acc, 2) if has_scoring else None,
+        "earned_points": round(earned_points_acc, 2) if has_scoring else None,
+        "by_section": by_section,
         "created_at": as_utc(round_obj.created_at),
         "completed_at": as_utc(round_obj.completed_at) if round_obj.completed_at is not None else None,
         "expires_at": as_utc(round_obj.expires_at) if round_obj.expires_at is not None else None,
@@ -427,6 +617,7 @@ async def preview_exam_pool(
     question_types: list[str] | None = None,
     difficulty_layers: list[int] | None = None,
     source_priorities: list[SourcePriority] | None = None,
+    source_labels: list[str] | None = None,
     unanswered_only: bool = False,
 ) -> dict[str, Any]:
     """预览符合筛选条件的模拟考试题池分布。"""
@@ -439,6 +630,7 @@ async def preview_exam_pool(
         question_types=question_types,
         difficulty_layers=difficulty_layers,
         source_priorities=source_priorities,
+        source_labels=source_labels,
         unanswered_only=unanswered_only,
     )
 
@@ -472,6 +664,7 @@ async def start_exam_round(
     question_types: list[str] | None = None,
     difficulty_layers: list[int] | None = None,
     source_priorities: list[SourcePriority] | None = None,
+    source_labels: list[str] | None = None,
     unanswered_only: bool = False,
     total_count: int = 20,
     difficulty_quotas: dict[str, int] | None = None,
@@ -515,6 +708,7 @@ async def start_exam_round(
         question_types=question_types,
         difficulty_layers=difficulty_layers,
         source_priorities=source_priorities,
+        source_labels=source_labels,
         unanswered_only=unanswered_only,
     )
     selected = _select_problems_for_exam(
@@ -669,6 +863,10 @@ async def submit_exam_round(
 
     for _, prob in rows:
         raw_ans = answer_map.get(prob.id, "")
+        if prob.question_type == "free_response":
+            # 解答/计算题跳过自动判分，交卷后由用户手动调分
+            graded_by_pid[prob.id] = (raw_ans, False, [])
+            continue
         if not raw_ans.strip():
             graded_by_pid[prob.id] = ("", False, [])
             continue
@@ -816,6 +1014,8 @@ async def list_exam_history(
     for it in items:
         by_round[it.round_id].append(it)
 
+    meta_by_round = await _load_round_meta_map(db, user_id=user_id, round_ids=round_ids)
+
     out: list[dict[str, Any]] = []
     for r in rounds:
         r_items = by_round.get(r.id, [])
@@ -825,11 +1025,37 @@ async def list_exam_history(
         )
         correct = sum(1 for it in r_items if it.is_correct is True)
         acc = round((correct / total) * 100.0, 1) if total > 0 else 0.0
+
+        meta_asset = meta_by_round.get(r.id)
+        paper_title: str | None = None
+        total_points: float | None = None
+        earned_points: float | None = None
+        if meta_asset is not None and isinstance(meta_asset.content, dict):
+            mc = meta_asset.content
+            paper_title = mc.get("paper_title")
+            item_pts = mc.get("item_points") if isinstance(mc.get("item_points"), dict) else {}
+            overrides = mc.get("score_overrides") if isinstance(mc.get("score_overrides"), dict) else {}
+            t_pts = 0.0
+            e_pts = 0.0
+            for it in r_items:
+                p_str = str(it.problem_id)
+                mp = float(item_pts.get(p_str, 1.0))
+                t_pts += mp
+                if p_str in overrides:
+                    e_pts += float(overrides[p_str])
+                elif it.is_correct is True:
+                    e_pts += mp
+            total_points = round(t_pts, 2)
+            earned_points = round(e_pts, 2)
+
         out.append(
             {
                 "id": r.id,
                 "course_id": r.course_id,
                 "status": r.status,
+                "paper_title": paper_title,
+                "total_points": total_points,
+                "earned_points": earned_points,
                 "created_at": as_utc(r.created_at),
                 "completed_at": as_utc(r.completed_at) if r.completed_at is not None else None,
                 "time_limit_minutes": _derive_time_limit_minutes(r),
@@ -885,3 +1111,254 @@ async def abandon_exam_round(
     if round_obj is None:
         raise NotFoundError("Exam round not found")
     return await abandon_quiz_round(db, user_id=user_id, round_id=round_id)
+
+
+async def start_exam_from_paper(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    paper_id: uuid.UUID,
+    replace_active_exam: bool = False,
+    duration_minutes: int | None = None,
+) -> dict[str, Any]:
+    """基于试卷库试卷开启仿真模拟考试（仅用存活且有效题重建大题快照，放开 free_response）。"""
+    paper = await get_exam_paper_asset_or_404(db, user_id=user_id, paper_id=paper_id)
+    course_id = paper.course_id
+    if course_id is None:
+        raise NotFoundError("Paper is not bound to a course")
+
+    await expire_stale_rounds(
+        db,
+        user_id=user_id,
+        course_id=course_id,
+        kind="exam",
+        grace_seconds=EXAM_GRACE_SECONDS,
+    )
+
+    existing = (
+        await db.execute(
+            select(QuizRound)
+            .where(
+                QuizRound.user_id == user_id,
+                QuizRound.course_id == course_id,
+                QuizRound.kind == "exam",
+                QuizRound.status == "in_progress",
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    if existing is not None:
+        if not replace_active_exam:
+            raise ConflictError(
+                "An active exam round already exists for this course; resume or abandon it first."
+            )
+        existing.status = "abandoned"
+        await db.flush()
+
+    content = paper.content if isinstance(paper.content, dict) else {}
+    raw_sections = content.get("sections") if isinstance(content.get("sections"), list) else []
+
+    all_pids: list[uuid.UUID] = []
+    for sec in raw_sections:
+        if not isinstance(sec, dict):
+            continue
+        for raw_pid in sec.get("problem_ids") or []:
+            try:
+                all_pids.append(uuid.UUID(str(raw_pid)))
+            except ValueError:
+                continue
+
+    prob_rows = (
+        (
+            await db.execute(
+                select(PracticeProblem).where(
+                    PracticeProblem.course_id == course_id,
+                    PracticeProblem.id.in_(list(dict.fromkeys(all_pids))),
+                    PracticeProblem.is_archived.is_(False),
+                )
+            )
+        )
+        .scalars()
+        .all()
+        if all_pids
+        else []
+    )
+    valid_by_id = {p.id: p for p in prob_rows if is_exam_paper_eligible_problem(p)}
+
+    ordered_problems: list[PracticeProblem] = []
+    seen_pids: set[uuid.UUID] = set()
+    snapshot_sections: list[dict[str, Any]] = []
+    item_points: dict[str, float] = {}
+    total_points = 0.0
+
+    for idx, sec in enumerate(raw_sections, start=1):
+        if not isinstance(sec, dict):
+            continue
+        pts = round(float(sec.get("points_per_question", 1.0) or 1.0), 2)
+        sec_pids: list[str] = []
+        for raw_pid in sec.get("problem_ids") or []:
+            try:
+                pid = uuid.UUID(str(raw_pid))
+            except ValueError:
+                continue
+            if pid in seen_pids or pid not in valid_by_id:
+                continue
+            seen_pids.add(pid)
+            ordered_problems.append(valid_by_id[pid])
+            sec_pids.append(str(pid))
+            item_points[str(pid)] = pts
+            total_points += pts
+        if sec_pids:
+            snapshot_sections.append(
+                {
+                    "id": str(sec.get("id") or f"sec-{idx}"),
+                    "title": str(sec.get("title") or f"Section {idx}"),
+                    "question_type": str(sec.get("question_type") or "mc"),
+                    "points_per_question": pts,
+                    "problem_ids": sec_pids,
+                }
+            )
+
+    if not ordered_problems:
+        raise ValidationError("No active exam-eligible problems remain in this paper.")
+
+    effective_duration = (
+        duration_minutes if duration_minutes is not None else content.get("duration_minutes")
+    )
+    now_utc = datetime.now(timezone.utc)
+    expires_at = (
+        now_utc + timedelta(minutes=int(effective_duration))
+        if effective_duration is not None
+        else now_utc + timedelta(days=DEFAULT_ROUND_TTL_DAYS)
+    )
+
+    round_obj = QuizRound(
+        id=uuid.uuid4(),
+        user_id=user_id,
+        course_id=course_id,
+        content_node_id=None,
+        kind="exam",
+        status="in_progress",
+        created_at=now_utc,
+        expires_at=expires_at,
+    )
+    db.add(round_obj)
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise ConflictError(
+            "An active exam round already exists for this course; resume or abandon it first."
+        ) from exc
+
+    for idx, prob in enumerate(ordered_problems):
+        db.add(
+            QuizRoundItem(
+                id=uuid.uuid4(),
+                round_id=round_obj.id,
+                problem_id=prob.id,
+                order_index=idx,
+            )
+        )
+
+    meta_asset = GeneratedAsset(
+        id=uuid.uuid4(),
+        user_id=user_id,
+        course_id=course_id,
+        asset_type=ASSET_TYPE_EXAM_ROUND_META,
+        title=paper.title,
+        content={
+            "paper_id": str(paper.id),
+            "paper_title": paper.title,
+            "total_points": round(total_points, 2),
+            "sections": snapshot_sections,
+            "item_points": item_points,
+            "score_overrides": {},
+        },
+        metadata_={"paper_id": str(paper.id)},
+        batch_id=round_obj.id,
+        version=1,
+        is_archived=False,
+    )
+    db.add(meta_asset)
+    await db.flush()
+    return await _serialize_active_exam(db, round_obj, now_utc=now_utc)
+
+
+async def override_exam_round_scores(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    round_id: uuid.UUID,
+    overrides: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """交卷后手动调整单题得分（仅更新成绩单分值汇总，绝不回写 is_correct / PracticeResult / FSRS / ConceptMastery）。"""
+    round_obj = (
+        await db.execute(
+            select(QuizRound).where(
+                QuizRound.id == round_id,
+                QuizRound.user_id == user_id,
+                QuizRound.kind == "exam",
+            )
+        )
+    ).scalar_one_or_none()
+    if round_obj is None:
+        raise NotFoundError("Exam round not found")
+    if round_obj.status != "completed":
+        raise ConflictError("Scores can only be adjusted for completed exam rounds.")
+
+    round_items = (
+        await db.execute(
+            select(QuizRoundItem).where(QuizRoundItem.round_id == round_obj.id)
+        )
+    ).scalars().all()
+    valid_pids = {it.problem_id for it in round_items}
+
+    meta_asset = await _load_single_round_meta(db, user_id=user_id, round_id=round_obj.id)
+    if meta_asset is None:
+        item_pts = {str(it.problem_id): 1.0 for it in round_items}
+        meta_asset = GeneratedAsset(
+            id=uuid.uuid4(),
+            user_id=user_id,
+            course_id=round_obj.course_id,
+            asset_type=ASSET_TYPE_EXAM_ROUND_META,
+            title="Mock Exam",
+            content={
+                "paper_id": None,
+                "paper_title": None,
+                "total_points": float(len(round_items)),
+                "sections": [],
+                "item_points": item_pts,
+                "score_overrides": {},
+            },
+            metadata_={},
+            batch_id=round_obj.id,
+            version=1,
+            is_archived=False,
+        )
+        db.add(meta_asset)
+        await db.flush()
+
+    content = dict(meta_asset.content) if isinstance(meta_asset.content, dict) else {}
+    item_points = dict(content.get("item_points") or {})
+    score_overrides = dict(content.get("score_overrides") or {})
+
+    for entry in overrides:
+        pid = entry["problem_id"]
+        if pid not in valid_pids:
+            raise ValidationError(f"Problem '{pid}' does not belong to this exam round.")
+        pid_str = str(pid)
+        max_pts = float(item_points.get(pid_str, 1.0))
+        earned = round(float(entry["earned_points"]), 2)
+        if earned < 0.0 or earned > max_pts + 1e-6:
+            raise ValidationError(
+                f"earned_points ({earned}) must be between 0 and max_points ({max_pts})."
+            )
+        score_overrides[pid_str] = min(earned, max_pts)
+
+    content["score_overrides"] = score_overrides
+    meta_asset.content = content
+    meta_asset.version = (meta_asset.version or 1) + 1
+    await db.flush()
+    return await _serialize_exam_report(db, round_obj)

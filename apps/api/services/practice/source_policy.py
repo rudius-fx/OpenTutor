@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 SourceCategory = Literal["imported", "ai_generated"]
@@ -182,3 +183,49 @@ def problem_coverage_status(metadata: dict[str, Any] | None) -> CoverageFilterSt
     if coverage is None:
         return "unchecked"
     return coverage["status"]
+
+
+MAX_SOURCE_LABEL_LENGTH = 80
+MAX_COURSE_SOURCE_LABELS = 200
+
+
+def normalize_source_label(value: Any) -> str | None:
+    """规范化具体出处标签（如「2026年408真题」）：去首尾空白、折叠连续空白、限长 80。"""
+    if value is None:
+        return None
+    cleaned = re.sub(r"\s+", " ", str(value)).strip()
+    if not cleaned:
+        return None
+    return cleaned[:MAX_SOURCE_LABEL_LENGTH]
+
+
+def problem_source_label(metadata: dict[str, Any] | None = None) -> str | None:
+    """读取题目 metadata 中的具体出处标签。"""
+    if not isinstance(metadata, dict):
+        return None
+    return normalize_source_label(metadata.get("source_label"))
+
+
+def register_course_source_label(course: Any, label: Any) -> bool:
+    """将新出处标签登记到 Course.metadata_['source_labels']（构造新 dict，幂等去重）。"""
+    cleaned = normalize_source_label(label)
+    if not cleaned:
+        return False
+    old_meta = dict(getattr(course, "metadata_", None) or {})
+    raw_list = old_meta.get("source_labels")
+    existing: list[str] = []
+    seen_lower: set[str] = set()
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            norm = normalize_source_label(item)
+            if norm and norm.lower() not in seen_lower:
+                seen_lower.add(norm.lower())
+                existing.append(norm)
+    if cleaned.lower() in seen_lower:
+        return False
+    if len(existing) >= MAX_COURSE_SOURCE_LABELS:
+        return False
+    existing.append(cleaned)
+    old_meta["source_labels"] = existing
+    course.metadata_ = old_meta
+    return True

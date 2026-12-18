@@ -910,6 +910,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/exams/papers/{paper_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get exam paper detail */
+        get: operations["fetch_exam_paper_api_exams_papers__paper_id__get"];
+        put?: never;
+        post?: never;
+        /** Archive an exam paper (keeps question bank problems) */
+        delete: operations["remove_exam_paper_api_exams_papers__paper_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update an exam paper (title, sections, points, problems) */
+        patch: operations["patch_exam_paper_api_exams_papers__paper_id__patch"];
+        trace?: never;
+    };
+    "/api/exams/papers/{paper_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export an exam paper as Markdown */
+        get: operations["export_paper_markdown_api_exams_papers__paper_id__export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exams/papers/{paper_id}/fill-gaps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Fill missing section gaps in an exam paper via AI */
+        post: operations["fill_paper_gaps_api_exams_papers__paper_id__fill_gaps_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exams/papers/{paper_id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start a mock exam session from a saved paper */
+        post: operations["start_from_paper_api_exams_papers__paper_id__start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/exams/rounds/{round_id}": {
         parameters: {
             query?: never;
@@ -947,6 +1017,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/exams/rounds/{round_id}/scores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Manually adjust per-question earned points for a completed exam */
+        patch: operations["patch_exam_round_scores_api_exams_rounds__round_id__scores_patch"];
+        trace?: never;
+    };
     "/api/exams/rounds/{round_id}/submit": {
         parameters: {
             query?: never;
@@ -965,6 +1052,24 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/exams/templates/{template_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Archive an exam template */
+        delete: operations["remove_exam_template_api_exams_templates__template_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update an exam template */
+        patch: operations["patch_exam_template_api_exams_templates__template_id__patch"];
         trace?: never;
     };
     "/api/exams/{course_id}/active": {
@@ -1001,6 +1106,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/exams/{course_id}/papers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List saved exam papers for a course */
+        get: operations["fetch_exam_papers_api_exams__course_id__papers_get"];
+        put?: never;
+        /** Create an exam paper manually from question bank problems */
+        post: operations["create_course_manual_paper_api_exams__course_id__papers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exams/{course_id}/papers/generate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Batch generate 1-10 parallel exam papers from a template */
+        post: operations["generate_course_papers_api_exams__course_id__papers_generate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exams/{course_id}/papers/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import a complete exam paper from text/JSON/CSV/Markdown */
+        post: operations["import_course_exam_paper_api_exams__course_id__papers_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exams/{course_id}/papers/import-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import a complete exam paper from an uploaded file (PDF/DOCX/MD/JSON/CSV/TXT) */
+        post: operations["import_course_exam_paper_file_api_exams__course_id__papers_import_file_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/exams/{course_id}/preview": {
         parameters: {
             query?: never;
@@ -1010,7 +1184,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Preview eligible problems for a mock exam */
+        /** Preview eligible problems for a free-form mock exam */
         post: operations["preview_exam_api_exams__course_id__preview_post"];
         delete?: never;
         options?: never;
@@ -1027,8 +1201,26 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Start a mock exam round */
+        /** Start a free-form mock exam round */
         post: operations["start_exam_api_exams__course_id__start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exams/{course_id}/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List exam templates for a course */
+        get: operations["fetch_exam_templates_api_exams__course_id__templates_get"];
+        put?: never;
+        /** Create an exam template for a course */
+        post: operations["create_course_exam_template_api_exams__course_id__templates_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2455,6 +2647,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/question-bank/{course_id}/source-labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List course source labels with problem counts */
+        get: operations["question_bank_source_labels_api_question_bank__course_id__source_labels_get"];
+        put?: never;
+        /** Create or register a course source label */
+        post: operations["question_bank_create_source_label_api_question_bank__course_id__source_labels_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/question-bank/{course_id}/summary": {
         parameters: {
             query?: never;
@@ -3837,6 +4047,38 @@ export interface components {
             /** Events */
             events?: components["schemas"]["BlockEvent"][];
         };
+        /** Body_import_course_exam_paper_file_api_exams__course_id__papers_import_file_post */
+        Body_import_course_exam_paper_file_api_exams__course_id__papers_import_file_post: {
+            /**
+             * Auto Complete Solutions
+             * @default true
+             */
+            auto_complete_solutions: boolean;
+            /**
+             * Duration Minutes
+             * @default 120
+             */
+            duration_minutes: number | null;
+            /** File */
+            file: string;
+            /** Section Points Json */
+            section_points_json?: string | null;
+            /** Source Label */
+            source_label?: string | null;
+            /**
+             * Source Priority
+             * @default past_exam
+             * @enum {string}
+             */
+            source_priority: "past_exam" | "predicted" | "mock" | "exercise" | "ai_generated";
+            /** Title */
+            title: string;
+            /**
+             * Use Llm Parser
+             * @default true
+             */
+            use_llm_parser: boolean;
+        };
         /** Body_import_problems_file_api_quiz_import_file_post */
         Body_import_problems_file_api_quiz_import_file_post: {
             /**
@@ -3874,6 +4116,8 @@ export interface components {
              * @default true
              */
             skip_duplicates: boolean;
+            /** Source Label */
+            source_label?: string | null;
             /**
              * Source Priority
              * @default exercise
@@ -4087,6 +4331,19 @@ export interface components {
              * Format: uuid
              */
             target_concept_id: string;
+        };
+        /**
+         * ConceptQuotaSpec
+         * @description 大题内单个必考知识点的子配额。
+         */
+        ConceptQuotaSpec: {
+            /**
+             * Concept Id
+             * Format: uuid
+             */
+            concept_id: string;
+            /** Count */
+            count: number;
         };
         /** ConceptRenameRequest */
         ConceptRenameRequest: {
@@ -4320,6 +4577,11 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** CreateSourceLabelRequest */
+        CreateSourceLabelRequest: {
+            /** Label */
+            label: string;
+        };
         /** DeriveResponse */
         DeriveResponse: {
             /**
@@ -4437,6 +4699,22 @@ export interface components {
             status: string;
         };
         /**
+         * ExamActiveSection
+         * @description 进行中考场的大题分组。
+         */
+        ExamActiveSection: {
+            /** Id */
+            id: string;
+            /** Points Per Question */
+            points_per_question: number;
+            /** Problem Ids */
+            problem_ids?: string[];
+            /** Question Type */
+            question_type: string;
+            /** Title */
+            title: string;
+        };
+        /**
          * ExamAnswerItem
          * @description 交卷单题作答。
          */
@@ -4465,6 +4743,8 @@ export interface components {
             difficulty_layers?: number[] | null;
             /** Question Types */
             question_types?: string[] | null;
+            /** Source Labels */
+            source_labels?: string[] | null;
             /** Source Priorities */
             source_priorities?: ("past_exam" | "predicted" | "mock" | "exercise" | "ai_generated")[] | null;
             /**
@@ -4496,6 +4776,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Earned Points */
+            earned_points?: number | null;
             /** Elapsed Seconds */
             elapsed_seconds?: number | null;
             /**
@@ -4503,6 +4785,8 @@ export interface components {
              * Format: uuid
              */
             id: string;
+            /** Paper Title */
+            paper_title?: string | null;
             /**
              * Status
              * @enum {string}
@@ -4512,6 +4796,342 @@ export interface components {
             time_limit_minutes?: number | null;
             /** Total Count */
             total_count: number;
+            /** Total Points */
+            total_points?: number | null;
+        };
+        /**
+         * ExamPaperCreateRequest
+         * @description 手动从题库拼卷请求。
+         */
+        ExamPaperCreateRequest: {
+            /**
+             * Duration Minutes
+             * @default 120
+             */
+            duration_minutes: number | null;
+            /** Sections */
+            sections: components["schemas"]["ExamPaperSectionInput"][];
+            /** Source Label */
+            source_label?: string | null;
+            /** Source Priority */
+            source_priority?: ("past_exam" | "predicted" | "mock" | "exercise" | "ai_generated") | null;
+            /** Title */
+            title: string;
+        };
+        /**
+         * ExamPaperDetailResponse
+         * @description 试卷详情响应。
+         */
+        ExamPaperDetailResponse: {
+            /**
+             * Course Id
+             * Format: uuid
+             */
+            course_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Duration Minutes */
+            duration_minutes?: number | null;
+            /**
+             * Gap Total
+             * @default 0
+             */
+            gap_total: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "template_generated" | "imported" | "manual";
+            /**
+             * Section Count
+             * @default 0
+             */
+            section_count: number;
+            /** Sections */
+            sections?: components["schemas"]["ExamPaperSectionView"][];
+            /** Source Label */
+            source_label?: string | null;
+            /** Source Priority */
+            source_priority?: ("past_exam" | "predicted" | "mock" | "exercise" | "ai_generated") | null;
+            /** Template Id */
+            template_id?: string | null;
+            /** Title */
+            title: string;
+            /** Total Points */
+            total_points: number;
+            /** Total Questions */
+            total_questions: number;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Warnings */
+            warnings?: string[];
+        };
+        /**
+         * ExamPaperExportResponse
+         * @description 试卷 Markdown 导出响应。
+         */
+        ExamPaperExportResponse: {
+            /** Filename */
+            filename: string;
+            /** Include Answers */
+            include_answers: boolean;
+            /** Markdown */
+            markdown: string;
+            /**
+             * Paper Id
+             * Format: uuid
+             */
+            paper_id: string;
+        };
+        /**
+         * ExamPaperGenerateRequest
+         * @description 按模板批量生成 1-10 套平行卷请求。
+         */
+        ExamPaperGenerateRequest: {
+            /**
+             * Count
+             * @default 1
+             */
+            count: number;
+            /**
+             * Shortage Strategy
+             * @default mark_gap
+             * @enum {string}
+             */
+            shortage_strategy: "mark_gap" | "ai_fill" | "allow_reuse";
+            /**
+             * Template Id
+             * Format: uuid
+             */
+            template_id: string;
+            /** Title Prefix */
+            title_prefix?: string | null;
+            /**
+             * Unanswered Only
+             * @default false
+             */
+            unanswered_only: boolean;
+        };
+        /**
+         * ExamPaperGenerateResponse
+         * @description 批量生成平行卷响应。
+         */
+        ExamPaperGenerateResponse: {
+            /**
+             * Generated Ai Problems
+             * @default 0
+             */
+            generated_ai_problems: number;
+            /** Papers */
+            papers: components["schemas"]["ExamPaperSummaryResponse"][];
+            /** Warnings */
+            warnings?: string[];
+        };
+        /**
+         * ExamPaperImportRequest
+         * @description 整卷导入入试卷库（JSON / Markdown / 纯文本）请求。
+         */
+        ExamPaperImportRequest: {
+            /**
+             * Auto Complete Solutions
+             * @default true
+             */
+            auto_complete_solutions: boolean;
+            /**
+             * Duration Minutes
+             * @default 120
+             */
+            duration_minutes: number | null;
+            /**
+             * Input Format
+             * @default auto
+             * @enum {string}
+             */
+            input_format: "auto" | "json" | "csv" | "text";
+            /** Raw Text */
+            raw_text: string;
+            /** Section Points By Type */
+            section_points_by_type?: {
+                [key: string]: number;
+            } | null;
+            /** Source Label */
+            source_label?: string | null;
+            /**
+             * Source Priority
+             * @default past_exam
+             * @enum {string}
+             */
+            source_priority: "past_exam" | "predicted" | "mock" | "exercise" | "ai_generated";
+            /** Title */
+            title: string;
+            /**
+             * Use Llm Parser
+             * @default true
+             */
+            use_llm_parser: boolean;
+        };
+        /**
+         * ExamPaperProblemPreview
+         * @description 试卷详情中的单题摘要（默认隐藏答案解析）。
+         */
+        ExamPaperProblemPreview: {
+            /** Difficulty Layer */
+            difficulty_layer?: number | null;
+            /**
+             * Is Archived
+             * @default false
+             */
+            is_archived: boolean;
+            /** Knowledge Points */
+            knowledge_points?: string[];
+            /** Points */
+            points: number;
+            /**
+             * Problem Id
+             * Format: uuid
+             */
+            problem_id: string;
+            /** Question */
+            question: string;
+            /** Question Type */
+            question_type: string;
+            /** Source Label */
+            source_label?: string | null;
+            /**
+             * Source Priority
+             * @enum {string}
+             */
+            source_priority: "past_exam" | "predicted" | "mock" | "exercise" | "ai_generated";
+        };
+        /**
+         * ExamPaperSectionInput
+         * @description 手动拼卷或微调试卷的大题输入。
+         */
+        ExamPaperSectionInput: {
+            /** Concept Ids */
+            concept_ids?: string[];
+            /** Id */
+            id?: string | null;
+            /**
+             * Points Per Question
+             * @default 2
+             */
+            points_per_question: number;
+            /** Problem Ids */
+            problem_ids?: string[];
+            /**
+             * Question Type
+             * @default mc
+             */
+            question_type: string;
+            /** Target Count */
+            target_count?: number | null;
+            /** Title */
+            title: string;
+        };
+        /**
+         * ExamPaperSectionView
+         * @description 试卷大题视图。
+         */
+        ExamPaperSectionView: {
+            /** Concept Ids */
+            concept_ids?: string[];
+            /** Gap Count */
+            gap_count: number;
+            /** Id */
+            id: string;
+            /** Points Per Question */
+            points_per_question: number;
+            /** Problem Ids */
+            problem_ids?: string[];
+            /** Problems */
+            problems?: components["schemas"]["ExamPaperProblemPreview"][];
+            /** Question Type */
+            question_type: string;
+            /** Target Count */
+            target_count: number;
+            /** Title */
+            title: string;
+        };
+        /**
+         * ExamPaperSummaryResponse
+         * @description 试卷库列表项。
+         */
+        ExamPaperSummaryResponse: {
+            /**
+             * Course Id
+             * Format: uuid
+             */
+            course_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Duration Minutes */
+            duration_minutes?: number | null;
+            /**
+             * Gap Total
+             * @default 0
+             */
+            gap_total: number;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "template_generated" | "imported" | "manual";
+            /**
+             * Section Count
+             * @default 0
+             */
+            section_count: number;
+            /** Source Label */
+            source_label?: string | null;
+            /** Source Priority */
+            source_priority?: ("past_exam" | "predicted" | "mock" | "exercise" | "ai_generated") | null;
+            /** Template Id */
+            template_id?: string | null;
+            /** Title */
+            title: string;
+            /** Total Points */
+            total_points: number;
+            /** Total Questions */
+            total_questions: number;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * ExamPaperUpdateRequest
+         * @description 微调试卷（标题/限时/大题/分值/换题）请求。
+         */
+        ExamPaperUpdateRequest: {
+            /** Duration Minutes */
+            duration_minutes?: number | null;
+            /** Sections */
+            sections?: components["schemas"]["ExamPaperSectionInput"][] | null;
+            /** Source Label */
+            source_label?: string | null;
+            /** Title */
+            title?: string | null;
         };
         /** ExamPrepRequest */
         ExamPrepRequest: {
@@ -4581,6 +5201,8 @@ export interface components {
             difficulty_layer?: number | null;
             /** Knowledge Points */
             knowledge_points?: string[];
+            /** Max Points */
+            max_points?: number | null;
             /** Options */
             options?: {
                 [key: string]: string;
@@ -4596,6 +5218,12 @@ export interface components {
             question: string;
             /** Question Type */
             question_type: string;
+            /** Section Id */
+            section_id?: string | null;
+            /** Section Title */
+            section_title?: string | null;
+            /** Source Label */
+            source_label?: string | null;
             /**
              * Source Priority
              * @enum {string}
@@ -4627,12 +5255,32 @@ export interface components {
             correct_answer?: string | null;
             /** Difficulty Layer */
             difficulty_layer?: number | null;
+            /**
+             * Earned Points
+             * @default 0
+             */
+            earned_points: number;
             /** Explanation */
             explanation?: string | null;
             /** Is Correct */
             is_correct?: boolean | null;
+            /**
+             * Is Score Overridden
+             * @default false
+             */
+            is_score_overridden: boolean;
             /** Knowledge Points */
             knowledge_points?: string[];
+            /**
+             * Max Points
+             * @default 1
+             */
+            max_points: number;
+            /**
+             * Needs Manual Grading
+             * @default false
+             */
+            needs_manual_grading: boolean;
             /** Options */
             options?: {
                 [key: string]: string;
@@ -4648,6 +5296,10 @@ export interface components {
             question: string;
             /** Question Type */
             question_type: string;
+            /** Section Title */
+            section_title?: string | null;
+            /** Source Label */
+            source_label?: string | null;
             /**
              * Source Priority
              * @enum {string}
@@ -4671,6 +5323,8 @@ export interface components {
             by_difficulty?: components["schemas"]["ExamReportBreakdownItem"][];
             /** By Question Type */
             by_question_type?: components["schemas"]["ExamReportBreakdownItem"][];
+            /** By Section */
+            by_section?: components["schemas"]["ExamSectionScoreBreakdown"][];
             /** By Source Priority */
             by_source_priority?: components["schemas"]["ExamReportBreakdownItem"][];
             /** Completed At */
@@ -4687,6 +5341,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Earned Points */
+            earned_points?: number | null;
             /** Elapsed Seconds */
             elapsed_seconds?: number | null;
             /** Expires At */
@@ -4704,6 +5360,8 @@ export interface components {
              * @constant
              */
             kind: "exam";
+            /** Paper Title */
+            paper_title?: string | null;
             /**
              * Status
              * @enum {string}
@@ -4718,6 +5376,8 @@ export interface components {
             timed_out: boolean;
             /** Total Count */
             total_count: number;
+            /** Total Points */
+            total_points?: number | null;
             /** Warnings */
             warnings?: string[];
         };
@@ -4756,8 +5416,14 @@ export interface components {
              * @constant
              */
             kind: "exam";
+            /** Paper Id */
+            paper_id?: string | null;
+            /** Paper Title */
+            paper_title?: string | null;
             /** Remaining Seconds */
             remaining_seconds?: number | null;
+            /** Sections */
+            sections?: components["schemas"]["ExamActiveSection"][];
             /**
              * Status
              * @default in_progress
@@ -4768,6 +5434,60 @@ export interface components {
             time_limit_minutes?: number | null;
             /** Total Count */
             total_count: number;
+            /** Total Points */
+            total_points?: number | null;
+        };
+        /**
+         * ExamScoreOverrideItem
+         * @description 单题手动调分项。
+         */
+        ExamScoreOverrideItem: {
+            /** Earned Points */
+            earned_points: number;
+            /**
+             * Problem Id
+             * Format: uuid
+             */
+            problem_id: string;
+        };
+        /**
+         * ExamScoreOverrideRequest
+         * @description 交卷后主观题手动调分请求。
+         */
+        ExamScoreOverrideRequest: {
+            /** Overrides */
+            overrides: components["schemas"]["ExamScoreOverrideItem"][];
+        };
+        /**
+         * ExamSectionScoreBreakdown
+         * @description 成绩单大题得分汇总。
+         */
+        ExamSectionScoreBreakdown: {
+            /** Earned Points */
+            earned_points: number;
+            /** Max Points */
+            max_points: number;
+            /** Question Type */
+            question_type: string;
+            /** Section Id */
+            section_id: string;
+            /** Title */
+            title: string;
+            /** Total Questions */
+            total_questions: number;
+        };
+        /**
+         * ExamStartFromPaperRequest
+         * @description 基于试卷库试卷开考请求。
+         */
+        ExamStartFromPaperRequest: {
+            /** Duration Minutes */
+            duration_minutes?: number | null;
+            /**
+             * Replace Active Exam
+             * @default false
+             */
+            replace_active_exam: boolean;
         };
         /**
          * ExamStartRequest
@@ -4796,6 +5516,8 @@ export interface components {
              * @default false
              */
             replace_active_exam: boolean;
+            /** Source Labels */
+            source_labels?: string[] | null;
             /** Source Priorities */
             source_priorities?: ("past_exam" | "predicted" | "mock" | "exercise" | "ai_generated")[] | null;
             /**
@@ -4816,6 +5538,110 @@ export interface components {
         ExamSubmitRequest: {
             /** Answers */
             answers?: components["schemas"]["ExamAnswerItem"][];
+        };
+        /**
+         * ExamTemplateCreateRequest
+         * @description 创建试卷模板请求。
+         */
+        ExamTemplateCreateRequest: {
+            /** Description */
+            description?: string | null;
+            /**
+             * Duration Minutes
+             * @default 120
+             */
+            duration_minutes: number | null;
+            /** Sections */
+            sections: components["schemas"]["ExamTemplateSectionSpec"][];
+            /** Title */
+            title: string;
+        };
+        /**
+         * ExamTemplateResponse
+         * @description 试卷模板响应。
+         */
+        ExamTemplateResponse: {
+            /**
+             * Course Id
+             * Format: uuid
+             */
+            course_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Description */
+            description?: string | null;
+            /** Duration Minutes */
+            duration_minutes?: number | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Sections */
+            sections: components["schemas"]["ExamTemplateSectionSpec"][];
+            /** Title */
+            title: string;
+            /** Total Points */
+            total_points: number;
+            /** Total Questions */
+            total_questions: number;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * ExamTemplateSectionSpec
+         * @description 试卷模板单个大题定义（两层灵活结构）。
+         */
+        ExamTemplateSectionSpec: {
+            /** Concept Ids */
+            concept_ids?: string[];
+            /**
+             * Concept Mode
+             * @default any
+             * @enum {string}
+             */
+            concept_mode: "any" | "pool" | "quotas";
+            /** Concept Quotas */
+            concept_quotas?: components["schemas"]["ConceptQuotaSpec"][];
+            /** Count */
+            count: number;
+            /** Difficulty Layers */
+            difficulty_layers?: number[] | null;
+            /** Id */
+            id?: string | null;
+            /**
+             * Points Per Question
+             * @default 2
+             */
+            points_per_question: number;
+            /** Question Type */
+            question_type: string;
+            /** Source Labels */
+            source_labels?: string[] | null;
+            /** Source Priorities */
+            source_priorities?: ("past_exam" | "predicted" | "mock" | "exercise" | "ai_generated")[] | null;
+            /** Title */
+            title: string;
+        };
+        /**
+         * ExamTemplateUpdateRequest
+         * @description 更新试卷模板请求。
+         */
+        ExamTemplateUpdateRequest: {
+            /** Description */
+            description?: string | null;
+            /** Duration Minutes */
+            duration_minutes?: number | null;
+            /** Sections */
+            sections?: components["schemas"]["ExamTemplateSectionSpec"][] | null;
+            /** Title */
+            title?: string | null;
         };
         /** ExtractRequest */
         ExtractRequest: {
@@ -5072,6 +5898,8 @@ export interface components {
              * @default true
              */
             skip_duplicates: boolean;
+            /** Source Label */
+            source_label?: string | null;
             /** Source Priority */
             source_priority?: ("past_exam" | "predicted" | "mock" | "exercise" | "ai_generated") | null;
             /**
@@ -5698,6 +6526,8 @@ export interface components {
              * @enum {string}
              */
             source_category: "imported" | "ai_generated";
+            /** Source Label */
+            source_label?: string | null;
             /**
              * Source Priority
              * @default ai_generated
@@ -5760,6 +6590,8 @@ export interface components {
              * @enum {string}
              */
             source_category: "imported" | "ai_generated";
+            /** Source Label */
+            source_label?: string | null;
             /**
              * Source Priority
              * @default ai_generated
@@ -5824,6 +6656,8 @@ export interface components {
             } | null;
             /** Question */
             question?: string | null;
+            /** Source Label */
+            source_label?: string | null;
             /** Source Priority */
             source_priority?: ("past_exam" | "predicted" | "mock" | "exercise" | "ai_generated") | null;
         };
@@ -10178,6 +11012,454 @@ export interface operations {
             };
         };
     };
+    fetch_exam_paper_api_exams_papers__paper_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                paper_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamPaperDetailResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    remove_exam_paper_api_exams_papers__paper_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                paper_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patch_exam_paper_api_exams_papers__paper_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                paper_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExamPaperUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamPaperDetailResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    export_paper_markdown_api_exams_papers__paper_id__export_get: {
+        parameters: {
+            query?: {
+                include_answers?: boolean;
+            };
+            header?: never;
+            path: {
+                paper_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamPaperExportResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    fill_paper_gaps_api_exams_papers__paper_id__fill_gaps_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                paper_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamPaperDetailResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    start_from_paper_api_exams_papers__paper_id__start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                paper_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ExamStartFromPaperRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamRoundActiveResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     fetch_exam_report_api_exams_rounds__round_id__get: {
         parameters: {
             query?: never;
@@ -10324,6 +11606,83 @@ export interface operations {
             };
         };
     };
+    patch_exam_round_scores_api_exams_rounds__round_id__scores_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                round_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExamScoreOverrideRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamReportResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     submit_exam_api_exams_rounds__round_id__submit_post: {
         parameters: {
             query?: never;
@@ -10346,6 +11705,156 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExamReportResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    remove_exam_template_api_exams_templates__template_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patch_exam_template_api_exams_templates__template_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExamTemplateUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamTemplateResponse"];
                 };
             };
             /** @description Not authenticated */
@@ -10549,6 +12058,387 @@ export interface operations {
             };
         };
     };
+    fetch_exam_papers_api_exams__course_id__papers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamPaperSummaryResponse"][];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_course_manual_paper_api_exams__course_id__papers_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExamPaperCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamPaperDetailResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    generate_course_papers_api_exams__course_id__papers_generate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExamPaperGenerateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamPaperGenerateResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    import_course_exam_paper_api_exams__course_id__papers_import_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExamPaperImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamPaperDetailResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    import_course_exam_paper_file_api_exams__course_id__papers_import_file_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_import_course_exam_paper_file_api_exams__course_id__papers_import_file_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamPaperDetailResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     preview_exam_api_exams__course_id__preview_post: {
         parameters: {
             query?: never;
@@ -10648,6 +12538,156 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExamRoundActiveResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    fetch_exam_templates_api_exams__course_id__templates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamTemplateResponse"][];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    create_course_exam_template_api_exams__course_id__templates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExamTemplateCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamTemplateResponse"];
                 };
             };
             /** @description Not authenticated */
@@ -15975,6 +18015,7 @@ export interface operations {
                 question_type?: string | null;
                 difficulty_layer?: number | null;
                 source_priority?: "all" | "past_exam" | "predicted" | "mock" | "exercise" | "ai_generated";
+                source_label?: string | null;
                 unclassified_only?: boolean;
                 missing_solution_only?: boolean;
                 include_staging?: boolean;
@@ -16138,6 +18179,156 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PullForConceptRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    question_bank_source_labels_api_question_bank__course_id__source_labels_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    question_bank_create_source_label_api_question_bank__course_id__source_labels_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateSourceLabelRequest"];
             };
         };
         responses: {

@@ -342,6 +342,8 @@ export type {
 } from "./device-tokens";
 
 export {
+  listSourceLabels,
+  createSourceLabel,
   getQuestionBankSummary,
   listQuestionBank,
   alignQuestionBankConcepts,
@@ -351,6 +353,7 @@ export {
 export type {
   SourcePriority,
   BankStatus,
+  SourceLabelItem,
   QuestionBankItem,
   QuestionBankListResponse,
   QuestionBankSummary,
@@ -366,6 +369,7 @@ export {
   listExamHistory,
   getExamReport,
   abandonExam,
+  overrideExamScores,
 } from "./exams";
 
 export type {
@@ -373,10 +377,46 @@ export type {
   ExamPreviewResponse,
   ExamStartPayload,
   ExamQuestionItem,
+  ExamActiveSection,
   ExamRoundActive,
   ExamAnswerInput,
   ExamReportBreakdownItem,
+  ExamSectionScoreBreakdown,
   ExamReportItem,
   ExamReport,
   ExamHistoryItem,
 } from "./exams";
+
+export {
+  listExamTemplates,
+  createExamTemplate,
+  updateExamTemplate,
+  deleteExamTemplate,
+  listExamPapers,
+  getExamPaper,
+  createManualExamPaper,
+  updateExamPaper,
+  deleteExamPaper,
+  generatePapersFromTemplate,
+  fillExamPaperGaps,
+  importExamPaperText,
+  importExamPaperFile,
+  startExamFromPaper,
+  exportExamPaperMarkdown,
+} from "./exam-papers";
+
+export type {
+  ConceptMode,
+  ShortageStrategy,
+  PaperOrigin,
+  ConceptQuotaSpec,
+  ExamTemplateSectionSpec,
+  ExamTemplate,
+  ExamPaperSectionInput,
+  ExamPaperProblemPreview,
+  ExamPaperSectionView,
+  ExamPaperSummary,
+  ExamPaperDetail,
+  ExamPaperGenerateResponse,
+  ExamPaperExportResponse,
+} from "./exam-papers";
