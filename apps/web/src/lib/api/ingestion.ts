@@ -113,3 +113,108 @@ export async function scrapeNow(sourceId: string): Promise<{ status: string; con
   }
   return res.json();
 }
+
+// ── D7 Pending High-Risk Sync Review ──
+
+export interface SyncReviewSectionItem {
+  old_node_id: string;
+  title: string;
+  reason: string;
+  confidence?: number | null;
+  problems: number;
+  knowledge: number;
+  progress: number;
+  cards: number;
+  old_source_file?: string | null;
+  remaining_children: string[];
+}
+
+export interface SyncReviewProblemItem {
+  id: string;
+  question: string;
+  question_type: string;
+  chapter_title?: string | null;
+  action: "relink" | "unassign_reconcile";
+}
+
+export interface SyncReviewConceptItem {
+  id: string;
+  name: string;
+  chapter_title?: string | null;
+  source_anchor?: string | null;
+}
+
+export interface PendingSyncRunSummary {
+  id: string;
+  course_id: string;
+  source_file: string;
+  status: string;
+  started_at?: string | null;
+  old_count: number;
+  new_count: number;
+  matched_count: number;
+  min_confidence?: number | null;
+  blocker_count: number;
+  affected_problems: number;
+  affected_concepts: number;
+  affected_cards: number;
+  has_pending_payload: boolean;
+}
+
+export interface PendingSyncRunDetail extends PendingSyncRunSummary {
+  sections: SyncReviewSectionItem[];
+  problems: SyncReviewProblemItem[];
+  concepts: SyncReviewConceptItem[];
+}
+
+export interface PendingSyncRunListResponse {
+  course_id: string;
+  items: PendingSyncRunSummary[];
+  total: number;
+}
+
+export interface ApplySyncRunResponse {
+  status: "approved";
+  run_id: string;
+  applied_run_id?: string | null;
+  course_id: string;
+  source_file: string;
+  job_id: string;
+  nodes_created: number;
+  nodes_inserted: number;
+  nodes_updated: number;
+  nodes_retired: number;
+  archived_problems: number;
+}
+
+export interface DismissSyncRunResponse {
+  status: "dismissed";
+  run_id: string;
+  course_id: string;
+  source_file: string;
+}
+
+export async function listPendingSyncRuns(courseId: string): Promise<PendingSyncRunListResponse> {
+  return request(`/content/sync-runs/${courseId}`);
+}
+
+export async function getPendingSyncRunDetail(
+  courseId: string,
+  runId: string,
+): Promise<PendingSyncRunDetail> {
+  return request(`/content/sync-runs/${courseId}/${runId}`);
+}
+
+export async function applyPendingSyncRun(
+  courseId: string,
+  runId: string,
+): Promise<ApplySyncRunResponse> {
+  return request(`/content/sync-runs/${courseId}/${runId}/apply`, { method: "POST" });
+}
+
+export async function dismissPendingSyncRun(
+  courseId: string,
+  runId: string,
+): Promise<DismissSyncRunResponse> {
+  return request(`/content/sync-runs/${courseId}/${runId}/dismiss`, { method: "POST" });
+}

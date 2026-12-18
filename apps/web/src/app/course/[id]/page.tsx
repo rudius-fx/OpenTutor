@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { useWorkspaceStore } from "@/store/workspace";
+import { useCourseStore } from "@/store/course";
 import { WorkspaceHeader } from "@/components/shell/workspace-header";
 import { RuntimeAlert } from "@/components/shared/runtime-alert";
 import { IngestionProgress } from "@/components/shared/ingestion-progress";
@@ -21,6 +22,7 @@ import { useUnlockSuggestions, useReviewCheck } from "./_components/use-agent-au
 import { useModeEvaluator, useInitPrompt, useGreeting } from "./_components/use-agent-lifecycle";
 import { TemplatePicker } from "./_components/template-picker";
 import { SyncSettingsPanel } from "@/components/course/sync-settings-panel";
+import { PendingSyncReviewCard } from "@/components/course/pending-sync-review-card";
 import { TodayQueueSection } from "@/components/sections/today-queue-section";
 
 export default function CoursePage() {
@@ -42,6 +44,16 @@ export default function CoursePage() {
       store.applyBlockTemplate("stem_student");
     }
   }, []);
+
+  const handleSyncReviewApplied = useCallback(() => {
+    const courseStore = useCourseStore.getState();
+    void courseStore.fetchContentTree(courseId);
+    void courseStore.fetchIngestionJobs(courseId);
+    const workspaceStore = useWorkspaceStore.getState();
+    workspaceStore.triggerRefresh("notes");
+    workspaceStore.triggerRefresh("practice");
+    workspaceStore.triggerRefresh("analytics");
+  }, [courseId]);
   const handleAction = useChatActions(courseId);
   const queueModeSuggestion = useQueueModeSuggestion(courseId);
 
@@ -71,6 +83,7 @@ export default function CoursePage() {
       <div className="px-5 pt-4 max-w-7xl mx-auto w-full space-y-3">
         <RuntimeAlert health={health} />
         <SyncSettingsPanel courseId={courseId} />
+        <PendingSyncReviewCard courseId={courseId} onApplied={handleSyncReviewApplied} />
         <IngestionProgress
           courseId={courseId}
           onIngestionComplete={handleIngestionComplete}

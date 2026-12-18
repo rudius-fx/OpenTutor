@@ -506,7 +506,11 @@ async def push_markdown(
         SyncGateBlockedError,
         replace_markdown_content_nodes,
     )
-    from services.ingestion.sync_gate import record_sync_run
+    from services.ingestion.sync_gate import (
+        record_sync_run,
+        strip_internal_report_fields,
+        supersede_pending_blocked_runs,
+    )
 
     try:
         cid = uuid.UUID(body.course_id)
@@ -566,6 +570,13 @@ async def push_markdown(
                 )
             ).scalar_one_or_none()
             if latest_job is not None and latest_job.content_hash == content_hash:
+                superseded_cnt = await supersede_pending_blocked_runs(
+                    db,
+                    course_id=cid,
+                    source_file=norm_path,
+                )
+                if superseded_cnt > 0:
+                    await db.commit()
                 return {
                     "status": "unchanged",
                     "course_id": str(cid),
@@ -599,18 +610,26 @@ async def push_markdown(
                 status="blocked",
                 force=body.force,
                 verdict=blocked_exc.verdict,
+                pending_payload={
+                    "normalized_content": normalized_content,
+                    "content_hash": content_hash,
+                    "file_size": len(content_bytes),
+                    "archive_old_problems": bool(body.archive_old_problems),
+                    "auto_generate": bool(body.auto_generate),
+                },
+                supersede_previous_blocked=True,
             )
             await db.commit()
-            report = blocked_exc.verdict.report()
+            report = strip_internal_report_fields(blocked_exc.verdict.report())
             return JSONResponse(
                 status_code=409,
                 content={
                     "code": "sync_blocked",
                     "status": 409,
                     "message": (
-                        f"Sync blocked for '{norm_path}': {len(report['blockers'])} "
+                        f"Sync blocked for '{norm_path}': {len(report.get('blockers', []))} "
                         f"referenced section(s) would lose bindings or have low match confidence. "
-                        f"Review report or retry with force=true."
+                        f"Review and approve in the OpenTutor course page, or retry with force=true."
                     ),
                     "sync_run_id": str(blocked_run.id),
                     "report": report,
@@ -624,67 +643,33 @@ async def push_markdown(
                 "course_id": str(cid),
                 "path": norm_path,
                 "sync_run_id": replace_res["sync_run_id"],
-                "report": replace_res["verdict"].report(),
+                "report": strip_internal_report_fields(replace_res["verdict"].report()),
             }
 
-        # A1：写入新 IngestionJob 前清理同 (user_id, course_id, content_hash) 的旧 hash，
-        # 保留历史记录并兼容上游 uq_ingestion_job_user_course_hash 唯一约束（支持笔记回退/force 重推）
-        await db.execute(
-            IngestionJob.__table__.update()
-            .where(
-                IngestionJob.user_id == user.id,
-                IngestionJob.course_id == cid,
-                IngestionJob.content_hash == content_hash,
-            )
-            .values(content_hash=None)
-        )
-
         noop_embed = is_noop_provider()
-        job = IngestionJob(
+        job = await _record_markdown_ingestion_job(
+            db,
             user_id=user.id,
-            source_type="markdown",
-            original_filename=norm_path,
-            mime_type="text/markdown",
-            file_size=len(content_bytes),
-            content_hash=content_hash,
             course_id=cid,
-            course_preset=True,
-            content_category="notes",
-            classification_method="markdown_push",
-            status="completed" if noop_embed else "embedding",
-            progress_percent=100 if noop_embed else 90,
-            phase_label="Ready" if noop_embed else "Building semantic index",
-            embedding_status="skipped" if noop_embed else "pending",
-            nodes_created=replace_res["nodes_created"],
-            dispatched=True,
-            dispatched_to={"content_tree": replace_res["nodes_created"]},
-            extracted_markdown=normalized_content,
+            norm_path=norm_path,
+            normalized_content=normalized_content,
+            content_size=len(content_bytes),
+            content_hash=content_hash,
+            replace_res=replace_res,
+            noop_embed=noop_embed,
         )
-        db.add(job)
         await db.commit()
         await db.refresh(job)
 
-    is_test_request = request is not None and hasattr(request.app.state, "test_session_factory")
-    if not is_test_request:
-        if not noop_embed and replace_res["nodes_created"] > 0:
-            track_background_task(asyncio.create_task(_background_embed(cid, job.id, user_id=user.id)))
-        if replace_res["nodes_created"] > 0:
-            track_background_task(asyncio.create_task(_reconcile_unassigned_chapters_bg(cid, user.id)))
-        if body.auto_generate and replace_res["nodes"]:
-            from services.ingestion.auto_generation import _auto_generate_learning_content
-
-            nodes_snapshot = list(replace_res["nodes"])
-
-            async def _run_auto_gen() -> None:
-                await asyncio.sleep(1)
-                try:
-                    async with async_session() as bg_db:
-                        await _auto_generate_learning_content(bg_db, cid, user.id, nodes_snapshot)
-                        await bg_db.commit()
-                except Exception:
-                    logger.exception("Markdown push background auto-generation failed")
-
-            track_background_task(asyncio.create_task(_run_auto_gen()))
+    _schedule_markdown_post_tasks(
+        request,
+        cid=cid,
+        user_id=user.id,
+        job_id=job.id,
+        replace_res=replace_res,
+        noop_embed=noop_embed,
+        auto_generate=body.auto_generate,
+    )
 
     return {
         "status": "ok",
@@ -702,3 +687,229 @@ async def push_markdown(
         "relinked_problems": replace_res["relinked_problems"],
         "relinked_progress": replace_res["relinked_progress"],
     }
+
+
+async def _record_markdown_ingestion_job(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    course_id: uuid.UUID,
+    norm_path: str,
+    normalized_content: str,
+    content_size: int,
+    content_hash: str,
+    replace_res: dict,
+    noop_embed: bool,
+) -> IngestionJob:
+    """在当前事务内写入 Markdown 同步的 IngestionJob（仅 flush，不私自 commit）。"""
+    # A1：写入新 IngestionJob 前清理同 (user_id, course_id, content_hash) 的旧 hash，
+    # 保留历史记录并兼容上游 uq_ingestion_job_user_course_hash 唯一约束（支持笔记回退/force 重推）
+    await db.execute(
+        IngestionJob.__table__.update()
+        .where(
+            IngestionJob.user_id == user_id,
+            IngestionJob.course_id == course_id,
+            IngestionJob.content_hash == content_hash,
+        )
+        .values(content_hash=None)
+    )
+    job = IngestionJob(
+        user_id=user_id,
+        source_type="markdown",
+        original_filename=norm_path,
+        mime_type="text/markdown",
+        file_size=content_size,
+        content_hash=content_hash,
+        course_id=course_id,
+        course_preset=True,
+        content_category="notes",
+        classification_method="markdown_push",
+        status="completed" if noop_embed else "embedding",
+        progress_percent=100 if noop_embed else 90,
+        phase_label="Ready" if noop_embed else "Building semantic index",
+        embedding_status="skipped" if noop_embed else "pending",
+        nodes_created=replace_res["nodes_created"],
+        dispatched=True,
+        dispatched_to={"content_tree": replace_res["nodes_created"]},
+        extracted_markdown=normalized_content,
+    )
+    db.add(job)
+    await db.flush()
+    return job
+
+
+def _schedule_markdown_post_tasks(
+    request: Request | None,
+    *,
+    cid: uuid.UUID,
+    user_id: uuid.UUID,
+    job_id: uuid.UUID,
+    replace_res: dict,
+    noop_embed: bool,
+    auto_generate: bool,
+) -> None:
+    """事务提交并释放课程锁后，派发嵌入、未归属章节重排与可选自动生成后台任务。"""
+    is_test_request = request is not None and hasattr(request.app.state, "test_session_factory")
+    if is_test_request:
+        return
+    if not noop_embed and replace_res["nodes_created"] > 0:
+        track_background_task(asyncio.create_task(_background_embed(cid, job_id, user_id=user_id)))
+    if replace_res["nodes_created"] > 0:
+        track_background_task(asyncio.create_task(_reconcile_unassigned_chapters_bg(cid, user_id)))
+    if auto_generate and replace_res["nodes"]:
+        from services.ingestion.auto_generation import _auto_generate_learning_content
+
+        nodes_snapshot = list(replace_res["nodes"])
+
+        async def _run_auto_gen() -> None:
+            await asyncio.sleep(1)
+            try:
+                async with async_session() as bg_db:
+                    await _auto_generate_learning_content(bg_db, cid, user_id, nodes_snapshot)
+                    await bg_db.commit()
+            except Exception:
+                logger.exception("Markdown push background auto-generation failed")
+
+        track_background_task(asyncio.create_task(_run_auto_gen()))
+
+
+# ── D7 高风险同步待审卡片与右侧抽屉接口 ──
+
+
+from schemas.sync_review import (
+    ApplySyncRunResponse,
+    DismissSyncRunResponse,
+    PendingSyncRunDetail,
+    PendingSyncRunListResponse,
+)
+
+@router.get(
+    "/sync-runs/{course_id}",
+    response_model=PendingSyncRunListResponse,
+    summary="List pending high-risk sync runs for a course (D7)",
+)
+async def list_course_pending_sync_runs(
+    course_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from services.ingestion.sync_review import list_pending_sync_runs
+
+    await get_course_or_404(db, course_id, user_id=user.id)
+    data = await list_pending_sync_runs(db, course_id=course_id)
+    return PendingSyncRunListResponse(**data)
+
+
+@router.get(
+    "/sync-runs/{course_id}/{run_id}",
+    response_model=PendingSyncRunDetail,
+    summary="Get structured diff detail for a pending sync run (D7)",
+)
+async def get_course_pending_sync_run_detail(
+    course_id: uuid.UUID,
+    run_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from services.ingestion.sync_review import get_sync_run_detail
+
+    await get_course_or_404(db, course_id, user_id=user.id)
+    data = await get_sync_run_detail(db, course_id=course_id, run_id=run_id)
+    return PendingSyncRunDetail(**data)
+
+
+@router.post(
+    "/sync-runs/{course_id}/{run_id}/apply",
+    response_model=ApplySyncRunResponse,
+    summary="Approve and apply a blocked sync run with force=true (D7)",
+)
+async def apply_course_pending_sync_run(
+    course_id: uuid.UUID,
+    run_id: uuid.UUID,
+    request: Request = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from services.embedding.registry import is_noop_provider
+    from services.ingestion.dispatch import replace_markdown_content_nodes
+    from services.ingestion.sync_review import mark_sync_run_approved, prepare_apply_sync_run
+
+    await get_course_or_404(db, course_id, user_id=user.id)
+
+    async with _get_markdown_sync_lock(course_id):
+        run, payload = await prepare_apply_sync_run(db, course_id=course_id, run_id=run_id)
+        normalized_content = payload["normalized_content"]
+        content_bytes = normalized_content.encode("utf-8")
+        content_hash = payload.get("content_hash") or hashlib.sha256(content_bytes).hexdigest()
+        archive_old_problems = bool(payload.get("archive_old_problems", False))
+        auto_generate = bool(payload.get("auto_generate", False))
+
+        replace_res = await replace_markdown_content_nodes(
+            db,
+            course_id=course_id,
+            source_file=run.source_file,
+            normalized_content=normalized_content,
+            archive_old_problems=archive_old_problems,
+            dry_run=False,
+            force=True,
+            exclude_run_id=run.id,
+        )
+        noop_embed = is_noop_provider()
+        job = await _record_markdown_ingestion_job(
+            db,
+            user_id=user.id,
+            course_id=course_id,
+            norm_path=run.source_file,
+            normalized_content=normalized_content,
+            content_size=int(payload.get("file_size") or len(content_bytes)),
+            content_hash=content_hash,
+            replace_res=replace_res,
+            noop_embed=noop_embed,
+        )
+        mark_sync_run_approved(run, applied_run_id=replace_res["sync_run_id"])
+        await db.commit()
+        await db.refresh(job)
+
+    _schedule_markdown_post_tasks(
+        request,
+        cid=course_id,
+        user_id=user.id,
+        job_id=job.id,
+        replace_res=replace_res,
+        noop_embed=noop_embed,
+        auto_generate=auto_generate,
+    )
+
+    return ApplySyncRunResponse(
+        status="approved",
+        run_id=str(run.id),
+        applied_run_id=replace_res["sync_run_id"],
+        course_id=str(course_id),
+        source_file=run.source_file,
+        job_id=str(job.id),
+        nodes_created=replace_res["nodes_created"],
+        nodes_inserted=replace_res["nodes_inserted"],
+        nodes_updated=replace_res["nodes_updated"],
+        nodes_retired=replace_res["nodes_retired"],
+        archived_problems=replace_res["archived_problems"],
+    )
+
+
+@router.post(
+    "/sync-runs/{course_id}/{run_id}/dismiss",
+    response_model=DismissSyncRunResponse,
+    summary="Dismiss a blocked sync run without applying changes (D7)",
+)
+async def dismiss_course_pending_sync_run(
+    course_id: uuid.UUID,
+    run_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from services.ingestion.sync_review import dismiss_sync_run
+
+    await get_course_or_404(db, course_id, user_id=user.id)
+    async with _get_markdown_sync_lock(course_id):
+        data = await dismiss_sync_run(db, course_id=course_id, run_id=run_id)
+        await db.commit()
+    return DismissSyncRunResponse(**data)

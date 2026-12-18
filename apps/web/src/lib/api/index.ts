@@ -290,12 +290,24 @@ export {
   updateScrapeSource,
   deleteScrapeSource,
   scrapeNow,
+  listPendingSyncRuns,
+  getPendingSyncRunDetail,
+  applyPendingSyncRun,
+  dismissPendingSyncRun,
 } from "./ingestion";
 
 export type {
   IngestionJobSummary,
   SyncResult,
   ScrapeSource,
+  SyncReviewSectionItem,
+  SyncReviewProblemItem,
+  SyncReviewConceptItem,
+  PendingSyncRunSummary,
+  PendingSyncRunDetail,
+  PendingSyncRunListResponse,
+  ApplySyncRunResponse,
+  DismissSyncRunResponse,
 } from "./ingestion";
 
 export {
