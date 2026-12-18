@@ -10,8 +10,10 @@ import {
   updateProblem,
   type ContentNode,
   type QuizProblemDetail,
+  type SourceLabelItem,
   type SourcePriority,
 } from "@/lib/api";
+import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
 import { useT } from "@/lib/i18n-context";
 
 interface FlatChapterOption {
@@ -39,15 +41,21 @@ const PRIORITY_OPTIONS: SourcePriority[] = [
 ];
 
 interface BankDetailDrawerProps {
+  courseId: string;
   problemId: string | null;
   chapters: ContentNode[];
+  sourceLabels: SourceLabelItem[];
+  onSourceLabelsUpdated: (labels: SourceLabelItem[]) => void;
   onClose: () => void;
   onUpdated: () => void;
 }
 
 export function BankDetailDrawer({
+  courseId,
   problemId,
   chapters,
+  sourceLabels,
+  onSourceLabelsUpdated,
   onClose,
   onUpdated,
 }: BankDetailDrawerProps) {
@@ -64,6 +72,7 @@ export function BankDetailDrawer({
   const [explanation, setExplanation] = useState("");
   const [difficultyLayer, setDifficultyLayer] = useState<number>(2);
   const [sourcePriority, setSourcePriority] = useState<SourcePriority>("exercise");
+  const [sourceLabel, setSourceLabel] = useState<string>("");
   const [contentNodeId, setContentNodeId] = useState<string>("");
   const [kpInput, setKpInput] = useState("");
 
@@ -81,6 +90,7 @@ export function BankDetailDrawer({
         setExplanation(res.explanation ?? "");
         setDifficultyLayer(res.difficulty_layer ?? 2);
         setSourcePriority(res.source_priority ?? "exercise");
+        setSourceLabel(res.source_label ?? "");
         setContentNodeId(res.content_node_id ?? "");
         setKpInput((res.knowledge_points ?? []).join("、"));
       })
@@ -119,6 +129,7 @@ export function BankDetailDrawer({
           : {}),
         difficulty_layer: difficultyLayer,
         source_priority: sourcePriority,
+        source_label: sourceLabel.trim() || null,
         content_node_id: contentNodeId || null,
         knowledge_points: kps,
       });
@@ -288,6 +299,19 @@ export function BankDetailDrawer({
                   ))}
                 </select>
               </div>
+            </div>
+
+            {/* 具体出处标签（下拉选择 + 允许新建） */}
+            <div className="space-y-1">
+              <label className="font-medium text-foreground block">{t("bank.sourceLabelTitle")}</label>
+              <SourceLabelCombobox
+                courseId={courseId}
+                labels={sourceLabels}
+                value={sourceLabel}
+                onChange={setSourceLabel}
+                onLabelsUpdated={onSourceLabelsUpdated}
+                allowCreate
+              />
             </div>
 
             {/* 归属章节 */}

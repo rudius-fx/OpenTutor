@@ -1,17 +1,20 @@
-"""D20 模拟考试路由（挂载于 /api/exams）。
+"""D20 / v0.17.0 模拟考试、试卷模板与试卷库路由（挂载于 /api/exams）。
 
-注意：静态前缀路径 ``/rounds/{round_id}*`` 必须注册在动态路径 ``/{course_id}*`` 之前，
-避免 FastAPI 路由表被 ``course_id`` 提前匹配。
+注意：所有静态前缀路径（``/templates/*``、``/papers/*``、``/rounds/*``）必须注册在
+动态路径 ``/{course_id}/*`` 之前，避免 FastAPI 路由表被 ``course_id`` 提前匹配。
 """
 
 from __future__ import annotations
 
+import json
 import uuid
+from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
+from libs.exceptions import ValidationError
 from models.user import User
 from schemas.exam import (
     ExamAbandonResponse,
@@ -23,19 +26,234 @@ from schemas.exam import (
     ExamStartRequest,
     ExamSubmitRequest,
 )
+from schemas.exam_paper import (
+    ExamPaperCreateRequest,
+    ExamPaperDetailResponse,
+    ExamPaperExportResponse,
+    ExamPaperGenerateRequest,
+    ExamPaperGenerateResponse,
+    ExamPaperImportRequest,
+    ExamPaperSummaryResponse,
+    ExamPaperUpdateRequest,
+    ExamScoreOverrideRequest,
+    ExamStartFromPaperRequest,
+    ExamTemplateCreateRequest,
+    ExamTemplateResponse,
+    ExamTemplateUpdateRequest,
+)
 from services.auth.dependency import get_current_user
 from services.course_access import get_course_or_404
+from services.practice.exam_papers import (
+    create_manual_exam_paper,
+    delete_exam_paper,
+    export_exam_paper_markdown,
+    fill_exam_paper_gaps,
+    generate_papers_from_template,
+    get_exam_paper_asset_or_404,
+    import_exam_paper,
+    list_exam_papers,
+    serialize_exam_paper_detail,
+    update_exam_paper,
+)
 from services.practice.exam_service import (
     abandon_exam_round,
     get_active_exam_round,
     get_exam_report,
     list_exam_history,
+    override_exam_round_scores,
     preview_exam_pool,
+    start_exam_from_paper,
     start_exam_round,
     submit_exam_round,
 )
+from services.practice.exam_templates import (
+    create_exam_template,
+    delete_exam_template,
+    list_exam_templates,
+    update_exam_template,
+)
+from services.practice.importer import MAX_IMPORT_FILE_BYTES, extract_text_from_upload_bytes
 
 router = APIRouter()
+
+_UPLOAD_CHUNK_BYTES = 256 * 1024
+
+
+async def _read_upload_bounded(file: UploadFile, max_bytes: int = MAX_IMPORT_FILE_BYTES) -> bytes:
+    buf = bytearray()
+    while True:
+        chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            raise ValidationError(f"Uploaded file exceeds size limit ({max_bytes // (1024 * 1024)}MB).")
+    return bytes(buf)
+
+
+# ── 1. 静态前缀：/templates/* ──
+
+
+@router.patch(
+    "/templates/{template_id}",
+    response_model=ExamTemplateResponse,
+    summary="Update an exam template",
+)
+async def patch_exam_template(
+    template_id: uuid.UUID,
+    body: ExamTemplateUpdateRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await update_exam_template(
+        db,
+        user_id=user.id,
+        template_id=template_id,
+        fields_set=body.model_fields_set,
+        title=body.title,
+        description=body.description,
+        duration_minutes=body.duration_minutes,
+        sections=body.sections,
+    )
+    await db.commit()
+    return ExamTemplateResponse(**res)
+
+
+@router.delete(
+    "/templates/{template_id}",
+    summary="Archive an exam template",
+)
+async def remove_exam_template(
+    template_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await delete_exam_template(db, user_id=user.id, template_id=template_id)
+    await db.commit()
+    return res
+
+
+# ── 2. 静态前缀：/papers/* ──
+
+
+@router.get(
+    "/papers/{paper_id}",
+    response_model=ExamPaperDetailResponse,
+    summary="Get exam paper detail",
+)
+async def fetch_exam_paper(
+    paper_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    asset = await get_exam_paper_asset_or_404(db, user_id=user.id, paper_id=paper_id)
+    detail = await serialize_exam_paper_detail(db, asset)
+    return ExamPaperDetailResponse(**detail)
+
+
+@router.patch(
+    "/papers/{paper_id}",
+    response_model=ExamPaperDetailResponse,
+    summary="Update an exam paper (title, sections, points, problems)",
+)
+async def patch_exam_paper(
+    paper_id: uuid.UUID,
+    body: ExamPaperUpdateRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    asset = await get_exam_paper_asset_or_404(db, user_id=user.id, paper_id=paper_id)
+    course = await get_course_or_404(db, asset.course_id, user_id=user.id)
+    detail = await update_exam_paper(
+        db,
+        user_id=user.id,
+        paper_id=paper_id,
+        course=course,
+        fields_set=body.model_fields_set,
+        title=body.title,
+        duration_minutes=body.duration_minutes,
+        source_label=body.source_label,
+        sections=body.sections,
+    )
+    await db.commit()
+    return ExamPaperDetailResponse(**detail)
+
+
+@router.delete(
+    "/papers/{paper_id}",
+    summary="Archive an exam paper (keeps question bank problems)",
+)
+async def remove_exam_paper(
+    paper_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await delete_exam_paper(db, user_id=user.id, paper_id=paper_id)
+    await db.commit()
+    return res
+
+
+@router.post(
+    "/papers/{paper_id}/fill-gaps",
+    response_model=ExamPaperDetailResponse,
+    summary="Fill missing section gaps in an exam paper via AI",
+)
+async def fill_paper_gaps(
+    paper_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    asset = await get_exam_paper_asset_or_404(db, user_id=user.id, paper_id=paper_id)
+    course = await get_course_or_404(db, asset.course_id, user_id=user.id)
+    detail = await fill_exam_paper_gaps(db, user_id=user.id, course=course, paper_id=paper_id)
+    await db.commit()
+    return ExamPaperDetailResponse(**detail)
+
+
+@router.post(
+    "/papers/{paper_id}/start",
+    response_model=ExamRoundActiveResponse,
+    summary="Start a mock exam session from a saved paper",
+)
+async def start_from_paper(
+    paper_id: uuid.UUID,
+    body: ExamStartFromPaperRequest | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    req = body or ExamStartFromPaperRequest()
+    detail = await start_exam_from_paper(
+        db,
+        user_id=user.id,
+        paper_id=paper_id,
+        replace_active_exam=req.replace_active_exam,
+        duration_minutes=req.duration_minutes,
+    )
+    await db.commit()
+    return ExamRoundActiveResponse(**detail)
+
+
+@router.get(
+    "/papers/{paper_id}/export",
+    response_model=ExamPaperExportResponse,
+    summary="Export an exam paper as Markdown",
+)
+async def export_paper_markdown(
+    paper_id: uuid.UUID,
+    include_answers: bool = Query(default=False),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    out = await export_exam_paper_markdown(
+        db,
+        user_id=user.id,
+        paper_id=paper_id,
+        include_answers=include_answers,
+    )
+    return ExamPaperExportResponse(**out)
+
+
+# ── 3. 静态前缀：/rounds/* ──
 
 
 @router.get(
@@ -75,6 +293,27 @@ async def submit_exam(
     return ExamReportResponse(**report)
 
 
+@router.patch(
+    "/rounds/{round_id}/scores",
+    response_model=ExamReportResponse,
+    summary="Manually adjust per-question earned points for a completed exam",
+)
+async def patch_exam_round_scores(
+    round_id: uuid.UUID,
+    body: ExamScoreOverrideRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    report = await override_exam_round_scores(
+        db,
+        user_id=user.id,
+        round_id=round_id,
+        overrides=[item.model_dump() for item in body.overrides],
+    )
+    await db.commit()
+    return ExamReportResponse(**report)
+
+
 @router.post(
     "/rounds/{round_id}/abandon",
     response_model=ExamAbandonResponse,
@@ -90,10 +329,199 @@ async def abandon_exam(
     return ExamAbandonResponse(**res)
 
 
+# ── 4. 课程级动态路由：/{course_id}/* ──
+
+
+@router.get(
+    "/{course_id}/templates",
+    response_model=list[ExamTemplateResponse],
+    summary="List exam templates for a course",
+)
+async def fetch_exam_templates(
+    course_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_or_404(db, course_id, user_id=user.id)
+    items = await list_exam_templates(db, user_id=user.id, course_id=course_id)
+    return [ExamTemplateResponse(**it) for it in items]
+
+
+@router.post(
+    "/{course_id}/templates",
+    response_model=ExamTemplateResponse,
+    summary="Create an exam template for a course",
+)
+async def create_course_exam_template(
+    course_id: uuid.UUID,
+    body: ExamTemplateCreateRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_or_404(db, course_id, user_id=user.id)
+    res = await create_exam_template(
+        db,
+        user_id=user.id,
+        course_id=course_id,
+        title=body.title,
+        description=body.description,
+        duration_minutes=body.duration_minutes,
+        sections=body.sections,
+    )
+    await db.commit()
+    return ExamTemplateResponse(**res)
+
+
+@router.get(
+    "/{course_id}/papers",
+    response_model=list[ExamPaperSummaryResponse],
+    summary="List saved exam papers for a course",
+)
+async def fetch_exam_papers(
+    course_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_or_404(db, course_id, user_id=user.id)
+    items = await list_exam_papers(db, user_id=user.id, course_id=course_id)
+    return [ExamPaperSummaryResponse(**it) for it in items]
+
+
+@router.post(
+    "/{course_id}/papers",
+    response_model=ExamPaperDetailResponse,
+    summary="Create an exam paper manually from question bank problems",
+)
+async def create_course_manual_paper(
+    course_id: uuid.UUID,
+    body: ExamPaperCreateRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    course = await get_course_or_404(db, course_id, user_id=user.id)
+    detail = await create_manual_exam_paper(
+        db,
+        user_id=user.id,
+        course=course,
+        title=body.title,
+        duration_minutes=body.duration_minutes,
+        source_label=body.source_label,
+        source_priority=body.source_priority,
+        sections=body.sections,
+    )
+    await db.commit()
+    return ExamPaperDetailResponse(**detail)
+
+
+@router.post(
+    "/{course_id}/papers/generate",
+    response_model=ExamPaperGenerateResponse,
+    summary="Batch generate 1-10 parallel exam papers from a template",
+)
+async def generate_course_papers(
+    course_id: uuid.UUID,
+    body: ExamPaperGenerateRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    course = await get_course_or_404(db, course_id, user_id=user.id)
+    out = await generate_papers_from_template(
+        db,
+        user_id=user.id,
+        course=course,
+        template_id=body.template_id,
+        count=body.count,
+        title_prefix=body.title_prefix,
+        shortage_strategy=body.shortage_strategy,
+        unanswered_only=body.unanswered_only,
+    )
+    await db.commit()
+    return ExamPaperGenerateResponse(**out)
+
+
+@router.post(
+    "/{course_id}/papers/import",
+    response_model=ExamPaperDetailResponse,
+    summary="Import a complete exam paper from text/JSON/CSV/Markdown",
+)
+async def import_course_exam_paper(
+    course_id: uuid.UUID,
+    body: ExamPaperImportRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    course = await get_course_or_404(db, course_id, user_id=user.id)
+    detail = await import_exam_paper(
+        db,
+        user_id=user.id,
+        course=course,
+        title=body.title,
+        raw_text=body.raw_text,
+        input_format=body.input_format,
+        duration_minutes=body.duration_minutes,
+        source_priority=body.source_priority,
+        source_label=body.source_label,
+        section_points_by_type=body.section_points_by_type,
+        use_llm_parser=body.use_llm_parser,
+        auto_complete_solutions=body.auto_complete_solutions,
+    )
+    await db.commit()
+    return ExamPaperDetailResponse(**detail)
+
+
+@router.post(
+    "/{course_id}/papers/import-file",
+    response_model=ExamPaperDetailResponse,
+    summary="Import a complete exam paper from an uploaded file (PDF/DOCX/MD/JSON/CSV/TXT)",
+)
+async def import_course_exam_paper_file(
+    course_id: uuid.UUID,
+    file: UploadFile = File(...),
+    title: str = Form(...),
+    duration_minutes: int | None = Form(default=120),
+    source_priority: Literal["past_exam", "predicted", "mock", "exercise", "ai_generated"] = Form(default="past_exam"),
+    source_label: str | None = Form(default=None),
+    section_points_json: str | None = Form(default=None),
+    use_llm_parser: bool = Form(default=True),
+    auto_complete_solutions: bool = Form(default=True),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    course = await get_course_or_404(db, course_id, user_id=user.id)
+    data = await _read_upload_bounded(file)
+    raw_text, format_hint = await extract_text_from_upload_bytes(file.filename, data)
+    section_points: dict[str, float] | None = None
+    if section_points_json:
+        try:
+            loaded = json.loads(section_points_json)
+            if isinstance(loaded, dict):
+                section_points = {str(k): float(v) for k, v in loaded.items()}
+        except (ValueError, TypeError) as exc:
+            raise ValidationError("Invalid section_points_json payload.") from exc
+
+    detail = await import_exam_paper(
+        db,
+        user_id=user.id,
+        course=course,
+        title=title,
+        raw_text=raw_text,
+        input_format=format_hint,
+        duration_minutes=duration_minutes,
+        source_priority=source_priority,
+        source_label=source_label,
+        section_points_by_type=section_points,
+        use_llm_parser=use_llm_parser,
+        auto_complete_solutions=auto_complete_solutions,
+        filename=file.filename,
+    )
+    await db.commit()
+    return ExamPaperDetailResponse(**detail)
+
+
 @router.post(
     "/{course_id}/preview",
     response_model=ExamPreviewResponse,
-    summary="Preview eligible problems for a mock exam",
+    summary="Preview eligible problems for a free-form mock exam",
 )
 async def preview_exam(
     course_id: uuid.UUID,
@@ -112,6 +540,7 @@ async def preview_exam(
         question_types=req.question_types,
         difficulty_layers=req.difficulty_layers,
         source_priorities=req.source_priorities,
+        source_labels=req.source_labels,
         unanswered_only=req.unanswered_only,
     )
     return ExamPreviewResponse(**res)
@@ -120,7 +549,7 @@ async def preview_exam(
 @router.post(
     "/{course_id}/start",
     response_model=ExamRoundActiveResponse,
-    summary="Start a mock exam round",
+    summary="Start a free-form mock exam round",
 )
 async def start_exam(
     course_id: uuid.UUID,
@@ -139,6 +568,7 @@ async def start_exam(
         question_types=req.question_types,
         difficulty_layers=req.difficulty_layers,
         source_priorities=req.source_priorities,
+        source_labels=req.source_labels,
         unanswered_only=req.unanswered_only,
         total_count=req.total_count,
         difficulty_quotas=req.difficulty_quotas,

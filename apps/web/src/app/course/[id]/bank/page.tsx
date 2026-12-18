@@ -20,12 +20,15 @@ import {
   getQuestionBankSummary,
   listCourseConcepts,
   listQuestionBank,
+  listSourceLabels,
   type ContentNode,
   type CourseConceptItem,
   type QuestionBankItem,
   type QuestionBankSummary,
+  type SourceLabelItem,
   type SourcePriority,
 } from "@/lib/api";
+import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
 import { EMPTY_CONTENT_TREE, useCourseStore } from "@/store/course";
 import { useT } from "@/lib/i18n-context";
 import { BankDetailDrawer } from "./_components/bank-detail-drawer";
@@ -59,6 +62,8 @@ function QuestionBankWorkspace({ courseId }: { courseId: string }) {
   const [items, setItems] = useState<QuestionBankItem[]>([]);
   const [total, setTotal] = useState(0);
   const [concepts, setConcepts] = useState<CourseConceptItem[]>([]);
+  const [sourceLabels, setSourceLabels] = useState<SourceLabelItem[]>([]);
+  const [sourceLabelFilter, setSourceLabelFilter] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState(false);
 
@@ -86,12 +91,14 @@ function QuestionBankWorkspace({ courseId }: { courseId: string }) {
 
   const loadMeta = useCallback(async () => {
     try {
-      const [sumRes, conceptRes] = await Promise.all([
+      const [sumRes, conceptRes, labelRes] = await Promise.all([
         getQuestionBankSummary(courseId),
         listCourseConcepts(courseId).catch(() => ({ concepts: [] as CourseConceptItem[] })),
+        listSourceLabels(courseId).catch(() => ({ course_id: courseId, labels: [] as SourceLabelItem[] })),
       ]);
       setSummary(sumRes);
       setConcepts(conceptRes.concepts ?? []);
+      setSourceLabels(labelRes.labels ?? []);
     } catch {
       // ignore
     }
@@ -107,6 +114,7 @@ function QuestionBankWorkspace({ courseId }: { courseId: string }) {
         questionType: questionType === "all" ? undefined : questionType,
         difficultyLayer: difficulty === "all" ? undefined : Number(difficulty),
         sourcePriority,
+        sourceLabel: sourceLabelFilter || undefined,
         unclassifiedOnly: quickFilter === "unclassified",
         missingSolutionOnly: quickFilter === "missing_solution",
         includeStaging,
@@ -129,6 +137,7 @@ function QuestionBankWorkspace({ courseId }: { courseId: string }) {
     questionType,
     difficulty,
     sourcePriority,
+    sourceLabelFilter,
     quickFilter,
     includeStaging,
     search,
@@ -373,6 +382,18 @@ function QuestionBankWorkspace({ courseId }: { courseId: string }) {
             )}
           </select>
 
+          <SourceLabelCombobox
+            courseId={courseId}
+            labels={sourceLabels}
+            value={sourceLabelFilter}
+            onChange={setSourceLabelFilter}
+            onLabelsUpdated={setSourceLabels}
+            allowCreate
+            emptyOptionLabel={t("bank.filter.allSourceLabels")}
+            placeholder={t("bank.filter.allSourceLabels")}
+            className="min-w-[160px]"
+          />
+
           <select
             value={sortBy}
             onChange={(e) =>
@@ -548,8 +569,11 @@ function QuestionBankWorkspace({ courseId }: { courseId: string }) {
       </div>
 
       <BankDetailDrawer
+        courseId={courseId}
         problemId={detailProblemId}
         chapters={contentTree}
+        sourceLabels={sourceLabels}
+        onSourceLabelsUpdated={setSourceLabels}
         onClose={() => setDetailProblemId(null)}
         onUpdated={refreshAll}
       />

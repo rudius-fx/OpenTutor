@@ -159,6 +159,7 @@ export interface QuizProblemDetail extends QuizProblem {
   correct_answer: string | null;
   explanation: string | null;
   knowledge_points?: string[] | null;
+  source_label?: string | null;
 }
 
 export type ImportProblemItemPayload = components["schemas"]["ImportProblemItem"];
@@ -181,6 +182,7 @@ export interface UpdateProblemPayload {
   difficulty_layer?: number;
   content_node_id?: string | null;
   source_priority?: "past_exam" | "predicted" | "mock" | "exercise" | "ai_generated";
+  source_label?: string | null;
   knowledge_points?: string[];
 }
 

@@ -826,13 +826,17 @@ async def generate_concept_questions(
     content_node_id: uuid.UUID | None,
     missing_by_difficulty: dict[str, int],
     llm_client=None,
+    target_question_type: str | None = None,
+    bank_status: str = "staging",
+    source_label: str | None = None,
+    attach_concept_tag: bool = True,
 ) -> tuple[list[PracticeProblem], list[str]]:
-    """D16 专用单概念精准缺口出题器（不改动既有 extract_questions 契约，调用时不持有 DB 写锁）。"""
+    """D16 / v0.17.0 专用精准缺口出题器（不改动既有 extract_questions 契约，调用时不持有 DB 写锁）。"""
     quotas: dict[int, int] = {}
     for k in ("1", "2", "3"):
         n = int(missing_by_difficulty.get(k, 0) or 0)
         if n > 0:
-            quotas[int(k)] = min(n, 10)
+            quotas[int(k)] = min(n, 15)
     if not quotas:
         return [], []
 
@@ -853,6 +857,12 @@ async def generate_concept_questions(
         quota_lines=quota_lines,
         context_excerpt=(context_excerpt or concept_name)[:3000],
     )
+    cleaned_qtype = (target_question_type or "").strip() or None
+    if cleaned_qtype:
+        prompt += (
+            f"\n\n【强制题型约束】：本次生成的每一道题的 `question_type` 必须严格等于 `{cleaned_qtype}`，"
+            "不得生成其他题型。"
+        )
 
     try:
         raw, _ = await client.extract(
@@ -895,8 +905,21 @@ async def generate_concept_questions(
         if not val.is_valid or not val.question:
             continue
         q_dict = dict(val.question)
+        if cleaned_qtype and q_dict.get("question_type") != cleaned_qtype:
+            continue
         q_dict["difficulty_layer"] = lvl
-        q_dict["knowledge_points"] = [concept_name]
+        kps_to_attach = [concept_name] if attach_concept_tag and concept_name else None
+        if kps_to_attach:
+            q_dict["knowledge_points"] = kps_to_attach
+        extra_meta: dict[str, Any] = {
+            "answer_source": "ai_generated",
+            "explanation_source": "ai_cached",
+            "bank_status": "in_bank" if bank_status == "in_bank" else "staging",
+        }
+        if attach_concept_tag and concept_name:
+            extra_meta["generated_for_concept"] = concept_name
+        if source_label:
+            extra_meta["source_label"] = source_label
         prob = build_practice_problem(
             course_id=course_id,
             content_node_id=content_node_id,
@@ -904,13 +927,9 @@ async def generate_concept_questions(
             question=q_dict,
             order_index=len(created),
             source="ai_generated",
-            knowledge_points=[concept_name],
+            knowledge_points=kps_to_attach,
             difficulty_layer_default=lvl,
-            extra_metadata={
-                "answer_source": "ai_generated",
-                "explanation_source": "ai_cached",
-                "generated_for_concept": concept_name,
-            },
+            extra_metadata=extra_meta,
         )
         created.append(prob)
         remaining[lvl] -= 1

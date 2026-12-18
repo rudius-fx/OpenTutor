@@ -15,12 +15,18 @@ from services.auth.dependency import get_current_user
 from services.course_access import get_course_or_404
 from services.knowledge.problem_concept_aligner import align_course_problems_to_concepts
 from services.practice.question_bank import (
+    create_course_source_label,
     get_question_bank_summary,
+    list_course_source_labels,
     list_question_bank,
     pull_problems_for_concept,
 )
 
 router = APIRouter()
+
+
+class CreateSourceLabelRequest(BaseModel):
+    label: str = Field(..., min_length=1, max_length=80)
 
 
 class PullForConceptRequest(BaseModel):
@@ -29,6 +35,37 @@ class PullForConceptRequest(BaseModel):
     start_round: bool = False
     replace_active_round: bool = False
     type_order: list[str] | None = Field(default=None, max_length=15)
+
+
+@router.get(
+    "/{course_id}/source-labels",
+    summary="List course source labels with problem counts",
+)
+async def question_bank_source_labels(
+    course_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    course = await get_course_or_404(db, course_id, user_id=user.id)
+    labels = await list_course_source_labels(db, course=course)
+    return {"course_id": str(course.id), "labels": labels}
+
+
+@router.post(
+    "/{course_id}/source-labels",
+    summary="Create or register a course source label",
+)
+async def question_bank_create_source_label(
+    course_id: uuid.UUID,
+    body: CreateSourceLabelRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    course = await get_course_or_404(db, course_id, user_id=user.id)
+    out = await create_course_source_label(db, course=course, label=body.label)
+    if out["created"]:
+        await db.commit()
+    return out
 
 
 @router.get(
@@ -58,6 +95,7 @@ async def question_bank_list(
     source_priority: Literal[
         "all", "past_exam", "predicted", "mock", "exercise", "ai_generated"
     ] = Query(default="all"),
+    source_label: str | None = Query(default=None, max_length=80),
     unclassified_only: bool = Query(default=False),
     missing_solution_only: bool = Query(default=False),
     include_staging: bool = Query(default=False),
@@ -81,6 +119,7 @@ async def question_bank_list(
         question_type=question_type,
         difficulty_layer=difficulty_layer,
         source_priority=source_priority,
+        source_label=source_label,
         unclassified_only=unclassified_only,
         missing_solution_only=missing_solution_only,
         include_staging=include_staging,

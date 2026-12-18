@@ -190,37 +190,100 @@ export function ExamSession({ exam, onSubmitted, onAbandoned }: ExamSessionProps
         </div>
       )}
 
-      {/* 答题卡 */}
-      <div className="flex flex-wrap gap-1.5">
-        {exam.items.map((item, idx) => {
-          const isAnswered = Boolean((answers[item.problem_id] ?? "").trim());
-          const isCurrent = idx === currentIndex;
-          return (
-            <button
-              key={item.problem_id}
-              type="button"
-              onClick={() => setCurrentIndex(idx)}
-              className={`size-8 rounded-lg text-xs font-medium transition-colors border ${
-                isCurrent
-                  ? "border-brand bg-brand text-primary-foreground"
-                  : isAnswered
-                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                    : "border-border bg-background text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {idx + 1}
-            </button>
-          );
-        })}
-      </div>
+      {/* 答题卡（有大题分组时按大题分块展示） */}
+      {exam.sections && exam.sections.length > 0 ? (
+        <div className="space-y-3 rounded-2xl border border-border/50 bg-card/40 p-3.5">
+          {exam.paper_title && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-foreground">{exam.paper_title}</span>
+              {exam.total_points != null && (
+                <span className="text-muted-foreground">
+                  {tf("exam.paperTotalPointsTag", { points: exam.total_points })}
+                </span>
+              )}
+            </div>
+          )}
+          <div className="space-y-2">
+            {exam.sections.map((sec) => {
+              const indices = sec.problem_ids
+                .map((pid) => exam.items.findIndex((it) => it.problem_id === pid))
+                .filter((idx) => idx >= 0);
+              if (indices.length === 0) return null;
+              return (
+                <div key={sec.id} className="space-y-1">
+                  <div className="text-[11px] font-medium text-muted-foreground">
+                    {sec.title} · {tf("exam.pointsEach", { points: sec.points_per_question })}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {indices.map((idx) => {
+                      const item = exam.items[idx];
+                      const isAnswered = Boolean((answers[item.problem_id] ?? "").trim());
+                      const isCurrent = idx === currentIndex;
+                      return (
+                        <button
+                          key={item.problem_id}
+                          type="button"
+                          onClick={() => setCurrentIndex(idx)}
+                          className={`size-8 rounded-lg text-xs font-medium transition-colors border ${
+                            isCurrent
+                              ? "border-brand bg-brand text-primary-foreground"
+                              : isAnswered
+                                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                : "border-border bg-background text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          {idx + 1}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap gap-1.5">
+          {exam.items.map((item, idx) => {
+            const isAnswered = Boolean((answers[item.problem_id] ?? "").trim());
+            const isCurrent = idx === currentIndex;
+            return (
+              <button
+                key={item.problem_id}
+                type="button"
+                onClick={() => setCurrentIndex(idx)}
+                className={`size-8 rounded-lg text-xs font-medium transition-colors border ${
+                  isCurrent
+                    ? "border-brand bg-brand text-primary-foreground"
+                    : isAnswered
+                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                      : "border-border bg-background text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {idx + 1}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* 当前题目卡片（考中严禁展示答案与解析） */}
       {currentItem && (
         <div className="rounded-2xl border border-border/60 bg-card/60 p-6 space-y-4">
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+            {currentItem.section_title && (
+              <span className="rounded-md bg-brand/15 px-2 py-0.5 font-semibold text-brand">
+                {currentItem.section_title}
+              </span>
+            )}
             <span className="rounded-md bg-muted px-2 py-0.5 font-medium text-foreground">
               #{currentIndex + 1} / {exam.total_count}
             </span>
+            {currentItem.max_points != null && (
+              <span className="rounded-md bg-amber-500/15 px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300">
+                {tf("exam.pointsValue", { points: currentItem.max_points })}
+              </span>
+            )}
             <span className="rounded-md bg-muted px-2 py-0.5">{currentItem.question_type}</span>
             {currentItem.difficulty_layer && (
               <span className="rounded-md bg-muted px-2 py-0.5">L{currentItem.difficulty_layer}</span>

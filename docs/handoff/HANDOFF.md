@@ -5,7 +5,7 @@
 > **不在本文的东西**：部署发版 → `docs/ops/DEPLOY.md`；三层信息架构 → `docs/design/INFORMATION-ARCHITECTURE.md`；规则 vs LLM 边界 → `docs/design/rule-vs-llm-boundary.md`；
 > 概念驱动调度 → `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；历史快照与逐提交证据 → `docs/plans/HANDOFF-archive-2026-12.md`；
 > 所有文档的时效台账 → `docs/README.md`。
-> **最后核对 2026-12-18**：M1a–M1d（`v0.10.0`–`v0.13.0`）、三层信息架构与 LOOM 合并（`v0.14.0`–`v0.14.2`）、独立题库模块（`v0.15.0`）、以及 **模拟考试与考后一键重排（`v0.16.0`：D20 `/api/exams` + `/course/[id]/exam` 手动组卷/限时/整卷交卷复盘 + P4 `POST /api/courses/{id}/post-exam-reset` 冲刺解除与双轨平滑重排）** 已全部落地。
+> **最后核对 2026-12-18**：M1a–M1d（`v0.10.0`–`v0.13.0`）、三层信息架构与 LOOM 合并（`v0.14.0`–`v0.14.2`）、独立题库模块（`v0.15.0`）、模拟考试与考后一键重排（`v0.16.0`）、以及 **试卷模板、试卷库、出处标签下拉目录与仿真考场调分（`v0.17.0`）** 已全部落地。
 
 ## 0. 一句话现状
 
