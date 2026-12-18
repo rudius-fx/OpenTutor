@@ -88,8 +88,19 @@ _VALID_BLOOM_BY_DIFFICULTY = {
 }
 
 
-def _default_bloom_level(question_type: str) -> str:
-    return _DEFAULT_BLOOM_BY_TYPE.get(question_type, "understand")
+_DEFAULT_BLOOM_BY_DIFFICULTY = {
+    1: "understand",
+    2: "apply",
+    3: "analyze",
+}
+
+
+def _default_bloom_level(question_type: str, difficulty_layer: int | None = None) -> str:
+    candidate = _DEFAULT_BLOOM_BY_TYPE.get(question_type, "understand")
+    if difficulty_layer in _VALID_BLOOM_BY_DIFFICULTY:
+        if candidate not in _VALID_BLOOM_BY_DIFFICULTY[difficulty_layer]:
+            return _DEFAULT_BLOOM_BY_DIFFICULTY[difficulty_layer]
+    return candidate
 
 
 def _default_skill_focus(question_type: str) -> str:
@@ -123,11 +134,15 @@ def _option_dedupe_fingerprint(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned)
 
 
-def _normalize_bloom_level(value: Any, question_type: str) -> str:
+def _normalize_bloom_level(
+    value: Any,
+    question_type: str,
+    difficulty_layer: int | None = None,
+) -> str:
     candidate = _clean_string(value).lower()
     if candidate in VALID_BLOOM_LEVELS:
         return candidate
-    return _default_bloom_level(question_type)
+    return _default_bloom_level(question_type, difficulty_layer)
 
 
 def _extract_named_concept(question_text: str) -> str:
@@ -425,7 +440,11 @@ def normalize_problem_annotation(
             title=title,
             question_text=normalized_question,
         ),
-        "bloom_level": _normalize_bloom_level(metadata.get("bloom_level"), question_type),
+        "bloom_level": _normalize_bloom_level(
+            metadata.get("bloom_level"),
+            question_type,
+            difficulty_layer,
+        ),
         "potential_traps": [str(item).strip() for item in traps if str(item).strip()],
         "layer_justification": _normalize_layer_justification(
             metadata.get("layer_justification"),
