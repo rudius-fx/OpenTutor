@@ -931,6 +931,8 @@ async def generate_concept_questions(
             difficulty_layer_default=lvl,
             extra_metadata=extra_meta,
         )
+        if prob.id is None:
+            prob.id = uuid.uuid4()
         created.append(prob)
         remaining[lvl] -= 1
 
