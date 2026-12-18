@@ -5,7 +5,7 @@
 > **不在本文的东西**：部署发版 → `docs/ops/DEPLOY.md`；三层信息架构 → `docs/design/INFORMATION-ARCHITECTURE.md`；规则 vs LLM 边界 → `docs/design/rule-vs-llm-boundary.md`；
 > 概念驱动调度 → `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；历史快照与逐提交证据 → `docs/plans/HANDOFF-archive-2026-12.md`；
 > 所有文档的时效台账 → `docs/README.md`。
-> **最后核对 2026-12-18**：M1a–M1d（`v0.10.0`–`v0.13.0`）、三层信息架构与 LOOM 合并（`v0.14.0`–`v0.14.2`）、独立题库模块（`v0.15.0`）、模拟考试与考后一键重排（`v0.16.0`）、试卷模板/试卷库/仿真考场（`v0.17.0`–`v0.17.1`）、D17 闪卡按知识点配（`v0.18.0`）、D7 高风险同步待审卡片与右侧抽屉（`v0.19.0`–`v0.19.7`）、访客免密访问与开放课程（`v0.20.0`），以及 **题库页多维组合练习模式（`v0.21.0`）** 已全部落地。
+> **最后核对 2026-12-19**：M1a–M1d（`v0.10.0`–`v0.13.0`）、三层信息架构与 LOOM 合并（`v0.14.0`–`v0.14.2`）、独立题库模块（`v0.15.0`）、模拟考试与考后一键重排（`v0.16.0`）、试卷模板/试卷库/仿真考场（`v0.17.0`–`v0.17.1`）、D17 闪卡按知识点配（`v0.18.0`）、D7 高风险同步待审卡片与右侧抽屉（`v0.19.0`–`v0.19.7`）、访客免密访问与开放课程（`v0.20.0`）、题库页多维组合练习模式（`v0.21.0`–`v0.21.1`），以及 **P3 前后端统一题型注册表（`v0.22.0`）** 已全部落地。
 
 ## 0. 一句话现状
 
@@ -15,7 +15,7 @@
 能跑通：上传/导入 → 出题 → 答题 → FSRS 排期 → 统计 → 今日队列（首页第一屏）
 已修好：题目级 FSRS（problem_srs），4 道题 = 4 条独立记忆状态
 已接通：GET /api/today 读双轨 + 概念驱动调度 M1a–M1d + 三层 IA/LOOM 合并 + 独立题库（/course/[id]/bank）+ 模拟考试与试卷库（/course/[id]/exam）+ 闪卡按知识点配（D17）+ 高风险同步待审卡片与抽屉（D7）+ 访客免密访问开放课程与零 LLM 做卷（v0.20.0）
-还没做：题型注册表（P3）、结构化判分（P2）、输入扩展（P6）
+还没做：结构化判分（P2）、输入扩展（P6）、本地代码练习插件（P5）
 ```
 
 ## 1. 仓库关系（先搞清楚，否则一定推错地方）
@@ -167,7 +167,7 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 
 **P2（2 天）评分模型 + 结构化判分（M4 / A5 / D4）**：`PracticeResult` 加 `result_score` / `quality_score` / `judge_points` / `judge_mode`；判分器输出固定 schema、`temperature=0`、**逐条打勾**（`{points:[{id,hit,note}], result_score, quality_score, feedback}`）—— 逐条打勾是「同一答案两次判分不同」的唯一有效解药。
 
-**P3（2–3 天）题型注册表（M3）**：`apps/web/src/components/sections/practice/quiz-view.tsx` 是 if-else 长链。**先抽注册表，再动题型**（顺序反了会冲突到崩溃）；目标形态 `question_types/<type>/{renderer, grader}`，前后端各一套注册。
+**P3（✅ 已于 v0.22.0 完成）题型注册表（M3）**：✅ 后端已建立 `apps/api/services/practice/question_types/`（统一规格/别名/判分器/耗时估算/准入判断），收口 `grading.py`、`quiz_rounds.py`、`question_bank.py`、`exam_papers.py`、`exam_service.py`、`quiz_submission.py`、`queue_builder.py`、`concept_queue.py`；✅ 前端已扩展 `lib/question-types.ts` 并抽离统一 `QuestionInputRenderer`，重构 `quiz-view.tsx`、`bank-practice-runner.tsx` 与 `bank-practice-setup-dialog.tsx`。
 
 **P4（✅ 已于 v0.16.0 完成）冲刺覆盖层（M2 / A2 / D3）**：✅ 配置走 `Course.metadata_` JSON（`exam_date` / `sprint_window_days` / `sprint: true`），✅ 只在队列排序生效，✅ `POST /api/courses/{id}/post-exam-reset` 考后解除冲刺与双轨平滑重排已上线。
 > 配置放 JSON 不放列：`app_auto_create_tables` 只跑 `create_all`，**不会 ALTER 已存在的表**；加列会让已有安装缺列报错。
