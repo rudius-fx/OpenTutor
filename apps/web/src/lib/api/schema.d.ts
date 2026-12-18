@@ -1351,6 +1351,26 @@ export interface paths {
         patch: operations["update_flashcard_api_flashcards_cards__batch_id___card_index__patch"];
         trace?: never;
     };
+    "/api/flashcards/concept-coverage/{course_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get concept flashcard coverage
+         * @description Return how many concepts in a course or chapter subtree already have flashcards and which are missing (D17).
+         */
+        get: operations["get_flashcard_concept_coverage_api_flashcards_concept_coverage__course_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/flashcards/confusion-pairs/{course_id}": {
         parameters: {
             query?: never;
@@ -1485,6 +1505,26 @@ export interface paths {
          * @description Submit a flashcard review rating and get updated FSRS scheduling.
          */
         post: operations["review_flashcard_endpoint_api_flashcards_review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/flashcards/sync-by-concepts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate missing flashcards by concept (D17)
+         * @description Generate 1-5 flashcards per concept that has no active cards yet; concepts with existing cards are skipped.
+         */
+        post: operations["sync_flashcards_by_concepts_api_flashcards_sync_by_concepts_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4322,6 +4362,37 @@ export interface components {
              */
             max_nodes: number;
         };
+        /** ConceptFlashcardCoverageItem */
+        ConceptFlashcardCoverageItem: {
+            /** Concept Id */
+            concept_id: string;
+            /** Content Node Id */
+            content_node_id?: string | null;
+            /**
+             * Existing Count
+             * @default 0
+             */
+            existing_count: number;
+            /** Name */
+            name: string;
+        };
+        /** ConceptFlashcardCoverageResponse */
+        ConceptFlashcardCoverageResponse: {
+            /** Cards Per Concept */
+            cards_per_concept: number;
+            /** Course Id */
+            course_id: string;
+            /** Course Total Concepts */
+            course_total_concepts: number;
+            /** Covered Concepts */
+            covered_concepts: number;
+            /** Missing Concepts */
+            missing_concepts: number;
+            /** Missing Items */
+            missing_items?: components["schemas"]["ConceptFlashcardCoverageItem"][];
+            /** Total Concepts */
+            total_concepts: number;
+        };
         /** ConceptMergeRequest */
         ConceptMergeRequest: {
             /** Source Concept Ids */
@@ -4442,6 +4513,8 @@ export interface components {
             } | null;
             /** Exam Date */
             exam_date?: string | null;
+            /** Flashcards Per Concept */
+            flashcards_per_concept?: number | null;
             /** Learning Mode */
             learning_mode?: string | null;
             /** Spacelayout */
@@ -7267,6 +7340,66 @@ export interface components {
             task_type: string;
             /** Title */
             title: string;
+        };
+        /** SyncFlashcardsByConceptsRequest */
+        SyncFlashcardsByConceptsRequest: {
+            /** Cards Per Concept */
+            cards_per_concept?: number | null;
+            /** Concept Ids */
+            concept_ids?: string[] | null;
+            /** Content Node Id */
+            content_node_id?: string | null;
+            /**
+             * Course Id
+             * Format: uuid
+             */
+            course_id: string;
+            /**
+             * Include Descendants
+             * @default true
+             */
+            include_descendants: boolean;
+            /**
+             * Max Concepts
+             * @default 10
+             */
+            max_concepts: number;
+            /** Mode */
+            mode?: string | null;
+        };
+        /** SyncFlashcardsByConceptsResponse */
+        SyncFlashcardsByConceptsResponse: {
+            /** Batch Id */
+            batch_id?: string | null;
+            /** Cards */
+            cards?: {
+                [key: string]: unknown;
+            }[];
+            /** Cards Per Concept */
+            cards_per_concept: number;
+            /** Course Id */
+            course_id: string;
+            /**
+             * Created Count
+             * @default 0
+             */
+            created_count: number;
+            /** Failed Concepts */
+            failed_concepts?: string[];
+            /** Generated Concepts */
+            generated_concepts?: string[];
+            /**
+             * Remaining Missing Concepts
+             * @default 0
+             */
+            remaining_missing_concepts: number;
+            /** Skipped Concepts */
+            skipped_concepts?: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "generated" | "up_to_date" | "no_concepts" | "partial";
         };
         /** TokenResponse */
         TokenResponse: {
@@ -13253,6 +13386,82 @@ export interface operations {
             };
         };
     };
+    get_flashcard_concept_coverage_api_flashcards_concept_coverage__course_id__get: {
+        parameters: {
+            query?: {
+                content_node_id?: string | null;
+                include_descendants?: boolean;
+            };
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConceptFlashcardCoverageResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     get_confusion_pairs_api_flashcards_confusion_pairs__course_id__get: {
         parameters: {
             query?: never;
@@ -13723,6 +13932,81 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    sync_flashcards_by_concepts_api_flashcards_sync_by_concepts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SyncFlashcardsByConceptsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncFlashcardsByConceptsResponse"];
                 };
             };
             /** @description Not authenticated */
