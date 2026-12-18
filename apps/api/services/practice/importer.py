@@ -988,9 +988,8 @@ async def import_practice_problems(
 
     default_import_priority = normalize_source_priority(source_priority, source=SOURCE_IMPORTED)
     cleaned_source_label = normalize_source_label(source_label)
-    # 按原始输入顺序追踪有效题占位：("existing", existing_id) 或 ("new", accepted_index)
+    # 按原始输入顺序追踪有效题占位：("existing", existing_id) 或 ("new", dedupe_key)
     ordered_slots: list[tuple[str, Any]] = []
-    batch_key_to_accepted_idx: dict[str, int] = {}
 
     for idx, raw_item in enumerate(raw_items, start=1):
         if not isinstance(raw_item, dict):
@@ -1024,14 +1023,12 @@ async def import_practice_problems(
             skipped_duplicates += 1
             if norm.dedupe_key in existing_by_key:
                 ordered_slots.append(("existing", existing_by_key[norm.dedupe_key]))
-            elif norm.dedupe_key in batch_key_to_accepted_idx:
-                ordered_slots.append(("new", batch_key_to_accepted_idx[norm.dedupe_key]))
+            elif norm.dedupe_key in seen_batch_keys:
+                ordered_slots.append(("new", norm.dedupe_key))
             continue
         seen_batch_keys.add(norm.dedupe_key)
-        acc_idx = len(accepted)
-        batch_key_to_accepted_idx[norm.dedupe_key] = acc_idx
         accepted.append(norm)
-        ordered_slots.append(("new", acc_idx))
+        ordered_slots.append(("new", norm.dedupe_key))
 
     if dry_run:
         return ImportResult(
@@ -1235,11 +1232,16 @@ async def import_practice_problems(
     if created_problems:
         await db.flush()
 
+    created_by_key: dict[str, uuid.UUID] = {
+        _build_safe_dedupe_key(p.question): p.id
+        for p in created_problems
+        if p.question
+    }
     ordered_problem_ids: list[uuid.UUID] = []
     seen_ordered: set[uuid.UUID] = set()
     for kind, ref in ordered_slots:
-        pid = ref if kind == "existing" else created_problems[ref].id
-        if pid not in seen_ordered:
+        pid = ref if kind == "existing" else created_by_key.get(ref)
+        if pid is not None and pid not in seen_ordered:
             seen_ordered.add(pid)
             ordered_problem_ids.append(pid)
 
