@@ -1,7 +1,7 @@
 """Auth request/response schemas."""
 
 import re
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field
 
@@ -58,6 +58,7 @@ class UserResponse(BaseModel):
     id: str
     email: str | None
     name: str
+    role: Literal["owner", "guest"] = "owner"
 
     model_config = {"from_attributes": True}
 
@@ -76,6 +77,16 @@ class AuthStatusResponse(BaseModel):
     #: Exactly one passwordless user exists and no owner yet — the first
     #: registration should adopt that row instead of creating a new one.
     needs_bootstrap: bool
+    #: Whether the administrator has enabled passwordless guest login.
+    guest_enabled: bool = False
+
+
+class GuestSettingsResponse(BaseModel):
+    enabled: bool
+
+
+class GuestSettingsUpdateRequest(BaseModel):
+    enabled: bool
 
 
 class DevicePairingCreateResponse(BaseModel):
