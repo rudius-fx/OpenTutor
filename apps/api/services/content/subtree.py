@@ -69,6 +69,48 @@ async def resolve_allowed_node_ids(
     return {content_node_id}
 
 
+async def resolve_allowed_node_ids_multi(
+    db: AsyncSession,
+    course_id: uuid.UUID,
+    content_node_ids: list[uuid.UUID] | None,
+    *,
+    include_descendants: bool = True,
+) -> set[uuid.UUID] | None:
+    """批量解析多个内容节点对应的允许节点并集（单次查表、过滤已归档节点，任一缺失抛 NotFoundError）。"""
+    if not content_node_ids:
+        return None
+
+    deduped = list(dict.fromkeys(content_node_ids))
+    result = await db.execute(
+        select(CourseContentTree.id, CourseContentTree.parent_id).where(
+            CourseContentTree.course_id == course_id,
+            CourseContentTree.retired_at.is_(None),
+        )
+    )
+    rows = result.all()
+    active_ids = {row[0] for row in rows}
+    missing = [nid for nid in deduped if nid not in active_ids]
+    if missing:
+        raise NotFoundError("Content node not found")
+
+    if not include_descendants:
+        return set(deduped)
+
+    children_by_parent: dict[uuid.UUID | None, list[uuid.UUID]] = {}
+    for nid, parent_id in rows:
+        children_by_parent.setdefault(parent_id, []).append(nid)
+
+    allowed: set[uuid.UUID] = set()
+    stack = list(deduped)
+    while stack:
+        current = stack.pop()
+        if current in allowed:
+            continue
+        allowed.add(current)
+        stack.extend(children_by_parent.get(current, ()))
+    return allowed
+
+
 async def select_subtree_content_nodes(
     db: AsyncSession,
     course_id: uuid.UUID,

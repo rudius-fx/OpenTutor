@@ -21,11 +21,12 @@ from models.course import Course
 from models.knowledge_graph import ConceptAnchor, KnowledgeNode
 from models.practice import PracticeProblem, PracticeResult
 from models.quiz_round import QuizRound
-from services.content.subtree import resolve_allowed_node_ids
+from services.content.subtree import resolve_allowed_node_ids, resolve_allowed_node_ids_multi
 from services.knowledge.concept_extractor import canonicalize_concept_name
 from services.loom_mastery import extract_problem_concept_names
 from services.parser.quiz import generate_concept_questions
-from services.practice.quiz_rounds import abandon_quiz_round, start_quiz_round
+from services.practice.annotation import normalize_question_options
+from services.practice.quiz_rounds import abandon_quiz_round, is_gradable_problem, start_quiz_round
 from services.practice.source_policy import (
     SOURCE_PRIORITY_ORDER,
     extract_difficulty_structure,
@@ -137,7 +138,7 @@ def _serialize_bank_item(
         "chapter_title": chapter_titles.get(problem.content_node_id) if problem.content_node_id else None,
         "question_type": problem.question_type,
         "question": problem.question,
-        "options": problem.options,
+        "options": normalize_question_options(problem.options),
         "difficulty_layer": problem.difficulty_layer or 2,
         "knowledge_points": kps,
         "source": problem.source,
@@ -602,4 +603,206 @@ async def create_course_source_label(
         "label": cleaned,
         "created": created,
         "labels": labels,
+    }
+
+
+async def build_question_bank_practice_set(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    course_id: uuid.UUID,
+    content_node_ids: list[uuid.UUID] | None = None,
+    include_descendants: bool = True,
+    concepts: list[str] | None = None,
+    question_types: list[str] | None = None,
+    difficulty_layers: list[int] | None = None,
+    source_priorities: list[str] | None = None,
+    source_labels: list[str] | None = None,
+    problem_ids: list[uuid.UUID] | None = None,
+    attempt_status: str = "all",
+    accuracy_threshold: float = 0.6,
+    include_staging: bool = False,
+    exclude_ungradable: bool = True,
+    q: str | None = None,
+    order: str = "default",
+    limit: int = 20,
+    preview_only: bool = False,
+) -> dict[str, Any]:
+    """按多维多选组合条件抽取题库原地练习题集（严格 D23 零泄露答案与解析）。
+
+    空列表语义约定：
+    - 筛选维度（content_node_ids / concepts / question_types / difficulty_layers / source_priorities / source_labels）
+      传空列表 ``[]`` 等价于 ``None``（不限）；
+    - ``problem_ids`` 显式传空列表 ``[]`` 时直接返回 0 题；非空时去重并强制限定在当前课程活跃非诊断题内。
+    """
+    if problem_ids is not None and len(problem_ids) == 0:
+        return {
+            "course_id": str(course_id),
+            "total_matched": 0,
+            "excluded_ungradable_count": 0,
+            "selected_count": 0,
+            "items": [],
+        }
+
+    stmt = select(PracticeProblem).where(
+        PracticeProblem.course_id == course_id,
+        PracticeProblem.is_archived.is_(False),
+        PracticeProblem.is_diagnostic.is_(False),
+    )
+
+    if problem_ids is not None:
+        deduped_pids = list(dict.fromkeys(problem_ids))
+        stmt = stmt.where(PracticeProblem.id.in_(deduped_pids))
+
+    qtype_set = {qt.strip() for qt in (question_types or []) if qt and qt.strip() and qt.strip() != "all"}
+    if qtype_set:
+        stmt = stmt.where(PracticeProblem.question_type.in_(list(qtype_set)))
+
+    allowed_node_ids = await resolve_allowed_node_ids_multi(
+        db,
+        course_id,
+        content_node_ids,
+        include_descendants=include_descendants,
+    )
+    if allowed_node_ids is not None:
+        stmt = stmt.where(PracticeProblem.content_node_id.in_(list(allowed_node_ids)))
+
+    problems = list((await db.execute(stmt)).scalars().all())
+    all_pids = [p.id for p in problems]
+
+    stats_by_pid = await _load_user_problem_stats(db, user_id=user_id, problem_ids=all_pids)
+    known_canonicals = await _load_course_concept_canonicals(db, course_id)
+
+    chapter_rows = (
+        await db.execute(
+            select(CourseContentTree.id, CourseContentTree.title).where(
+                CourseContentTree.course_id == course_id
+            )
+        )
+    ).all()
+    chapter_titles = {cid: title for cid, title in chapter_rows}
+
+    diff_set = {int(d) for d in (difficulty_layers or []) if d in (1, 2, 3)}
+    prio_set = {p.strip() for p in (source_priorities or []) if p and p.strip() and p.strip() != "all"}
+    label_set = {
+        normalize_source_label(lbl).lower()
+        for lbl in (source_labels or [])
+        if normalize_source_label(lbl)
+    }
+    concept_set = {
+        canonicalize_concept_name(c)
+        for c in (concepts or [])
+        if canonicalize_concept_name(c)
+    }
+    q_norm = (q or "").strip().lower()
+
+    matched_items: list[dict[str, Any]] = []
+    excluded_ungradable_count = 0
+
+    for p in problems:
+        total, correct = stats_by_pid.get(p.id, (0, 0))
+        meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
+        b_status = problem_bank_status(p.source, meta, total_attempts=total)
+        if not include_staging and b_status != "in_bank":
+            continue
+
+        effective_diff = p.difficulty_layer if p.difficulty_layer in (1, 2, 3) else 2
+        if diff_set and effective_diff not in diff_set:
+            continue
+
+        prio = problem_source_priority(p.source, meta)
+        if prio_set and prio not in prio_set:
+            continue
+
+        if label_set:
+            p_label = problem_source_label(meta)
+            if not p_label or p_label.lower() not in label_set:
+                continue
+
+        if concept_set:
+            kps = extract_problem_concept_names(p.knowledge_points)
+            if not any(canonicalize_concept_name(kp) in concept_set for kp in kps):
+                continue
+
+        if q_norm:
+            haystack = (p.question or "").lower()
+            kp_text = " ".join(extract_problem_concept_names(p.knowledge_points)).lower()
+            if q_norm not in haystack and q_norm not in kp_text:
+                continue
+
+        # 作答状态筛选
+        if attempt_status == "unanswered":
+            if total != 0:
+                continue
+        elif attempt_status == "wrong_ever":
+            if not (total > 0 and correct < total):
+                continue
+        elif attempt_status == "low_accuracy":
+            if not (total > 0 and (correct / total) < accuracy_threshold):
+                continue
+        elif attempt_status == "attempted":
+            if total <= 0:
+                continue
+
+        if exclude_ungradable and not is_gradable_problem(p):
+            excluded_ungradable_count += 1
+            continue
+
+        matched_items.append(
+            _serialize_bank_item(
+                p,
+                chapter_titles=chapter_titles,
+                stats_by_pid=stats_by_pid,
+                known_canonicals=known_canonicals,
+            )
+        )
+
+    total_matched = len(matched_items)
+    clamped_limit = max(1, min(200, int(limit)))
+
+    if preview_only:
+        return {
+            "course_id": str(course_id),
+            "total_matched": total_matched,
+            "excluded_ungradable_count": excluded_ungradable_count,
+            "selected_count": min(total_matched, clamped_limit),
+            "items": [],
+        }
+
+    priority_rank = {p: idx for idx, p in enumerate(SOURCE_PRIORITY_ORDER)}
+    if order == "random":
+        random.shuffle(matched_items)
+    elif order == "lowest_accuracy":
+        matched_items.sort(
+            key=lambda x: (
+                x["accuracy"] is None,
+                x["accuracy"] if x["accuracy"] is not None else 2.0,
+                x["id"],
+            )
+        )
+    elif order == "difficulty_asc":
+        matched_items.sort(
+            key=lambda x: (x["difficulty_layer"], _type_sort_rank(x["question_type"]), x["id"])
+        )
+    elif order == "difficulty_desc":
+        matched_items.sort(
+            key=lambda x: (-x["difficulty_layer"], _type_sort_rank(x["question_type"]), x["id"])
+        )
+    else:
+        matched_items.sort(
+            key=lambda x: (
+                _type_sort_rank(x["question_type"]),
+                priority_rank.get(x["source_priority"], 99),
+                x["difficulty_layer"],
+                x["id"],
+            )
+        )
+
+    selected = matched_items[:clamped_limit]
+    return {
+        "course_id": str(course_id),
+        "total_matched": total_matched,
+        "excluded_ungradable_count": excluded_ungradable_count,
+        "selected_count": len(selected),
+        "items": selected,
     }

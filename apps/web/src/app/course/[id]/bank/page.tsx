@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Database,
   Layers,
+  Play,
   RefreshCw,
   Sparkles,
   Tag,
@@ -34,6 +35,8 @@ import { EMPTY_CONTENT_TREE, useCourseStore } from "@/store/course";
 import { useT } from "@/lib/i18n-context";
 import { getQuestionTypeLabel } from "@/lib/question-types";
 import { BankDetailDrawer } from "./_components/bank-detail-drawer";
+import { BankPracticeRunner } from "./_components/bank-practice-runner";
+import { BankPracticeSetupDialog } from "./_components/bank-practice-setup-dialog";
 import { ConceptPullDialog } from "./_components/concept-pull-dialog";
 import { QuizImportDialog } from "@/components/sections/practice/quiz-import-dialog";
 
@@ -56,7 +59,15 @@ function flattenTree(nodes: ContentNode[], depth = 0): Array<{ id: string; label
   return out;
 }
 
-function QuestionBankWorkspace({ courseId, isGuest = false }: { courseId: string; isGuest?: boolean }) {
+function QuestionBankWorkspace({
+  courseId,
+  isGuest = false,
+  aiActionsEnabled = true,
+}: {
+  courseId: string;
+  isGuest?: boolean;
+  aiActionsEnabled?: boolean;
+}) {
   const t = useT();
   const contentTree = useCourseStore((s) => s.contentTrees[courseId] ?? EMPTY_CONTENT_TREE);
   const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
@@ -83,11 +94,13 @@ function QuestionBankWorkspace({ courseId, isGuest = false }: { courseId: string
     "question_type" | "priority" | "difficulty" | "accuracy" | "created_at"
   >("question_type");
 
-  // 选中与抽屉/弹窗
+  // 选中与抽屉/弹窗/原地练习模式
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [detailProblemId, setDetailProblemId] = useState<string | null>(null);
   const [pullOpen, setPullOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [practiceSetupOpen, setPracticeSetupOpen] = useState(false);
+  const [practiceItems, setPracticeItems] = useState<QuestionBankItem[] | null>(null);
 
   useEffect(() => {
     void fetchContentTree(courseId);
@@ -225,6 +238,61 @@ function QuestionBankWorkspace({ courseId, isGuest = false }: { courseId: string
 
   const chapterOptions = useMemo(() => flattenTree(contentTree), [contentTree]);
 
+  const practiceInitialFilters = useMemo(
+    () => ({
+      chapterId,
+      conceptFilter,
+      questionType,
+      difficulty,
+      sourcePriority,
+      sourceLabelFilter,
+      includeStaging,
+      search,
+    }),
+    [
+      chapterId,
+      conceptFilter,
+      questionType,
+      difficulty,
+      sourcePriority,
+      sourceLabelFilter,
+      includeStaging,
+      search,
+    ],
+  );
+
+  if (!isGuest && practiceItems !== null) {
+    return (
+      <>
+        <BankPracticeRunner
+          items={practiceItems}
+          aiActionsEnabled={aiActionsEnabled}
+          onExit={() => {
+            setPracticeItems(null);
+            refreshAll();
+          }}
+          onReconfigure={() => {
+            setPracticeItems(null);
+            setPracticeSetupOpen(true);
+            refreshAll();
+          }}
+        />
+        <BankPracticeSetupDialog
+          open={practiceSetupOpen}
+          courseId={courseId}
+          summary={summary}
+          chapters={chapterOptions}
+          concepts={concepts}
+          sourceLabels={sourceLabels}
+          selectedIds={selectedIds}
+          initialFilters={practiceInitialFilters}
+          onClose={() => setPracticeSetupOpen(false)}
+          onStartPractice={(picked) => setPracticeItems(picked)}
+        />
+      </>
+    );
+  }
+
   return (
     <div className="space-y-4" data-testid="question-bank-workspace">
       {/* 顶部概览卡片 */}
@@ -266,9 +334,21 @@ function QuestionBankWorkspace({ courseId, isGuest = false }: { courseId: string
             <button
               type="button"
               disabled={acting}
+              onClick={() => setPracticeSetupOpen(true)}
+              data-testid="bank-practice-mode-btn"
+              className="inline-flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-xs font-medium text-brand-foreground hover:opacity-90 disabled:opacity-40"
+            >
+              <Play className="size-3.5" />
+              {selectedIds.size > 0
+                ? t("bank.practice.modeBtnSelected").replace("{count}", String(selectedIds.size))
+                : t("bank.practice.modeBtn")}
+            </button>
+            <button
+              type="button"
+              disabled={acting}
               onClick={() => setImportOpen(true)}
               data-testid="bank-import-btn"
-              className="inline-flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-xs font-medium text-brand-foreground hover:opacity-90 disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-full border border-border px-3.5 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-40"
             >
               <Upload className="size-3.5" />
               {t("quiz.import.action")}
@@ -617,6 +697,18 @@ function QuestionBankWorkspace({ courseId, isGuest = false }: { courseId: string
             onOpenChange={setImportOpen}
             onImported={refreshAll}
           />
+          <BankPracticeSetupDialog
+            open={practiceSetupOpen}
+            courseId={courseId}
+            summary={summary}
+            chapters={chapterOptions}
+            concepts={concepts}
+            sourceLabels={sourceLabels}
+            selectedIds={selectedIds}
+            initialFilters={practiceInitialFilters}
+            onClose={() => setPracticeSetupOpen(false)}
+            onStartPractice={(picked) => setPracticeItems(picked)}
+          />
         </>
       )}
     </div>
@@ -627,7 +719,13 @@ export default function QuestionBankPage() {
   const t = useT();
   return (
     <CourseSubpageShell fallbackTitle={t("nav.questionBank")} logTag="QuestionBank">
-      {({ courseId, isGuest }) => <QuestionBankWorkspace courseId={courseId} isGuest={isGuest} />}
+      {({ courseId, isGuest, aiActionsEnabled }) => (
+        <QuestionBankWorkspace
+          courseId={courseId}
+          isGuest={isGuest}
+          aiActionsEnabled={aiActionsEnabled}
+        />
+      )}
     </CourseSubpageShell>
   );
 }
