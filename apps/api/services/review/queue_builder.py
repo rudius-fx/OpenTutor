@@ -41,21 +41,10 @@ from services.spaced_repetition.flashcard_store import (
     parse_card_due,
     parse_flashcard_asset,
 )
+from services.practice.question_types import DEFAULT_EST_SECONDS, get_est_seconds
 from services.sprint import SprintInfo, rank_key, sprint_info
 
-# Rough per-question time budget, in seconds. Only feeds ``est_minutes`` and
-# daily time-budget clipping — deliberately crude and never alters FSRS.
-_TIME_BUDGET = {
-    "tf": 20,
-    "mc": 45,
-    "select_all": 60,
-    "fill_blank": 60,
-    "matching": 90,
-    "short_answer": 120,
-    "free_response": 180,
-    "code_external": 300,
-}
-_DEFAULT_BUDGET = 60
+_DEFAULT_BUDGET = DEFAULT_EST_SECONDS
 CARD_BUDGET_SECONDS = 25
 
 # A problem counts as "overdue" (not merely due) once it has been waiting
@@ -188,7 +177,7 @@ def _serialize_problem(
         "total_reviews": reviews,
         "total_correct": srs.total_correct or 0,
         "accuracy": accuracy,
-        "est_seconds": _TIME_BUDGET.get(problem.question_type, _DEFAULT_BUDGET),
+        "est_seconds": get_est_seconds(problem.question_type),
         "source_category": problem_source_category(problem.source),
         "source_weight": problem_source_weight(problem.source, problem.problem_metadata),
         "review_suspended": is_suspended,

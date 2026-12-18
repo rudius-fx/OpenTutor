@@ -31,6 +31,7 @@ from services.loom_mastery import extract_problem_concept_names
 from services.parser.quiz import generate_concept_questions
 from services.practice.exam_templates import get_exam_template_asset_or_404
 from services.practice.importer import import_practice_problems
+from services.practice.question_types import get_question_type_spec, list_question_type_specs
 from services.practice.quiz_rounds import is_gradable_problem
 from services.practice.source_policy import (
     SOURCE_PRIORITY_ORDER,
@@ -48,25 +49,11 @@ ASSET_TYPE_EXAM_ROUND_META = "exam_round_meta"
 _PRIORITY_RANK = {p: idx for idx, p in enumerate(SOURCE_PRIORITY_ORDER)}
 
 _DEFAULT_POINTS_BY_TYPE: dict[str, float] = {
-    "tf": 1.0,
-    "mc": 2.0,
-    "select_all": 3.0,
-    "fill_blank": 2.0,
-    "matching": 4.0,
-    "short_answer": 6.0,
-    "coding": 10.0,
-    "free_response": 10.0,
+    spec.canonical: spec.default_points for spec in list_question_type_specs()
 }
 
 _SECTION_TITLE_BY_TYPE: dict[str, str] = {
-    "mc": "单选题",
-    "select_all": "多选题",
-    "tf": "判断题",
-    "fill_blank": "填空题",
-    "matching": "配对题",
-    "short_answer": "简答题",
-    "coding": "编程题",
-    "free_response": "解答/计算题",
+    spec.canonical: spec.default_section_title for spec in list_question_type_specs()
 }
 
 _CN_NUMS = ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十")
@@ -79,11 +66,12 @@ def _cn_section_prefix(index: int) -> str:
 
 
 def is_exam_paper_eligible_problem(problem: PracticeProblem) -> bool:
-    """判断题目是否允许进入试卷库与仿真考场（显式放开 free_response）。"""
+    """判断题目是否允许进入试卷库与仿真考场（显式放开主观解答题）。"""
     if problem.is_archived or problem.is_diagnostic:
         return False
-    if problem.question_type == "free_response":
-        return True
+    spec = get_question_type_spec(problem.question_type)
+    if not spec.supports_auto_grading:
+        return spec.exam_paper_eligible
     return is_gradable_problem(problem)
 
 
@@ -545,7 +533,7 @@ async def _generate_ai_gap_problems(
 
     for task in gap_tasks:
         qtype = str(task["question_type"])
-        if qtype == "free_response":
+        if not get_question_type_spec(qtype).supports_auto_grading:
             warnings.append("ai_fill_skipped_free_response_section")
             continue
         need = int(task["need"])
@@ -978,8 +966,9 @@ async def import_exam_paper(
     sections: list[dict[str, Any]] = []
     for idx, qtype in enumerate(type_order, start=1):
         pids = grouped[qtype]
-        pts = round(float(custom_pts.get(qtype, _DEFAULT_POINTS_BY_TYPE.get(qtype, 2.0))), 2)
-        sec_title = f"{_cn_section_prefix(idx)}{_SECTION_TITLE_BY_TYPE.get(qtype, qtype)}"
+        spec = get_question_type_spec(qtype)
+        pts = round(float(custom_pts.get(qtype, custom_pts.get(spec.canonical, spec.default_points))), 2)
+        sec_title = f"{_cn_section_prefix(idx)}{spec.default_section_title if spec.canonical != 'unknown' else qtype}"
         sections.append(
             {
                 "id": f"sec-{idx}-{uuid.uuid4().hex[:6]}",
