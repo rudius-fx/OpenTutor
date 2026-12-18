@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ArrowLeft, CheckCircle2, ChevronDown, ChevronUp, Clock, Save, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useT, useTF } from "@/lib/i18n-context";
+import { getQuestionTypeLabel } from "@/lib/question-types";
 import {
   overrideExamScores,
   type ExamReport,
@@ -188,7 +189,11 @@ export function ExamReportView({ report, onBack, onReportUpdated }: ExamReportVi
           items={currentReport.by_difficulty}
           labelResolver={(k) => `L${k}`}
         />
-        <BreakdownCard title={t("exam.breakdownByType")} items={currentReport.by_question_type} />
+        <BreakdownCard
+          title={t("exam.breakdownByType")}
+          items={currentReport.by_question_type}
+          labelResolver={(k) => getQuestionTypeLabel(k, t)}
+        />
         <BreakdownCard title={t("exam.breakdownByConcept")} items={currentReport.by_concept} />
       </div>
 

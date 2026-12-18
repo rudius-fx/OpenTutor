@@ -1816,5 +1816,15 @@
   "syncReview.applySuccess": "已应用「{file}」同步（更新 {updated} 节，新增 {inserted} 节），后台正在重排受影响题目章节。",
   "syncReview.applyFailed": "应用同步失败",
   "syncReview.dismissSuccess": "已放弃「{file}」的本次待审同步。",
-  "syncReview.dismissFailed": "放弃同步失败"
+  "syncReview.dismissFailed": "放弃同步失败",
+  "questionType.mc": "单选题",
+  "questionType.select_all": "多选题",
+  "questionType.tf": "判断题",
+  "questionType.fill_blank": "填空题",
+  "questionType.short_answer": "简答题",
+  "questionType.matching": "配对题",
+  "questionType.ordering": "排序题",
+  "questionType.coding": "编程题",
+  "questionType.free_response": "解答/计算题",
+  "questionType.unknown": "未知题型"
 }
