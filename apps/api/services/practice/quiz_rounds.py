@@ -15,6 +15,7 @@ from libs.exceptions import ConflictError, NotFoundError, ValidationError
 from models.practice import PracticeProblem
 from models.quiz_round import QuizRound, QuizRoundItem
 from services.content.subtree import resolve_allowed_node_ids
+from services.practice.question_types import is_auto_gradable_problem
 from services.practice.source_policy import is_daily_eligible_priority
 
 DEFAULT_ROUND_TTL_DAYS = 7
@@ -22,13 +23,7 @@ DEFAULT_ROUND_TTL_DAYS = 7
 
 def is_gradable_problem(problem: PracticeProblem) -> bool:
     """判断题目是否允许进入可自动判分的测验轮次，防止不可判题导致轮次死锁。"""
-    if problem.is_archived:
-        return False
-    if problem.question_type == "free_response":
-        return False
-    if problem.question_type != "coding" and not (problem.correct_answer or "").strip():
-        return False
-    return True
+    return is_auto_gradable_problem(problem, allow_llm=True)
 
 
 async def expire_stale_rounds(

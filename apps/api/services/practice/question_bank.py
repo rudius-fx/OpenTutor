@@ -26,7 +26,13 @@ from services.knowledge.concept_extractor import canonicalize_concept_name
 from services.loom_mastery import extract_problem_concept_names
 from services.parser.quiz import generate_concept_questions
 from services.practice.annotation import normalize_question_options
-from services.practice.quiz_rounds import abandon_quiz_round, is_gradable_problem, start_quiz_round
+from services.practice.question_types import (
+    get_default_type_order,
+    get_question_type_spec,
+    is_auto_gradable_problem,
+    normalize_question_type,
+)
+from services.practice.quiz_rounds import abandon_quiz_round, start_quiz_round
 from services.practice.source_policy import (
     SOURCE_PRIORITY_ORDER,
     extract_difficulty_structure,
@@ -42,16 +48,7 @@ from services.practice.source_policy import (
     register_course_source_label,
 )
 
-DEFAULT_TYPE_ORDER: tuple[str, ...] = (
-    "tf",
-    "mc",
-    "select_all",
-    "fill_blank",
-    "matching",
-    "short_answer",
-    "coding",
-    "free_response",
-)
+DEFAULT_TYPE_ORDER: tuple[str, ...] = get_default_type_order()
 
 
 async def _load_user_problem_stats(
@@ -162,10 +159,14 @@ def _serialize_bank_item(
 
 def _type_sort_rank(qtype: str, custom_order: list[str] | None = None) -> int:
     order = tuple(custom_order) if custom_order else DEFAULT_TYPE_ORDER
+    canonical = normalize_question_type(qtype)
     try:
-        return order.index(qtype)
+        return order.index(canonical)
     except ValueError:
-        return len(order)
+        try:
+            return order.index(qtype)
+        except ValueError:
+            return len(order)
 
 
 async def list_question_bank(
@@ -420,7 +421,7 @@ async def pull_problems_for_concept(
     # 筛选该概念下：作答 0 次 + 日常可用（非真题/押题/模拟题）+ 非 free_response
     unanswered_by_lvl: dict[str, list[PracticeProblem]] = {"1": [], "2": [], "3": []}
     for p in all_probs:
-        if p.question_type == "free_response":
+        if not get_question_type_spec(p.question_type).supports_auto_grading:
             continue
         meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
         if not is_daily_eligible_priority(p.source, meta):
@@ -745,12 +746,9 @@ async def build_question_bank_practice_set(
             if total <= 0:
                 continue
 
-        # 访客模式强制排除需 LLM 判分的 coding/code_external 以及不可自动判分题
+        # 访客模式强制排除需 LLM 判分或不可自动判分题
         effective_exclude_ungradable = True if is_guest else exclude_ungradable
-        if effective_exclude_ungradable and (
-            not is_gradable_problem(p)
-            or (is_guest and p.question_type in {"coding", "code_external"})
-        ):
+        if effective_exclude_ungradable and not is_auto_gradable_problem(p, allow_llm=not is_guest):
             excluded_ungradable_count += 1
             continue
 

@@ -42,19 +42,8 @@ from services.practice.source_policy import (
     problem_source_category,
     problem_source_weight,
 )
+from services.practice.question_types import get_est_seconds, get_question_type_spec
 from services.sprint import SprintInfo, rank_key
-
-_TIME_BUDGET = {
-    "tf": 20,
-    "mc": 45,
-    "select_all": 60,
-    "fill_blank": 60,
-    "matching": 90,
-    "short_answer": 120,
-    "free_response": 180,
-    "code_external": 300,
-}
-_DEFAULT_BUDGET = 60
 
 
 def is_concept_scheduling_enabled(course: Course) -> bool:
@@ -254,7 +243,7 @@ async def collect_concept_queue_entries(
     problems_by_canon: dict[tuple[uuid.UUID, str], list[PracticeProblem]] = {}
     problems_by_cnode: dict[tuple[uuid.UUID, uuid.UUID], list[PracticeProblem]] = {}
     for p in problems:
-        if p.question_type == "free_response":
+        if not get_question_type_spec(p.question_type).supports_auto_grading:
             continue
         meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
         if not is_daily_eligible_priority(p.source, meta):
@@ -402,7 +391,7 @@ async def collect_concept_queue_entries(
             "total_reviews": reviews,
             "total_correct": cm.correct_count or 0,
             "accuracy": accuracy,
-            "est_seconds": _TIME_BUDGET.get(chosen.question_type, _DEFAULT_BUDGET),
+            "est_seconds": get_est_seconds(chosen.question_type),
             "source_category": problem_source_category(chosen.source),
             "source_weight": problem_source_weight(chosen.source, chosen.problem_metadata),
             "review_suspended": bool(cm.review_suspended),

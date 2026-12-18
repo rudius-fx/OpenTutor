@@ -42,6 +42,7 @@ from services.practice.explanation_service import (
     generate_explanation_text,
 )
 from services.practice.grading import grade_problem_answer
+from services.practice.question_types import get_question_type_spec
 from services.practice.note_coverage import set_problem_coverage_status
 from services.practice.problem_repo import (
     archive_problem,
@@ -374,11 +375,12 @@ async def submit_answer(
 
         if body.round_id is not None:
             raise ValidationError("Guest accounts cannot submit answers to quiz rounds.")
-        if problem.question_type in {"free_response", "coding", "code_external"}:
+        spec = get_question_type_spec(problem.question_type)
+        if not spec.supports_auto_grading or spec.requires_llm_grading:
             raise ValidationError(
                 "This question type requires AI or rubric grading and is not available in guest practice mode."
             )
-        if not (problem.correct_answer or "").strip():
+        if spec.requires_reference_answer and not (problem.correct_answer or "").strip():
             raise ValidationError("This question has no reference answer and cannot be graded.")
 
         # 考中防泄题：先收敛过期模拟考，再检查访客是否正在考包含此题的模拟考
@@ -434,17 +436,18 @@ async def submit_answer(
 
     problem = await get_owned_problem_or_404(db, body.problem_id, user.id, include_archived=False)
 
-    # A missing answer key is a question defect, not evidence of learner error.
-    # Coding has its own grading contract and may not require a reference.
-    if problem.question_type != "coding" and not (problem.correct_answer or "").strip():
-        raise ValidationError("This question has no reference answer and cannot be graded.")
-
+    spec = get_question_type_spec(problem.question_type)
     # An extended response needs a rubric; text equality is not a verdict.
-    if problem.question_type == "free_response":
+    if not spec.supports_auto_grading:
         raise ValidationError(
             "Free-response questions require rubric-based grading, "
             "which is not supported yet."
         )
+
+    # A missing answer key is a question defect, not evidence of learner error.
+    # Coding has its own grading contract and may not require a reference.
+    if spec.requires_reference_answer and not (problem.correct_answer or "").strip():
+        raise ValidationError("This question has no reference answer and cannot be graded.")
 
     round_pair = None
     if body.round_id is not None:

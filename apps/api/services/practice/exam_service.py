@@ -44,6 +44,7 @@ from services.practice.exam_papers import (
     is_exam_paper_eligible_problem,
 )
 from services.practice.grading import grade_problem_answer
+from services.practice.question_types import get_question_type_spec
 from services.practice.quiz_rounds import (
     DEFAULT_ROUND_TTL_DAYS,
     abandon_quiz_round,
@@ -503,7 +504,10 @@ async def _serialize_exam_report(
             if is_overridden
             else (max_pts if is_ok else 0.0)
         )
-        needs_manual = prob.question_type == "free_response" and not is_overridden
+        needs_manual = (
+            not get_question_type_spec(prob.question_type).supports_auto_grading
+            and not is_overridden
+        )
 
         total_points_acc += max_pts
         earned_points_acc += earned_pts
@@ -875,8 +879,9 @@ async def submit_exam_round(
 
     for _, prob in rows:
         raw_ans = answer_map.get(prob.id, "")
-        if prob.question_type == "free_response" or (is_guest and prob.question_type == "coding"):
-            # 解答/计算题（及访客模式下的编程题）跳过自动判分，交卷后由用户手动调分
+        spec = get_question_type_spec(prob.question_type)
+        if not spec.supports_auto_grading or (is_guest and spec.requires_llm_grading):
+            # 解答/计算题（及访客模式下依赖 LLM 的编程题）跳过自动判分，交卷后由用户手动调分
             graded_by_pid[prob.id] = (raw_ans, False, [])
             continue
         if not raw_ans.strip():
