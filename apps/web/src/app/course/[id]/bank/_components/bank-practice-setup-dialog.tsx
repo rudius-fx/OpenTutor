@@ -54,6 +54,7 @@ export interface BankPracticeInitialFilters {
 interface BankPracticeSetupDialogProps {
   open: boolean;
   courseId: string;
+  isGuest?: boolean;
   summary: QuestionBankSummary | null;
   chapters: Array<{ id: string; label: string }>;
   concepts: CourseConceptItem[];
@@ -71,6 +72,7 @@ function toggleArrayItem<T>(list: T[], item: T): T[] {
 export function BankPracticeSetupDialog({
   open,
   courseId,
+  isGuest = false,
   summary,
   chapters,
   concepts,
@@ -115,7 +117,9 @@ export function BankPracticeSetupDialog({
       selectedIdsSnapshotRef.current = snapIds;
       setScopeMode(snapIds.length > 0 ? "selected" : "filters");
       setQuestionTypes(
-        initialFilters.questionType && initialFilters.questionType !== "all"
+        initialFilters.questionType &&
+          initialFilters.questionType !== "all" &&
+          !(isGuest && ["coding", "code_external", "free_response"].includes(initialFilters.questionType))
           ? [initialFilters.questionType]
           : [],
       );
@@ -141,7 +145,7 @@ export function BankPracticeSetupDialog({
       setStarting(false);
     }
     wasOpenRef.current = open;
-  }, [open, initialFilters, selectedIds]);
+  }, [open, initialFilters, isGuest, selectedIds]);
 
   const requestPayload: BankPracticeSetRequest = useMemo(() => {
     if (scopeMode === "selected") {
@@ -265,7 +269,7 @@ export function BankPracticeSetupDialog({
           <div>
             <h3 className="text-sm font-semibold text-foreground">{t("bank.practice.setupTitle")}</h3>
             <p className="text-[11px] text-muted-foreground mt-0.5">
-              {t("bank.practice.setupSubtitle")}
+              {isGuest ? t("bank.practice.guestSetupSubtitle") : t("bank.practice.setupSubtitle")}
             </p>
           </div>
           <button
@@ -322,7 +326,7 @@ export function BankPracticeSetupDialog({
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {QUESTION_TYPE_OPTIONS.map((qt) => {
+                  {QUESTION_TYPE_OPTIONS.filter((qt) => !(isGuest && qt === "coding")).map((qt) => {
                     const active = questionTypes.includes(qt);
                     const count = summary?.by_type?.[qt] ?? 0;
                     return (

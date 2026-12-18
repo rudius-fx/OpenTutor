@@ -28,6 +28,7 @@ import { QuizResult } from "@/components/sections/practice/quiz-result";
 
 interface BankPracticeRunnerProps {
   items: QuestionBankItem[];
+  isGuest?: boolean;
   aiActionsEnabled?: boolean;
   onExit: () => void;
   onReconfigure: () => void;
@@ -66,6 +67,7 @@ function resolveOptions(
 
 export function BankPracticeRunner({
   items: initialItems,
+  isGuest = false,
   aiActionsEnabled = true,
   onExit,
   onReconfigure,
@@ -165,7 +167,7 @@ export function BankPracticeRunner({
 
   const handleSrsAction = useCallback(
     async (action: "easy" | "suspend" | "resume") => {
-      if (!currentItem || srsActing || submitting) return;
+      if (isGuest || !currentItem || srsActing || submitting) return;
       const pid = currentItem.id;
       setSrsActing(true);
       try {
@@ -189,11 +191,11 @@ export function BankPracticeRunner({
         setSrsActing(false);
       }
     },
-    [currentItem, srsActing, submitting, t],
+    [currentItem, isGuest, srsActing, submitting, t],
   );
 
   const handleGenerateExplanation = useCallback(async () => {
-    if (!currentItem || !currentResult || generatingExp) return;
+    if (isGuest || !currentItem || !currentResult || generatingExp) return;
     const pid = currentItem.id;
     setGeneratingExp(true);
     try {
@@ -208,7 +210,7 @@ export function BankPracticeRunner({
     } finally {
       setGeneratingExp(false);
     }
-  }, [currentItem, currentResult, generatingExp, t]);
+  }, [currentItem, currentResult, generatingExp, isGuest, t]);
 
   const handleRetryWrong = () => {
     if (wrongItems.length === 0) return;
@@ -234,7 +236,7 @@ export function BankPracticeRunner({
             {t("bank.practice.summaryTitle")}
           </h2>
           <p className="text-xs text-muted-foreground">
-            {t("bank.practice.summarySubtitle")}
+            {isGuest ? t("bank.practice.guestSummarySubtitle") : t("bank.practice.summarySubtitle")}
           </p>
         </div>
 
@@ -561,33 +563,35 @@ export function BankPracticeRunner({
           <div className="space-y-3 border-t border-border/60 pt-3">
             <QuizResult
               result={currentResult}
-              aiActionsEnabled={aiActionsEnabled}
+              aiActionsEnabled={!isGuest && aiActionsEnabled}
               generatingExplanation={generatingExp}
-              onGenerateExplanation={() => void handleGenerateExplanation()}
+              onGenerateExplanation={isGuest ? undefined : () => void handleGenerateExplanation()}
             />
 
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                disabled={srsActing}
-                onClick={() => void handleSrsAction("easy")}
-                className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
-              >
-                <Zap className="size-3" />
-                {t("today.runner.easyAction")}
-              </button>
-              <button
-                type="button"
-                disabled={srsActing}
-                onClick={() => void handleSrsAction(currentSuspended ? "resume" : "suspend")}
-                className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
-              >
-                {currentSuspended ? <Play className="size-3" /> : <Pause className="size-3" />}
-                {currentSuspended
-                  ? t("quiz.srs.resumeAction")
-                  : t("today.runner.suspendAction")}
-              </button>
-            </div>
+            {!isGuest && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={srsActing}
+                  onClick={() => void handleSrsAction("easy")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                >
+                  <Zap className="size-3" />
+                  {t("today.runner.easyAction")}
+                </button>
+                <button
+                  type="button"
+                  disabled={srsActing}
+                  onClick={() => void handleSrsAction(currentSuspended ? "resume" : "suspend")}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                >
+                  {currentSuspended ? <Play className="size-3" /> : <Pause className="size-3" />}
+                  {currentSuspended
+                    ? t("quiz.srs.resumeAction")
+                    : t("today.runner.suspendAction")}
+                </button>
+              </div>
+            )}
           </div>
         )}
 
