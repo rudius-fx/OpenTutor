@@ -13,6 +13,7 @@ export {
   getHealthStatus,
   createCourse,
   updateCourse,
+  postExamReset,
   deleteCourse,
   getContentTree,
   restructureNotes,
@@ -34,6 +35,7 @@ export type {
   Course,
   CourseOverviewCard,
   HealthStatus,
+  PostExamResetResponse,
   ContentNode,
   RestructuredNotes,
   AuthSessionSummary,
@@ -355,3 +357,26 @@ export type {
   AlignConceptsResult,
   PullForConceptResponse,
 } from "./question-bank";
+
+export {
+  previewExam,
+  startExam,
+  getActiveExam,
+  submitExam,
+  listExamHistory,
+  getExamReport,
+  abandonExam,
+} from "./exams";
+
+export type {
+  ExamFilterPayload,
+  ExamPreviewResponse,
+  ExamStartPayload,
+  ExamQuestionItem,
+  ExamRoundActive,
+  ExamAnswerInput,
+  ExamReportBreakdownItem,
+  ExamReportItem,
+  ExamReport,
+  ExamHistoryItem,
+} from "./exams";

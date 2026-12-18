@@ -5,7 +5,7 @@
 > **不在本文的东西**：部署发版 → `docs/ops/DEPLOY.md`；三层信息架构 → `docs/design/INFORMATION-ARCHITECTURE.md`；规则 vs LLM 边界 → `docs/design/rule-vs-llm-boundary.md`；
 > 概念驱动调度 → `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；历史快照与逐提交证据 → `docs/plans/HANDOFF-archive-2026-12.md`；
 > 所有文档的时效台账 → `docs/README.md`。
-> **最后核对 2026-12-17**：M1a–M1d（`v0.10.0`–`v0.13.0`）、三层信息架构与 LOOM 合并（`v0.14.0`–`v0.14.2`）、以及 **独立题库模块（`v0.15.0`：D14 五级来源优先级与日常隔离、D15 AI 暂存态首次作答转正与 `/api/question-bank` + `/course/[id]/bank` 独立题库页、D16 按概念难度结构拉题与缺口补齐、D23 列表隐藏答案与抽屉详情）** 已全部落地。
+> **最后核对 2026-12-18**：M1a–M1d（`v0.10.0`–`v0.13.0`）、三层信息架构与 LOOM 合并（`v0.14.0`–`v0.14.2`）、独立题库模块（`v0.15.0`）、以及 **模拟考试与考后一键重排（`v0.16.0`：D20 `/api/exams` + `/course/[id]/exam` 手动组卷/限时/整卷交卷复盘 + P4 `POST /api/courses/{id}/post-exam-reset` 冲刺解除与双轨平滑重排）** 已全部落地。
 
 ## 0. 一句话现状
 
@@ -14,8 +14,8 @@
 ```
 能跑通：上传/导入 → 出题 → 答题 → FSRS 排期 → 统计 → 今日队列（首页第一屏）
 已修好：题目级 FSRS（problem_srs），4 道题 = 4 条独立记忆状态
-已接通：GET /api/today 读双轨 + 概念驱动调度 M1a–M1d + 三层 IA/LOOM 合并 + 独立题库模块（/course/[id]/bank & /api/question-bank）
-还没做：题型注册表、结构化判分、考试模块（模拟考/冲刺考后重排）
+已接通：GET /api/today 读双轨 + 概念驱动调度 M1a–M1d + 三层 IA/LOOM 合并 + 独立题库（/course/[id]/bank）+ 模拟考试与考后重排（/course/[id]/exam & post-exam-reset）
+还没做：闪卡按知识点配（D17）、题型注册表（P3）、结构化判分（P2）、输入扩展（P6）
 ```
 
 ## 1. 仓库关系（先搞清楚，否则一定推错地方）
@@ -169,7 +169,7 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 
 **P3（2–3 天）题型注册表（M3）**：`apps/web/src/components/sections/practice/quiz-view.tsx` 是 if-else 长链。**先抽注册表，再动题型**（顺序反了会冲突到崩溃）；目标形态 `question_types/<type>/{renderer, grader}`，前后端各一套注册。
 
-**P4（只差考后补偿）冲刺覆盖层（M2 / A2 / D3）**：✅ 配置走 `Course.metadata_` JSON（`exam_date` / `sprint_window_days` / `sprint: true`），✅ 只在队列排序生效；⏳ 还差 `POST /api/courses/{id}/post-exam-reset`。
+**P4（✅ 已于 v0.16.0 完成）冲刺覆盖层（M2 / A2 / D3）**：✅ 配置走 `Course.metadata_` JSON（`exam_date` / `sprint_window_days` / `sprint: true`），✅ 只在队列排序生效，✅ `POST /api/courses/{id}/post-exam-reset` 考后解除冲刺与双轨平滑重排已上线。
 > 配置放 JSON 不放列：`app_auto_create_tables` 只跑 `create_all`，**不会 ALTER 已存在的表**；加列会让已有安装缺列报错。
 
 **P5（2–3 天）本地代码练习插件**：⚠️ 方向已变更（2026-12-08）——通用部分留 OpenTutor，**做题与代码执行留在本地**（题码 + 本地 CLI + 可选 agent 适配），**不修改 `.agents/skills/practice-loop`、不满足其目录契约**（只参考方法论）。设计见 `docs/design/CODE-PRACTICE-PLUGIN.md`。只有「长期 token」（`POST /api/auth/tokens`，不存密码）仍值得做；`POST /api/practice-rounds/ingest` 保留；**兜底入口先做「粘贴结果页」**。

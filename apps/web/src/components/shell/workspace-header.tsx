@@ -3,7 +3,7 @@
 import { useState, useCallback } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowLeft, BarChart3, BookOpen, Database, GitBranch, Home, RefreshCw, Search, Settings } from "lucide-react";
+import { ArrowLeft, BarChart3, BookOpen, ClipboardCheck, Database, GitBranch, Home, RefreshCw, Search, Settings } from "lucide-react";
 import { NotificationBell } from "./notification-bell";
 import { ModeSelector } from "@/components/course/mode-selector";
 import { Button } from "@/components/ui/button";
@@ -186,6 +186,14 @@ export function WorkspaceHeader({
               aria-label={t("nav.questionBank")}
             >
               <Database className="size-4" />
+            </Link>
+            <Link
+              href={`/course/${courseId}/exam`}
+              className="p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+              title={t("nav.mockExam")}
+              aria-label={t("nav.mockExam")}
+            >
+              <ClipboardCheck className="size-4" />
             </Link>
             <Link
               href={`/course/${courseId}/graph`}
