@@ -1,6 +1,5 @@
 "use client";
 
-import { type ChangeEvent } from "react";
 import { Eye, FolderSync, ListChecks, Pencil, RefreshCw, Sparkles, Trash2, Upload } from "lucide-react";
 import { useT } from "@/lib/i18n-context";
 import { Button } from "@/components/ui/button";
@@ -16,7 +15,8 @@ import {
 import { AiFeatureBlocked } from "@/components/shared/ai-feature-blocked";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { BlockSkeleton } from "@/components/shared/block-skeleton";
-import { QuizOptions, parseChoiceAnswer } from "./quiz-options";
+import { parseChoiceAnswer } from "./quiz-options";
+import { QuestionInputRenderer } from "./question-input-renderer";
 import { QuizResult } from "./quiz-result";
 import { QuizEditDialog } from "./quiz-edit-dialog";
 import { QuizManageDialog } from "./quiz-manage-dialog";
@@ -297,45 +297,15 @@ export function QuizView({
 
   const safeIdx = Math.min(session.currentIdx, session.problems.length - 1);
   const problem = session.problems[safeIdx];
-  const isTrueFalse = problem.question_type === "tf" || problem.question_type === "true_false";
-  const hasRawOptions = Boolean(problem.options && Object.keys(problem.options).length > 0);
-  const resolvedOptions: Record<string, string> = hasRawOptions
-    ? (problem.options as Record<string, string>)
-    : isTrueFalse
-      ? { True: t("quiz.trueOption"), False: t("quiz.falseOption") }
-      : {};
-  const rawOptionKeys = Object.keys(resolvedOptions);
-  const optionKeys = isTrueFalse
-    ? [...rawOptionKeys].sort((a, b) => {
-        const aRank = a.toLowerCase() === "true" ? 0 : 1;
-        const bRank = b.toLowerCase() === "true" ? 0 : 1;
-        return aRank - bRank;
-      })
-    : [...rawOptionKeys].sort();
 
   const accuracy = session.score.total > 0 ? Math.round((session.score.correct / session.score.total) * 100) : null;
   const difficultyLayer = problem.difficulty_layer ?? null;
   const metadata = (problem.problem_metadata ?? {}) as Record<string, unknown>;
   const coreConcept = typeof metadata.core_concept === "string" ? metadata.core_concept : null;
   const bloomLevel = typeof metadata.bloom_level === "string" ? metadata.bloom_level : null;
-  const isMultiSelect = problem.question_type === "select_all";
   const multiSelection = session.answeredMap[problem.id]
     ? parseChoiceAnswer(session.answeredMap[problem.id])
     : session.selectedOptions;
-  const isCoding = problem.question_type === "coding";
-  const isFillBlank = problem.question_type === "fill_blank";
-  const isFreeResponse = problem.question_type === "free_response";
-  const usesTextInput = isCoding || isFillBlank || problem.question_type === "short_answer";
-
-  const answerInputProps = {
-    placeholder: t(isCoding ? "quiz.coding.placeholder" : isFillBlank ? "quiz.fillBlank.placeholder" : "quiz.text.placeholder"),
-    value: session.answeredMap[problem.id] ?? session.answerInput,
-    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => session.setAnswerInput(event.target.value),
-    disabled: !!session.result || session.submitting || !!session.answeredMap[problem.id],
-    "aria-label": t(isCoding ? "quiz.coding.ariaLabel" : isFillBlank ? "quiz.fillBlank.ariaLabel" : "quiz.text.ariaLabel"),
-    "aria-describedby": "quiz-question-text",
-    className: `w-full rounded-lg border border-border bg-muted/30 text-sm p-3 focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50 ${isCoding ? "font-mono min-h-[140px] resize-y" : isFillBlank ? "" : "min-h-[100px] resize-y"}`,
-  };
 
   return (
     <div role="form" aria-label={t("quiz.ariaLabel")} className="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="quiz-panel">
@@ -561,128 +531,85 @@ export function QuizView({
           <MarkdownRenderer content={problem.question} compact />
         </div>
 
-        {usesTextInput ? (
-          <div className="space-y-2">
-            {isFillBlank ? (
-              <input type="text" {...answerInputProps} />
-            ) : (
-              <textarea {...answerInputProps} spellCheck={!isCoding} />
-            )}
-            {!session.result && !session.answeredMap[problem.id] && (
-              <Button
-                type="button"
-                size="sm"
-                className="max-sm:min-h-[44px] max-sm:min-w-[44px]"
-                disabled={session.submitting || session.answerInput.trim().length === 0}
-                onClick={() => void session.handleOptionClick(session.answerInput.trim())}
-              >
-                {session.submitting
-                  ? `${t(isCoding ? "quiz.coding.submitting" : "quiz.text.submitting")}...`
-                  : t(isCoding ? "quiz.coding.submit" : "quiz.text.submit")}
-              </Button>
-            )}
-          </div>
-        ) : optionKeys.length > 0 ? (
-          <div className="space-y-3">
-            {isMultiSelect && <p className="text-xs text-muted-foreground">{t("quiz.multiSelectHint")}</p>}
-            <QuizOptions
-              optionKeys={optionKeys}
-              options={resolvedOptions}
-              selectedOption={session.answeredMap[problem.id] ?? session.selectedOption}
-              multiple={isMultiSelect}
-              selectedOptions={multiSelection}
-              disabled={!!session.answeredMap[problem.id]}
-              result={session.result}
-              submitting={session.submitting}
-              onOptionClick={
-                isMultiSelect
-                  ? (key) => {
-                      if (session.result || session.submitting || session.answeredMap[problem.id]) return;
-                      session.setSelectedOptions((keys) =>
-                        keys.includes(key) ? keys.filter((item) => item !== key) : [...keys, key],
-                      );
-                    }
-                  : session.handleOptionClick
-              }
-            />
-            {isMultiSelect && !session.result && !session.answeredMap[problem.id] && (
-              <Button
-                type="button"
-                size="sm"
-                className="max-sm:min-h-[44px] max-sm:min-w-[44px]"
-                disabled={session.submitting || session.selectedOptions.length === 0}
-                onClick={() =>
-                  void session.handleOptionClick(
-                    optionKeys.filter((key) => session.selectedOptions.includes(key)).join(","),
-                  )
-                }
-              >
-                {session.submitting ? `${t("quiz.text.submitting")}...` : t("quiz.text.submit")}
-              </Button>
-            )}
-          </div>
-        ) : isFreeResponse ? (
-          <div className="rounded-xl border border-border/70 bg-muted/25 p-3.5 space-y-2.5" data-testid="quiz-free-response-box">
-            <p className="text-xs text-muted-foreground">{t("quiz.freeResponse.hint")}</p>
-            {!session.revealedDetail || session.revealedDetail.id !== problem.id ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={session.revealingDetail}
-                data-testid="quiz-reveal-reference-btn"
-                onClick={() => void session.handleRevealFreeResponse(problem.id)}
-              >
-                <Eye className="size-3.5 mr-1.5" />
-                {session.revealingDetail ? t("quiz.freeResponse.revealing") : t("quiz.freeResponse.revealAction")}
-              </Button>
-            ) : (
-              <div className="space-y-2 pt-1 border-t border-border/50" data-testid="quiz-revealed-detail">
-                <div className="text-xs space-y-1">
-                  <p className="font-medium text-foreground">{t("quiz.correctAnswerLabel")}</p>
-                  {session.revealedDetail.correct_answer ? (
-                    <MarkdownRenderer
-                      content={session.revealedDetail.correct_answer}
-                      compact
-                      className="text-muted-foreground leading-relaxed"
-                    />
+        <QuestionInputRenderer
+          questionType={problem.question_type}
+          options={problem.options}
+          singleValue={session.answeredMap[problem.id] ?? session.selectedOption}
+          multiValue={multiSelection}
+          textValue={session.answeredMap[problem.id] ?? session.answerInput}
+          result={session.result}
+          submitting={session.submitting}
+          locked={Boolean(session.answeredMap[problem.id])}
+          showMultiSelectHint
+          fallbackMode="unsupported_hint"
+          onSingleSubmit={(ans) => void session.handleOptionClick(ans)}
+          onMultiToggle={(key) => {
+            session.setSelectedOptions((keys) =>
+              keys.includes(key) ? keys.filter((item) => item !== key) : [...keys, key],
+            );
+          }}
+          onMultiSubmit={(ans) => void session.handleOptionClick(ans)}
+          onTextChange={session.setAnswerInput}
+          onTextSubmit={(ans) => void session.handleOptionClick(ans)}
+          renderFreeResponse={() => (
+            <div className="rounded-xl border border-border/70 bg-muted/25 p-3.5 space-y-2.5" data-testid="quiz-free-response-box">
+              <p className="text-xs text-muted-foreground">{t("quiz.freeResponse.hint")}</p>
+              {!session.revealedDetail || session.revealedDetail.id !== problem.id ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={session.revealingDetail}
+                  data-testid="quiz-reveal-reference-btn"
+                  onClick={() => void session.handleRevealFreeResponse(problem.id)}
+                >
+                  <Eye className="size-3.5 mr-1.5" />
+                  {session.revealingDetail ? t("quiz.freeResponse.revealing") : t("quiz.freeResponse.revealAction")}
+                </Button>
+              ) : (
+                <div className="space-y-2 pt-1 border-t border-border/50" data-testid="quiz-revealed-detail">
+                  <div className="text-xs space-y-1">
+                    <p className="font-medium text-foreground">{t("quiz.correctAnswerLabel")}</p>
+                    {session.revealedDetail.correct_answer ? (
+                      <MarkdownRenderer
+                        content={session.revealedDetail.correct_answer}
+                        compact
+                        className="text-muted-foreground leading-relaxed"
+                      />
+                    ) : (
+                      <p className="text-muted-foreground whitespace-pre-wrap">
+                        {t("quiz.freeResponse.noReference")}
+                      </p>
+                    )}
+                  </div>
+                  {session.revealedDetail.explanation ? (
+                    <div className="text-xs space-y-1">
+                      <p className="font-medium text-foreground">{t("quiz.explanation")}</p>
+                      <MarkdownRenderer
+                        content={session.revealedDetail.explanation}
+                        compact
+                        className="text-muted-foreground leading-relaxed"
+                      />
+                    </div>
                   ) : (
-                    <p className="text-muted-foreground whitespace-pre-wrap">
-                      {t("quiz.freeResponse.noReference")}
-                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs"
+                      disabled={!aiActionsEnabled || session.generatingExplanation}
+                      data-testid="quiz-generate-explanation-btn"
+                      onClick={() => void session.handleGenerateExplanation(problem.id)}
+                    >
+                      <Sparkles className="size-3 mr-1" />
+                      {session.generatingExplanation ? t("quiz.generatingExplanation") : t("quiz.generateExplanation")}
+                    </Button>
                   )}
                 </div>
-                {session.revealedDetail.explanation ? (
-                  <div className="text-xs space-y-1">
-                    <p className="font-medium text-foreground">{t("quiz.explanation")}</p>
-                    <MarkdownRenderer
-                      content={session.revealedDetail.explanation}
-                      compact
-                      className="text-muted-foreground leading-relaxed"
-                    />
-                  </div>
-                ) : (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs"
-                    disabled={!aiActionsEnabled || session.generatingExplanation}
-                    data-testid="quiz-generate-explanation-btn"
-                    onClick={() => void session.handleGenerateExplanation(problem.id)}
-                  >
-                    <Sparkles className="size-3 mr-1" />
-                    {session.generatingExplanation ? t("quiz.generatingExplanation") : t("quiz.generateExplanation")}
-                  </Button>
-                )}
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="rounded-lg border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground">
-            {t("quiz.unsupportedTypeHint")}
-          </div>
-        )}
+              )}
+            </div>
+          )}
+        />
 
         {session.submitError && (
           <p role="alert" className="text-xs text-destructive mt-2">{session.submitError}</p>

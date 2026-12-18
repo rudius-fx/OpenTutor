@@ -15,18 +15,13 @@ import {
   type SourcePriority,
 } from "@/lib/api";
 import { useT } from "@/lib/i18n-context";
-import { getQuestionTypeLabel } from "@/lib/question-types";
+import {
+  getQuestionTypeConfig,
+  getQuestionTypeLabel,
+  PRACTICE_QUESTION_TYPE_ORDER,
+} from "@/lib/question-types";
 
-const QUESTION_TYPE_OPTIONS = [
-  "mc",
-  "select_all",
-  "tf",
-  "fill_blank",
-  "short_answer",
-  "matching",
-  "ordering",
-  "coding",
-] as const;
+const QUESTION_TYPE_OPTIONS = PRACTICE_QUESTION_TYPE_ORDER;
 
 const SOURCE_PRIORITY_OPTIONS: SourcePriority[] = [
   "past_exam",
@@ -119,7 +114,7 @@ export function BankPracticeSetupDialog({
       setQuestionTypes(
         initialFilters.questionType &&
           initialFilters.questionType !== "all" &&
-          !(isGuest && ["coding", "code_external", "free_response"].includes(initialFilters.questionType))
+          !(isGuest && !getQuestionTypeConfig(initialFilters.questionType).guestPracticeAllowed)
           ? [initialFilters.questionType]
           : [],
       );
@@ -326,7 +321,9 @@ export function BankPracticeSetupDialog({
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {QUESTION_TYPE_OPTIONS.filter((qt) => !(isGuest && qt === "coding")).map((qt) => {
+                  {QUESTION_TYPE_OPTIONS.filter(
+                    (qt) => !isGuest || getQuestionTypeConfig(qt).guestPracticeAllowed,
+                  ).map((qt) => {
                     const active = questionTypes.includes(qt);
                     const count = summary?.by_type?.[qt] ?? 0;
                     return (

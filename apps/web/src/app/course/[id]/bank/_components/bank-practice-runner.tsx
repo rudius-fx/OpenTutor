@@ -23,7 +23,7 @@ import {
 import { useT } from "@/lib/i18n-context";
 import { getQuestionTypeLabel } from "@/lib/question-types";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
-import { QuizOptions } from "@/components/sections/practice/quiz-options";
+import { QuestionInputRenderer } from "@/components/sections/practice/question-input-renderer";
 import { QuizResult } from "@/components/sections/practice/quiz-result";
 
 interface BankPracticeRunnerProps {
@@ -32,37 +32,6 @@ interface BankPracticeRunnerProps {
   aiActionsEnabled?: boolean;
   onExit: () => void;
   onReconfigure: () => void;
-}
-
-function isTrueFalseType(qtype: string): boolean {
-  return qtype === "tf" || qtype === "true_false";
-}
-
-function isCodingType(qtype: string): boolean {
-  return qtype === "coding" || qtype === "code_external";
-}
-
-function resolveOptions(
-  item: QuestionBankItem,
-  t: (key: string) => string,
-): { optionKeys: string[]; options: Record<string, string> } | null {
-  if (isTrueFalseType(item.question_type)) {
-    const raw = item.options && Object.keys(item.options).length > 0
-      ? item.options
-      : { True: t("quiz.trueOption"), False: t("quiz.falseOption") };
-    const keys = Object.keys(raw).sort((a, b) => {
-      const aTrue = a.toLowerCase() === "true";
-      const bTrue = b.toLowerCase() === "true";
-      if (aTrue && !bTrue) return -1;
-      if (!aTrue && bTrue) return 1;
-      return a.localeCompare(b);
-    });
-    return { optionKeys: keys, options: raw };
-  }
-  if (item.options && Object.keys(item.options).length > 0) {
-    return { optionKeys: Object.keys(item.options), options: item.options };
-  }
-  return null;
 }
 
 export function BankPracticeRunner({
@@ -300,17 +269,7 @@ export function BankPracticeRunner({
     );
   }
 
-  const resolvedOpts = resolveOptions(currentItem, t);
   const qtype = currentItem.question_type;
-  const isChoiceSingle = (qtype === "mc" || isTrueFalseType(qtype)) && resolvedOpts !== null;
-  const isChoiceMulti = qtype === "select_all" && resolvedOpts !== null;
-  const isMatchingOrOrdering = qtype === "matching" || qtype === "ordering";
-  const isFillBlank = qtype === "fill_blank";
-  const isMultilineText =
-    isCodingType(qtype) ||
-    qtype === "short_answer" ||
-    isMatchingOrOrdering ||
-    (!isChoiceSingle && !isChoiceMulti && !isFillBlank);
 
   return (
     <div data-testid="bank-practice-runner" className="space-y-4 max-w-3xl mx-auto">
@@ -428,129 +387,33 @@ export function BankPracticeRunner({
           <MarkdownRenderer content={currentItem.question} />
         </div>
 
-        {/* 配对/排序题：若有 options 则展示只读待选项参考 */}
-        {isMatchingOrOrdering && resolvedOpts && (
-          <div className="rounded-xl border border-border/70 bg-muted/20 p-3 space-y-1.5 text-xs">
-            {resolvedOpts.optionKeys.map((k) => (
-              <div key={k} className="flex gap-2">
-                <span className="font-semibold text-foreground shrink-0">{k}.</span>
-                <span className="text-muted-foreground">{resolvedOpts.options[k]}</span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* 单选 / 判断 */}
-        {isChoiceSingle && resolvedOpts && (
-          <QuizOptions
-            optionKeys={resolvedOpts.optionKeys}
-            options={resolvedOpts.options}
-            selectedOption={currentAnswer || null}
-            result={currentResult}
-            submitting={submitting}
-            onOptionClick={(key) => void handleSubmit(key)}
-          />
-        )}
-
-        {/* 多选 */}
-        {isChoiceMulti && resolvedOpts && (
-          <div className="space-y-3">
-            <QuizOptions
-              optionKeys={resolvedOpts.optionKeys}
-              options={resolvedOpts.options}
-              selectedOption={null}
-              multiple
-              selectedOptions={
-                currentResult ? currentAnswer.split(",").filter(Boolean) : currentMultiDraft
-              }
-              result={currentResult}
-              submitting={submitting}
-              onOptionClick={(key) => {
-                if (currentResult || submitting) return;
-                setMultiDraftById((prev) => {
-                  const list = prev[currentItem.id] ?? [];
-                  const next = list.includes(key) ? list.filter((k) => k !== key) : [...list, key];
-                  return { ...prev, [currentItem.id]: next };
-                });
-              }}
-            />
-            {!currentResult && (
-              <button
-                type="button"
-                disabled={submitting || currentMultiDraft.length === 0}
-                onClick={() => {
-                  const ordered = resolvedOpts.optionKeys.filter((k) =>
-                    currentMultiDraft.includes(k),
-                  );
-                  void handleSubmit(ordered.join(","));
-                }}
-                className="h-9 rounded-full bg-brand px-5 text-xs font-medium text-brand-foreground hover:opacity-90 disabled:opacity-40"
-              >
-                {submitting ? t("auth.submitting") : t("bank.practice.submitAnswer")}
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* 填空单行输入 */}
-        {isFillBlank && (
-          <div className="flex flex-wrap gap-2">
-            <input
-              type="text"
-              disabled={Boolean(currentResult) || submitting}
-              value={currentResult ? currentAnswer : currentTextDraft}
-              onChange={(e) =>
-                setTextDraftById((prev) => ({ ...prev, [currentItem.id]: e.target.value }))
-              }
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !currentResult && !submitting && currentTextDraft.trim()) {
-                  e.preventDefault();
-                  void handleSubmit(currentTextDraft);
-                }
-              }}
-              placeholder={t("bank.practice.textPlaceholder")}
-              className="flex-1 min-w-[200px] h-10 rounded-xl border border-border bg-background px-3 text-sm"
-            />
-            {!currentResult && (
-              <button
-                type="button"
-                disabled={submitting || !currentTextDraft.trim()}
-                onClick={() => void handleSubmit(currentTextDraft)}
-                className="h-10 rounded-full bg-brand px-5 text-xs font-medium text-brand-foreground hover:opacity-90 disabled:opacity-40"
-              >
-                {submitting ? t("auth.submitting") : t("bank.practice.submitAnswer")}
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* 简答 / 编程 / 配对 / 排序 / 无选项降级文本输入 */}
-        {isMultilineText && (
-          <div className="space-y-2">
-            <textarea
-              rows={isCodingType(qtype) ? 6 : 3}
-              disabled={Boolean(currentResult) || submitting}
-              value={currentResult ? currentAnswer : currentTextDraft}
-              onChange={(e) =>
-                setTextDraftById((prev) => ({ ...prev, [currentItem.id]: e.target.value }))
-              }
-              placeholder={t("bank.practice.textPlaceholder")}
-              className={`w-full rounded-xl border border-border bg-background p-3 text-sm ${
-                isCodingType(qtype) ? "font-mono" : ""
-              }`}
-            />
-            {!currentResult && (
-              <button
-                type="button"
-                disabled={submitting || !currentTextDraft.trim()}
-                onClick={() => void handleSubmit(currentTextDraft)}
-                className="h-9 rounded-full bg-brand px-5 text-xs font-medium text-brand-foreground hover:opacity-90 disabled:opacity-40"
-              >
-                {submitting ? t("auth.submitting") : t("bank.practice.submitAnswer")}
-              </button>
-            )}
-          </div>
-        )}
+        <QuestionInputRenderer
+          questionType={qtype}
+          options={currentItem.options}
+          singleValue={currentAnswer || null}
+          multiValue={currentResult ? currentAnswer.split(",").filter(Boolean) : currentMultiDraft}
+          textValue={currentResult ? currentAnswer : currentTextDraft}
+          result={currentResult}
+          submitting={submitting}
+          locked={Boolean(currentResult)}
+          textPlaceholder={t("bank.practice.textPlaceholder")}
+          submitLabel={t("bank.practice.submitAnswer")}
+          submittingLabel={t("auth.submitting")}
+          fallbackMode="multiline"
+          onSingleSubmit={(ans) => void handleSubmit(ans)}
+          onMultiToggle={(key) => {
+            setMultiDraftById((prev) => {
+              const list = prev[currentItem.id] ?? [];
+              const next = list.includes(key) ? list.filter((k) => k !== key) : [...list, key];
+              return { ...prev, [currentItem.id]: next };
+            });
+          }}
+          onMultiSubmit={(ans) => void handleSubmit(ans)}
+          onTextChange={(val) =>
+            setTextDraftById((prev) => ({ ...prev, [currentItem.id]: val }))
+          }
+          onTextSubmit={(ans) => void handleSubmit(ans)}
+        />
 
         {submitError && (
           <p className="rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">
