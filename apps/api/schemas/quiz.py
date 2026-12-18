@@ -269,8 +269,8 @@ class ImportProblemsRequest(BaseModel):
     assignment_mode: Literal["auto", "fixed"] = "auto"
     source_priority: SourcePriority | None = None
     source_label: str | None = Field(default=None, max_length=80)
-    items: list[ImportProblemItem] | None = Field(default=None, max_length=200)
-    raw_text: str | None = Field(default=None, max_length=200000)
+    items: list[ImportProblemItem] | None = Field(default=None, max_length=3000)
+    raw_text: str | None = Field(default=None, max_length=2000000)
     format: Literal["auto", "json", "csv", "text"] = "auto"
     skip_duplicates: bool = True
     dry_run: bool = False
