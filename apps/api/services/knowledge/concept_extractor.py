@@ -388,7 +388,11 @@ async def extract_course_concepts_incremental(
     # dry_run 模拟集合，避免在同一次 dry_run 内重复计为 created
     dry_seen_canonicals: set[str] = set(canonical_to_node.keys())
     known_concept_names: list[str] = [kn.name for kn in canonical_to_node.values() if kn.name]
+    llm_seen_canonicals: set[str] = set(canonical_to_node.keys())
 
+    # 阶段 1：仅执行 LLM 网络调用（零 DB 写操作，避免在 SQLite 中边持写锁边等几十秒网络 IO 导致并发写 503）
+    extracted_batches: list[tuple[CourseContentTree, str, int, list[dict]]] = []
+    estimated_new_concepts = 0
     for content_node in selected:
         source_text = content_node.content or ""
         eff_sha = effective_node_sha(content_node)
@@ -408,6 +412,22 @@ async def extract_course_concepts_incremental(
             extraction_errors += 1
             continue
 
+        extracted_batches.append((content_node, eff_sha, node_cap, raw_items))
+        for item in raw_items[:node_cap]:
+            raw_name = (item.get("name") or "").strip()
+            canon = canonicalize_concept_name(raw_name)
+            if not raw_name or not canon or len(raw_name) > 200 or canon in llm_seen_canonicals:
+                continue
+            if verify_source_anchor(item.get("source_anchor"), source_text, concept_name=raw_name):
+                llm_seen_canonicals.add(canon)
+                known_concept_names.append(raw_name)
+                estimated_new_concepts += 1
+        if estimated_new_concepts >= max_concepts_per_run:
+            break
+
+    # 阶段 2：短事务集中落库（毫秒级持有 SQLite 写锁）
+    for content_node, eff_sha, node_cap, raw_items in extracted_batches:
+        source_text = content_node.content or ""
         node_truncated = False
         touched_kn_ids: set[uuid.UUID] = set()
         seen_in_node: set[str] = set()
