@@ -102,7 +102,7 @@ export async function extractCourseConcepts(
       max_concepts_per_node: options?.maxConceptsPerNode ?? 5,
       max_concepts_per_run: options?.maxConceptsPerRun ?? 40,
     }),
-    timeoutMs: 120_000,
+    timeoutMs: 300_000,
   });
   if (!res.ok) {
     throw await parseApiError(res);

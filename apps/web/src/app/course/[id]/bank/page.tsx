@@ -10,6 +10,7 @@ import {
   Sparkles,
   Tag,
   Trash2,
+  Upload,
   Wand2,
 } from "lucide-react";
 import { CourseSubpageShell } from "@/components/shell/course-subpage-shell";
@@ -34,6 +35,7 @@ import { useT } from "@/lib/i18n-context";
 import { getQuestionTypeLabel } from "@/lib/question-types";
 import { BankDetailDrawer } from "./_components/bank-detail-drawer";
 import { ConceptPullDialog } from "./_components/concept-pull-dialog";
+import { QuizImportDialog } from "@/components/sections/practice/quiz-import-dialog";
 
 const PRIORITY_BADGE_STYLE: Record<SourcePriority, string> = {
   past_exam: "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300",
@@ -85,6 +87,7 @@ function QuestionBankWorkspace({ courseId }: { courseId: string }) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [detailProblemId, setDetailProblemId] = useState<string | null>(null);
   const [pullOpen, setPullOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
 
   useEffect(() => {
     void fetchContentTree(courseId);
@@ -261,9 +264,19 @@ function QuestionBankWorkspace({ courseId }: { courseId: string }) {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={acting}
+              onClick={() => setImportOpen(true)}
+              data-testid="bank-import-btn"
+              className="inline-flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-xs font-medium text-brand-foreground hover:opacity-90 disabled:opacity-40"
+            >
+              <Upload className="size-3.5" />
+              {t("quiz.import.action")}
+            </button>
+            <button
+              type="button"
               disabled={acting || concepts.length === 0}
               onClick={() => setPullOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-xs font-medium text-brand-foreground hover:opacity-90 disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-full border border-border px-3.5 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-40"
             >
               <Layers className="size-3.5" />
               {t("bank.actions.pullForConcept")}
@@ -589,6 +602,13 @@ function QuestionBankWorkspace({ courseId }: { courseId: string }) {
           setSummary((prev) => (prev ? { ...prev, difficulty_structure: next } : prev))
         }
         onPulled={refreshAll}
+      />
+      <QuizImportDialog
+        open={importOpen}
+        courseId={courseId}
+        contentNodeId={chapterId || undefined}
+        onOpenChange={setImportOpen}
+        onImported={refreshAll}
       />
     </div>
   );
