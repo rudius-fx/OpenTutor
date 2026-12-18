@@ -48,6 +48,7 @@ async def apply_identity_upsert(
     dry_run: bool = False,
     force: bool = False,
     record_run: bool = True,
+    exclude_run_id: uuid.UUID | None = None,
 ) -> dict:
     """基于确定性身份匹配执行内容树原地 Upsert、软退役与同步审计（M1a）。
 
@@ -219,6 +220,8 @@ async def apply_identity_upsert(
             status="applied",
             force=force,
             verdict=verdict,
+            supersede_previous_blocked=True,
+            exclude_run_id=exclude_run_id,
         )
         if record_run
         else None
@@ -277,6 +280,7 @@ async def replace_markdown_content_nodes(
     archive_old_problems: bool = False,
     dry_run: bool = False,
     force: bool = False,
+    exclude_run_id: uuid.UUID | None = None,
 ) -> dict:
     """按 (course_id, source_file) 执行 Markdown 内容树身份稳定 Upsert（支持 dry_run 与 409 门禁）。"""
     from models.content import CourseContentTree
@@ -324,6 +328,7 @@ async def replace_markdown_content_nodes(
         dry_run=dry_run,
         force=force,
         record_run=True,
+        exclude_run_id=exclude_run_id,
     )
 
 

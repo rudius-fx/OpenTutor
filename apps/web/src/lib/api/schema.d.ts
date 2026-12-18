@@ -608,6 +608,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/content/sync-runs/{course_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List pending high-risk sync runs for a course (D7) */
+        get: operations["list_course_pending_sync_runs_api_content_sync_runs__course_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/content/sync-runs/{course_id}/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get structured diff detail for a pending sync run (D7) */
+        get: operations["get_course_pending_sync_run_detail_api_content_sync_runs__course_id___run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/content/sync-runs/{course_id}/{run_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve and apply a blocked sync run with force=true (D7) */
+        post: operations["apply_course_pending_sync_run_api_content_sync_runs__course_id___run_id__apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/content/sync-runs/{course_id}/{run_id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dismiss a blocked sync run without applying changes (D7) */
+        post: operations["dismiss_course_pending_sync_run_api_content_sync_runs__course_id___run_id__dismiss_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/content/upload": {
         parameters: {
             query?: never;
@@ -3931,6 +3999,50 @@ export interface components {
             /** Warnings */
             warnings?: string[];
         };
+        /** ApplySyncRunResponse */
+        ApplySyncRunResponse: {
+            /** Applied Run Id */
+            applied_run_id?: string | null;
+            /**
+             * Archived Problems
+             * @default 0
+             */
+            archived_problems: number;
+            /** Course Id */
+            course_id: string;
+            /** Job Id */
+            job_id: string;
+            /**
+             * Nodes Created
+             * @default 0
+             */
+            nodes_created: number;
+            /**
+             * Nodes Inserted
+             * @default 0
+             */
+            nodes_inserted: number;
+            /**
+             * Nodes Retired
+             * @default 0
+             */
+            nodes_retired: number;
+            /**
+             * Nodes Updated
+             * @default 0
+             */
+            nodes_updated: number;
+            /** Run Id */
+            run_id: string;
+            /** Source File */
+            source_file: string;
+            /**
+             * Status
+             * @default approved
+             * @constant
+             */
+            status: "approved";
+        };
         /** ApplyTemplateRequest */
         ApplyTemplateRequest: {
             /** Course Id */
@@ -4757,6 +4869,21 @@ export interface components {
         DismissRequest: {
             /** Reason */
             reason?: string | null;
+        };
+        /** DismissSyncRunResponse */
+        DismissSyncRunResponse: {
+            /** Course Id */
+            course_id: string;
+            /** Run Id */
+            run_id: string;
+            /** Source File */
+            source_file: string;
+            /**
+             * Status
+             * @default dismissed
+             * @constant
+             */
+            status: "dismissed";
         };
         /**
          * ExamAbandonResponse
@@ -6367,6 +6494,134 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** PendingSyncRunDetail */
+        PendingSyncRunDetail: {
+            /**
+             * Affected Cards
+             * @default 0
+             */
+            affected_cards: number;
+            /**
+             * Affected Concepts
+             * @default 0
+             */
+            affected_concepts: number;
+            /**
+             * Affected Problems
+             * @default 0
+             */
+            affected_problems: number;
+            /**
+             * Blocker Count
+             * @default 0
+             */
+            blocker_count: number;
+            /** Concepts */
+            concepts?: components["schemas"]["SyncReviewConceptItem"][];
+            /** Course Id */
+            course_id: string;
+            /**
+             * Has Pending Payload
+             * @default false
+             */
+            has_pending_payload: boolean;
+            /** Id */
+            id: string;
+            /**
+             * Matched Count
+             * @default 0
+             */
+            matched_count: number;
+            /** Min Confidence */
+            min_confidence?: number | null;
+            /**
+             * New Count
+             * @default 0
+             */
+            new_count: number;
+            /**
+             * Old Count
+             * @default 0
+             */
+            old_count: number;
+            /** Problems */
+            problems?: components["schemas"]["SyncReviewProblemItem"][];
+            /** Sections */
+            sections?: components["schemas"]["SyncReviewSectionItem"][];
+            /** Source File */
+            source_file: string;
+            /** Started At */
+            started_at?: string | null;
+            /** Status */
+            status: string;
+        };
+        /** PendingSyncRunListResponse */
+        PendingSyncRunListResponse: {
+            /** Course Id */
+            course_id: string;
+            /** Items */
+            items?: components["schemas"]["PendingSyncRunSummary"][];
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+        };
+        /** PendingSyncRunSummary */
+        PendingSyncRunSummary: {
+            /**
+             * Affected Cards
+             * @default 0
+             */
+            affected_cards: number;
+            /**
+             * Affected Concepts
+             * @default 0
+             */
+            affected_concepts: number;
+            /**
+             * Affected Problems
+             * @default 0
+             */
+            affected_problems: number;
+            /**
+             * Blocker Count
+             * @default 0
+             */
+            blocker_count: number;
+            /** Course Id */
+            course_id: string;
+            /**
+             * Has Pending Payload
+             * @default false
+             */
+            has_pending_payload: boolean;
+            /** Id */
+            id: string;
+            /**
+             * Matched Count
+             * @default 0
+             */
+            matched_count: number;
+            /** Min Confidence */
+            min_confidence?: number | null;
+            /**
+             * New Count
+             * @default 0
+             */
+            new_count: number;
+            /**
+             * Old Count
+             * @default 0
+             */
+            old_count: number;
+            /** Source File */
+            source_file: string;
+            /** Started At */
+            started_at?: string | null;
+            /** Status */
+            status: string;
+        };
         /**
          * PostExamResetRequest
          * @description P4 冲刺考后一键重排请求。
@@ -7400,6 +7655,69 @@ export interface components {
              * @enum {string}
              */
             status: "generated" | "up_to_date" | "no_concepts" | "partial";
+        };
+        /** SyncReviewConceptItem */
+        SyncReviewConceptItem: {
+            /** Chapter Title */
+            chapter_title?: string | null;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Source Anchor */
+            source_anchor?: string | null;
+        };
+        /** SyncReviewProblemItem */
+        SyncReviewProblemItem: {
+            /**
+             * Action
+             * @default unassign_reconcile
+             * @enum {string}
+             */
+            action: "relink" | "unassign_reconcile";
+            /** Chapter Title */
+            chapter_title?: string | null;
+            /** Id */
+            id: string;
+            /** Question */
+            question: string;
+            /** Question Type */
+            question_type: string;
+        };
+        /** SyncReviewSectionItem */
+        SyncReviewSectionItem: {
+            /**
+             * Cards
+             * @default 0
+             */
+            cards: number;
+            /** Confidence */
+            confidence?: number | null;
+            /**
+             * Knowledge
+             * @default 0
+             */
+            knowledge: number;
+            /** Old Node Id */
+            old_node_id: string;
+            /** Old Source File */
+            old_source_file?: string | null;
+            /**
+             * Problems
+             * @default 0
+             */
+            problems: number;
+            /**
+             * Progress
+             * @default 0
+             */
+            progress: number;
+            /** Reason */
+            reason: string;
+            /** Remaining Children */
+            remaining_children?: string[];
+            /** Title */
+            title: string;
         };
         /** TokenResponse */
         TokenResponse: {
@@ -9621,6 +9939,301 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_course_pending_sync_runs_api_content_sync_runs__course_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingSyncRunListResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_course_pending_sync_run_detail_api_content_sync_runs__course_id___run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingSyncRunDetail"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    apply_course_pending_sync_run_api_content_sync_runs__course_id___run_id__apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplySyncRunResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    dismiss_course_pending_sync_run_api_content_sync_runs__course_id___run_id__dismiss_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DismissSyncRunResponse"];
                 };
             };
             /** @description Not authenticated */
