@@ -26,6 +26,7 @@ VALID_QUESTION_TYPES = {
     "matching",
     "select_all",
     "free_response",
+    "calculation",
     "coding",
 }
 
@@ -67,6 +68,7 @@ _DEFAULT_BLOOM_BY_TYPE = {
     "matching": "understand",
     "select_all": "analyze",
     "free_response": "apply",
+    "calculation": "apply",
     "coding": "apply",
 }
 
@@ -78,6 +80,7 @@ _DEFAULT_SKILL_BY_TYPE = {
     "matching": "association",
     "select_all": "discrimination",
     "free_response": "application",
+    "calculation": "calculation",
     "coding": "implementation",
 }
 

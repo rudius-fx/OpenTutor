@@ -23,9 +23,20 @@ async def grade_deterministic_text(
     """确定性文本/选项判分（mc / tf / matching / ordering 及未知题型兜底）。"""
     _ = (problem, allow_llm)
     if not reference_answer:
-        return GradeOutcome(is_correct=False)
+        return GradeOutcome(
+            is_correct=False,
+            result_score=0.0,
+            quality_score=0.0,
+            judge_mode="deterministic",
+        )
     is_correct = grade_text_answer(user_answer, reference_answer, numeric=False)
-    return GradeOutcome(is_correct=is_correct)
+    score = 1.0 if is_correct else 0.0
+    return GradeOutcome(
+        is_correct=is_correct,
+        result_score=score,
+        quality_score=score,
+        judge_mode="deterministic",
+    )
 
 
 async def grade_select_all(
@@ -42,7 +53,13 @@ async def grade_select_all(
         reference_answer,
         normalize_question_options(problem.options),
     )
-    return GradeOutcome(is_correct=is_correct)
+    score = 1.0 if is_correct else 0.0
+    return GradeOutcome(
+        is_correct=is_correct,
+        result_score=score,
+        quality_score=score,
+        judge_mode="deterministic",
+    )
 
 
 async def grade_text_with_optional_semantic(
@@ -52,10 +69,16 @@ async def grade_text_with_optional_semantic(
     reference_answer: str,
     allow_llm: bool,
 ) -> GradeOutcome:
-    """填空/简答判分：数值快速路径 + 精确匹配 + 可选轻量 LLM 语义等价判分。"""
+    """填空/简答判分：数值快速路径 + 精确匹配 + 可选轻量 LLM 结构化/语义等价判分。"""
     warnings: list[str] = []
     if not reference_answer:
-        return GradeOutcome(is_correct=False, warnings=warnings)
+        return GradeOutcome(
+            is_correct=False,
+            warnings=warnings,
+            result_score=0.0,
+            quality_score=0.0,
+            judge_mode="deterministic",
+        )
 
     is_numeric_text = (
         isinstance(problem.problem_metadata, dict)
@@ -78,10 +101,25 @@ async def grade_text_with_optional_semantic(
                 user_answer=user_answer,
                 question_type=problem.question_type,
             )
+            verdict_ok = bool(semantic_verdict["is_correct"])
+            res_score = semantic_verdict.get("result_score")
+            if res_score is None:
+                res_score = 1.0 if verdict_ok else 0.0
+            qual_score = semantic_verdict.get("quality_score")
+            if qual_score is None:
+                qual_score = res_score
+            points = semantic_verdict.get("judge_points")
+            j_mode = semantic_verdict.get("judge_mode") or (
+                "rubric_llm" if points else "semantic_llm"
+            )
             return GradeOutcome(
-                is_correct=bool(semantic_verdict["is_correct"]),
+                is_correct=verdict_ok,
                 warnings=warnings,
                 feedback=semantic_verdict.get("feedback") or semantic_verdict.get("reason"),
+                result_score=float(res_score),
+                quality_score=float(qual_score),
+                judge_points=points,
+                judge_mode=str(j_mode),
             )
         except LLMUnavailableError:
             warnings.append("semantic_grading_unavailable")
@@ -89,7 +127,98 @@ async def grade_text_with_optional_semantic(
             logger.warning("Semantic text grading failed (fallback to exact match)", exc_info=True)
             warnings.append("semantic_grading_unavailable")
 
-    return GradeOutcome(is_correct=is_correct, warnings=warnings)
+    score = 1.0 if is_correct else 0.0
+    return GradeOutcome(
+        is_correct=is_correct,
+        warnings=warnings,
+        result_score=score,
+        quality_score=score,
+        judge_mode="deterministic",
+    )
+
+
+async def grade_calculation(
+    problem: PracticeProblem,
+    user_answer: str,
+    *,
+    reference_answer: str,
+    allow_llm: bool,
+) -> GradeOutcome:
+    """计算题判分：先走数值/精确快速路径，未命中时走 temperature=0 结构化逐条打勾判分。"""
+    warnings: list[str] = []
+    if not reference_answer:
+        return GradeOutcome(
+            is_correct=False,
+            warnings=warnings,
+            result_score=0.0,
+            quality_score=0.0,
+            judge_mode="deterministic",
+        )
+
+    if not user_answer.strip():
+        return GradeOutcome(
+            is_correct=False,
+            warnings=warnings,
+            result_score=0.0,
+            quality_score=0.0,
+            judge_mode="deterministic",
+        )
+
+    if grade_text_answer(user_answer, reference_answer, numeric=True) or grade_text_answer(
+        user_answer, reference_answer, numeric=False
+    ):
+        return GradeOutcome(
+            is_correct=True,
+            warnings=warnings,
+            result_score=1.0,
+            quality_score=1.0,
+            judge_mode="deterministic",
+        )
+
+    if not allow_llm:
+        warnings.append("llm_grading_disabled")
+        return GradeOutcome(
+            is_correct=False,
+            warnings=warnings,
+            result_score=0.0,
+            quality_score=0.0,
+            judge_mode="deterministic",
+        )
+
+    try:
+        from services.diagnosis.structured_grader import grade_structured_answer
+
+        verdict = await grade_structured_answer(
+            question=problem.question,
+            reference_answer=reference_answer,
+            user_answer=user_answer,
+            question_type="calculation",
+        )
+        verdict_ok = bool(verdict["is_correct"])
+        res_score = float(verdict.get("result_score", 1.0 if verdict_ok else 0.0))
+        qual_score = float(verdict.get("quality_score", res_score))
+        return GradeOutcome(
+            is_correct=verdict_ok,
+            warnings=warnings,
+            feedback=verdict.get("feedback"),
+            result_score=res_score,
+            quality_score=qual_score,
+            judge_points=verdict.get("judge_points"),
+            judge_mode=str(verdict.get("judge_mode") or "rubric_llm"),
+        )
+    except LLMUnavailableError:
+        warnings.append("structured_grading_unavailable")
+    except Exception:
+        logger.warning("Structured calculation grading failed", exc_info=True)
+        warnings.append("structured_grading_unavailable")
+
+    return GradeOutcome(
+        is_correct=False,
+        warnings=warnings,
+        result_score=0.0,
+        quality_score=0.0,
+        judge_mode="deterministic",
+    )
 
 
 async def grade_coding(
@@ -103,7 +232,13 @@ async def grade_coding(
     warnings: list[str] = []
     if not allow_llm:
         warnings.append("llm_grading_disabled")
-        return GradeOutcome(is_correct=False, warnings=warnings)
+        return GradeOutcome(
+            is_correct=False,
+            warnings=warnings,
+            result_score=0.0,
+            quality_score=0.0,
+            judge_mode="deterministic",
+        )
 
     # 延迟导入保持与既有单测 patch("services.diagnosis.coding_grader.grade_coding_answer") 100% 兼容
     from services.diagnosis.coding_grader import grade_coding_answer
@@ -113,10 +248,15 @@ async def grade_coding(
         reference_answer=reference_answer,
         user_code=user_answer,
     )
+    is_correct = bool(grading_result["is_correct"])
+    score = 1.0 if is_correct else 0.0
     return GradeOutcome(
-        is_correct=bool(grading_result["is_correct"]),
+        is_correct=is_correct,
         warnings=warnings,
         feedback=grading_result.get("feedback"),
+        result_score=score,
+        quality_score=score,
+        judge_mode="coding_llm",
     )
 
 
@@ -129,4 +269,9 @@ async def grade_ungradable(
 ) -> GradeOutcome:
     """主观解答题兜底（默认由人工/自评分，不走自动判分）。"""
     _ = (problem, user_answer, reference_answer, allow_llm)
-    return GradeOutcome(is_correct=False)
+    return GradeOutcome(
+        is_correct=False,
+        result_score=0.0,
+        quality_score=0.0,
+        judge_mode="manual",
+    )

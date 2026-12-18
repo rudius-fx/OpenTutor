@@ -237,12 +237,23 @@ class QuizRoundAbandonResponse(BaseModel):
     status: Literal["in_progress", "completed", "abandoned"]
 
 
+class JudgePointResponse(BaseModel):
+    id: str
+    label: str
+    hit: bool
+    note: str = ""
+
+
 class AnswerResponse(BaseModel):
     is_correct: bool
     correct_answer: str | None
     explanation: str | None
     explanation_cached: bool | None = None
     grading_feedback: str | None = None
+    result_score: float | None = None
+    quality_score: float | None = None
+    judge_points: list[JudgePointResponse] | None = None
+    judge_mode: str | None = None
     prerequisite_gaps: list[PrerequisiteGap] | None = None
     round_progress: QuizRoundProgressResponse | None = None
     warnings: list[str] = Field(default_factory=list)
