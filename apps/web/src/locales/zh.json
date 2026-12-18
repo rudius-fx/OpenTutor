@@ -1904,5 +1904,7 @@
   "bank.practice.statAccuracy": "正确率",
   "bank.practice.retryWrongBtn": "重练本轮错题 ({count})",
   "bank.practice.reconfigureBtn": "调整组合条件",
-  "bank.practice.submitAnswer": "提交答案"
+  "bank.practice.submitAnswer": "提交答案",
+  "bank.practice.guestSetupSubtitle": "访客模式：支持多维组合刷题，全程确定性离线判分（零 AI 消耗、不影响管理员学习数据）。",
+  "bank.practice.guestSummarySubtitle": "本次访客练习已完成，作答记录与管理员数据完全隔离。"
 }

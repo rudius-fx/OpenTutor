@@ -12,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import async_session, get_db
-from libs.exceptions import AppError, LLMUnavailableError, NotFoundError, ValidationError
+from libs.exceptions import AppError, ConflictError, LLMUnavailableError, NotFoundError, ValidationError
 from models.practice import PracticeProblem, PracticeResult
 from models.quiz_round import QuizRound, QuizRoundItem
 from models.user import User
@@ -52,6 +52,7 @@ from services.practice.problem_repo import (
 )
 from services.practice.quiz_rounds import (
     apply_round_item_answer,
+    expire_stale_rounds,
     reconcile_rounds_after_problem_archive,
     validate_round_submission,
 )
@@ -356,6 +357,81 @@ async def submit_answer(
     db: AsyncSession = Depends(get_db),
 ):
     """Submit an answer to a practice problem."""
+    if is_guest_user(user):
+        # 访客零 LLM、零管理员污染专用早返回分支
+        problem = (
+            await db.execute(
+                select(PracticeProblem).where(
+                    PracticeProblem.id == body.problem_id,
+                    PracticeProblem.is_archived.is_(False),
+                    PracticeProblem.is_diagnostic.is_(False),
+                )
+            )
+        ).scalar_one_or_none()
+        if problem is None:
+            raise NotFoundError(resource="problem", resource_id=str(body.problem_id))
+        await get_course_for_read_or_404(db, problem.course_id, user=user)
+
+        if body.round_id is not None:
+            raise ValidationError("Guest accounts cannot submit answers to quiz rounds.")
+        if problem.question_type in {"free_response", "coding", "code_external"}:
+            raise ValidationError(
+                "This question type requires AI or rubric grading and is not available in guest practice mode."
+            )
+        if not (problem.correct_answer or "").strip():
+            raise ValidationError("This question has no reference answer and cannot be graded.")
+
+        # 考中防泄题：先收敛过期模拟考，再检查访客是否正在考包含此题的模拟考
+        from services.practice.exam_service import EXAM_GRACE_SECONDS
+
+        await expire_stale_rounds(
+            db,
+            user_id=user.id,
+            course_id=problem.course_id,
+            kind="exam",
+            grace_seconds=EXAM_GRACE_SECONDS,
+        )
+        in_active_exam = (
+            await db.execute(
+                select(QuizRoundItem.id)
+                .join(QuizRound, QuizRoundItem.round_id == QuizRound.id)
+                .where(
+                    QuizRound.user_id == user.id,
+                    QuizRound.kind == "exam",
+                    QuizRound.status == "in_progress",
+                    QuizRoundItem.problem_id == problem.id,
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if in_active_exam is not None:
+            raise ConflictError(
+                "Cannot submit this problem in practice mode while an exam containing it is in progress."
+            )
+
+        grade_outcome = await grade_problem_answer(problem, body.user_answer, allow_llm=False)
+        final_explanation = (problem.explanation or "").strip() or None
+        db.add(
+            PracticeResult(
+                problem_id=problem.id,
+                user_id=user.id,
+                user_answer=body.user_answer,
+                is_correct=grade_outcome.is_correct,
+                ai_explanation=final_explanation,
+                difficulty_layer=problem.difficulty_layer,
+                answer_time_ms=body.answer_time_ms,
+            )
+        )
+        await db.commit()
+        return AnswerResponse(
+            is_correct=grade_outcome.is_correct,
+            correct_answer=problem.correct_answer,
+            explanation=final_explanation,
+            explanation_cached=True if final_explanation else None,
+            grading_feedback=grade_outcome.feedback,
+            warnings=list(grade_outcome.warnings),
+        )
+
     problem = await get_owned_problem_or_404(db, body.problem_id, user.id, include_archived=False)
 
     # A missing answer key is a question defect, not evidence of learner error.

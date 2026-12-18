@@ -141,4 +141,32 @@ describe("BankPracticeRunner", () => {
     expect(screen.getByText("Item A")).toBeInTheDocument();
     expect(screen.getByPlaceholderText("bank.practice.textPlaceholder")).toBeInTheDocument();
   });
+
+  it("hides SRS actions and AI explanation generator in guest mode", async () => {
+    const items: QuestionBankItem[] = [
+      makeItem({ id: "p-guest", question_type: "mc", question: "Guest Q", options: { A: "Yes", B: "No" } }),
+    ];
+    mockSubmitAnswer.mockResolvedValueOnce({
+      is_correct: true,
+      correct_answer: "A",
+      explanation: null,
+    });
+
+    render(
+      <BankPracticeRunner
+        items={items}
+        isGuest
+        aiActionsEnabled={false}
+        onExit={vi.fn()}
+        onReconfigure={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("quiz-option-A"));
+    await waitFor(() => expect(mockSubmitAnswer).toHaveBeenCalledWith("p-guest", "A", expect.any(Number)));
+
+    expect(screen.queryByTestId("quiz-generate-explanation-btn")).not.toBeInTheDocument();
+    expect(screen.queryByText("today.runner.easyAction")).not.toBeInTheDocument();
+    expect(screen.queryByText("today.runner.suspendAction")).not.toBeInTheDocument();
+  });
 });

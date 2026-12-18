@@ -627,6 +627,7 @@ async def build_question_bank_practice_set(
     order: str = "default",
     limit: int = 20,
     preview_only: bool = False,
+    is_guest: bool = False,
 ) -> dict[str, Any]:
     """按多维多选组合条件抽取题库原地练习题集（严格 D23 零泄露答案与解析）。
 
@@ -744,7 +745,12 @@ async def build_question_bank_practice_set(
             if total <= 0:
                 continue
 
-        if exclude_ungradable and not is_gradable_problem(p):
+        # 访客模式强制排除需 LLM 判分的 coding/code_external 以及不可自动判分题
+        effective_exclude_ungradable = True if is_guest else exclude_ungradable
+        if effective_exclude_ungradable and (
+            not is_gradable_problem(p)
+            or (is_guest and p.question_type in {"coding", "code_external"})
+        ):
             excluded_ungradable_count += 1
             continue
 

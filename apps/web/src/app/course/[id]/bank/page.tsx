@@ -261,12 +261,13 @@ function QuestionBankWorkspace({
     ],
   );
 
-  if (!isGuest && practiceItems !== null) {
+  if (practiceItems !== null) {
     return (
       <>
         <BankPracticeRunner
           items={practiceItems}
-          aiActionsEnabled={aiActionsEnabled}
+          isGuest={isGuest}
+          aiActionsEnabled={!isGuest && aiActionsEnabled}
           onExit={() => {
             setPracticeItems(null);
             refreshAll();
@@ -280,6 +281,7 @@ function QuestionBankWorkspace({
         <BankPracticeSetupDialog
           open={practiceSetupOpen}
           courseId={courseId}
+          isGuest={isGuest}
           summary={summary}
           chapters={chapterOptions}
           concepts={concepts}
@@ -393,7 +395,19 @@ function QuestionBankWorkspace({
             )}
           </div>
           ) : (
-            <span className="text-xs text-muted-foreground">{t("guest.readOnlyHint")}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={acting}
+                onClick={() => setPracticeSetupOpen(true)}
+                data-testid="bank-practice-mode-btn"
+                className="inline-flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-xs font-medium text-brand-foreground hover:opacity-90 disabled:opacity-40"
+              >
+                <Play className="size-3.5" />
+                {t("bank.practice.modeBtn")}
+              </button>
+              <span className="text-xs text-muted-foreground">{t("guest.readOnlyHint")}</span>
+            </div>
           )}
 
           <button
@@ -486,7 +500,7 @@ function QuestionBankWorkspace({
             value={sourceLabelFilter}
             onChange={setSourceLabelFilter}
             onLabelsUpdated={setSourceLabels}
-            allowCreate
+            allowCreate={!isGuest}
             emptyOptionLabel={t("bank.filter.allSourceLabels")}
             placeholder={t("bank.filter.allSourceLabels")}
             className="min-w-[160px]"
@@ -697,20 +711,22 @@ function QuestionBankWorkspace({
             onOpenChange={setImportOpen}
             onImported={refreshAll}
           />
-          <BankPracticeSetupDialog
-            open={practiceSetupOpen}
-            courseId={courseId}
-            summary={summary}
-            chapters={chapterOptions}
-            concepts={concepts}
-            sourceLabels={sourceLabels}
-            selectedIds={selectedIds}
-            initialFilters={practiceInitialFilters}
-            onClose={() => setPracticeSetupOpen(false)}
-            onStartPractice={(picked) => setPracticeItems(picked)}
-          />
         </>
       )}
+
+      <BankPracticeSetupDialog
+        open={practiceSetupOpen}
+        courseId={courseId}
+        isGuest={isGuest}
+        summary={summary}
+        chapters={chapterOptions}
+        concepts={concepts}
+        sourceLabels={sourceLabels}
+        selectedIds={selectedIds}
+        initialFilters={practiceInitialFilters}
+        onClose={() => setPracticeSetupOpen(false)}
+        onStartPractice={(picked) => setPracticeItems(picked)}
+      />
     </div>
   );
 }
