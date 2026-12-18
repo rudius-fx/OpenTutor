@@ -859,9 +859,22 @@ async def generate_concept_questions(
     )
     cleaned_qtype = (target_question_type or "").strip() or None
     if cleaned_qtype:
+        _QTYPE_FORMAT_HINTS = {
+            "fill_blank": (
+                "【填空题格式硬性要求】：每道题的 `question` 题干中**必须包含至少一处明确的空白占位符 `______`**"
+                "（例如在核心概念陈述句中挖空，或在代码片段中用 `______` 挖掉关键运算符/关键字/表达式），"
+                "`correct_answer` 为填入空白处的精确短答案；**严禁**写成“阅读下列程序写出输出结果”或无空白占位符的问答题。"
+            ),
+            "mc": "【单选题格式要求】：提供严格 4 个互不重复的选项（A/B/C/D），`correct_answer` 为单个正确选项字母。",
+            "select_all": "【多选题格式要求】：提供至少 4 个互不重复的选项（A/B/C/D），至少 2 个正确答案，`correct_answer` 用英文逗号分隔（如 `A,C`）。",
+            "tf": "【判断题格式要求】：题干必须是明确的陈述句，`options` 填 null，`correct_answer` 严格填 `True` 或 `False`。",
+            "short_answer": "【简答题格式要求】：题干为开放性简答/分析/程序输出问题，`options` 填 null，`correct_answer` 给出精炼参考答案要点。",
+            "coding": "【编程题格式要求】：题干明确输入输出或函数签名要求，`options` 填 null，`correct_answer` 给出标准参考代码。",
+        }
+        extra_hint = _QTYPE_FORMAT_HINTS.get(cleaned_qtype, "")
         prompt += (
             f"\n\n【强制题型约束】：本次生成的每一道题的 `question_type` 必须严格等于 `{cleaned_qtype}`，"
-            "不得生成其他题型。"
+            f"不得生成其他题型。{extra_hint}"
         )
 
     try:
@@ -907,6 +920,10 @@ async def generate_concept_questions(
         q_dict = dict(val.question)
         if cleaned_qtype and q_dict.get("question_type") != cleaned_qtype:
             continue
+        if cleaned_qtype == "fill_blank":
+            q_text = str(q_dict.get("question") or "")
+            if not re.search(r"_{2,}|（\s*）|\(\s*\)|\[\s*\]|【\s*】", q_text):
+                continue
         q_dict["difficulty_layer"] = lvl
         kps_to_attach = [concept_name] if attach_concept_tag and concept_name else None
         if kps_to_attach:
