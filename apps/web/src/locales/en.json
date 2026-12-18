@@ -1906,5 +1906,8 @@
   "bank.practice.reconfigureBtn": "Adjust Filters",
   "bank.practice.submitAnswer": "Submit Answer",
   "bank.practice.guestSetupSubtitle": "Guest Mode: combine filters and practice offline with deterministic grading (zero AI usage, isolated from owner data).",
-  "bank.practice.guestSummarySubtitle": "Guest practice session finished. Your practice results are isolated and do not affect owner progress."
+  "bank.practice.guestSummarySubtitle": "Guest practice session finished. Your practice results are isolated and do not affect owner progress.",
+  "questionType.calculation": "Calculation",
+  "quiz.judgePointsTitle": "Grading Checkpoints",
+  "quiz.scoreLabel": "Score"
 }

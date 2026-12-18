@@ -73,6 +73,13 @@ export const QUESTION_TYPE_REGISTRY: readonly QuestionTypeConfig[] = [
     guestPracticeAllowed: true,
   },
   {
+    canonical: "calculation",
+    aliases: ["calc"],
+    labelKey: "questionType.calculation",
+    inputKind: "multiline",
+    guestPracticeAllowed: false,
+  },
+  {
     canonical: "coding",
     aliases: ["code_external"],
     labelKey: "questionType.coding",
