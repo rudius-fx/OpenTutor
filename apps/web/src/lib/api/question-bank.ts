@@ -193,3 +193,54 @@ export async function pullProblemsForConcept(
   }
   return res.json();
 }
+
+export type BankAttemptStatus =
+  | "all"
+  | "unanswered"
+  | "wrong_ever"
+  | "low_accuracy"
+  | "attempted";
+
+export type BankPracticeOrder =
+  | "default"
+  | "random"
+  | "lowest_accuracy"
+  | "difficulty_asc"
+  | "difficulty_desc";
+
+export interface BankPracticeSetRequest {
+  content_node_ids?: string[];
+  include_descendants?: boolean;
+  concepts?: string[];
+  question_types?: string[];
+  difficulty_layers?: Array<1 | 2 | 3>;
+  source_priorities?: SourcePriority[];
+  source_labels?: string[];
+  problem_ids?: string[];
+  attempt_status?: BankAttemptStatus;
+  accuracy_threshold?: number;
+  include_staging?: boolean;
+  exclude_ungradable?: boolean;
+  q?: string;
+  order?: BankPracticeOrder;
+  limit?: number;
+  preview_only?: boolean;
+}
+
+export interface BankPracticeSetResponse {
+  course_id: string;
+  total_matched: number;
+  excluded_ungradable_count: number;
+  selected_count: number;
+  items: QuestionBankItem[];
+}
+
+export async function buildQuestionBankPracticeSet(
+  courseId: string,
+  payload: BankPracticeSetRequest,
+): Promise<BankPracticeSetResponse> {
+  return request(`/question-bank/${courseId}/practice-set`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
