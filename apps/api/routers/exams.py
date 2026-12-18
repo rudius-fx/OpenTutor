@@ -42,7 +42,8 @@ from schemas.exam_paper import (
     ExamTemplateUpdateRequest,
 )
 from services.auth.dependency import get_current_user
-from services.course_access import get_course_or_404
+from services.auth.guest import is_guest_user
+from services.course_access import get_course_for_read_or_404, get_course_or_404
 from services.practice.exam_papers import (
     create_manual_exam_paper,
     delete_exam_paper,
@@ -50,6 +51,7 @@ from services.practice.exam_papers import (
     fill_exam_paper_gaps,
     generate_papers_from_template,
     get_exam_paper_asset_or_404,
+    get_exam_paper_for_read_or_404,
     import_exam_paper,
     list_exam_papers,
     serialize_exam_paper_detail,
@@ -146,7 +148,7 @@ async def fetch_exam_paper(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    asset = await get_exam_paper_asset_or_404(db, user_id=user.id, paper_id=paper_id)
+    asset, _ = await get_exam_paper_for_read_or_404(db, paper_id=paper_id, user=user)
     detail = await serialize_exam_paper_detail(db, asset)
     return ExamPaperDetailResponse(**detail)
 
@@ -222,12 +224,14 @@ async def start_from_paper(
     db: AsyncSession = Depends(get_db),
 ):
     req = body or ExamStartFromPaperRequest()
+    paper, _ = await get_exam_paper_for_read_or_404(db, paper_id=paper_id, user=user)
     detail = await start_exam_from_paper(
         db,
         user_id=user.id,
         paper_id=paper_id,
         replace_active_exam=req.replace_active_exam,
         duration_minutes=req.duration_minutes,
+        paper=paper,
     )
     await db.commit()
     return ExamRoundActiveResponse(**detail)
@@ -244,11 +248,13 @@ async def export_paper_markdown(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    paper, _ = await get_exam_paper_for_read_or_404(db, paper_id=paper_id, user=user)
     out = await export_exam_paper_markdown(
         db,
         user_id=user.id,
         paper_id=paper_id,
         include_answers=include_answers,
+        paper=paper,
     )
     return ExamPaperExportResponse(**out)
 
@@ -267,7 +273,7 @@ async def fetch_exam_report(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    report = await get_exam_report(db, user_id=user.id, round_id=round_id)
+    report = await get_exam_report(db, user_id=user.id, round_id=round_id, user=user)
     return ExamReportResponse(**report)
 
 
@@ -288,6 +294,8 @@ async def submit_exam(
         user_id=user.id,
         round_id=round_id,
         answers=[item.model_dump() for item in body.answers],
+        is_guest=is_guest_user(user),
+        user=user,
     )
     await db.commit()
     return ExamReportResponse(**report)
@@ -309,6 +317,7 @@ async def patch_exam_round_scores(
         user_id=user.id,
         round_id=round_id,
         overrides=[item.model_dump() for item in body.overrides],
+        user=user,
     )
     await db.commit()
     return ExamReportResponse(**report)
@@ -324,7 +333,7 @@ async def abandon_exam(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    res = await abandon_exam_round(db, user_id=user.id, round_id=round_id)
+    res = await abandon_exam_round(db, user_id=user.id, round_id=round_id, user=user)
     await db.commit()
     return ExamAbandonResponse(**res)
 
@@ -382,8 +391,8 @@ async def fetch_exam_papers(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, course_id, user_id=user.id)
-    items = await list_exam_papers(db, user_id=user.id, course_id=course_id)
+    course = await get_course_for_read_or_404(db, course_id, user=user)
+    items = await list_exam_papers(db, user_id=course.user_id, course_id=course_id)
     return [ExamPaperSummaryResponse(**it) for it in items]
 
 
@@ -589,7 +598,7 @@ async def fetch_active_exam(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     detail, mutated = await get_active_exam_round(db, user_id=user.id, course_id=course_id)
     if mutated:
         await db.commit()
@@ -607,6 +616,6 @@ async def fetch_exam_history(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     items = await list_exam_history(db, user_id=user.id, course_id=course_id, limit=limit)
     return [ExamHistoryItem(**item) for item in items]

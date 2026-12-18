@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n-context";
+import { useAuthRole } from "@/hooks/use-auth-role";
 import {
   getHealthStatus,
   getLlmRuntimeConfig,
@@ -29,6 +30,7 @@ import { RuntimeAlert } from "@/components/shared/runtime-alert";
 export default function SettingsPage() {
   const router = useRouter();
   const t = useT();
+  const { isGuest, exitGuestMode } = useAuthRole();
 
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
@@ -79,11 +81,39 @@ export default function SettingsPage() {
   }, [t]);
 
   useEffect(() => {
+    if (isGuest) return;
     void loadHealth();
     void loadRuntimeConfig();
     const id = setInterval(() => void loadHealth(), 30_000);
     return () => clearInterval(id);
-  }, [loadHealth, loadRuntimeConfig]);
+  }, [isGuest, loadHealth, loadRuntimeConfig]);
+
+  if (isGuest) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background p-6">
+        <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-center space-y-4">
+          <h1 className="text-lg font-semibold text-foreground">{t("guest.settingsRestrictedTitle")}</h1>
+          <p className="text-sm text-muted-foreground">{t("guest.settingsRestrictedDesc")}</p>
+          <div className="flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => router.push("/")}
+              className="rounded-full bg-brand px-4 py-2 text-sm font-medium text-brand-foreground"
+            >
+              {t("settings.back")}
+            </button>
+            <button
+              type="button"
+              onClick={exitGuestMode}
+              className="rounded-full border border-border px-4 py-2 text-sm text-foreground hover:bg-muted"
+            >
+              {t("guest.exitMode")}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   function handleRuntimeSaved(config: LlmRuntimeConfig): void {
     setRuntimeConfig(config);

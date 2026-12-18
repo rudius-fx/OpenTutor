@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
 from models.user import User
 from services.auth.dependency import get_current_user
-from services.course_access import get_course_or_404
+from services.course_access import get_course_for_read_or_404, get_course_or_404
 from services.knowledge.concept_extractor import extract_course_concepts_incremental
 from services.knowledge.concept_manager import (
     delete_concept,
@@ -49,7 +49,7 @@ async def list_concepts(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     return await list_course_concepts_with_metrics(db, course_id=course_id, user_id=user.id)
 
 

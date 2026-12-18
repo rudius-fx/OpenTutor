@@ -45,6 +45,7 @@ interface BankDetailDrawerProps {
   problemId: string | null;
   chapters: ContentNode[];
   sourceLabels: SourceLabelItem[];
+  readOnly?: boolean;
   onSourceLabelsUpdated: (labels: SourceLabelItem[]) => void;
   onClose: () => void;
   onUpdated: () => void;
@@ -55,6 +56,7 @@ export function BankDetailDrawer({
   problemId,
   chapters,
   sourceLabels,
+  readOnly = false,
   onSourceLabelsUpdated,
   onClose,
   onUpdated,
@@ -344,26 +346,28 @@ export function BankDetailDrawer({
             </div>
 
             {/* 状态操作 */}
-            <div className="flex items-center justify-between pt-2 border-t border-border/60">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleToggleSuspend()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-muted"
-              >
-                {detail.review_suspended ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
-                {detail.review_suspended ? t("quiz.srs.resumeAction") : t("today.runner.suspendAction")}
-              </button>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleArchive()}
-                className="inline-flex items-center gap-1 text-xs text-destructive hover:underline"
-              >
-                <Trash2 className="size-3.5" />
-                {t("bank.detail.archive")}
-              </button>
-            </div>
+            {!readOnly && (
+              <div className="flex items-center justify-between pt-2 border-t border-border/60">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleToggleSuspend()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-muted"
+                >
+                  {detail.review_suspended ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
+                  {detail.review_suspended ? t("quiz.srs.resumeAction") : t("today.runner.suspendAction")}
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleArchive()}
+                  className="inline-flex items-center gap-1 text-xs text-destructive hover:underline"
+                >
+                  <Trash2 className="size-3.5" />
+                  {t("bank.detail.archive")}
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>
@@ -376,15 +380,17 @@ export function BankDetailDrawer({
         >
           {t("bank.detail.close")}
         </button>
-        <button
-          type="button"
-          disabled={saving || loading || !detail}
-          onClick={() => void handleSave()}
-          className="inline-flex items-center gap-1.5 h-9 rounded-full bg-brand px-5 text-xs font-medium text-brand-foreground hover:opacity-90 disabled:opacity-40"
-        >
-          <Save className="size-3.5" />
-          {t("bank.detail.save")}
-        </button>
+        {!readOnly && (
+          <button
+            type="button"
+            disabled={saving || loading || !detail}
+            onClick={() => void handleSave()}
+            className="inline-flex items-center gap-1.5 h-9 rounded-full bg-brand px-5 text-xs font-medium text-brand-foreground hover:opacity-90 disabled:opacity-40"
+          >
+            <Save className="size-3.5" />
+            {t("bank.detail.save")}
+          </button>
+        )}
       </div>
     </div>
   );

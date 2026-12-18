@@ -12,6 +12,7 @@ const EMPTY_LAYOUT: SpaceLayout = { templateId: null, blocks: [], columns: 2 };
 export function useBlockPersistence(
   courseId: string,
   course: { metadata?: unknown } | null,
+  disabled = false,
 ) {
   const blocks = useWorkspaceStore((s) => s.spaceLayout.blocks);
   const loadBlocks = useWorkspaceStore((s) => s.loadBlocks);
@@ -20,10 +21,10 @@ export function useBlockPersistence(
   const persistTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const flushLayout = useCallback(() => {
-    if (!blocksInitialized.current) return;
+    if (disabled || !blocksInitialized.current) return;
     const layout = useWorkspaceStore.getState().spaceLayout;
     syncCourseSpaceLayout(courseId, layout).catch((e) => console.error("[Course] layout persist failed:", e));
-  }, [courseId]);
+  }, [courseId, disabled]);
 
   useEffect(() => {
     if (lastCourseIdRef.current !== courseId) {

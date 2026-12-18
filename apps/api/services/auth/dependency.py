@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +18,7 @@ from config import settings
 from database import get_db
 from models.device_token import DeviceToken
 from models.user import User
+from services.auth.guest import GUEST_USER_EMAIL, enforce_guest_route_policy, is_guest_user
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +50,13 @@ async def get_current_user(
 ) -> User:
     """Resolve the current user from JWT or fall back to local user."""
     if settings.deployment_mode == "single_user" and not settings.auth_enabled:
-        # Explicit single-user deployment mode.
-        result = await _execute_user_query(db, select(User).limit(1))
+        # Explicit single-user deployment mode (never mistake guest account for local owner).
+        result = await _execute_user_query(
+            db,
+            select(User)
+            .where(or_(User.email.is_(None), User.email != GUEST_USER_EMAIL))
+            .limit(1),
+        )
         user = result.scalar_one_or_none()
         if not user:
             user = User(name="Owner")
@@ -153,6 +159,8 @@ async def get_current_user(
         request.state.user_id = str(user.id)
         request.state.deployment_mode = settings.deployment_mode
         request.state.auth_method = "jwt"
+        if is_guest_user(user):
+            enforce_guest_route_policy(request, user)
     return user
 
 

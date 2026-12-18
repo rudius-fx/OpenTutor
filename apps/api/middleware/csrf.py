@@ -34,6 +34,7 @@ _EXEMPT_PREFIXES = (
     "/docs",
     "/openapi.json",
     "/api/auth/login",
+    "/api/auth/guest",
     "/api/auth/register",
     "/api/auth/refresh",
     "/api/auth/device-pairing/exchange",

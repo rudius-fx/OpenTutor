@@ -22,7 +22,13 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
-from libs.exceptions import ConflictError, NotFoundError, PermissionDeniedError, RegistrationClosedError
+from libs.exceptions import (
+    ConflictError,
+    NotFoundError,
+    PermissionDeniedError,
+    RegistrationClosedError,
+    ValidationError,
+)
 
 from database import get_db
 from models.device_token import DeviceToken
@@ -33,6 +39,8 @@ from schemas.auth import (
     DevicePairingExchangeRequest,
     DevicePairingExchangeResponse,
     DeviceTokenItem,
+    GuestSettingsResponse,
+    GuestSettingsUpdateRequest,
     LoginRequest,
     RefreshRequest,
     RegisterRequest,
@@ -40,6 +48,14 @@ from schemas.auth import (
     UserResponse,
 )
 from services.auth.dependency import get_current_user, require_jwt_user
+from services.auth.guest import (
+    GUEST_USER_EMAIL,
+    get_guest_access_enabled,
+    get_or_403_active_guest_user,
+    get_user_role,
+    is_guest_user,
+    set_guest_access_enabled,
+)
 from services.auth.device_tokens import (
     PAIRING_CODE_TTL_SECONDS,
     as_aware_utc,
@@ -97,6 +113,7 @@ async def auth_status(db: AsyncSession = Depends(get_db)):
     """What the login page needs in order to pick a form. Never requires a token."""
     has_accounts = await _has_accounts(db)
     unclaimed = await _count_users(db, User.email.is_(None), User.hashed_password.is_(None))
+    guest_enabled = has_accounts and await get_guest_access_enabled(db)
 
     return AuthStatusResponse(
         auth_enabled=settings.auth_enabled,
@@ -105,6 +122,7 @@ async def auth_status(db: AsyncSession = Depends(get_db)):
         # instance: once an owner exists we send them to the login form instead
         # of handing out a second set of credentials.
         needs_bootstrap=(not has_accounts) and unclaimed > 0,
+        guest_enabled=guest_enabled,
     )
 
 
@@ -127,6 +145,8 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
     """
     if await _has_accounts(db):
         raise RegistrationClosedError()
+    if body.email == GUEST_USER_EMAIL:
+        raise ValidationError("Reserved guest email cannot be registered.")
 
     unclaimed = (
         await db.execute(
@@ -185,7 +205,49 @@ async def me(user: User = Depends(get_current_user)):
     correctly with authentication on (from the bearer token) and with it off
     (the single local user).
     """
-    return UserResponse(id=str(user.id), email=user.email, name=user.name)
+    return UserResponse(
+        id=str(user.id),
+        email=user.email,
+        name=user.name,
+        role=get_user_role(user),
+    )
+
+
+@router.post(
+    "/guest",
+    response_model=TokenResponse,
+    dependencies=[Depends(require_auth_enabled)],
+)
+async def guest_login(db: AsyncSession = Depends(get_db)):
+    """Passwordless login for read-only guest access to public courses and exam practice."""
+    guest = await get_or_403_active_guest_user(db)
+    return TokenResponse(
+        access_token=create_access_token(str(guest.id), role="guest"),
+        refresh_token=create_refresh_token(str(guest.id), role="guest"),
+    )
+
+
+@router.get("/guest-settings", response_model=GuestSettingsResponse)
+async def read_guest_settings(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if is_guest_user(user):
+        raise PermissionDeniedError("Guest accounts cannot read guest access settings.")
+    return GuestSettingsResponse(enabled=await get_guest_access_enabled(db))
+
+
+@router.put("/guest-settings", response_model=GuestSettingsResponse)
+async def update_guest_settings(
+    body: GuestSettingsUpdateRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if is_guest_user(user):
+        raise PermissionDeniedError("Guest accounts cannot modify guest access settings.")
+    enabled = await set_guest_access_enabled(db, body.enabled)
+    await db.commit()
+    return GuestSettingsResponse(enabled=enabled)
 
 
 @router.post(
@@ -230,14 +292,19 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
     user_id = payload.get("sub")
     if not user_id:
         raise HTTPException(status_code=401, detail="Invalid token: missing subject")
-    result = await db.execute(select(User).where(User.id == user_id))
+    try:
+        user_uuid = uuid.UUID(str(user_id))
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=401, detail="Invalid token subject") from exc
+    result = await db.execute(select(User).where(User.id == user_uuid))
     user = result.scalar_one_or_none()
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found")
 
+    role = "guest" if is_guest_user(user) else None
     return TokenResponse(
-        access_token=create_access_token(str(user.id)),
-        refresh_token=create_refresh_token(str(user.id)),
+        access_token=create_access_token(str(user.id), role=role),
+        refresh_token=create_refresh_token(str(user.id), role=role),
     )
 
 

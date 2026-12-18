@@ -24,6 +24,9 @@ const { MESSAGES } = vi.hoisted(() => ({
     "auth.disabledTitle": "Sign-in is switched off",
     "auth.disabledBody": "This instance runs without authentication.",
     "auth.goHome": "Continue to the app",
+    "auth.or": "or",
+    "auth.guestSignInAction": "Continue as Guest",
+    "auth.guestSignInHint": "Browse public courses without signing in.",
   } as Record<string, string>,
 }));
 
@@ -59,7 +62,12 @@ function jsonResponse(data: unknown, status = 200): Response {
   });
 }
 
-function status(body: { auth_enabled: boolean; has_accounts: boolean; needs_bootstrap: boolean }) {
+function status(body: {
+  auth_enabled: boolean;
+  has_accounts: boolean;
+  needs_bootstrap: boolean;
+  guest_enabled?: boolean;
+}) {
   return jsonResponse(body);
 }
 
@@ -195,5 +203,31 @@ describe("LoginPage — submitting", () => {
       await screen.findByText("This instance already has an owner — sign in instead."),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+  });
+
+  it("hides the guest entry button when guest_enabled is false or omitted", async () => {
+    mockApiFetch.mockResolvedValueOnce(status(HAS_OWNER));
+
+    render(<LoginPage />);
+    await screen.findByRole("button", { name: "Sign in" });
+
+    expect(screen.queryByRole("button", { name: "Continue as Guest" })).not.toBeInTheDocument();
+  });
+
+  it("shows the guest entry button and signs in passwordlessly when guest_enabled is true", async () => {
+    mockApiFetch
+      .mockResolvedValueOnce(status({ ...HAS_OWNER, guest_enabled: true }))
+      .mockResolvedValueOnce(jsonResponse({ access_token: "guest-a", refresh_token: "guest-r" }));
+
+    render(<LoginPage />);
+    const guestBtn = await screen.findByRole("button", { name: "Continue as Guest" });
+    fireEvent.click(guestBtn);
+
+    await waitFor(() => expect(saveTokens).toHaveBeenCalledWith({ access_token: "guest-a", refresh_token: "guest-r" }));
+    expect(mockReplace).toHaveBeenCalledWith("/");
+    expect(mockApiFetch).toHaveBeenLastCalledWith(
+      "/auth/guest",
+      expect.objectContaining({ method: "POST", recoverAuth: false }),
+    );
   });
 });

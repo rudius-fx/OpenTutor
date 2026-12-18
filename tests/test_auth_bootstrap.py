@@ -121,6 +121,7 @@ async def test_status_is_served_even_with_auth_disabled(api):
         "auth_enabled": False,
         "has_accounts": False,
         "needs_bootstrap": False,
+        "guest_enabled": False,
     }
 
 
@@ -145,6 +146,7 @@ async def test_fresh_database_reports_no_owner_yet(api, auth_on):
         "auth_enabled": True,
         "has_accounts": False,
         "needs_bootstrap": False,
+        "guest_enabled": False,
     }
 
 
@@ -164,6 +166,7 @@ async def test_register_creates_the_first_account_on_an_empty_database(api, auth
         "auth_enabled": True,
         "has_accounts": True,
         "needs_bootstrap": False,
+        "guest_enabled": False,
     }
 
 

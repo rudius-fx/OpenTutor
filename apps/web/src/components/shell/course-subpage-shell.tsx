@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { useParams } from "next/navigation";
+import { useAuthRole } from "@/hooks/use-auth-role";
 import { useCourseStore } from "@/store/course";
 import { WorkspaceHeader } from "@/components/shell/workspace-header";
 import { ChatFab } from "@/components/chat/chat-fab";
@@ -13,6 +14,7 @@ export interface CourseSubpageShellContext {
   courseId: string;
   course: Course | null;
   aiActionsEnabled: boolean;
+  isGuest: boolean;
 }
 
 interface CourseSubpageShellProps {
@@ -30,6 +32,7 @@ export function CourseSubpageShell({
 }: CourseSubpageShellProps) {
   const params = useParams();
   const courseId = params.id as string;
+  const { isGuest } = useAuthRole();
   const [chatOpen, setChatOpen] = useState(false);
   const [health, setHealth] = useState<HealthStatus | null>(
     () => ttlCache.get<HealthStatus>("course:health") ?? null,
@@ -71,6 +74,7 @@ export function CourseSubpageShell({
     null;
 
   const aiActionsEnabled =
+    !isGuest &&
     health?.llm_status !== "mock_fallback" &&
     health?.llm_status !== "configuration_required";
 
@@ -78,10 +82,14 @@ export function CourseSubpageShell({
     <div className="min-h-screen bg-background flex flex-col">
       <WorkspaceHeader courseName={course?.name || fallbackTitle} courseId={courseId} />
       <main className={mainClassName}>
-        {children({ courseId, course, aiActionsEnabled })}
+        {children({ courseId, course, aiActionsEnabled, isGuest })}
       </main>
-      <ChatFab open={chatOpen} onToggle={() => setChatOpen((prev) => !prev)} />
-      <ChatDrawer courseId={courseId} open={chatOpen} aiActionsEnabled={aiActionsEnabled} />
+      {!isGuest && (
+        <>
+          <ChatFab open={chatOpen} onToggle={() => setChatOpen((prev) => !prev)} />
+          <ChatDrawer courseId={courseId} open={chatOpen} aiActionsEnabled={aiActionsEnabled} />
+        </>
+      )}
     </div>
   );
 }

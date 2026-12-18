@@ -18,6 +18,7 @@ from models.progress import LearningProgress
 from models.practice import PracticeProblem
 from models.user import User
 from services.auth.dependency import get_current_user
+from services.course_access import get_course_for_read_or_404
 from services.knowledge.graph import build_knowledge_graph
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,7 @@ async def get_knowledge_graph(
     db: AsyncSession = Depends(get_db),
 ):
     """Get knowledge graph for a course (D3-compatible format)."""
+    await get_course_for_read_or_404(db, course_id, user=user)
     try:
         return await build_knowledge_graph(db, course_id, user.id)
     except KnowledgeGraphUnavailableError:
