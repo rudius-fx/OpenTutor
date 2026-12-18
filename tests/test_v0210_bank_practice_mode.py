@@ -332,15 +332,178 @@ async def test_bank_practice_set_attempt_status_order_preview_and_security(api):
     assert r_pids.status_code == 200
     assert [it["id"] for it in r_pids.json()["items"]] == [str(s.p5.id)]
 
-    # 5. 访客调用 POST /practice-set 必须 403
+
+@pytest.mark.asyncio
+async def test_guest_bank_practice_zero_llm_isolation_and_anti_leak(api, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import func, select
+    from models.ingestion import WrongAnswer
+    from models.knowledge_graph import ConceptMastery
+    from models.progress import LearningProgress
+    from models.quiz_round import QuizRound, QuizRoundItem
+
+    owner_headers, owner_id = await _register_owner(api)
+    s = await _seed_bank(api, owner_id)
+
+    # 额外在开放课程中造一道 coding 题和一道诊断题（is_diagnostic=True）
+    async with api.factory() as session:
+        p_code = PracticeProblem(
+            id=uuid.uuid4(),
+            course_id=s.course.id,
+            question_type="coding",
+            question="Write swap",
+            correct_answer="void swap() {}",
+            difficulty_layer=2,
+            order_index=10,
+            source="imported",
+            problem_metadata={"bank_status": "in_bank", "source_priority": "exercise"},
+        )
+        p_diag = PracticeProblem(
+            id=uuid.uuid4(),
+            course_id=s.course.id,
+            question_type="mc",
+            question="Diagnostic pair",
+            options={"A": "1", "B": "2"},
+            correct_answer="A",
+            difficulty_layer=2,
+            order_index=11,
+            source="generated",
+            is_diagnostic=True,
+            problem_metadata={"bank_status": "in_bank", "source_priority": "ai_generated"},
+        )
+        session.add_all([p_code, p_diag])
+        await session.commit()
+
     await api.client.put("/api/auth/guest-settings", json={"enabled": True}, headers=owner_headers)
     g_login = await api.client.post("/api/auth/guest")
     assert g_login.status_code == 200
     guest_headers = {"Authorization": f"Bearer {g_login.json()['access_token']}"}
+    guest_me = await api.client.get("/api/auth/me", headers=guest_headers)
+    guest_id = uuid.UUID(guest_me.json()["id"])
 
-    r_guest = await api.client.post(
-        f"/api/question-bank/{s.course.id}/practice-set",
+    # 禁止一切 LLM 调用
+    async def _forbid_llm(*args, **kwargs):
+        raise AssertionError("LLM must NEVER be called in guest practice mode!")
+
+    monkeypatch.setattr("services.diagnosis.coding_grader.grade_coding_answer", _forbid_llm)
+    monkeypatch.setattr("services.diagnosis.text_grader.grade_text_answer_semantic", _forbid_llm)
+    monkeypatch.setattr("services.diagnosis.classifier.classify_error", _forbid_llm)
+
+    # 1. 访客对未开放课程调用 practice-set 返回 404
+    r_priv = await api.client.post(
+        f"/api/question-bank/{s.other_course.id}/practice-set",
         json={},
         headers=guest_headers,
     )
-    assert r_guest.status_code == 403
+    assert r_priv.status_code == 404
+
+    # 2. 访客对开放课程调用 practice-set（即使传 exclude_ungradable=False），强制排除 coding & free_response
+    r_pub = await api.client.post(
+        f"/api/question-bank/{s.course.id}/practice-set",
+        json={"exclude_ungradable": False},
+        headers=guest_headers,
+    )
+    assert r_pub.status_code == 200, r_pub.text
+    pub_body = r_pub.json()
+    assert pub_body["total_matched"] == 3
+    assert pub_body["excluded_ungradable_count"] == 2  # free_response + coding
+    assert {it["id"] for it in pub_body["items"]} == {str(s.p1.id), str(s.p2.id), str(s.p3.id)}
+
+    # 3. 访客提交答案（含未精确匹配的填空 + staging 题）：零 LLM、零管理员数据污染
+    r_sub_ok = await api.client.post(
+        "/api/quiz/submit",
+        json={"problem_id": str(s.p1.id), "user_answer": "A"},
+        headers=guest_headers,
+    )
+    assert r_sub_ok.status_code == 200, r_sub_ok.text
+    assert r_sub_ok.json()["is_correct"] is True
+
+    r_sub_wrong_fill = await api.client.post(
+        "/api/quiz/submit",
+        json={"problem_id": str(s.p3.id), "user_answer": "wrong_keyword"},
+        headers=guest_headers,
+    )
+    assert r_sub_wrong_fill.status_code == 200, r_sub_wrong_fill.text
+    assert r_sub_wrong_fill.json()["is_correct"] is False
+
+    r_sub_staging = await api.client.post(
+        "/api/quiz/submit",
+        json={"problem_id": str(s.p5.id), "user_answer": "A"},
+        headers=guest_headers,
+    )
+    assert r_sub_staging.status_code == 200
+
+    # 验证零污染：WrongAnswer/LearningProgress/ConceptMastery 全为 0，p5 仍为 staging，PracticeResult 归属 guest
+    async with api.factory() as session:
+        assert (await session.execute(select(func.count()).select_from(WrongAnswer))).scalar_one() == 0
+        assert (await session.execute(select(func.count()).select_from(LearningProgress))).scalar_one() == 0
+        assert (await session.execute(select(func.count()).select_from(ConceptMastery))).scalar_one() == 0
+        guest_pr = (
+            await session.execute(
+                select(func.count()).select_from(PracticeResult).where(PracticeResult.user_id == guest_id)
+            )
+        ).scalar_one()
+        assert guest_pr == 3
+        p5_row = (await session.execute(select(PracticeProblem).where(PracticeProblem.id == s.p5.id))).scalar_one()
+        assert p5_row.problem_metadata.get("bank_status") == "staging"
+
+    # 4. 边界拦截：诊断题 404、未开放课题 404、coding 422、带 round_id 422
+    assert (
+        await api.client.post(
+            "/api/quiz/submit",
+            json={"problem_id": str(p_diag.id), "user_answer": "A"},
+            headers=guest_headers,
+        )
+    ).status_code == 404
+    assert (
+        await api.client.post(
+            "/api/quiz/submit",
+            json={"problem_id": str(s.p_other.id), "user_answer": "A"},
+            headers=guest_headers,
+        )
+    ).status_code == 404
+    assert (
+        await api.client.post(
+            "/api/quiz/submit",
+            json={"problem_id": str(p_code.id), "user_answer": "int main(){}"},
+            headers=guest_headers,
+        )
+    ).status_code == 422
+    assert (
+        await api.client.post(
+            "/api/quiz/submit",
+            json={"problem_id": str(s.p1.id), "user_answer": "A", "round_id": str(uuid.uuid4())},
+            headers=guest_headers,
+        )
+    ).status_code == 422
+
+    # 5. 考中防泄题：访客存在进行中模拟考包含 p2 时，submit 返回 409
+    async with api.factory() as session:
+        now = datetime.now(timezone.utc)
+        exam_round = QuizRound(
+            id=uuid.uuid4(),
+            user_id=guest_id,
+            course_id=s.course.id,
+            kind="exam",
+            status="in_progress",
+            created_at=now,
+            expires_at=now + timedelta(minutes=60),
+        )
+        session.add(exam_round)
+        await session.flush()
+        session.add(
+            QuizRoundItem(
+                id=uuid.uuid4(),
+                round_id=exam_round.id,
+                problem_id=s.p2.id,
+                order_index=0,
+            )
+        )
+        await session.commit()
+
+    r_leak = await api.client.post(
+        "/api/quiz/submit",
+        json={"problem_id": str(s.p2.id), "user_answer": "True"},
+        headers=guest_headers,
+    )
+    assert r_leak.status_code == 409
