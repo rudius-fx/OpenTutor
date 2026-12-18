@@ -13,6 +13,7 @@ from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from libs.datetime_utils import as_utc
 from libs.exceptions import ConflictError, NotFoundError, ValidationError
@@ -753,18 +754,21 @@ async def generate_papers_from_template(
             db, course_id=course.id, gap_tasks=gap_tasks, llm_client=llm_client
         )
         warnings.extend(gen_warns)
-        for (p_idx, s_idx), new_probs in gen_map.items():
+        for new_probs in gen_map.values():
             for p in new_probs:
+                if p.id is None:
+                    p.id = uuid.uuid4()
                 db.add(p)
                 generated_ai_count += 1
+        if generated_ai_count > 0:
+            await db.flush()
+        for (p_idx, s_idx), new_probs in gen_map.items():
             sec = draft_papers[p_idx]["sections"][s_idx]
             existing_pids = list(sec["problem_ids"])
             for p in new_probs:
                 existing_pids.append(str(p.id))
             sec["problem_ids"] = existing_pids
             sec["gap_count"] = max(0, int(sec["target_count"]) - len(existing_pids))
-        if generated_ai_count > 0:
-            await db.flush()
 
     # 短事务落库所有试卷
     created_assets: list[GeneratedAsset] = []
@@ -845,10 +849,15 @@ async def fill_exam_paper_gaps(
         db, course_id=course.id, gap_tasks=gap_tasks, llm_client=llm_client
     )
     added_any = False
-    for (_, s_idx), new_probs in gen_map.items():
+    for new_probs in gen_map.values():
         for p in new_probs:
+            if p.id is None:
+                p.id = uuid.uuid4()
             db.add(p)
             added_any = True
+    if added_any:
+        await db.flush()
+    for (_, s_idx), new_probs in gen_map.items():
         pids = list(sections[s_idx].get("problem_ids") or [])
         pids.extend(str(p.id) for p in new_probs)
         sections[s_idx]["problem_ids"] = pids
@@ -865,6 +874,8 @@ async def fill_exam_paper_gaps(
         meta["gap_total"] = gap_total
         asset.content = content
         asset.metadata_ = meta
+        flag_modified(asset, "content")
+        flag_modified(asset, "metadata_")
         asset.version = (asset.version or 1) + 1
         await db.flush()
         await db.refresh(asset)
