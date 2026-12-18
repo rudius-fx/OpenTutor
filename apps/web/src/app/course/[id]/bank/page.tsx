@@ -31,6 +31,7 @@ import {
 import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
 import { EMPTY_CONTENT_TREE, useCourseStore } from "@/store/course";
 import { useT } from "@/lib/i18n-context";
+import { getQuestionTypeLabel } from "@/lib/question-types";
 import { BankDetailDrawer } from "./_components/bank-detail-drawer";
 import { ConceptPullDialog } from "./_components/concept-pull-dialog";
 
@@ -345,10 +346,10 @@ function QuestionBankWorkspace({ courseId }: { courseId: string }) {
             className="rounded-xl border border-border bg-background px-2.5 py-1.5"
           >
             <option value="all">{t("bank.filter.allTypes")}</option>
-            {["mc", "select_all", "tf", "fill_blank", "short_answer", "matching", "coding"].map(
+            {["mc", "select_all", "tf", "fill_blank", "short_answer", "matching", "coding", "free_response"].map(
               (qt) => (
                 <option key={qt} value={qt}>
-                  {qt}
+                  {getQuestionTypeLabel(qt, t)}
                 </option>
               ),
             )}
@@ -511,7 +512,7 @@ function QuestionBankWorkspace({ courseId }: { courseId: string }) {
                         {t(`bank.priority.${item.source_priority}`)}
                       </span>
                       <span className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
-                        {item.question_type}
+                        {getQuestionTypeLabel(item.question_type, t)}
                       </span>
                       <span className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
                         L{item.difficulty_layer}

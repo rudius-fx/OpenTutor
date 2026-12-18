@@ -1816,5 +1816,15 @@
   "syncReview.applySuccess": "Applied sync for \"{file}\" ({updated} updated, {inserted} new). Reconciling chapters in background.",
   "syncReview.applyFailed": "Failed to apply sync",
   "syncReview.dismissSuccess": "Dismissed pending sync for \"{file}\".",
-  "syncReview.dismissFailed": "Failed to dismiss sync"
+  "syncReview.dismissFailed": "Failed to dismiss sync",
+  "questionType.mc": "Single Choice",
+  "questionType.select_all": "Multi-Select",
+  "questionType.tf": "True / False",
+  "questionType.fill_blank": "Fill in the Blank",
+  "questionType.short_answer": "Short Answer",
+  "questionType.matching": "Matching",
+  "questionType.ordering": "Ordering",
+  "questionType.coding": "Coding",
+  "questionType.free_response": "Free Response",
+  "questionType.unknown": "Unknown"
 }

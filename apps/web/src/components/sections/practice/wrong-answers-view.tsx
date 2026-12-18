@@ -1,6 +1,7 @@
 "use client";
 
 import { useT } from "@/lib/i18n-context";
+import { getQuestionTypeLabel } from "@/lib/question-types";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { RotateCcw, CheckCircle2, AlertTriangle } from "lucide-react";
 import { listWrongAnswers, retryWrongAnswer, getWrongAnswerStats, type WrongAnswer } from "@/lib/api";
@@ -85,7 +86,9 @@ function WrongAnswerRow({
             {item.question ?? "Untitled question"}
           </p>
           <div className="flex flex-wrap gap-2">
-            {item.question_type ? <Badge variant="outline">{item.question_type}</Badge> : null}
+            {item.question_type ? (
+              <Badge variant="outline">{getQuestionTypeLabel(item.question_type, t)}</Badge>
+            ) : null}
             {item.error_category ? (
               <Badge variant="secondary">
                 {CATEGORY_LABELS[item.error_category] ?? formatBadgeLabel(item.error_category)}

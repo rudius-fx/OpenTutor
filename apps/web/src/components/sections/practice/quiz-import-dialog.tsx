@@ -4,6 +4,7 @@ import { useState, type ChangeEvent } from "react";
 import { FileUp, Sparkles, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n-context";
+import { getQuestionTypeLabel } from "@/lib/question-types";
 import {
   importQuizFile,
   importQuizProblems,
@@ -347,7 +348,7 @@ export function QuizImportDialog({
                     >
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge variant="outline" className="text-[10px]">
-                          {item.question_type}
+                          {getQuestionTypeLabel(item.question_type, t)}
                         </Badge>
                         {item.has_explanation ? (
                           <Badge variant="outline" className="text-[10px] text-green-700 dark:text-green-400 border-green-500/30">

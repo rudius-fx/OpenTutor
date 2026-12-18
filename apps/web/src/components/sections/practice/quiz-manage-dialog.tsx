@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useT, useTF } from "@/lib/i18n-context";
+import { getQuestionTypeLabel } from "@/lib/question-types";
 import { batchArchiveProblems, type QuizProblem } from "@/lib/api";
 import {
   Dialog,
@@ -108,7 +109,7 @@ export function QuizManageDialog({
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-xs font-semibold text-muted-foreground">#{idx + 1}</span>
                     <Badge variant="outline" className="text-[10px]">
-                      {item.question_type}
+                      {getQuestionTypeLabel(item.question_type, t)}
                     </Badge>
                     {concept ? (
                       <Badge variant="secondary" className="text-[10px]">
