@@ -553,6 +553,51 @@ async def evaluate_markdown_sync(
     return verdict
 
 
+INTERNAL_REPORT_KEYS = frozenset({"_pending_payload"})
+
+
+def strip_internal_report_fields(report: dict | None) -> dict:
+    """剔除 report_json 中的内部暂存字段（如 _pending_payload），供对外接口返回。"""
+    if not isinstance(report, dict):
+        return {}
+    return {k: v for k, v in report.items() if k not in INTERNAL_REPORT_KEYS}
+
+
+async def supersede_pending_blocked_runs(
+    db: AsyncSession,
+    *,
+    course_id: uuid.UUID,
+    source_file: str,
+    exclude_run_id: uuid.UUID | None = None,
+) -> int:
+    """通过 ORM 将同 (course_id, source_file) 下既有 blocked 待审置为 superseded 并清理暂存载荷。"""
+    from sqlalchemy.orm.attributes import flag_modified
+    from models.content import ContentSyncRun
+
+    stmt = select(ContentSyncRun).where(
+        ContentSyncRun.course_id == course_id,
+        ContentSyncRun.source_file == source_file,
+        ContentSyncRun.status == "blocked",
+    )
+    if exclude_run_id is not None:
+        stmt = stmt.where(ContentSyncRun.id != exclude_run_id)
+    rows = list((await db.execute(stmt)).scalars().all())
+    if not rows:
+        return 0
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for old_run in rows:
+        old_run.status = "superseded"
+        old_run.needs_review = False
+        old_run.finished_at = datetime.now(timezone.utc)
+        cleaned_report = strip_internal_report_fields(old_run.report_json)
+        cleaned_report["resolved_at"] = now_iso
+        old_run.report_json = cleaned_report
+        flag_modified(old_run, "report_json")
+    await db.flush()
+    return len(rows)
+
+
 async def record_sync_run(
     db: AsyncSession,
     *,
@@ -561,11 +606,25 @@ async def record_sync_run(
     status: str,
     force: bool,
     verdict: GateVerdict,
+    pending_payload: dict | None = None,
+    supersede_previous_blocked: bool = False,
+    exclude_run_id: uuid.UUID | None = None,
 ) -> Any:
     """持久化一次同步审计记录（dry_run / blocked / applied）。"""
     from models.content import ContentSyncRun
 
+    if supersede_previous_blocked:
+        await supersede_pending_blocked_runs(
+            db,
+            course_id=course_id,
+            source_file=source_file,
+            exclude_run_id=exclude_run_id,
+        )
+
     report = verdict.report()
+    if pending_payload is not None:
+        report = {**report, "_pending_payload": pending_payload}
+
     run = ContentSyncRun(
         id=uuid.uuid4(),
         course_id=course_id,
