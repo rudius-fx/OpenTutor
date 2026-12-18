@@ -1297,3 +1297,100 @@ async def _sync_to_learning_progress(
             progress.mastery_score = max(0.0, min(1.0, current + delta))
     except (SQLAlchemyError, OSError, TypeError) as e:
         logger.warning("ConceptMastery → LearningProgress sync failed: %s", e)
+
+
+async def reschedule_course_concepts_after_exam(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    course_id: uuid.UUID,
+    spread_days: int,
+    tz_name: str,
+    cutoff_hour: int,
+    now: datetime | None = None,
+) -> int:
+    """P4 考后平滑分散概念轨到期日（严格收口在 ConceptMastery 单写者模块）。
+
+    - 仅作用于未暂停（``review_suspended=False``）且当前到期日落在 ``<= today + spread_days`` 的概念；
+    - 兼容历史 ``due_date IS NULL`` 但 ``next_review_at IS NOT NULL`` 的记录；
+    - 按 ``stability_days`` 升序（越薄弱越靠前）均匀分散到 ``[today + 1d, today + spread_days]``；
+    - 绝不拉早原本更晚的到期日，绝不改写 ``stability_days`` / ``fsrs_difficulty`` / ``mastery_score``；
+    - 同步更新双时钟 ``due_date`` 与 ``next_review_at``，并清空会话重试通道 ``learning_step`` / ``retry_at``。
+    """
+    now_utc = as_utc(now) if now is not None else datetime.now(timezone.utc)
+    safe_spread = max(3, min(30, int(spread_days)))
+    today = study_day_for(now_utc, tz_name=tz_name, cutoff_hour=cutoff_hour)
+    horizon_date = today + timedelta(days=safe_spread)
+
+    rows = (
+        await db.execute(
+            select(ConceptMastery, KnowledgeNode)
+            .join(KnowledgeNode, ConceptMastery.knowledge_node_id == KnowledgeNode.id)
+            .where(
+                ConceptMastery.user_id == user_id,
+                KnowledgeNode.course_id == course_id,
+                ConceptMastery.review_suspended.is_(False),
+            )
+        )
+    ).all()
+
+    candidates: list[tuple[ConceptMastery, KnowledgeNode, date]] = []
+    for mastery, node in rows:
+        eff_due = mastery.due_date
+        if eff_due is None and mastery.next_review_at is not None:
+            eff_due = study_day_for(
+                as_utc(mastery.next_review_at),
+                tz_name=tz_name,
+                cutoff_hour=cutoff_hour,
+            )
+        if eff_due is None:
+            continue
+        if eff_due <= horizon_date:
+            candidates.append((mastery, node, eff_due))
+
+    candidates.sort(
+        key=lambda item: (
+            float(item[0].stability_days or 0.0),
+            item[2],
+            str(item[0].id),
+        )
+    )
+
+    total = len(candidates)
+    if total == 0:
+        return 0
+
+    changed = 0
+    for idx, (mastery, node, old_due_date) in enumerate(candidates):
+        offset_days = 1 + (idx * safe_spread) // total
+        offset_days = min(safe_spread, max(1, offset_days))
+        target_date = today + timedelta(days=offset_days)
+        final_date = max(old_due_date, target_date)
+        final_next_at = study_day_cutoff_utc(
+            final_date,
+            tz_name=tz_name,
+            cutoff_hour=cutoff_hour,
+        )
+
+        did_change = (
+            mastery.due_date != final_date
+            or mastery.learning_step != 0
+            or mastery.retry_at is not None
+        )
+        if did_change:
+            mastery.due_date = final_date
+            mastery.next_review_at = final_next_at
+            mastery.learning_step = 0
+            mastery.retry_at = None
+            await _sync_to_learning_progress(
+                db,
+                user_id,
+                course_id,
+                mastery,
+                content_node_id=node.content_node_id,
+            )
+            changed += 1
+
+    if changed > 0:
+        await db.flush()
+    return changed

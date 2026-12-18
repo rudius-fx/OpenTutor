@@ -16,9 +16,18 @@ from models.chat_session import ChatSession
 from models.ingestion import IngestionJob
 from models.study_goal import StudyGoal
 from models.user import User
-from schemas.course import CourseCreate, CourseOverviewCard, CourseResponse, ContentNodeResponse, CourseUpdate
+from schemas.course import (
+    ContentNodeResponse,
+    CourseCreate,
+    CourseOverviewCard,
+    CourseResponse,
+    CourseUpdate,
+    PostExamResetRequest,
+    PostExamResetResponse,
+)
 from services.auth.dependency import get_current_user
 from services.course_access import get_course_or_404
+from services.review.post_exam_reset import execute_post_exam_reset
 
 logger = logging.getLogger(__name__)
 
@@ -356,6 +365,31 @@ async def get_course_info(course_id: uuid.UUID, user: User = Depends(get_current
         "assignments": assignment_list,
         "syllabus_node_count": len(syllabus_nodes),
     }
+
+
+@router.post(
+    "/{course_id}/post-exam-reset",
+    response_model=PostExamResetResponse,
+    summary="Post-exam sprint reset and smooth reschedule",
+    description="Clear sprint overlay for a course and smoothly spread near-term review backlog across future days.",
+)
+async def post_exam_reset(
+    course_id: uuid.UUID,
+    body: PostExamResetRequest | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    course = await get_course_or_404(db, course_id, user_id=user.id)
+    req = body or PostExamResetRequest()
+    result = await execute_post_exam_reset(
+        db,
+        user_id=user.id,
+        course=course,
+        mode=req.mode,
+        spread_days=req.spread_days,
+    )
+    await db.commit()
+    return PostExamResetResponse(**result)
 
 
 @router.delete("/{course_id}", status_code=204, summary="Delete a course", description="Permanently delete a course and its associated data.")

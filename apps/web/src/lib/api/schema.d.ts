@@ -870,6 +870,26 @@ export interface paths {
         patch: operations["update_layout_api_courses__course_id__layout_patch"];
         trace?: never;
     };
+    "/api/courses/{course_id}/post-exam-reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post-exam sprint reset and smooth reschedule
+         * @description Clear sprint overlay for a course and smoothly spread near-term review backlog across future days.
+         */
+        post: operations["post_exam_reset_api_courses__course_id__post_exam_reset_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/courses/{course_id}/sync": {
         parameters: {
             query?: never;
@@ -884,6 +904,131 @@ export interface paths {
          * @description Re-crawl the original source URL and ingest only new or changed content.
          */
         post: operations["sync_course_api_courses__course_id__sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exams/rounds/{round_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get completed exam report
+         * @description Return score breakdown and per-question review for a submitted or abandoned exam round.
+         */
+        get: operations["fetch_exam_report_api_exams_rounds__round_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exams/rounds/{round_id}/abandon": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Abandon an in-progress mock exam */
+        post: operations["abandon_exam_api_exams_rounds__round_id__abandon_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exams/rounds/{round_id}/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit an entire mock exam
+         * @description Grade all answers, persist results/wrong-answers/FSRS/concept mastery atomically, and return the exam report.
+         */
+        post: operations["submit_exam_api_exams_rounds__round_id__submit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exams/{course_id}/active": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get current in-progress mock exam */
+        get: operations["fetch_active_exam_api_exams__course_id__active_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exams/{course_id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List past mock exam rounds for a course */
+        get: operations["fetch_exam_history_api_exams__course_id__history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exams/{course_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview eligible problems for a mock exam */
+        post: operations["preview_exam_api_exams__course_id__preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/exams/{course_id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start a mock exam round */
+        post: operations["start_exam_api_exams__course_id__start_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4038,12 +4183,18 @@ export interface components {
             difficulty_structure?: {
                 [key: string]: number;
             } | null;
+            /** Exam Date */
+            exam_date?: string | null;
             /** Learning Mode */
             learning_mode?: string | null;
             /** Spacelayout */
             spaceLayout?: {
                 [key: string]: unknown;
             } | null;
+            /** Sprint */
+            sprint?: boolean | null;
+            /** Sprint Window Days */
+            sprint_window_days?: number | null;
             workspace_features?: components["schemas"]["CourseWorkspaceFeatures"] | null;
         } & {
             [key: string]: unknown;
@@ -4272,6 +4423,96 @@ export interface components {
             /** Reason */
             reason?: string | null;
         };
+        /**
+         * ExamAbandonResponse
+         * @description 放弃模拟考试响应。
+         */
+        ExamAbandonResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Status */
+            status: string;
+        };
+        /**
+         * ExamAnswerItem
+         * @description 交卷单题作答。
+         */
+        ExamAnswerItem: {
+            /**
+             * Problem Id
+             * Format: uuid
+             */
+            problem_id: string;
+            /**
+             * User Answer
+             * @default
+             */
+            user_answer: string;
+        };
+        /**
+         * ExamFilterRequest
+         * @description 模拟考试组卷筛选条件（用于预览与开考）。
+         */
+        ExamFilterRequest: {
+            /** Concept Ids */
+            concept_ids?: string[] | null;
+            /** Content Node Ids */
+            content_node_ids?: string[] | null;
+            /** Difficulty Layers */
+            difficulty_layers?: number[] | null;
+            /** Question Types */
+            question_types?: string[] | null;
+            /** Source Priorities */
+            source_priorities?: ("past_exam" | "predicted" | "mock" | "exercise" | "ai_generated")[] | null;
+            /**
+             * Unanswered Only
+             * @default false
+             */
+            unanswered_only: boolean;
+        };
+        /**
+         * ExamHistoryItem
+         * @description 历史模拟考试摘要。
+         */
+        ExamHistoryItem: {
+            /** Accuracy */
+            accuracy: number;
+            /** Answered Count */
+            answered_count: number;
+            /** Completed At */
+            completed_at?: string | null;
+            /** Correct Count */
+            correct_count: number;
+            /**
+             * Course Id
+             * Format: uuid
+             */
+            course_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Elapsed Seconds */
+            elapsed_seconds?: number | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "completed" | "abandoned";
+            /** Time Limit Minutes */
+            time_limit_minutes?: number | null;
+            /** Total Count */
+            total_count: number;
+        };
         /** ExamPrepRequest */
         ExamPrepRequest: {
             /**
@@ -4301,6 +4542,280 @@ export interface components {
             };
             /** Topics Count */
             topics_count: number;
+        };
+        /**
+         * ExamPreviewResponse
+         * @description 组卷预览分布。
+         */
+        ExamPreviewResponse: {
+            /** Available Count */
+            available_count: number;
+            /** By Difficulty */
+            by_difficulty: {
+                [key: string]: number;
+            };
+            /** By Question Type */
+            by_question_type: {
+                [key: string]: number;
+            };
+            /** By Source Priority */
+            by_source_priority: {
+                [key: string]: number;
+            };
+            /**
+             * Course Id
+             * Format: uuid
+             */
+            course_id: string;
+        };
+        /**
+         * ExamQuestionItem
+         * @description 进行中模拟考试的单题视图（严格不含 correct_answer 与 explanation）。
+         */
+        ExamQuestionItem: {
+            /** Chapter Title */
+            chapter_title?: string | null;
+            /** Content Node Id */
+            content_node_id?: string | null;
+            /** Difficulty Layer */
+            difficulty_layer?: number | null;
+            /** Knowledge Points */
+            knowledge_points?: string[];
+            /** Options */
+            options?: {
+                [key: string]: string;
+            } | null;
+            /** Order Index */
+            order_index: number;
+            /**
+             * Problem Id
+             * Format: uuid
+             */
+            problem_id: string;
+            /** Question */
+            question: string;
+            /** Question Type */
+            question_type: string;
+            /**
+             * Source Priority
+             * @enum {string}
+             */
+            source_priority: "past_exam" | "predicted" | "mock" | "exercise" | "ai_generated";
+        };
+        /**
+         * ExamReportBreakdownItem
+         * @description 成绩单分项统计。
+         */
+        ExamReportBreakdownItem: {
+            /** Accuracy */
+            accuracy: number;
+            /** Correct */
+            correct: number;
+            /** Key */
+            key: string;
+            /** Total */
+            total: number;
+        };
+        /**
+         * ExamReportItem
+         * @description 交卷/复盘逐题明细（仅在已交卷后解锁标准答案与解析）。
+         */
+        ExamReportItem: {
+            /** Answered At */
+            answered_at?: string | null;
+            /** Correct Answer */
+            correct_answer?: string | null;
+            /** Difficulty Layer */
+            difficulty_layer?: number | null;
+            /** Explanation */
+            explanation?: string | null;
+            /** Is Correct */
+            is_correct?: boolean | null;
+            /** Knowledge Points */
+            knowledge_points?: string[];
+            /** Options */
+            options?: {
+                [key: string]: string;
+            } | null;
+            /** Order Index */
+            order_index: number;
+            /**
+             * Problem Id
+             * Format: uuid
+             */
+            problem_id: string;
+            /** Question */
+            question: string;
+            /** Question Type */
+            question_type: string;
+            /**
+             * Source Priority
+             * @enum {string}
+             */
+            source_priority: "past_exam" | "predicted" | "mock" | "exercise" | "ai_generated";
+            /** User Answer */
+            user_answer?: string | null;
+        };
+        /**
+         * ExamReportResponse
+         * @description 完整模拟考试成绩单。
+         */
+        ExamReportResponse: {
+            /** Accuracy */
+            accuracy: number;
+            /** Answered Count */
+            answered_count: number;
+            /** By Concept */
+            by_concept?: components["schemas"]["ExamReportBreakdownItem"][];
+            /** By Difficulty */
+            by_difficulty?: components["schemas"]["ExamReportBreakdownItem"][];
+            /** By Question Type */
+            by_question_type?: components["schemas"]["ExamReportBreakdownItem"][];
+            /** By Source Priority */
+            by_source_priority?: components["schemas"]["ExamReportBreakdownItem"][];
+            /** Completed At */
+            completed_at?: string | null;
+            /** Correct Count */
+            correct_count: number;
+            /**
+             * Course Id
+             * Format: uuid
+             */
+            course_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Elapsed Seconds */
+            elapsed_seconds?: number | null;
+            /** Expires At */
+            expires_at?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Items */
+            items?: components["schemas"]["ExamReportItem"][];
+            /**
+             * Kind
+             * @default exam
+             * @constant
+             */
+            kind: "exam";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "completed" | "abandoned";
+            /** Time Limit Minutes */
+            time_limit_minutes?: number | null;
+            /**
+             * Timed Out
+             * @default false
+             */
+            timed_out: boolean;
+            /** Total Count */
+            total_count: number;
+            /** Warnings */
+            warnings?: string[];
+        };
+        /**
+         * ExamRoundActiveResponse
+         * @description 进行中模拟考试响应。
+         */
+        ExamRoundActiveResponse: {
+            /**
+             * Course Id
+             * Format: uuid
+             */
+            course_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Expires At */
+            expires_at?: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Is Overtime
+             * @default false
+             */
+            is_overtime: boolean;
+            /** Items */
+            items?: components["schemas"]["ExamQuestionItem"][];
+            /**
+             * Kind
+             * @default exam
+             * @constant
+             */
+            kind: "exam";
+            /** Remaining Seconds */
+            remaining_seconds?: number | null;
+            /**
+             * Status
+             * @default in_progress
+             * @constant
+             */
+            status: "in_progress";
+            /** Time Limit Minutes */
+            time_limit_minutes?: number | null;
+            /** Total Count */
+            total_count: number;
+        };
+        /**
+         * ExamStartRequest
+         * @description 发起模拟考试请求。
+         */
+        ExamStartRequest: {
+            /** Concept Ids */
+            concept_ids?: string[] | null;
+            /** Content Node Ids */
+            content_node_ids?: string[] | null;
+            /** Difficulty Layers */
+            difficulty_layers?: number[] | null;
+            /** Difficulty Quotas */
+            difficulty_quotas?: {
+                [key: string]: number;
+            } | null;
+            /**
+             * Duration Minutes
+             * @default 60
+             */
+            duration_minutes: number | null;
+            /** Question Types */
+            question_types?: string[] | null;
+            /**
+             * Replace Active Exam
+             * @default false
+             */
+            replace_active_exam: boolean;
+            /** Source Priorities */
+            source_priorities?: ("past_exam" | "predicted" | "mock" | "exercise" | "ai_generated")[] | null;
+            /**
+             * Total Count
+             * @default 20
+             */
+            total_count: number;
+            /**
+             * Unanswered Only
+             * @default false
+             */
+            unanswered_only: boolean;
+        };
+        /**
+         * ExamSubmitRequest
+         * @description 整卷交卷请求。
+         */
+        ExamSubmitRequest: {
+            /** Answers */
+            answers?: components["schemas"]["ExamAnswerItem"][];
         };
         /** ExtractRequest */
         ExtractRequest: {
@@ -4950,6 +5465,63 @@ export interface components {
             partial_profile?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /**
+         * PostExamResetRequest
+         * @description P4 冲刺考后一键重排请求。
+         */
+        PostExamResetRequest: {
+            /**
+             * Mode
+             * @default smooth_spread
+             * @enum {string}
+             */
+            mode: "smooth_spread" | "clear_sprint_only";
+            /**
+             * Spread Days
+             * @default 7
+             */
+            spread_days: number;
+        };
+        /**
+         * PostExamResetResponse
+         * @description P4 冲刺考后一键重排响应。
+         */
+        PostExamResetResponse: {
+            /** Cleared Exam Date */
+            cleared_exam_date?: string | null;
+            /**
+             * Cleared Forced Sprint
+             * @default false
+             */
+            cleared_forced_sprint: boolean;
+            /**
+             * Course Id
+             * Format: uuid
+             */
+            course_id: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "smooth_spread" | "clear_sprint_only";
+            /**
+             * Rescheduled Concepts
+             * @default 0
+             */
+            rescheduled_concepts: number;
+            /**
+             * Rescheduled Problems
+             * @default 0
+             */
+            rescheduled_problems: number;
+            /**
+             * Reset At
+             * Format: date-time
+             */
+            reset_at: string;
+            /** Spread Days */
+            spread_days: number;
         };
         /** PreferenceCreate */
         PreferenceCreate: {
@@ -9456,6 +10028,83 @@ export interface operations {
             };
         };
     };
+    post_exam_reset_api_courses__course_id__post_exam_reset_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PostExamResetRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PostExamResetResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     sync_course_api_courses__course_id__sync_post: {
         parameters: {
             query?: never;
@@ -9474,6 +10123,531 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    fetch_exam_report_api_exams_rounds__round_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                round_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamReportResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    abandon_exam_api_exams_rounds__round_id__abandon_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                round_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamAbandonResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    submit_exam_api_exams_rounds__round_id__submit_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                round_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExamSubmitRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamReportResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    fetch_active_exam_api_exams__course_id__active_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamRoundActiveResponse"] | null;
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    fetch_exam_history_api_exams__course_id__history_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamHistoryItem"][];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    preview_exam_api_exams__course_id__preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ExamFilterRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamPreviewResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Browser automation / upstream error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Service unavailable (DB or LLM) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    start_exam_api_exams__course_id__start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                course_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ExamStartRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExamRoundActiveResponse"];
                 };
             };
             /** @description Not authenticated */
