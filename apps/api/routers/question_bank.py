@@ -15,12 +15,14 @@ from services.auth.dependency import get_current_user
 from services.course_access import get_course_for_read_or_404, get_course_or_404
 from services.knowledge.problem_concept_aligner import align_course_problems_to_concepts
 from services.practice.question_bank import (
+    build_question_bank_practice_set,
     create_course_source_label,
     get_question_bank_summary,
     list_course_source_labels,
     list_question_bank,
     pull_problems_for_concept,
 )
+from services.practice.source_policy import SourcePriority
 
 router = APIRouter()
 
@@ -35,6 +37,25 @@ class PullForConceptRequest(BaseModel):
     start_round: bool = False
     replace_active_round: bool = False
     type_order: list[str] | None = Field(default=None, max_length=15)
+
+
+class BankPracticeSetRequest(BaseModel):
+    content_node_ids: list[uuid.UUID] | None = Field(default=None, max_length=200)
+    include_descendants: bool = True
+    concepts: list[str] | None = Field(default=None, max_length=200)
+    question_types: list[str] | None = Field(default=None, max_length=20)
+    difficulty_layers: list[Literal[1, 2, 3]] | None = Field(default=None, max_length=3)
+    source_priorities: list[SourcePriority] | None = Field(default=None, max_length=10)
+    source_labels: list[str] | None = Field(default=None, max_length=100)
+    problem_ids: list[uuid.UUID] | None = Field(default=None, max_length=200)
+    attempt_status: Literal["all", "unanswered", "wrong_ever", "low_accuracy", "attempted"] = "all"
+    accuracy_threshold: float = Field(default=0.6, gt=0.0, le=1.0)
+    include_staging: bool = False
+    exclude_ungradable: bool = True
+    q: str | None = Field(default=None, max_length=200)
+    order: Literal["default", "random", "lowest_accuracy", "difficulty_asc", "difficulty_desc"] = "default"
+    limit: int = Field(default=20, ge=1, le=200)
+    preview_only: bool = False
 
 
 @router.get(
@@ -168,3 +189,37 @@ async def question_bank_pull_for_concept(
     if outcome["generated_count"] > 0 or outcome["round"] is not None:
         await db.commit()
     return outcome
+
+
+@router.post(
+    "/{course_id}/practice-set",
+    summary="Build a combined-filter practice set from the question bank",
+)
+async def question_bank_practice_set(
+    course_id: uuid.UUID,
+    body: BankPracticeSetRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_or_404(db, course_id, user_id=user.id)
+    return await build_question_bank_practice_set(
+        db,
+        user_id=user.id,
+        course_id=course_id,
+        content_node_ids=body.content_node_ids,
+        include_descendants=body.include_descendants,
+        concepts=body.concepts,
+        question_types=body.question_types,
+        difficulty_layers=body.difficulty_layers,
+        source_priorities=body.source_priorities,
+        source_labels=body.source_labels,
+        problem_ids=body.problem_ids,
+        attempt_status=body.attempt_status,
+        accuracy_threshold=body.accuracy_threshold,
+        include_staging=body.include_staging,
+        exclude_ungradable=body.exclude_ungradable,
+        q=body.q,
+        order=body.order,
+        limit=body.limit,
+        preview_only=body.preview_only,
+    )

@@ -375,6 +375,7 @@ export {
   listQuestionBank,
   alignQuestionBankConcepts,
   pullProblemsForConcept,
+  buildQuestionBankPracticeSet,
 } from "./question-bank";
 
 export type {
@@ -386,6 +387,10 @@ export type {
   QuestionBankSummary,
   AlignConceptsResult,
   PullForConceptResponse,
+  BankAttemptStatus,
+  BankPracticeOrder,
+  BankPracticeSetRequest,
+  BankPracticeSetResponse,
 } from "./question-bank";
 
 export {
