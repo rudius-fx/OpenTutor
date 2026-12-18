@@ -37,8 +37,9 @@ async def expire_stale_rounds(
     user_id: uuid.UUID,
     course_id: uuid.UUID,
     kind: str | None = None,
+    grace_seconds: int = 0,
 ) -> int:
-    """将已超过 expires_at 的进行中轮次自动收敛为 abandoned。"""
+    """将已超过 expires_at（含可选宽限秒数）的进行中轮次自动收敛为 abandoned。"""
     stmt = select(QuizRound).where(
         QuizRound.user_id == user_id,
         QuizRound.course_id == course_id,
@@ -49,9 +50,10 @@ async def expire_stale_rounds(
         stmt = stmt.where(QuizRound.kind == kind)
     rows = (await db.execute(stmt)).scalars().all()
     now_utc = datetime.now(timezone.utc)
+    grace = timedelta(seconds=max(0, int(grace_seconds)))
     expired = 0
     for r in rows:
-        if r.expires_at is not None and as_utc(r.expires_at) <= now_utc:
+        if r.expires_at is not None and as_utc(r.expires_at) + grace <= now_utc:
             r.status = "abandoned"
             expired += 1
     if expired:
@@ -273,7 +275,14 @@ async def get_active_round(
     kind: str = "quiz",
 ) -> tuple[dict | None, bool]:
     """查询当前进行中轮次，顺带防御性收敛过期或归档残留项。返回 ``(detail_or_none, mutated)``。"""
-    expired = await expire_stale_rounds(db, user_id=user_id, course_id=course_id, kind=kind)
+    grace = 300 if kind == "exam" else 0
+    expired = await expire_stale_rounds(
+        db,
+        user_id=user_id,
+        course_id=course_id,
+        kind=kind,
+        grace_seconds=grace,
+    )
     mutated = expired > 0
 
     round_obj = (
@@ -384,6 +393,9 @@ async def validate_round_submission(
     ).scalar_one_or_none()
     if round_obj is None:
         raise NotFoundError("Quiz round not found")
+
+    if round_obj.kind != "quiz":
+        raise ConflictError("Exam rounds must be submitted via the exam submit endpoint.")
 
     if round_obj.status != "in_progress":
         raise ConflictError(f"Quiz round is already {round_obj.status}.")
