@@ -10,17 +10,20 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
-from libs.exceptions import NotFoundError, ValidationError, reraise_as_app_error
+from libs.exceptions import AppError, NotFoundError, ValidationError, reraise_as_app_error
 from models.content import CourseContentTree
 from models.user import User
 from schemas.flashcards import (
     BatchArchiveCardsRequest,
     BatchArchiveCardsResponse,
+    ConceptFlashcardCoverageResponse,
     FlashcardArchiveResponse,
     FlashcardMutationResponse,
     GenerateRequest,
     ReviewRequest,
     SaveGeneratedFlashcardsRequest,
+    SyncFlashcardsByConceptsRequest,
+    SyncFlashcardsByConceptsResponse,
     UpdateFlashcardRequest,
 )
 from services.auth.dependency import get_current_user
@@ -67,6 +70,68 @@ async def generate_flashcards(
     except SQLAlchemyError as exc:
         reraise_as_app_error(exc, "Flashcard generation failed")
     return {"cards": cards, "count": len(cards)}
+
+
+@router.get(
+    "/concept-coverage/{course_id}",
+    response_model=ConceptFlashcardCoverageResponse,
+    summary="Get concept flashcard coverage",
+    description="Return how many concepts in a course or chapter subtree already have flashcards and which are missing (D17).",
+)
+async def get_flashcard_concept_coverage(
+    course_id: uuid.UUID,
+    content_node_id: uuid.UUID | None = Query(default=None),
+    include_descendants: bool = Query(default=True),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from services.spaced_repetition.flashcards import get_concept_flashcard_coverage
+
+    course = await get_course_or_404(db, course_id, user_id=user.id)
+    return await get_concept_flashcard_coverage(
+        db,
+        user_id=user.id,
+        course=course,
+        content_node_id=content_node_id,
+        include_descendants=include_descendants,
+    )
+
+
+@router.post(
+    "/sync-by-concepts",
+    response_model=SyncFlashcardsByConceptsResponse,
+    summary="Generate missing flashcards by concept (D17)",
+    description="Generate 1-5 flashcards per concept that has no active cards yet; concepts with existing cards are skipped.",
+)
+async def sync_flashcards_by_concepts(
+    body: SyncFlashcardsByConceptsRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from services.spaced_repetition.flashcards import sync_flashcards_for_concepts
+
+    course = await get_course_or_404(db, body.course_id, user_id=user.id)
+    try:
+        result = await sync_flashcards_for_concepts(
+            db,
+            user_id=user.id,
+            course=course,
+            concept_ids=body.concept_ids,
+            content_node_id=body.content_node_id,
+            include_descendants=body.include_descendants,
+            cards_per_concept=body.cards_per_concept,
+            max_concepts=body.max_concepts,
+            mode=body.mode,
+            before_llm_call=lambda: ensure_llm_ready("Flashcard generation"),
+        )
+    except AppError:
+        raise
+    except (ConnectionError, TimeoutError, ValueError, KeyError, RuntimeError, SQLAlchemyError) as exc:
+        reraise_as_app_error(exc, "Concept flashcard sync failed")
+
+    if result["created_count"] > 0:
+        await db.commit()
+    return result
 
 
 @router.post("/review", summary="Review a flashcard", description="Submit a flashcard review rating and get updated FSRS scheduling.")

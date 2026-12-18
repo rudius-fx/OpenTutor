@@ -18,6 +18,7 @@ from libs.datetime_utils import as_utc
 from libs.exceptions import NotFoundError, ValidationError
 from models.content import CourseContentTree
 from models.generated_asset import GeneratedAsset
+from services.knowledge.concept_extractor import canonicalize_concept_name
 
 # 兼容历史上演示课程曾写入的单数 "flashcard" 与当前标准的复数 "flashcards"
 FLASHCARD_ASSET_TYPES = ("flashcards", "flashcard")
@@ -415,3 +416,195 @@ async def batch_archive_cards(
             _write_cards_copy(asset, content, cards_copy)
 
     return archived_items
+
+
+def _parse_optional_uuid(raw: Any) -> uuid.UUID | None:
+    if raw is None:
+        return None
+    if isinstance(raw, uuid.UUID):
+        return raw
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return uuid.UUID(text)
+    except (ValueError, TypeError):
+        return None
+
+
+def _iter_card_tag_strings(card: dict[str, Any]) -> Iterator[str]:
+    """遍历单张闪卡的 knowledge_points 与 concepts 标签（兼容 list 与 str 历史形态）。"""
+    for field in ("knowledge_points", "concepts"):
+        raw = card.get(field)
+        if isinstance(raw, str):
+            cleaned = raw.strip()
+            if cleaned:
+                yield cleaned
+        elif isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, str):
+                    cleaned = item.strip()
+                    if cleaned:
+                        yield cleaned
+
+
+def resolve_card_concept_ids(
+    card: dict[str, Any],
+    *,
+    valid_concept_ids: Collection[uuid.UUID],
+    canon_to_concept_ids: dict[str, list[uuid.UUID]],
+) -> set[uuid.UUID]:
+    """解析单张闪卡归属的概念 ID 集合（优先 concept_id，再回退 knowledge_points/concepts 名称）。"""
+    matched: set[uuid.UUID] = set()
+    parsed_cid = _parse_optional_uuid(card.get("concept_id"))
+    if parsed_cid is not None and parsed_cid in valid_concept_ids:
+        matched.add(parsed_cid)
+
+    for tag in _iter_card_tag_strings(card):
+        canon = canonicalize_concept_name(tag)
+        if not canon:
+            continue
+        for kn_id in canon_to_concept_ids.get(canon, ()):
+            if kn_id in valid_concept_ids:
+                matched.add(kn_id)
+    return matched
+
+
+async def count_active_cards_by_concept(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    course_id: uuid.UUID,
+    concepts: Sequence[Any],
+) -> tuple[dict[uuid.UUID, int], int]:
+    """统计当前用户本课程每个活跃概念关联的有效闪卡数及未匹配概念的闪卡数。"""
+    valid_ids = {c.id for c in concepts}
+    counts: dict[uuid.UUID, int] = {cid: 0 for cid in valid_ids}
+    if not valid_ids:
+        batches = await list_active_flashcard_batches(db, user_id=user_id, course_id=course_id)
+        total_cards = sum(1 for batch in batches for _idx, _card in iter_active_cards(batch))
+        return counts, total_cards
+
+    canon_to_ids: dict[str, list[uuid.UUID]] = {}
+    for c in concepts:
+        canon = getattr(c, "canonical_name", None) or canonicalize_concept_name(getattr(c, "name", ""))
+        if canon:
+            canon_to_ids.setdefault(canon, []).append(c.id)
+
+    batches = await list_active_flashcard_batches(db, user_id=user_id, course_id=course_id)
+    cards_without_concept = 0
+    for batch in batches:
+        for _idx, card in iter_active_cards(batch):
+            matched = resolve_card_concept_ids(
+                card,
+                valid_concept_ids=valid_ids,
+                canon_to_concept_ids=canon_to_ids,
+            )
+            if not matched:
+                cards_without_concept += 1
+            else:
+                for kn_id in matched:
+                    counts[kn_id] = counts.get(kn_id, 0) + 1
+    return counts, cards_without_concept
+
+
+def _rewrite_card_tag_field(
+    raw_value: Any,
+    *,
+    old_canonicals: set[str],
+    new_name: str,
+) -> tuple[Any, bool]:
+    """按 canonical 名重写闪卡中的 knowledge_points / concepts 字段（支持 list 与 str）。"""
+    new_canon = canonicalize_concept_name(new_name)
+    if isinstance(raw_value, str):
+        item_canon = canonicalize_concept_name(raw_value)
+        if item_canon in old_canonicals and raw_value != new_name:
+            return new_name, True
+        return raw_value, False
+
+    if not isinstance(raw_value, list) or not raw_value:
+        return raw_value, False
+
+    out: list[Any] = []
+    seen_canonicals: set[str] = set()
+    changed = False
+    for item in raw_value:
+        if not isinstance(item, str):
+            out.append(item)
+            continue
+        item_canon = canonicalize_concept_name(item)
+        if item_canon in old_canonicals:
+            changed = True
+            if new_canon and new_canon not in seen_canonicals:
+                out.append(new_name)
+                seen_canonicals.add(new_canon)
+        else:
+            if item_canon:
+                if item_canon in seen_canonicals:
+                    changed = True
+                    continue
+                seen_canonicals.add(item_canon)
+            out.append(item)
+    return out, changed
+
+
+async def sync_flashcard_concept_tags(
+    db: AsyncSession,
+    *,
+    course_id: uuid.UUID,
+    old_canonicals: set[str],
+    old_concept_ids: set[uuid.UUID],
+    target_concept_id: uuid.UUID,
+    new_name: str,
+) -> int:
+    """概念改名或合并时同步重写本课程活跃闪卡的概念标签与主 concept_id（不提交事务）。
+
+    严格约束：仅当单卡现有 ``concept_id`` 命中 ``old_concept_ids`` 时才改写 ``concept_id``，
+    避免改名或多知识点闪卡场景误篡改卡片主概念归属。
+    """
+    batches = await list_course_active_flashcard_batches(db, course_id=course_id)
+    updated_cards = 0
+    target_id_str = str(target_concept_id)
+
+    for asset in batches:
+        content, raw_cards = extract_asset_content_and_cards(asset)
+        if not raw_cards:
+            continue
+        cards_copy = list(raw_cards)
+        batch_changed = False
+
+        for idx, card in enumerate(cards_copy):
+            if not isinstance(card, dict) or card.get("is_archived") is True:
+                continue
+            card_next = dict(card)
+            card_changed = False
+
+            if old_concept_ids:
+                existing_cid = _parse_optional_uuid(card_next.get("concept_id"))
+                if existing_cid is not None and existing_cid in old_concept_ids:
+                    if card_next.get("concept_id") != target_id_str:
+                        card_next["concept_id"] = target_id_str
+                        card_changed = True
+
+            if old_canonicals:
+                for field in ("knowledge_points", "concepts"):
+                    if field not in card_next:
+                        continue
+                    rewritten, field_changed = _rewrite_card_tag_field(
+                        card_next.get(field),
+                        old_canonicals=old_canonicals,
+                        new_name=new_name,
+                    )
+                    if field_changed:
+                        card_next[field] = rewritten
+                        card_changed = True
+
+            if card_changed:
+                cards_copy[idx] = card_next
+                batch_changed = True
+                updated_cards += 1
+
+        if batch_changed:
+            _write_cards_copy(asset, content, cards_copy)
+
+    return updated_cards

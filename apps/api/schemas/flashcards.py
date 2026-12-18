@@ -75,3 +75,43 @@ class FlashcardMutationResponse(BaseModel):
     content_node_id: str | None = None
     batch_id: str
     card_index: int
+
+
+class ConceptFlashcardCoverageItem(BaseModel):
+    concept_id: str
+    name: str
+    content_node_id: str | None = None
+    existing_count: int = 0
+
+
+class ConceptFlashcardCoverageResponse(BaseModel):
+    course_id: str
+    cards_per_concept: int
+    course_total_concepts: int
+    total_concepts: int
+    covered_concepts: int
+    missing_concepts: int
+    missing_items: list[ConceptFlashcardCoverageItem] = Field(default_factory=list)
+
+
+class SyncFlashcardsByConceptsRequest(BaseModel):
+    course_id: uuid.UUID
+    concept_ids: list[uuid.UUID] | None = Field(default=None, min_length=1, max_length=30)
+    content_node_id: uuid.UUID | None = None
+    include_descendants: bool = True
+    cards_per_concept: int | None = Field(default=None, ge=1, le=5)
+    max_concepts: int = Field(default=10, ge=1, le=30)
+    mode: str | None = None
+
+
+class SyncFlashcardsByConceptsResponse(BaseModel):
+    status: Literal["generated", "up_to_date", "no_concepts", "partial"]
+    course_id: str
+    batch_id: str | None = None
+    cards: list[dict[str, Any]] = Field(default_factory=list)
+    created_count: int = 0
+    cards_per_concept: int
+    generated_concepts: list[str] = Field(default_factory=list)
+    skipped_concepts: list[str] = Field(default_factory=list)
+    failed_concepts: list[str] = Field(default_factory=list)
+    remaining_missing_concepts: int = 0

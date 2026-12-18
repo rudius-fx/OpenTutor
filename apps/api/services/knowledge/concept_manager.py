@@ -18,6 +18,10 @@ from services.knowledge.concept_extractor import (
     canonicalize_concept_name,
     needs_concept_extraction,
 )
+from services.spaced_repetition.flashcard_store import (
+    count_active_cards_by_concept,
+    sync_flashcard_concept_tags,
+)
 
 
 def _rewrite_knowledge_points(
@@ -197,12 +201,24 @@ async def list_course_concepts_with_metrics(
         1 for cn in active_content_nodes if needs_concept_extraction(cn, force=False)
     )
 
+    # 计算每概念关联活跃闪卡数（D17）
+    flashcard_count_by_kn, _cards_without_concept = await count_active_cards_by_concept(
+        db,
+        user_id=user_id,
+        course_id=course_id,
+        concepts=nodes,
+    )
+
     items: list[dict] = []
     concepts_without_problem = 0
+    concepts_without_flashcard = 0
     for n in nodes:
         prob_cnt = problem_count_by_kn.get(n.id, 0)
         if prob_cnt == 0:
             concepts_without_problem += 1
+        fc_cnt = flashcard_count_by_kn.get(n.id, 0)
+        if fc_cnt == 0:
+            concepts_without_flashcard += 1
         mastery = mastery_by_kn.get(n.id)
         items.append(
             {
@@ -213,6 +229,7 @@ async def list_course_concepts_with_metrics(
                 "content_node_id": str(n.content_node_id) if n.content_node_id else None,
                 "anchors": anchors_by_kn.get(n.id, []),
                 "problem_count": prob_cnt,
+                "flashcard_count": fc_cnt,
                 "mastery": (
                     {
                         "mastery_score": round(mastery.mastery_score, 4),
@@ -238,6 +255,7 @@ async def list_course_concepts_with_metrics(
         "metrics": {
             "total_concepts": len(nodes),
             "concepts_without_problem": concepts_without_problem,
+            "concepts_without_flashcard": concepts_without_flashcard,
             "problems_without_concept": problems_without_concept,
             "total_active_problems": len(active_problems),
             "unextracted_content_nodes": unextracted_content_nodes,
@@ -294,11 +312,20 @@ async def rename_concept(
 
     problems_updated = 0
     wrong_answers_updated = 0
+    flashcards_updated = 0
     if old_name != cleaned_name:
         problems_updated, wrong_answers_updated = await _sync_problem_and_wrong_answer_tags(
             db,
             course_id=course_id,
             old_canonicals={old_canonical},
+            new_name=cleaned_name,
+        )
+        flashcards_updated = await sync_flashcard_concept_tags(
+            db,
+            course_id=course_id,
+            old_canonicals={old_canonical},
+            old_concept_ids=set(),
+            target_concept_id=concept_id,
             new_name=cleaned_name,
         )
 
@@ -311,6 +338,7 @@ async def rename_concept(
         "description": node.description,
         "problems_updated": problems_updated,
         "wrong_answers_updated": wrong_answers_updated,
+        "flashcards_updated": flashcards_updated,
     }
 
 
@@ -479,6 +507,14 @@ async def merge_concepts(
     )
 
     # 5. 所有子表改绑与删重均已 flush，最后安全删除源 KnowledgeNode（绝不触发 CASCADE 误删）
+    flashcards_updated = await sync_flashcard_concept_tags(
+        db,
+        course_id=course_id,
+        old_canonicals=source_canonicals,
+        old_concept_ids=source_id_set,
+        target_concept_id=target_id,
+        new_name=target.name,
+    )
     for src in sources:
         await db.delete(src)
     await db.flush()
@@ -495,6 +531,7 @@ async def merge_concepts(
         "masteries_merged": masteries_merged,
         "problems_updated": problems_updated,
         "wrong_answers_updated": wrong_answers_updated,
+        "flashcards_updated": flashcards_updated,
     }
 
 
