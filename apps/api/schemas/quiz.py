@@ -12,6 +12,7 @@ from services.practice.source_policy import (
     extract_note_coverage,
     problem_bank_status,
     problem_source_category,
+    problem_source_label,
     problem_source_priority,
     problem_source_weight,
 )
@@ -80,6 +81,7 @@ class ProblemResponse(BaseModel):
     source: str | None = None
     source_category: Literal["imported", "ai_generated"] = "ai_generated"
     source_priority: SourcePriority = "ai_generated"
+    source_label: str | None = None
     bank_status: Literal["in_bank", "staging"] = "in_bank"
     source_weight: float = 1.0
     has_explanation: bool = False
@@ -97,6 +99,7 @@ class ProblemResponse(BaseModel):
             metadata = data.get("problem_metadata")
             data.setdefault("source_category", problem_source_category(source))
             data.setdefault("source_priority", problem_source_priority(source, metadata))
+            data.setdefault("source_label", problem_source_label(metadata))
             data.setdefault("bank_status", problem_bank_status(source, metadata))
             data.setdefault("source_weight", problem_source_weight(source, metadata))
             if "has_explanation" not in data:
@@ -126,6 +129,7 @@ class ProblemResponse(BaseModel):
                 "source": source,
                 "source_category": problem_source_category(source),
                 "source_priority": problem_source_priority(source, metadata),
+                "source_label": problem_source_label(metadata),
                 "bank_status": problem_bank_status(source, metadata),
                 "source_weight": problem_source_weight(source, metadata),
                 "has_explanation": bool((explanation or "").strip()),
@@ -160,6 +164,7 @@ class ProblemUpdateRequest(BaseModel):
     difficulty_layer: int | None = Field(default=None, ge=1, le=3)
     content_node_id: uuid.UUID | None = None
     source_priority: SourcePriority | None = None
+    source_label: str | None = Field(default=None, max_length=80)
     knowledge_points: list[str] | None = Field(default=None, max_length=15)
 
 
@@ -263,6 +268,7 @@ class ImportProblemsRequest(BaseModel):
     content_node_id: uuid.UUID | None = None
     assignment_mode: Literal["auto", "fixed"] = "auto"
     source_priority: SourcePriority | None = None
+    source_label: str | None = Field(default=None, max_length=80)
     items: list[ImportProblemItem] | None = Field(default=None, max_length=200)
     raw_text: str | None = Field(default=None, max_length=200000)
     format: Literal["auto", "json", "csv", "text"] = "auto"

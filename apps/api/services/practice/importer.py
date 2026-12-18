@@ -183,6 +183,7 @@ class ImportResult:
     failed_items: list[ImportParseFailure] = field(default_factory=list)
     preview_items: list[dict[str, Any]] = field(default_factory=list)
     created_problems: list[PracticeProblem] = field(default_factory=list)
+    ordered_problem_ids: list[uuid.UUID] = field(default_factory=list)
     coverage_summary: dict[str, int] = field(default_factory=dict)
     solutions_completed: dict[str, int] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
@@ -881,6 +882,7 @@ async def import_practice_problems(
     use_llm_parser: bool = True,
     auto_complete_solutions: bool = True,
     source_priority: str = "exercise",
+    source_label: str | None = None,
     filename: str | None = None,
 ) -> ImportResult:
     """解析、校验、去重并可选落库原题（不提交事务，由路由统一 commit）。"""
@@ -935,19 +937,26 @@ async def import_practice_problems(
     if len(raw_items) > MAX_IMPORT_PROBLEMS:
         raise ValidationError(f"Too many problems in a single import (max {MAX_IMPORT_PROBLEMS}).")
 
-    # 读取同课程未归档题目去重键集合
+    # 读取同课程未归档题目去重键集合及既有 ID 映射（用于整卷导入找回重复题并保持原卷题序）
     existing_keys: set[str] = set()
+    existing_by_key: dict[str, uuid.UUID] = {}
     if skip_duplicates:
         existing_rows = (
             await db.execute(
-                select(PracticeProblem.question).where(
+                select(PracticeProblem.id, PracticeProblem.question).where(
                     PracticeProblem.course_id == course_id,
                     PracticeProblem.is_archived.is_(False),
                     PracticeProblem.is_diagnostic.is_(False),
                 )
             )
-        ).scalars().all()
-        existing_keys = {_build_safe_dedupe_key(q) for q in existing_rows if q}
+        ).all()
+        for pid, q_text in existing_rows:
+            if not q_text:
+                continue
+            k = _build_safe_dedupe_key(q_text)
+            if k:
+                existing_keys.add(k)
+                existing_by_key.setdefault(k, pid)
 
     # 校验单条自定义 content_node_id 归属本课程
     valid_node_ids: set[uuid.UUID] | None = None
@@ -975,9 +984,13 @@ async def import_practice_problems(
     effective_default_node_id = content_node_id if assignment_mode == "fixed" else None
     allow_missing_answer = bool(auto_complete_solutions)
 
-    from services.practice.source_policy import normalize_source_priority
+    from services.practice.source_policy import normalize_source_label, normalize_source_priority
 
     default_import_priority = normalize_source_priority(source_priority, source=SOURCE_IMPORTED)
+    cleaned_source_label = normalize_source_label(source_label)
+    # 按原始输入顺序追踪有效题占位：("existing", existing_id) 或 ("new", accepted_index)
+    ordered_slots: list[tuple[str, Any]] = []
+    batch_key_to_accepted_idx: dict[str, int] = {}
 
     for idx, raw_item in enumerate(raw_items, start=1):
         if not isinstance(raw_item, dict):
@@ -1009,9 +1022,16 @@ async def import_practice_problems(
             continue
         if skip_duplicates and (norm.dedupe_key in existing_keys or norm.dedupe_key in seen_batch_keys):
             skipped_duplicates += 1
+            if norm.dedupe_key in existing_by_key:
+                ordered_slots.append(("existing", existing_by_key[norm.dedupe_key]))
+            elif norm.dedupe_key in batch_key_to_accepted_idx:
+                ordered_slots.append(("new", batch_key_to_accepted_idx[norm.dedupe_key]))
             continue
         seen_batch_keys.add(norm.dedupe_key)
+        acc_idx = len(accepted)
+        batch_key_to_accepted_idx[norm.dedupe_key] = acc_idx
         accepted.append(norm)
+        ordered_slots.append(("new", acc_idx))
 
     if dry_run:
         return ImportResult(
@@ -1136,6 +1156,8 @@ async def import_practice_problems(
                 "imported_at": now_iso,
             },
         }
+        if cleaned_source_label:
+            meta["source_label"] = cleaned_source_label
         if item.knowledge_points:
             meta["core_concept"] = item.knowledge_points[0]
         if item.correct_answer:
@@ -1213,6 +1235,14 @@ async def import_practice_problems(
     if created_problems:
         await db.flush()
 
+    ordered_problem_ids: list[uuid.UUID] = []
+    seen_ordered: set[uuid.UUID] = set()
+    for kind, ref in ordered_slots:
+        pid = ref if kind == "existing" else created_problems[ref].id
+        if pid not in seen_ordered:
+            seen_ordered.add(pid)
+            ordered_problem_ids.append(pid)
+
     return ImportResult(
         dry_run=False,
         detected_format=detected_format,
@@ -1223,6 +1253,7 @@ async def import_practice_problems(
         failed_items=failures,
         preview_items=final_preview_items,
         created_problems=created_problems,
+        ordered_problem_ids=ordered_problem_ids,
         coverage_summary=coverage_summary if check_coverage else {},
         solutions_completed=solutions_completed,
         warnings=warnings,

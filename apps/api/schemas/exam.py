@@ -19,6 +19,7 @@ class ExamFilterRequest(BaseModel):
     question_types: list[str] | None = None
     difficulty_layers: list[int] | None = None
     source_priorities: list[SourcePriority] | None = None
+    source_labels: list[str] | None = None
     unanswered_only: bool = False
 
     @field_validator("difficulty_layers")
@@ -79,9 +80,23 @@ class ExamQuestionItem(BaseModel):
     options: dict[str, str] | None = None
     difficulty_layer: int | None = None
     source_priority: SourcePriority
+    source_label: str | None = None
     knowledge_points: list[str] = Field(default_factory=list)
     content_node_id: uuid.UUID | None = None
     chapter_title: str | None = None
+    section_id: str | None = None
+    section_title: str | None = None
+    max_points: float | None = None
+
+
+class ExamActiveSection(BaseModel):
+    """进行中考场的大题分组。"""
+
+    id: str
+    title: str
+    question_type: str
+    points_per_question: float
+    problem_ids: list[uuid.UUID] = Field(default_factory=list)
 
 
 class ExamRoundActiveResponse(BaseModel):
@@ -91,6 +106,10 @@ class ExamRoundActiveResponse(BaseModel):
     course_id: uuid.UUID
     kind: Literal["exam"] = "exam"
     status: Literal["in_progress"] = "in_progress"
+    paper_id: uuid.UUID | None = None
+    paper_title: str | None = None
+    total_points: float | None = None
+    sections: list[ExamActiveSection] = Field(default_factory=list)
     created_at: datetime
     expires_at: datetime | None = None
     time_limit_minutes: int | None = None
@@ -122,6 +141,17 @@ class ExamReportBreakdownItem(BaseModel):
     accuracy: float
 
 
+class ExamSectionScoreBreakdown(BaseModel):
+    """成绩单大题得分汇总。"""
+
+    section_id: str
+    title: str
+    question_type: str
+    total_questions: int
+    max_points: float
+    earned_points: float
+
+
 class ExamReportItem(BaseModel):
     """交卷/复盘逐题明细（仅在已交卷后解锁标准答案与解析）。"""
 
@@ -132,7 +162,13 @@ class ExamReportItem(BaseModel):
     options: dict[str, str] | None = None
     difficulty_layer: int | None = None
     source_priority: SourcePriority
+    source_label: str | None = None
     knowledge_points: list[str] = Field(default_factory=list)
+    section_title: str | None = None
+    max_points: float = 1.0
+    earned_points: float = 0.0
+    is_score_overridden: bool = False
+    needs_manual_grading: bool = False
     user_answer: str | None = None
     is_correct: bool | None = None
     answered_at: datetime | None = None
@@ -147,6 +183,10 @@ class ExamReportResponse(BaseModel):
     course_id: uuid.UUID
     kind: Literal["exam"] = "exam"
     status: Literal["completed", "abandoned"]
+    paper_title: str | None = None
+    total_points: float | None = None
+    earned_points: float | None = None
+    by_section: list[ExamSectionScoreBreakdown] = Field(default_factory=list)
     created_at: datetime
     completed_at: datetime | None = None
     expires_at: datetime | None = None
@@ -171,6 +211,9 @@ class ExamHistoryItem(BaseModel):
     id: uuid.UUID
     course_id: uuid.UUID
     status: Literal["completed", "abandoned"]
+    paper_title: str | None = None
+    total_points: float | None = None
+    earned_points: float | None = None
     created_at: datetime
     completed_at: datetime | None = None
     time_limit_minutes: int | None = None
