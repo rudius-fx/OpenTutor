@@ -808,6 +808,74 @@ export async function batchArchiveFlashcards(
   });
 }
 
+export interface ConceptFlashcardCoverageItem {
+  concept_id: string;
+  name: string;
+  content_node_id?: string | null;
+  existing_count: number;
+}
+
+export interface ConceptFlashcardCoverageResponse {
+  course_id: string;
+  cards_per_concept: number;
+  course_total_concepts: number;
+  total_concepts: number;
+  covered_concepts: number;
+  missing_concepts: number;
+  missing_items: ConceptFlashcardCoverageItem[];
+}
+
+export interface SyncFlashcardsByConceptsPayload {
+  course_id: string;
+  concept_ids?: string[];
+  content_node_id?: string;
+  include_descendants?: boolean;
+  cards_per_concept?: number;
+  max_concepts?: number;
+  mode?: string;
+}
+
+export interface SyncFlashcardsByConceptsResponse {
+  status: "generated" | "up_to_date" | "no_concepts" | "partial";
+  course_id: string;
+  batch_id?: string | null;
+  cards: Flashcard[];
+  created_count: number;
+  cards_per_concept: number;
+  generated_concepts: string[];
+  skipped_concepts: string[];
+  failed_concepts: string[];
+  remaining_missing_concepts: number;
+}
+
+export async function getConceptFlashcardCoverage(
+  courseId: string,
+  options?: { contentNodeId?: string; includeDescendants?: boolean },
+): Promise<ConceptFlashcardCoverageResponse> {
+  const search = new URLSearchParams();
+  if (options?.contentNodeId) search.set("content_node_id", options.contentNodeId);
+  if (options?.includeDescendants !== undefined) {
+    search.set("include_descendants", String(options.includeDescendants));
+  }
+  const qs = search.toString();
+  const suffix = qs ? `?${qs}` : "";
+  return request(`/flashcards/concept-coverage/${courseId}${suffix}`);
+}
+
+export async function syncFlashcardsByConcepts(
+  payload: SyncFlashcardsByConceptsPayload,
+): Promise<SyncFlashcardsByConceptsResponse> {
+  const res = await apiFetch("/flashcards/sync-by-concepts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    timeoutMs: 180_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
 // ── Confusion Pairs ──
 
 export interface ConfusionPair {

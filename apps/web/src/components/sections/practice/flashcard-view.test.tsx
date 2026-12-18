@@ -20,6 +20,8 @@ vi.mock("@/lib/api", () => ({
   archiveFlashcard: vi.fn(),
   batchArchiveFlashcards: vi.fn(),
   reconcileCourseChapters: vi.fn(),
+  getConceptFlashcardCoverage: vi.fn(),
+  syncFlashcardsByConcepts: vi.fn(),
 }));
 
 vi.mock("@/lib/api/practice", () => ({
@@ -72,6 +74,35 @@ describe("FlashcardView", () => {
       replaced: false,
     });
     (api.listGeneratedFlashcardBatches as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (api.getConceptFlashcardCoverage as ReturnType<typeof vi.fn>).mockResolvedValue({
+      course_id: "test-course",
+      cards_per_concept: 2,
+      course_total_concepts: 0,
+      total_concepts: 0,
+      covered_concepts: 0,
+      missing_concepts: 0,
+      missing_items: [],
+    });
+    (api.syncFlashcardsByConcepts as ReturnType<typeof vi.fn>).mockResolvedValue({
+      status: "generated",
+      course_id: "test-course",
+      batch_id: "batch-concept-1",
+      cards: [
+        {
+          id: "c-new",
+          front: "Concept card front",
+          back: "Concept card back",
+          batch_id: "batch-concept-1",
+          card_index: 0,
+        },
+      ],
+      created_count: 1,
+      cards_per_concept: 2,
+      generated_concepts: ["Pointers"],
+      skipped_concepts: [],
+      failed_concepts: [],
+      remaining_missing_concepts: 0,
+    });
     (api.getLectorOrderedFlashcards as ReturnType<typeof vi.fn>).mockResolvedValue({ cards: freshCards(), count: 2 });
     (practice.getLectorOrderedFlashcards as ReturnType<typeof vi.fn>).mockResolvedValue({ cards: freshCards(), count: 2 });
   });
@@ -408,5 +439,47 @@ describe("FlashcardView", () => {
         0,
       );
     });
+  });
+
+  it("syncs missing concept flashcards and prepends returned cards", async () => {
+    const api = await import("@/lib/api");
+    (api.getConceptFlashcardCoverage as ReturnType<typeof vi.fn>).mockResolvedValue({
+      course_id: "test-course",
+      cards_per_concept: 2,
+      course_total_concepts: 2,
+      total_concepts: 2,
+      covered_concepts: 1,
+      missing_concepts: 1,
+      missing_items: [{ concept_id: "kn-1", name: "Pointers", existing_count: 0 }],
+    });
+
+    render(<FlashcardView courseId="test-course" />);
+    const syncBtn = await screen.findByTestId("flashcard-sync-concepts-btn");
+    expect(syncBtn).not.toBeDisabled();
+
+    fireEvent.click(syncBtn);
+    await waitFor(() => {
+      expect(api.syncFlashcardsByConcepts).toHaveBeenCalledWith(
+        expect.objectContaining({ course_id: "test-course" }),
+      );
+    });
+    expect(await screen.findByText("Concept card front")).toBeInTheDocument();
+  });
+
+  it("disables concept flashcard sync button when aiActionsEnabled is false", async () => {
+    const api = await import("@/lib/api");
+    (api.getConceptFlashcardCoverage as ReturnType<typeof vi.fn>).mockResolvedValue({
+      course_id: "test-course",
+      cards_per_concept: 2,
+      course_total_concepts: 2,
+      total_concepts: 2,
+      covered_concepts: 0,
+      missing_concepts: 2,
+      missing_items: [{ concept_id: "kn-1", name: "Pointers", existing_count: 0 }],
+    });
+
+    render(<FlashcardView courseId="test-course" aiActionsEnabled={false} />);
+    const syncBtn = await screen.findByTestId("flashcard-sync-concepts-btn");
+    expect(syncBtn).toBeDisabled();
   });
 });

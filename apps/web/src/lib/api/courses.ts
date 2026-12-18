@@ -34,6 +34,7 @@ export interface CourseMetadata {
   sprint?: boolean | null;
   last_exam_date?: string | null;
   last_post_exam_reset_at?: string | null;
+  flashcards_per_concept?: number | null;
   [key: string]: unknown;
 }
 
