@@ -29,6 +29,11 @@ export interface CourseMetadata {
   concept_scheduling_enabled?: boolean | null;
   desired_retention?: number | null;
   difficulty_structure?: Record<string, number> | null;
+  exam_date?: string | null;
+  sprint_window_days?: number | null;
+  sprint?: boolean | null;
+  last_exam_date?: string | null;
+  last_post_exam_reset_at?: string | null;
   [key: string]: unknown;
 }
 
@@ -103,6 +108,27 @@ export async function createCourse(
   return request("/courses/", {
     method: "POST",
     body: JSON.stringify({ name, description, metadata }),
+  });
+}
+
+export interface PostExamResetResponse {
+  course_id: string;
+  mode: "smooth_spread" | "clear_sprint_only";
+  spread_days: number;
+  cleared_exam_date: string | null;
+  cleared_forced_sprint: boolean;
+  rescheduled_problems: number;
+  rescheduled_concepts: number;
+  reset_at: string;
+}
+
+export async function postExamReset(
+  courseId: string,
+  payload: { mode?: "smooth_spread" | "clear_sprint_only"; spread_days?: number } = {},
+): Promise<PostExamResetResponse> {
+  return request(`/courses/${courseId}/post-exam-reset`, {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }
 
