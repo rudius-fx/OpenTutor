@@ -42,7 +42,7 @@ const RETENTION_OPTIONS: Array<{ value: number | null; labelKey?: string; label?
 
 const CARDS_PER_CONCEPT_OPTIONS = [1, 2, 3] as const;
 
-function CourseConceptWorkspace({ courseId }: { courseId: string }) {
+function CourseConceptWorkspace({ courseId, isGuest = false }: { courseId: string; isGuest?: boolean }) {
   const t = useT();
   const courses = useCourseStore((s) => s.courses);
   const fetchCourses = useCourseStore((s) => s.fetchCourses);
@@ -344,15 +344,17 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
                   .replace("{unextracted}", String(metrics.unextracted_content_nodes))}
               </span>
             )}
-            <button
-              type="button"
-              onClick={() => void handleExtract()}
-              disabled={extracting}
-              className="inline-flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-xs font-medium text-brand-foreground hover:opacity-90 disabled:opacity-50"
-            >
-              <Sparkles className="size-3.5" />
-              {extracting ? t("concepts.extracting") : t("concepts.extractAction")}
-            </button>
+            {!isGuest && (
+              <button
+                type="button"
+                onClick={() => void handleExtract()}
+                disabled={extracting}
+                className="inline-flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-xs font-medium text-brand-foreground hover:opacity-90 disabled:opacity-50"
+              >
+                <Sparkles className="size-3.5" />
+                {extracting ? t("concepts.extracting") : t("concepts.extractAction")}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -367,8 +369,9 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
           </div>
         </div>
 
-        {/* 本课复习策略栏（概念驱动开关 + 本课目标保持率，不含硬时长预算） */}
-        <div className="flex flex-wrap items-center gap-4 border-t border-border/60 pt-3 text-xs">
+        {/* 本课复习策略栏（概念驱动开关 + 本课目标保持率，不含硬时长预算；访客隐藏） */}
+        {!isGuest && (
+          <div className="flex flex-wrap items-center gap-4 border-t border-border/60 pt-3 text-xs">
           <label className="inline-flex items-center gap-2 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -432,6 +435,7 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
             })}
           </div>
         </div>
+        )}
       </div>
 
       {/* 主体：左侧图谱/列表 + 右侧概念详情与管理面板 */}
@@ -582,7 +586,7 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
                 </div>
               </div>
 
-              {(selectedConcept.flashcard_count ?? 0) === 0 && (
+              {!isGuest && (selectedConcept.flashcard_count ?? 0) === 0 && (
                 <button
                   type="button"
                   disabled={syncingConceptCards}
@@ -620,8 +624,10 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
                 </div>
               )}
 
-              {/* 快捷 SRS 操作与手动调期 */}
-              <div className="space-y-2 border-t border-border/60 pt-3">
+              {/* 快捷 SRS 操作与手动调期（访客隐藏） */}
+              {!isGuest && (
+                <>
+                  <div className="space-y-2 border-t border-border/60 pt-3">
                 <h4 className="text-[11px] font-medium text-muted-foreground">
                   {t("concepts.drawer.scheduleActions")}
                 </h4>
@@ -753,6 +759,8 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
                   {t("concepts.drawer.delete")}
                 </button>
               </div>
+                </>
+              )}
             </>
           )}
         </aside>
@@ -764,7 +772,7 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
 export default function GraphPage() {
   return (
     <CourseSubpageShell fallbackTitle="Knowledge Graph" logTag="Graph">
-      {({ courseId }) => <CourseConceptWorkspace courseId={courseId} />}
+      {({ courseId, isGuest }) => <CourseConceptWorkspace courseId={courseId} isGuest={isGuest} />}
     </CourseSubpageShell>
   );
 }

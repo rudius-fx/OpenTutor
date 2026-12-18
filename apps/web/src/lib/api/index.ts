@@ -9,6 +9,15 @@
 export type { JsonObject, NullableDateTime } from "./client";
 
 export {
+  getCurrentUser,
+  guestLogin,
+  getGuestSettings,
+  updateGuestSettings,
+} from "./auth";
+
+export type { UserRole, CurrentUserInfo, GuestSettings } from "./auth";
+
+export {
   listCourseOverview,
   getHealthStatus,
   createCourse,

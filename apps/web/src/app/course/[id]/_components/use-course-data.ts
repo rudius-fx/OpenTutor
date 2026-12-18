@@ -6,8 +6,10 @@ import { getHealthStatus, type HealthStatus } from "@/lib/api";
 import { ttlCache } from "@/lib/cache";
 import { incrementSessionCount } from "@/lib/block-system/feature-unlock";
 import { recordSessionVisit } from "@/lib/learner-persona";
+import { useAuthRole } from "@/hooks/use-auth-role";
 
 export function useCourseData(courseId: string) {
+  const { isGuest } = useAuthRole();
   const [health, setHealth] = useState<HealthStatus | null>(
     () => ttlCache.get<HealthStatus>("course:health") ?? null,
   );
@@ -32,8 +34,10 @@ export function useCourseData(courseId: string) {
 
   useEffect(() => {
     void fetchContentTree(courseId);
-    void fetchIngestionJobs(courseId);
-  }, [courseId, fetchContentTree, fetchIngestionJobs]);
+    if (!isGuest) {
+      void fetchIngestionJobs(courseId);
+    }
+  }, [courseId, fetchContentTree, fetchIngestionJobs, isGuest]);
 
   useEffect(() => {
     getHealthStatus()
@@ -51,8 +55,9 @@ export function useCourseData(courseId: string) {
 
   const course = activeCourse ?? courses.find((item) => item.id === courseId) ?? null;
   const aiActionsEnabled =
+    !isGuest &&
     health?.llm_status !== "mock_fallback" &&
     health?.llm_status !== "configuration_required";
 
-  return { health, course, courses, contentTree, aiActionsEnabled };
+  return { health, course, courses, contentTree, aiActionsEnabled, isGuest };
 }

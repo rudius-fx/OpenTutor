@@ -19,12 +19,14 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { apiFetch } from "@/lib/api/fetch";
 import { saveTokens, type AuthTokens } from "@/lib/auth-session";
+import { resetAuthRoleCache } from "@/hooks/use-auth-role";
 import { useT } from "@/lib/i18n-context";
 
 interface AuthStatus {
   auth_enabled: boolean;
   has_accounts: boolean;
   needs_bootstrap: boolean;
+  guest_enabled?: boolean;
 }
 
 type Mode = "checking" | "login" | "create" | "disabled";
@@ -43,6 +45,7 @@ export default function LoginPage() {
   const router = useRouter();
 
   const [mode, setMode] = useState<Mode>("checking");
+  const [guestEnabled, setGuestEnabled] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
@@ -72,6 +75,7 @@ export default function LoginPage() {
       }
       // No status at all (server unreachable) assumes this instance has an
       // owner: offering to create one when it might already exist is worse.
+      setGuestEnabled(Boolean(status?.guest_enabled));
       setMode(status && !status.has_accounts ? "create" : "login");
     })();
 
@@ -85,6 +89,7 @@ export default function LoginPage() {
 
   const finish = useCallback(
     (tokens: AuthTokens) => {
+      resetAuthRoleCache();
       saveTokens(tokens);
       const next = safeNextPath();
       router.replace(next);
@@ -149,6 +154,21 @@ export default function LoginPage() {
     },
     [email, finish, mode, name, password, postJson, submitting, t],
   );
+
+  const onGuestSignIn = useCallback(async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const tokens = (await postJson("/auth/guest", {})) as AuthTokens;
+      finish(tokens);
+    } catch (err) {
+      const failure = err as Error;
+      setError(failure.message || t("auth.failed"));
+    } finally {
+      setSubmitting(false);
+    }
+  }, [finish, postJson, submitting, t]);
 
   const creating = mode === "create";
   const disabled = mode === "disabled";
@@ -232,6 +252,29 @@ export default function LoginPage() {
                   ? t("auth.createAction")
                   : t("auth.signInAction")}
             </button>
+
+            {mode === "login" && guestEnabled && (
+              <>
+                <div className="relative my-1 flex items-center justify-center">
+                  <span className="h-px w-full bg-border" />
+                  <span className="bg-card px-2 text-xs text-muted-foreground">
+                    {t("auth.or")}
+                  </span>
+                  <span className="h-px w-full bg-border" />
+                </div>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void onGuestSignIn()}
+                  className="h-10 rounded-full border border-border bg-background text-sm font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {t("auth.guestSignInAction")}
+                </button>
+                <p className="text-center text-xs text-muted-foreground">
+                  {t("auth.guestSignInHint")}
+                </p>
+              </>
+            )}
           </form>
         )}
 

@@ -1,16 +1,20 @@
 "use client";
 
-import { BookOpen, Plus, Sparkles, Settings } from "lucide-react";
+import { BookOpen, LogOut, Plus, Sparkles, Settings } from "lucide-react";
 import type { Course, HealthStatus } from "@/lib/api";
 
 export function DashboardSidebar({
   health,
   courses = [],
+  isGuest = false,
+  onExitGuest,
   t,
   onNavigate,
 }: {
   health: HealthStatus | null;
   courses?: Course[];
+  isGuest?: boolean;
+  onExitGuest?: () => void;
   t: (key: string) => string;
   onNavigate: (path: string) => void;
 }) {
@@ -27,14 +31,16 @@ export function DashboardSidebar({
           <Sparkles className="size-3.5" />
           {t("nav.dashboard")}
         </span>
-        <button
-          type="button"
-          onClick={() => onNavigate("/settings")}
-          className="px-3 py-2.5 rounded-xl text-sm text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors text-left flex items-center gap-2"
-        >
-          <Settings className="size-3.5" />
-          {t("nav.settings")}
-        </button>
+        {!isGuest && (
+          <button
+            type="button"
+            onClick={() => onNavigate("/settings")}
+            className="px-3 py-2.5 rounded-xl text-sm text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors text-left flex items-center gap-2"
+          >
+            <Settings className="size-3.5" />
+            {t("nav.settings")}
+          </button>
+        )}
       </nav>
 
       {/* Desktop quick access to courses */}
@@ -43,19 +49,21 @@ export function DashboardSidebar({
           <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
             {t("dashboard.spaces")}
           </span>
-          <button
-            type="button"
-            onClick={() => onNavigate("/new")}
-            title={t("dashboard.create")}
-            aria-label={t("dashboard.create")}
-            className="rounded-md p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors"
-          >
-            <Plus className="size-3.5" />
-          </button>
+          {!isGuest && (
+            <button
+              type="button"
+              onClick={() => onNavigate("/new")}
+              title={t("dashboard.create")}
+              aria-label={t("dashboard.create")}
+              className="rounded-md p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors"
+            >
+              <Plus className="size-3.5" />
+            </button>
+          )}
         </div>
         {courses.length === 0 ? (
           <p className="px-2 py-1.5 text-xs text-muted-foreground/80">
-            {t("dashboard.sidebarNoSpaces")}
+            {isGuest ? t("guest.noPublicCourses") : t("dashboard.sidebarNoSpaces")}
           </p>
         ) : (
           <div className="flex flex-col gap-0.5 max-h-[42vh] overflow-y-auto scrollbar-thin pr-0.5">
@@ -75,10 +83,28 @@ export function DashboardSidebar({
         )}
       </div>
 
-      {health?.deployment_mode === "single_user" && (
-        <span className="mt-3 inline-flex w-fit rounded-full bg-muted px-3 py-1.5 text-center text-[11px] font-medium text-muted-foreground md:mt-auto">
-          {t("dashboard.singleUser")}
-        </span>
+      {isGuest ? (
+        <div className="mt-3 flex flex-col gap-2 md:mt-auto">
+          <span className="inline-flex w-fit rounded-full bg-amber-500/15 px-3 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+            {t("guest.badge")}
+          </span>
+          {onExitGuest && (
+            <button
+              type="button"
+              onClick={onExitGuest}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors w-fit"
+            >
+              <LogOut className="size-3.5" />
+              {t("guest.exitMode")}
+            </button>
+          )}
+        </div>
+      ) : (
+        health?.deployment_mode === "single_user" && (
+          <span className="mt-3 inline-flex w-fit rounded-full bg-muted px-3 py-1.5 text-center text-[11px] font-medium text-muted-foreground md:mt-auto">
+            {t("dashboard.singleUser")}
+          </span>
+        )
       )}
     </aside>
   );

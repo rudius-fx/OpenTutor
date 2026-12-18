@@ -34,6 +34,7 @@ interface PaperLibraryProps {
   courseId: string;
   papers: ExamPaperSummary[];
   sourceLabels: SourceLabelItem[];
+  readOnly?: boolean;
   onSourceLabelsUpdated: (labels: SourceLabelItem[]) => void;
   onPapersChanged: () => void;
   onExamStarted: (round: ExamRoundActive) => void;
@@ -53,6 +54,7 @@ export function PaperLibrary({
   courseId,
   papers,
   sourceLabels,
+  readOnly = false,
   onSourceLabelsUpdated,
   onPapersChanged,
   onExamStarted,
@@ -219,24 +221,26 @@ export function PaperLibrary({
           <h2 className="text-base font-semibold">{t("exam.papersTitle")}</h2>
           <p className="text-xs text-muted-foreground">{t("exam.papersSubtitle")}</p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setImportOpen((v) => !v);
-              setManualOpen(false);
-            }}
-            className="gap-1.5"
-          >
-            <Upload className="size-3.5" />
-            {t("exam.importPaperBtn")}
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => void openManualBuilder()} className="gap-1.5">
-            <Plus className="size-3.5" />
-            {t("exam.manualPaperBtn")}
-          </Button>
-        </div>
+        {!readOnly && (
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setImportOpen((v) => !v);
+                setManualOpen(false);
+              }}
+              className="gap-1.5"
+            >
+              <Upload className="size-3.5" />
+              {t("exam.importPaperBtn")}
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => void openManualBuilder()} className="gap-1.5">
+              <Plus className="size-3.5" />
+              {t("exam.manualPaperBtn")}
+            </Button>
+          </div>
+        )}
       </div>
 
       {notice && (
@@ -462,7 +466,7 @@ export function PaperLibrary({
                     <Play className="size-3.5" />
                     {t("exam.startExamBtn")}
                   </Button>
-                  {paper.gap_total > 0 && (
+                  {!readOnly && paper.gap_total > 0 && (
                     <Button
                       size="sm"
                       variant="outline"
@@ -493,15 +497,17 @@ export function PaperLibrary({
                   >
                     {t("exam.exportWithAnswersBtn")}
                   </Button>
-                  <Button
-                    size="icon-xs"
-                    variant="ghost"
-                    onClick={() => void handleDelete(paper.id)}
-                    disabled={busy}
-                    className="text-destructive"
-                  >
-                    <Trash2 className="size-3.5" />
-                  </Button>
+                  {!readOnly && (
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      onClick={() => void handleDelete(paper.id)}
+                      disabled={busy}
+                      className="text-destructive"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  )}
                 </div>
               </div>
             );
