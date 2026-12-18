@@ -16,7 +16,7 @@ from database import get_db
 from models.content import CourseContentTree
 from models.user import User
 from services.auth.dependency import get_current_user
-from services.course_access import get_course_or_404
+from services.course_access import get_course_for_read_or_404, get_course_or_404
 from services.llm.readiness import ensure_llm_ready
 from services.parser.notes import restructure_notes
 from services.preference.engine import resolve_preferences
@@ -134,13 +134,13 @@ async def get_generated_note_for_node(
     db: AsyncSession = Depends(get_db),
 ):
     """Get auto-generated AI note for a specific content node."""
-    await get_course_or_404(db, course_id, user_id=user.id)
+    course = await get_course_for_read_or_404(db, course_id, user=user)
 
     from models.generated_asset import GeneratedAsset
     result = await db.execute(
         select(GeneratedAsset)
         .where(
-            GeneratedAsset.user_id == user.id,
+            GeneratedAsset.user_id == course.user_id,
             GeneratedAsset.course_id == course_id,
             GeneratedAsset.asset_type == "notes",
             GeneratedAsset.is_archived == False,
@@ -168,13 +168,13 @@ async def list_generated_notes(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, course_id, user_id=user.id)
+    course = await get_course_for_read_or_404(db, course_id, user=user)
 
     from services.generated_assets import list_generated_asset_batches
 
     return await list_generated_asset_batches(
         db,
-        user_id=user.id,
+        user_id=course.user_id,
         course_id=course_id,
         asset_type="notes",
     )

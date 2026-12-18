@@ -56,7 +56,7 @@ function flattenTree(nodes: ContentNode[], depth = 0): Array<{ id: string; label
   return out;
 }
 
-function QuestionBankWorkspace({ courseId }: { courseId: string }) {
+function QuestionBankWorkspace({ courseId, isGuest = false }: { courseId: string; isGuest?: boolean }) {
   const t = useT();
   const contentTree = useCourseStore((s) => s.contentTrees[courseId] ?? EMPTY_CONTENT_TREE);
   const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
@@ -261,7 +261,8 @@ function QuestionBankWorkspace({ courseId }: { courseId: string }) {
       {/* 批量维护与 D16 取题工具条 */}
       <div className="rounded-2xl border border-border bg-card p-4 card-shadow space-y-3">
         <div className="flex flex-wrap items-center gap-2 justify-between">
-          <div className="flex flex-wrap items-center gap-2">
+          {!isGuest ? (
+            <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={acting}
@@ -311,6 +312,9 @@ function QuestionBankWorkspace({ courseId }: { courseId: string }) {
               </button>
             )}
           </div>
+          ) : (
+            <span className="text-xs text-muted-foreground">{t("guest.readOnlyHint")}</span>
+          )}
 
           <button
             type="button"
@@ -587,29 +591,34 @@ function QuestionBankWorkspace({ courseId }: { courseId: string }) {
         problemId={detailProblemId}
         chapters={contentTree}
         sourceLabels={sourceLabels}
+        readOnly={isGuest}
         onSourceLabelsUpdated={setSourceLabels}
         onClose={() => setDetailProblemId(null)}
         onUpdated={refreshAll}
       />
 
-      <ConceptPullDialog
-        open={pullOpen}
-        courseId={courseId}
-        concepts={concepts}
-        difficultyStructure={summary?.difficulty_structure ?? { "1": 5, "2": 3, "3": 2 }}
-        onClose={() => setPullOpen(false)}
-        onStructureSaved={(next) =>
-          setSummary((prev) => (prev ? { ...prev, difficulty_structure: next } : prev))
-        }
-        onPulled={refreshAll}
-      />
-      <QuizImportDialog
-        open={importOpen}
-        courseId={courseId}
-        contentNodeId={chapterId || undefined}
-        onOpenChange={setImportOpen}
-        onImported={refreshAll}
-      />
+      {!isGuest && (
+        <>
+          <ConceptPullDialog
+            open={pullOpen}
+            courseId={courseId}
+            concepts={concepts}
+            difficultyStructure={summary?.difficulty_structure ?? { "1": 5, "2": 3, "3": 2 }}
+            onClose={() => setPullOpen(false)}
+            onStructureSaved={(next) =>
+              setSummary((prev) => (prev ? { ...prev, difficulty_structure: next } : prev))
+            }
+            onPulled={refreshAll}
+          />
+          <QuizImportDialog
+            open={importOpen}
+            courseId={courseId}
+            contentNodeId={chapterId || undefined}
+            onOpenChange={setImportOpen}
+            onImported={refreshAll}
+          />
+        </>
+      )}
     </div>
   );
 }
@@ -618,7 +627,7 @@ export default function QuestionBankPage() {
   const t = useT();
   return (
     <CourseSubpageShell fallbackTitle={t("nav.questionBank")} logTag="QuestionBank">
-      {({ courseId }) => <QuestionBankWorkspace courseId={courseId} />}
+      {({ courseId, isGuest }) => <QuestionBankWorkspace courseId={courseId} isGuest={isGuest} />}
     </CourseSubpageShell>
   );
 }

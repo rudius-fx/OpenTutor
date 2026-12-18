@@ -35,6 +35,8 @@ class CourseMetadata(BaseModel):
     sprint: bool | None = None
     # D17: 每知识点默认配卡数（默认 2，允许 1..5）
     flashcards_per_concept: int | None = None
+    # v0.20.0: 是否对访客账号开放（只读浏览 + 零 LLM 做卷，默认关闭）
+    guest_accessible: bool | None = None
 
     @field_validator("exam_date")
     @classmethod
@@ -66,6 +68,15 @@ class CourseMetadata(BaseModel):
             return None
         if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > 5:
             raise ValueError("flashcards_per_concept must be an integer between 1 and 5.")
+        return value
+
+    @field_validator("guest_accessible", mode="before")
+    @classmethod
+    def validate_guest_accessible(cls, value: Any) -> bool | None:
+        if value is None:
+            return None
+        if not isinstance(value, bool):
+            raise ValueError("guest_accessible must be a boolean.")
         return value
 
     @field_validator("difficulty_structure")

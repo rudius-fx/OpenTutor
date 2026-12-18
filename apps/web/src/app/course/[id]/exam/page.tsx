@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { FileText, History, LayoutTemplate, Sparkles } from "lucide-react";
 import { WorkspaceHeader } from "@/components/shell/workspace-header";
 import { Button } from "@/components/ui/button";
+import { useAuthRole } from "@/hooks/use-auth-role";
 import { useT, useTF } from "@/lib/i18n-context";
 import {
   getActiveExam,
@@ -35,6 +36,7 @@ type ExamTab = "papers" | "templates" | "free" | "history";
 export default function CourseExamPage() {
   const params = useParams<{ id: string }>();
   const courseId = params?.id ?? "";
+  const { isGuest } = useAuthRole();
   const t = useT();
   const tf = useTF();
 
@@ -59,7 +61,7 @@ export default function CourseExamPage() {
           listCourseOverview(),
           getActiveExam(cid),
           listExamHistory(cid, 20),
-          listExamTemplates(cid).catch(() => [] as ExamTemplate[]),
+          isGuest ? Promise.resolve([] as ExamTemplate[]) : listExamTemplates(cid).catch(() => [] as ExamTemplate[]),
           listExamPapers(cid).catch(() => [] as ExamPaperSummary[]),
           listCourseConcepts(cid).catch(() => ({ concepts: [] as CourseConceptItem[] })),
           listSourceLabels(cid).catch(() => ({ course_id: cid, labels: [] as SourceLabelItem[] })),
@@ -78,7 +80,7 @@ export default function CourseExamPage() {
         setResolvedCourseId(cid);
       }
     },
-    [t],
+    [isGuest, t],
   );
 
   useEffect(() => {
@@ -88,7 +90,7 @@ export default function CourseExamPage() {
       listCourseOverview(),
       getActiveExam(courseId),
       listExamHistory(courseId, 20),
-      listExamTemplates(courseId).catch(() => [] as ExamTemplate[]),
+      isGuest ? Promise.resolve([] as ExamTemplate[]) : listExamTemplates(courseId).catch(() => [] as ExamTemplate[]),
       listExamPapers(courseId).catch(() => [] as ExamPaperSummary[]),
       listCourseConcepts(courseId).catch(() => ({ concepts: [] as CourseConceptItem[] })),
       listSourceLabels(courseId).catch(() => ({ course_id: courseId, labels: [] as SourceLabelItem[] })),
@@ -113,7 +115,7 @@ export default function CourseExamPage() {
     return () => {
       active = false;
     };
-  }, [courseId, t]);
+  }, [courseId, isGuest, t]);
 
   const handleOpenHistoryReport = async (roundId: string) => {
     try {
@@ -164,15 +166,20 @@ export default function CourseExamPage() {
           />
         ) : (
           <>
-            {/* 四标签切换栏：试卷库 / 试卷模板 / 自由组卷 / 往次记录 */}
+            {/* 四标签切换栏：访客模式仅保留试卷库与往次记录 */}
             <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-border/60 bg-muted/30 p-1.5">
               {(
-                [
-                  ["papers", t("exam.tabPapers"), FileText, papers.length],
-                  ["templates", t("exam.tabTemplates"), LayoutTemplate, templates.length],
-                  ["free", t("exam.tabFreeForm"), Sparkles, null],
-                  ["history", t("exam.tabHistory"), History, history.length],
-                ] as const
+                isGuest
+                  ? ([
+                      ["papers", t("exam.tabPapers"), FileText, papers.length],
+                      ["history", t("exam.tabHistory"), History, history.length],
+                    ] as const)
+                  : ([
+                      ["papers", t("exam.tabPapers"), FileText, papers.length],
+                      ["templates", t("exam.tabTemplates"), LayoutTemplate, templates.length],
+                      ["free", t("exam.tabFreeForm"), Sparkles, null],
+                      ["history", t("exam.tabHistory"), History, history.length],
+                    ] as const)
               ).map(([key, label, Icon, badge]) => (
                 <button
                   key={key}
@@ -200,6 +207,7 @@ export default function CourseExamPage() {
                 courseId={courseId}
                 papers={papers}
                 sourceLabels={sourceLabels}
+                readOnly={isGuest}
                 onSourceLabelsUpdated={setSourceLabels}
                 onPapersChanged={() => void refreshAll(courseId)}
                 onExamStarted={(round) => {
@@ -209,7 +217,7 @@ export default function CourseExamPage() {
               />
             )}
 
-            {tab === "templates" && (
+            {!isGuest && tab === "templates" && (
               <TemplateManager
                 courseId={courseId}
                 templates={templates}
@@ -224,7 +232,7 @@ export default function CourseExamPage() {
               />
             )}
 
-            {tab === "free" && (
+            {!isGuest && tab === "free" && (
               <ExamBuilder
                 courseId={courseId}
                 course={course}

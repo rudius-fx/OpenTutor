@@ -26,7 +26,7 @@ import { TodayQueueSection } from "@/components/sections/today-queue-section";
 export default function DashboardPage() {
   const { locale } = useLocale();
   const {
-    router, t, tf, courses, loading, error, health,
+    router, t, tf, isGuest, exitGuestMode, courses, loading, error, health,
     reviewSummaries, notifications, pendingTasks, actingTasks,
     modeRecommendations, actingModeCourses, upcomingDeadlines,
     dailyDigest, knowledgeDensity, weeklyReport, masteryOverview,
@@ -50,11 +50,31 @@ export default function DashboardPage() {
   return (
     <div className="min-h-screen bg-background">
       <div className="flex min-h-screen flex-col md:flex-row">
-        <DashboardSidebar health={health} courses={courses} t={t} onNavigate={navigate} />
+        <DashboardSidebar
+          health={health}
+          courses={courses}
+          isGuest={isGuest}
+          onExitGuest={exitGuestMode}
+          t={t}
+          onNavigate={navigate}
+        />
 
         <main className="flex-1 overflow-y-auto scrollbar-thin">
           <div className="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6 md:px-10 md:py-8">
-            <RuntimeAlert health={health} />
+            {!isGuest && <RuntimeAlert health={health} />}
+
+            {isGuest && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
+                <span>{t("guest.homeBanner")}</span>
+                <button
+                  type="button"
+                  onClick={exitGuestMode}
+                  className="rounded-full border border-amber-500/40 px-3 py-1 text-xs font-medium hover:bg-amber-500/20 transition-colors"
+                >
+                  {t("guest.exitMode")}
+                </button>
+              </div>
+            )}
 
             {error && (
               <div className="rounded-2xl bg-destructive/5 px-5 py-4 text-sm text-destructive card-shadow">
@@ -65,20 +85,26 @@ export default function DashboardPage() {
             {/* Title + New Space */}
             <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
               <div className="flex flex-col gap-1.5">
-                <h1 className="text-2xl font-bold tracking-tight text-foreground">{t("today.pageTitle")}</h1>
-                <p className="text-sm text-muted-foreground">{t("today.pageSubtitle")}</p>
+                <h1 className="text-2xl font-bold tracking-tight text-foreground">
+                  {isGuest ? t("guest.homeTitle") : t("today.pageTitle")}
+                </h1>
+                <p className="text-sm text-muted-foreground">
+                  {isGuest ? t("guest.homeSubtitle") : t("today.pageSubtitle")}
+                </p>
               </div>
-              <button
-                type="button"
-                onClick={() => router.push("/new")}
-                className="h-10 px-6 bg-brand text-brand-foreground rounded-full text-sm font-medium hover:opacity-90 transition-all hover:shadow-md shrink-0 self-start sm:self-auto"
-              >
-                + {t("dashboard.create")}
-              </button>
+              {!isGuest && (
+                <button
+                  type="button"
+                  onClick={() => router.push("/new")}
+                  className="h-10 px-6 bg-brand text-brand-foreground rounded-full text-sm font-medium hover:opacity-90 transition-all hover:shadow-md shrink-0 self-start sm:self-auto"
+                >
+                  + {t("dashboard.create")}
+                </button>
+              )}
             </div>
 
             {/* Landing surface (D6): what is due right now, before any dashboard data. */}
-            <TodayQueueSection />
+            {!isGuest && <TodayQueueSection />}
 
             {/* Course Spaces brought directly into the first viewport */}
             {loading && <CourseCardsSkeleton />}
@@ -86,7 +112,13 @@ export default function DashboardPage() {
               <CourseSpacesSection courses={courses} locale={locale} onNavigate={navigate} t={t} />
             )}
             {!loading && courses.length === 0 && (
-              <DashboardEmptyState onNavigate={navigate} t={t} />
+              isGuest ? (
+                <div className="rounded-2xl border border-border/60 bg-card p-8 text-center text-sm text-muted-foreground">
+                  {t("guest.noPublicCourses")}
+                </div>
+              ) : (
+                <DashboardEmptyState onNavigate={navigate} t={t} />
+              )
             )}
 
             {/* Actionable alerts — only render when non-empty */}
@@ -128,7 +160,7 @@ export default function DashboardPage() {
             )}
 
             {/* Secondary analytics & insights collapsed by default to keep Home focused */}
-            {courses.length > 0 && (
+            {!isGuest && courses.length > 0 && (
               <section className="rounded-2xl border border-border/60 bg-card/60">
                 <button
                   type="button"

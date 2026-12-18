@@ -3,12 +3,14 @@
 import { useState, useCallback } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowLeft, BarChart3, BookOpen, ClipboardCheck, Database, GitBranch, Home, RefreshCw, Search, Settings } from "lucide-react";
+import { ArrowLeft, BarChart3, BookOpen, ClipboardCheck, Database, GitBranch, Globe, Home, LogOut, RefreshCw, Search, Settings } from "lucide-react";
+import { toast } from "sonner";
 import { NotificationBell } from "./notification-bell";
 import { ModeSelector } from "@/components/course/mode-selector";
 import { Button } from "@/components/ui/button";
+import { useAuthRole } from "@/hooks/use-auth-role";
 import { useT, useTF } from "@/lib/i18n-context";
-import { syncCourse } from "@/lib/api";
+import { syncCourse, updateCourse } from "@/lib/api";
 import { useCourseStore } from "@/store/course";
 import { useWorkspaceStore } from "@/store/workspace";
 
@@ -24,6 +26,7 @@ export function WorkspaceHeader({
 }: WorkspaceHeaderProps) {
   const t = useT();
   const tf = useTF();
+  const { isGuest, exitGuestMode } = useAuthRole();
   const pathname = usePathname();
   const normalizedPath = pathname?.replace(/\/+$/, "") ?? "";
   const isCourseSubpage = Boolean(courseId && normalizedPath.startsWith(`/course/${courseId}/`));
@@ -32,9 +35,38 @@ export function WorkspaceHeader({
 
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [togglingPublic, setTogglingPublic] = useState(false);
+  const courses = useCourseStore((s) => s.courses);
+  const activeCourse = useCourseStore((s) => s.activeCourse);
+  const setActiveCourse = useCourseStore((s) => s.setActiveCourse);
+  const fetchCourses = useCourseStore((s) => s.fetchCourses);
   const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
   const fetchIngestionJobs = useCourseStore((s) => s.fetchIngestionJobs);
   const cognitiveState = useWorkspaceStore((s) => s.cognitiveState);
+
+  const currentCourse =
+    (activeCourse?.id === courseId ? activeCourse : null) ??
+    courses.find((c) => c.id === courseId) ??
+    null;
+  const isPublicToGuest = Boolean(currentCourse?.metadata?.guest_accessible);
+
+  const handleToggleGuestPublic = useCallback(async () => {
+    if (!courseId || togglingPublic || isGuest) return;
+    const next = !isPublicToGuest;
+    setTogglingPublic(true);
+    try {
+      const updated = await updateCourse(courseId, {
+        metadata: { guest_accessible: next },
+      });
+      setActiveCourse(updated);
+      void fetchCourses();
+      toast.success(next ? t("guest.courseOpenedToast") : t("guest.courseClosedToast"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("guest.courseToggleFailed"));
+    } finally {
+      setTogglingPublic(false);
+    }
+  }, [courseId, fetchCourses, isGuest, isPublicToGuest, setActiveCourse, t, togglingPublic]);
 
   const handleSync = useCallback(async () => {
     if (!courseId || syncing) return;
@@ -96,7 +128,7 @@ export function WorkspaceHeader({
           </span>
         )}
 
-        {courseId && (
+        {courseId && !isGuest && (
           <Button
             variant="ghost"
             size="icon-xs"
@@ -110,6 +142,23 @@ export function WorkspaceHeader({
           </Button>
         )}
 
+        {courseId && !isGuest && currentCourse && (
+          <button
+            type="button"
+            disabled={togglingPublic}
+            onClick={() => void handleToggleGuestPublic()}
+            title={isPublicToGuest ? t("guest.coursePublicTooltip") : t("guest.coursePrivateTooltip")}
+            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+              isPublicToGuest
+                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+                : "border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground"
+            }`}
+          >
+            <Globe className="size-3" />
+            <span>{isPublicToGuest ? t("guest.coursePublicLabel") : t("guest.coursePrivateLabel")}</span>
+          </button>
+        )}
+
         {syncMessage && (
           <span role="status" aria-live="polite" className="text-[11px] text-muted-foreground truncate max-w-[200px] animate-fade-in">
             {syncMessage}
@@ -119,7 +168,7 @@ export function WorkspaceHeader({
 
       <div className="ml-auto flex items-center gap-1">
         {/* Cognitive state badge */}
-        {cognitiveState && (
+        {!isGuest && cognitiveState && (
           <span
             className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
               cognitiveState.level === "high"
@@ -140,20 +189,22 @@ export function WorkspaceHeader({
         )}
 
         {/* Learning mode selector */}
-        <ModeSelector />
+        {!isGuest && <ModeSelector />}
 
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          className="text-muted-foreground hover:text-foreground rounded-lg"
-          title={t("nav.searchShortcut")}
-          aria-label={t("a11y.search")}
-          onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true }))}
-        >
-          <Search className="size-3.5" />
-        </Button>
+        {!isGuest && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className="text-muted-foreground hover:text-foreground rounded-lg"
+            title={t("nav.searchShortcut")}
+            aria-label={t("a11y.search")}
+            onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true }))}
+          >
+            <Search className="size-3.5" />
+          </Button>
+        )}
 
-        <NotificationBell />
+        {!isGuest && <NotificationBell />}
 
         {isCourseSubpage && (
           <Button
@@ -203,28 +254,42 @@ export function WorkspaceHeader({
             >
               <GitBranch className="size-4" />
             </Link>
-            <Link
-              href={`/course/${courseId}/profile`}
-              className="p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-              title={t("nav.analytics")}
-              aria-label={t("nav.analytics")}
-            >
-              <BarChart3 className="size-4" />
-            </Link>
+            {!isGuest && (
+              <Link
+                href={`/course/${courseId}/profile`}
+                className="p-2 rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                title={t("nav.analytics")}
+                aria-label={t("nav.analytics")}
+              >
+                <BarChart3 className="size-4" />
+              </Link>
+            )}
           </>
         )}
 
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          asChild
-          className="text-muted-foreground hover:text-foreground rounded-lg"
-          title={t("nav.settings")}
-        >
-          <Link href="/settings" aria-label={t("nav.settings")}>
-            <Settings className="size-3.5" />
-          </Link>
-        </Button>
+        {isGuest ? (
+          <button
+            type="button"
+            onClick={exitGuestMode}
+            className="ml-1 inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-500/20 transition-colors"
+            title={t("guest.exitMode")}
+          >
+            <LogOut className="size-3" />
+            <span>{t("guest.exitMode")}</span>
+          </button>
+        ) : (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            asChild
+            className="text-muted-foreground hover:text-foreground rounded-lg"
+            title={t("nav.settings")}
+          >
+            <Link href="/settings" aria-label={t("nav.settings")}>
+              <Settings className="size-3.5" />
+            </Link>
+          </Button>
+        )}
       </div>
     </header>
   );

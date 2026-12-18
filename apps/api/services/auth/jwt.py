@@ -11,19 +11,25 @@ from config import settings
 __all__ = ["JWTError", "create_access_token", "create_refresh_token", "decode_token"]
 
 
-def create_access_token(user_id: str) -> str:
+def create_access_token(user_id: str, *, role: str | None = None) -> str:
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_access_token_expire_minutes)
+    payload: dict = {"sub": user_id, "type": "access", "exp": expire}
+    if role:
+        payload["role"] = role
     return jwt.encode(
-        {"sub": user_id, "type": "access", "exp": expire},
+        payload,
         settings.jwt_secret_key,
         algorithm=settings.jwt_algorithm,
     )
 
 
-def create_refresh_token(user_id: str) -> str:
+def create_refresh_token(user_id: str, *, role: str | None = None) -> str:
     expire = datetime.now(timezone.utc) + timedelta(days=settings.jwt_refresh_token_expire_days)
+    payload: dict = {"sub": user_id, "type": "refresh", "exp": expire}
+    if role:
+        payload["role"] = role
     return jwt.encode(
-        {"sub": user_id, "type": "refresh", "exp": expire},
+        payload,
         settings.jwt_secret_key,
         algorithm=settings.jwt_algorithm,
     )

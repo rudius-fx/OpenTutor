@@ -29,6 +29,8 @@ from models.ingestion import WrongAnswer
 from models.knowledge_graph import KnowledgeNode
 from models.practice import PracticeProblem, PracticeResult
 from models.quiz_round import QuizRound, QuizRoundItem
+from models.user import User
+from services.course_access import get_course_for_read_or_404
 from services.content.subtree import resolve_allowed_node_ids
 from services.knowledge.concept_extractor import canonicalize_concept_name
 from services.loom_mastery import (
@@ -825,8 +827,16 @@ async def submit_exam_round(
     user_id: uuid.UUID,
     round_id: uuid.UUID,
     answers: list[dict[str, Any]],
+    is_guest: bool = False,
+    user: User | None = None,
 ) -> dict[str, Any]:
-    """整卷交卷：先只读判分（不持写锁），后短事务原子落库并更新进度/错题/概念掌握度。"""
+    """整卷交卷：先只读判分（不持写锁），后短事务原子落库并更新进度/错题/概念掌握度。
+
+    访客模式下（``is_guest=True``）：
+    - 强制零 LLM 判分（``allow_llm=False``，``coding`` 按主观题留待手动调分）；
+    - 不提升共享题库的 ``staging`` 状态；
+    - 不写入 ``WrongAnswer`` / ``LearningProgress`` / ``ProblemSRS`` / ``ConceptMastery``。
+    """
     round_obj = (
         await db.execute(
             select(QuizRound).where(
@@ -838,6 +848,8 @@ async def submit_exam_round(
     ).scalar_one_or_none()
     if round_obj is None:
         raise NotFoundError("Exam round not found")
+    if user is not None:
+        await get_course_for_read_or_404(db, round_obj.course_id, user=user)
     if round_obj.status != "in_progress":
         raise ConflictError(f"Exam round is already {round_obj.status}.")
 
@@ -863,14 +875,14 @@ async def submit_exam_round(
 
     for _, prob in rows:
         raw_ans = answer_map.get(prob.id, "")
-        if prob.question_type == "free_response":
-            # 解答/计算题跳过自动判分，交卷后由用户手动调分
+        if prob.question_type == "free_response" or (is_guest and prob.question_type == "coding"):
+            # 解答/计算题（及访客模式下的编程题）跳过自动判分，交卷后由用户手动调分
             graded_by_pid[prob.id] = (raw_ans, False, [])
             continue
         if not raw_ans.strip():
             graded_by_pid[prob.id] = ("", False, [])
             continue
-        outcome = await grade_problem_answer(prob, raw_ans)
+        outcome = await grade_problem_answer(prob, raw_ans, allow_llm=not is_guest)
         graded_by_pid[prob.id] = (raw_ans, outcome.is_correct, list(outcome.warnings))
         for w in outcome.warnings:
             if w not in all_warnings:
@@ -909,15 +921,6 @@ async def submit_exam_round(
 
     for item, prob in live_rows:
         user_ans, is_correct, _ = graded_by_pid.get(prob.id, ("", False, []))
-        kp_list = extract_problem_concept_names(prob.knowledge_points)
-
-        # 写前只读判定证据模式（与 submit_answer 保持严格一致）
-        evidence_mode = (
-            await classify_problem_evidence_mode(db, user_id=user_id, problem=prob)
-            if kp_list
-            else "fresh"
-        )
-
         item.user_answer = user_ans
         item.is_correct = is_correct
         item.answered_at = now_utc
@@ -932,6 +935,19 @@ async def submit_exam_round(
                 difficulty_layer=prob.difficulty_layer,
             )
         )
+
+        # 访客模式隔离：仅写入自身 QuizRound/PracticeResult，绝不修改共享题库或错题/FSRS/概念掌握度
+        if is_guest:
+            continue
+
+        kp_list = extract_problem_concept_names(prob.knowledge_points)
+        # 写前只读判定证据模式（与 submit_answer 保持严格一致）
+        evidence_mode = (
+            await classify_problem_evidence_mode(db, user_id=user_id, problem=prob)
+            if kp_list
+            else "fresh"
+        )
+
         promote_staging_problem_if_needed(prob)
 
         if not is_correct:
@@ -1074,6 +1090,7 @@ async def get_exam_report(
     *,
     user_id: uuid.UUID,
     round_id: uuid.UUID,
+    user: User | None = None,
 ) -> dict[str, Any]:
     """查看已结束模拟考试的成绩单与复盘（进行中拒绝，防泄题）。"""
     round_obj = (
@@ -1087,6 +1104,8 @@ async def get_exam_report(
     ).scalar_one_or_none()
     if round_obj is None:
         raise NotFoundError("Exam round not found")
+    if user is not None:
+        await get_course_for_read_or_404(db, round_obj.course_id, user=user)
     if round_obj.status == "in_progress":
         raise ConflictError("Exam report is only available after the exam is submitted or abandoned.")
     return await _serialize_exam_report(db, round_obj)
@@ -1097,6 +1116,7 @@ async def abandon_exam_round(
     *,
     user_id: uuid.UUID,
     round_id: uuid.UUID,
+    user: User | None = None,
 ) -> dict[str, Any]:
     """放弃进行中的模拟考试（校验 kind == 'exam'）。"""
     round_obj = (
@@ -1110,6 +1130,8 @@ async def abandon_exam_round(
     ).scalar_one_or_none()
     if round_obj is None:
         raise NotFoundError("Exam round not found")
+    if user is not None:
+        await get_course_for_read_or_404(db, round_obj.course_id, user=user)
     return await abandon_quiz_round(db, user_id=user_id, round_id=round_id)
 
 
@@ -1120,9 +1142,14 @@ async def start_exam_from_paper(
     paper_id: uuid.UUID,
     replace_active_exam: bool = False,
     duration_minutes: int | None = None,
+    paper: GeneratedAsset | None = None,
 ) -> dict[str, Any]:
     """基于试卷库试卷开启仿真模拟考试（仅用存活且有效题重建大题快照，放开 free_response）。"""
-    paper = await get_exam_paper_asset_or_404(db, user_id=user_id, paper_id=paper_id)
+    paper = (
+        paper
+        if paper is not None
+        else await get_exam_paper_asset_or_404(db, user_id=user_id, paper_id=paper_id)
+    )
     course_id = paper.course_id
     if course_id is None:
         raise NotFoundError("Paper is not bound to a course")
@@ -1292,6 +1319,7 @@ async def override_exam_round_scores(
     user_id: uuid.UUID,
     round_id: uuid.UUID,
     overrides: list[dict[str, Any]],
+    user: User | None = None,
 ) -> dict[str, Any]:
     """交卷后手动调整单题得分（仅更新成绩单分值汇总，绝不回写 is_correct / PracticeResult / FSRS / ConceptMastery）。"""
     round_obj = (
@@ -1305,6 +1333,8 @@ async def override_exam_round_scores(
     ).scalar_one_or_none()
     if round_obj is None:
         raise NotFoundError("Exam round not found")
+    if user is not None:
+        await get_course_for_read_or_404(db, round_obj.course_id, user=user)
     if round_obj.status != "completed":
         raise ConflictError("Scores can only be adjusted for completed exam rounds.")
 

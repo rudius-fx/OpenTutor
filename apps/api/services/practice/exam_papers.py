@@ -23,7 +23,9 @@ from models.generated_asset import GeneratedAsset
 from models.knowledge_graph import KnowledgeNode
 from models.practice import PracticeProblem, PracticeResult
 from models.quiz_round import QuizRound
+from models.user import User
 from schemas.exam_paper import ExamPaperSectionInput, ShortageStrategy
+from services.course_access import get_course_for_read_or_404
 from services.knowledge.concept_extractor import canonicalize_concept_name
 from services.loom_mastery import extract_problem_concept_names
 from services.parser.quiz import generate_concept_questions
@@ -223,6 +225,30 @@ async def get_exam_paper_asset_or_404(
     if asset is None:
         raise NotFoundError("Exam paper not found")
     return asset
+
+
+async def get_exam_paper_for_read_or_404(
+    db: AsyncSession,
+    *,
+    paper_id: uuid.UUID,
+    user: User,
+) -> tuple[GeneratedAsset, Course]:
+    """只读读取试卷：管理员校验自有，访客校验所属课程已开放且试卷归属课程所有者。"""
+    asset = (
+        await db.execute(
+            select(GeneratedAsset).where(
+                GeneratedAsset.id == paper_id,
+                GeneratedAsset.asset_type == ASSET_TYPE_EXAM_PAPER,
+                GeneratedAsset.is_archived.is_(False),
+            )
+        )
+    ).scalar_one_or_none()
+    if asset is None or asset.course_id is None:
+        raise NotFoundError("Exam paper not found")
+    course = await get_course_for_read_or_404(db, asset.course_id, user=user)
+    if asset.user_id != course.user_id:
+        raise NotFoundError("Exam paper not found")
+    return asset, course
 
 
 async def list_exam_papers(
@@ -1003,9 +1029,18 @@ async def export_exam_paper_markdown(
     user_id: uuid.UUID,
     paper_id: uuid.UUID,
     include_answers: bool = False,
+    paper: GeneratedAsset | None = None,
 ) -> dict[str, Any]:
-    """将试卷导出为 Markdown（纯试题版 / 含参考答案与解析版），考中禁止导出答案。"""
-    asset = await get_exam_paper_asset_or_404(db, user_id=user_id, paper_id=paper_id)
+    """将试卷导出为 Markdown（纯试题版 / 含参考答案与解析版），考中禁止导出答案。
+
+    ``user_id`` 始终代表当前操作者（用于防泄题查询当前操作者是否有进行中考试）；
+    若外部已通过 ``get_exam_paper_for_read_or_404`` 校验并传入 ``paper``，则直接使用之。
+    """
+    asset = (
+        paper
+        if paper is not None
+        else await get_exam_paper_asset_or_404(db, user_id=user_id, paper_id=paper_id)
+    )
 
     if include_answers:
         # D23 防泄题：检查当前用户是否存在基于该 paper_id 且进行中的模拟考

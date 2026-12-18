@@ -32,12 +32,16 @@ async def grade_problem_answer(
     user_answer: str,
     *,
     fallback_reference_answer: str | None = None,
+    allow_llm: bool = True,
 ) -> GradeOutcome:
     """按题型统一判分（不修改数据库状态，适合在开启写事务前调用）。"""
     warnings: list[str] = []
     reference_answer = (problem.correct_answer or "").strip() or (fallback_reference_answer or "").strip()
 
     if problem.question_type == "coding":
+        if not allow_llm:
+            warnings.append("llm_grading_disabled")
+            return GradeOutcome(is_correct=False, warnings=warnings)
         # 延迟导入保持与既有单测 patch("services.diagnosis.coding_grader.grade_coding_answer") 100% 兼容
         from services.diagnosis.coding_grader import grade_coding_answer
 
@@ -74,9 +78,10 @@ async def grade_problem_answer(
         numeric=is_numeric_text,
     )
 
-    # 填空/简答非数值题：精确匹配未命中时调用轻量 LLM 做语义等价判别
+    # 填空/简答非数值题：精确匹配未命中时调用轻量 LLM 做语义等价判别（访客模式 allow_llm=False 禁用）
     if (
-        not is_correct
+        allow_llm
+        and not is_correct
         and not is_numeric_text
         and problem.question_type in {"short_answer", "fill_blank"}
         and user_answer.strip()

@@ -12,8 +12,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import async_session, get_db
-from libs.exceptions import AppError, LLMUnavailableError, ValidationError
+from libs.exceptions import AppError, LLMUnavailableError, NotFoundError, ValidationError
 from models.practice import PracticeProblem, PracticeResult
+from models.quiz_round import QuizRound, QuizRoundItem
 from models.user import User
 from schemas.quiz import (
     AnswerResponse,
@@ -32,7 +33,8 @@ from schemas.quiz import (
     UpdateCoverageResponse,
 )
 from services.auth.dependency import get_current_user
-from services.course_access import get_course_or_404
+from services.auth.guest import is_guest_user
+from services.course_access import get_course_for_read_or_404, get_course_or_404
 from services.practice.explanation_service import (
     DEFAULT_EXPLANATION_TIMEOUT_SECONDS,
     apply_cached_explanation,
@@ -101,7 +103,39 @@ async def get_problem_detail(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    return await get_owned_problem_or_404(db, problem_id, user.id, include_archived=False)
+    if not is_guest_user(user):
+        return await get_owned_problem_or_404(db, problem_id, user.id, include_archived=False)
+
+    problem = (
+        await db.execute(
+            select(PracticeProblem).where(
+                PracticeProblem.id == problem_id,
+                PracticeProblem.is_archived.is_(False),
+            )
+        )
+    ).scalar_one_or_none()
+    if problem is None:
+        raise NotFoundError(resource="problem", resource_id=str(problem_id))
+    await get_course_for_read_or_404(db, problem.course_id, user=user)
+
+    # 防泄题：若访客当前有进行中的模拟考且包含该题，隐藏答案与解析
+    in_active_exam = (
+        await db.execute(
+            select(QuizRoundItem.id)
+            .join(QuizRound, QuizRoundItem.round_id == QuizRound.id)
+            .where(
+                QuizRound.user_id == user.id,
+                QuizRound.kind == "exam",
+                QuizRound.status == "in_progress",
+                QuizRoundItem.problem_id == problem.id,
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    detail = ProblemDetailResponse.model_validate(problem)
+    if in_active_exam is not None:
+        return detail.model_copy(update={"correct_answer": None, "explanation": None})
+    return detail
 
 
 @router.patch(
