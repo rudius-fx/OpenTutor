@@ -37,7 +37,14 @@ class LLMClient(CircuitBreakerMixin, ABC):
         ...
 
     @abstractmethod
-    async def chat(self, system_prompt: str, user_message: str, images: list[dict] | None = None) -> tuple[str, dict]:
+    async def chat(
+        self,
+        system_prompt: str,
+        user_message: str,
+        images: list[dict] | None = None,
+        *,
+        temperature: float | None = None,
+    ) -> tuple[str, dict]:
         """Non-streaming chat response. Returns (content, usage_dict).
 
         images: optional list of {"data": base64_str, "media_type": "image/png"|...}
