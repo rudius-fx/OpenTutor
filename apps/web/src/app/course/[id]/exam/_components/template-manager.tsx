@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, CopyPlus, Pencil, Plus, Trash2, Wand2 } from "lucid
 import { Button } from "@/components/ui/button";
 import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
 import { useT, useTF } from "@/lib/i18n-context";
+import { getQuestionTypeLabel } from "@/lib/question-types";
 import {
   createExamTemplate,
   deleteExamTemplate,
@@ -301,7 +302,7 @@ export function TemplateManager({
                   >
                     {QUESTION_TYPES.map((qt) => (
                       <option key={qt} value={qt}>
-                        {qt}
+                        {getQuestionTypeLabel(qt, t)}
                       </option>
                     ))}
                   </select>

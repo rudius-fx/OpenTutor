@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { AlertTriangle, CheckCircle2, Clock, Flag, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useT, useTF } from "@/lib/i18n-context";
+import { getQuestionTypeLabel } from "@/lib/question-types";
 import {
   abandonExam,
   submitExam,
@@ -284,7 +285,9 @@ export function ExamSession({ exam, onSubmitted, onAbandoned }: ExamSessionProps
                 {tf("exam.pointsValue", { points: currentItem.max_points })}
               </span>
             )}
-            <span className="rounded-md bg-muted px-2 py-0.5">{currentItem.question_type}</span>
+            <span className="rounded-md bg-muted px-2 py-0.5">
+              {getQuestionTypeLabel(currentItem.question_type, t)}
+            </span>
             {currentItem.difficulty_layer && (
               <span className="rounded-md bg-muted px-2 py-0.5">L{currentItem.difficulty_layer}</span>
             )}

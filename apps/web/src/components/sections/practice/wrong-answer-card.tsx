@@ -1,6 +1,7 @@
 "use client";
 
 import { useT } from "@/lib/i18n-context";
+import { getQuestionTypeLabel } from "@/lib/question-types";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import type { WrongAnswer } from "@/lib/api";
@@ -48,7 +49,7 @@ export function WrongAnswerCard({
             {index + 1}. {item.question ?? "Untitled question"}
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
-            <Badge variant="outline">{item.question_type ?? "unknown"}</Badge>
+            <Badge variant="outline">{getQuestionTypeLabel(item.question_type, t)}</Badge>
             {item.error_category ? <Badge variant="secondary">{item.error_category}</Badge> : null}
             {item.diagnosis ? (
               <Badge variant="secondary">{item.diagnosis.replaceAll("_", " ")}</Badge>

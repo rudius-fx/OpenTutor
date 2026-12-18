@@ -13,6 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
 import { useT, useTF } from "@/lib/i18n-context";
+import { getQuestionTypeLabel } from "@/lib/question-types";
 import {
   createManualExamPaper,
   deleteExamPaper,
@@ -381,7 +382,7 @@ export function PaperLibrary({
                   />
                   <span className="flex-1 line-clamp-2">{p.question}</span>
                   <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px]">
-                    {p.question_type}
+                    {getQuestionTypeLabel(p.question_type, t)}
                   </span>
                 </label>
               );
