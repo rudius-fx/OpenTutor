@@ -37,6 +37,11 @@ const nextConfig: NextConfig = {
   // Without this, POST /api/courses/ gets a 308 before the rewrite runs, and the
   // redirected request may expose the backend origin, which CSP connect-src blocks.
   skipTrailingSlashRedirect: true,
+  // Next.js rewrites 默认 30s 代理超时，会导致概念抽取、批量组卷、大文件导入等长耗时 AI 接口在 30s 被掐断返回 500；
+  // 提升至 10 分钟与 Nginx proxy_read_timeout 保持一致。
+  experimental: {
+    proxyTimeout: 600_000,
+  },
   async headers() {
     return [
       {
