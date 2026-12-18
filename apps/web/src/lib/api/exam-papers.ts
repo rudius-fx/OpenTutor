@@ -288,6 +288,7 @@ export async function importExamPaperFile(
   const res = await apiFetch(`/exams/${courseId}/papers/import-file`, {
     method: "POST",
     body: form,
+    includeJsonContentType: false,
     timeoutMs: 180_000,
   });
   if (!res.ok) {
