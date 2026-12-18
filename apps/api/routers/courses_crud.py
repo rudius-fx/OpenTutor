@@ -26,7 +26,12 @@ from schemas.course import (
     PostExamResetResponse,
 )
 from services.auth.dependency import get_current_user
-from services.course_access import get_course_or_404
+from services.auth.guest import (
+    GUEST_USER_EMAIL,
+    is_course_guest_accessible,
+    is_guest_user,
+)
+from services.course_access import get_course_for_read_or_404, get_course_or_404
 from services.review.post_exam_reset import execute_post_exam_reset
 
 logger = logging.getLogger(__name__)
@@ -60,8 +65,12 @@ def _serialize_content_tree(nodes: list[CourseContentTree]) -> list[ContentNodeR
 
 
 async def get_or_create_user(db: AsyncSession) -> User:
-    """Get or create the single local user."""
-    result = await db.execute(select(User).limit(1))
+    """Get or create the single local user (excluding built-in guest account)."""
+    result = await db.execute(
+        select(User)
+        .where(func.lower(func.coalesce(User.email, "")) != GUEST_USER_EMAIL)
+        .limit(1)
+    )
     user = result.scalar_one_or_none()
     if not user:
         user = User(name=DEFAULT_USER_NAME)
@@ -73,6 +82,9 @@ async def get_or_create_user(db: AsyncSession) -> User:
 
 @router.get("/", response_model=list[CourseResponse], summary="List all courses", description="Return all courses for the current user, ordered by creation date.")
 async def list_courses(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    if is_guest_user(user):
+        result = await db.execute(select(Course).order_by(Course.created_at.desc()))
+        return [c for c in result.scalars().all() if is_course_guest_accessible(c)]
     result = await db.execute(
         select(Course).where(Course.user_id == user.id).order_by(Course.created_at.desc())
     )
@@ -84,15 +96,6 @@ async def list_course_overview(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    file_counts = (
-        select(
-            IngestionJob.course_id.label("course_id"),
-            func.count(IngestionJob.id).label("file_count"),
-        )
-        .where(IngestionJob.user_id == user.id)
-        .group_by(IngestionJob.course_id)
-        .subquery()
-    )
     content_counts = (
         select(
             CourseContentTree.course_id.label("course_id"),
@@ -100,6 +103,56 @@ async def list_course_overview(
         )
         .where(CourseContentTree.retired_at.is_(None))
         .group_by(CourseContentTree.course_id)
+        .subquery()
+    )
+
+    if is_guest_user(user):
+        # 访客仅返回已显式开放的课程，零泄露管理员的会话场景、任务、目标与上传记录
+        result = await db.execute(
+            select(
+                Course.id,
+                Course.name,
+                Course.description,
+                Course.metadata_.label("metadata"),
+                Course.created_at,
+                Course.updated_at,
+                func.coalesce(content_counts.c.content_node_count, literal(0)).label("content_node_count"),
+            )
+            .select_from(Course)
+            .outerjoin(content_counts, content_counts.c.course_id == Course.id)
+            .order_by(Course.updated_at.desc(), Course.created_at.desc())
+        )
+        cards: list[CourseOverviewCard] = []
+        for row in result.all():
+            meta = row.metadata
+            if not (isinstance(meta, dict) and meta.get("guest_accessible") is True):
+                continue
+            cards.append(
+                CourseOverviewCard(
+                    id=row.id,
+                    name=row.name,
+                    description=row.description,
+                    metadata=meta,
+                    created_at=row.created_at,
+                    updated_at=row.updated_at,
+                    file_count=0,
+                    content_node_count=int(row.content_node_count or 0),
+                    active_goal_count=0,
+                    pending_task_count=0,
+                    pending_approval_count=0,
+                    last_agent_activity_at=None,
+                    last_scene_id=None,
+                )
+            )
+        return cards
+
+    file_counts = (
+        select(
+            IngestionJob.course_id.label("course_id"),
+            func.count(IngestionJob.id).label("file_count"),
+        )
+        .where(IngestionJob.user_id == user.id)
+        .group_by(IngestionJob.course_id)
         .subquery()
     )
     goal_counts = (
@@ -209,7 +262,7 @@ async def create_course(body: CourseCreate, user: User = Depends(get_current_use
 
 @router.get("/{course_id}", response_model=CourseResponse, summary="Get a course", description="Return a single course by ID for the current user.")
 async def get_course(course_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    return await get_course_or_404(db, course_id, user_id=user.id)
+    return await get_course_for_read_or_404(db, course_id, user=user)
 
 
 @router.patch("/{course_id}", response_model=CourseResponse, summary="Update a course", description="Partially update course name, description, or metadata.")
@@ -282,7 +335,7 @@ async def update_layout(
 @router.get("/{course_id}/content-tree", response_model=list[ContentNodeResponse], summary="Get course content tree", description="Return the hierarchical content tree for a course.")
 async def get_content_tree(course_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """Get the full content tree for a course (top-level nodes with children)."""
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     result = await db.execute(
         select(CourseContentTree)
         .where(

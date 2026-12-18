@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
 from models.user import User
 from services.auth.dependency import get_current_user
-from services.course_access import get_course_or_404
+from services.course_access import get_course_for_read_or_404, get_course_or_404
 from services.knowledge.problem_concept_aligner import align_course_problems_to_concepts
 from services.practice.question_bank import (
     create_course_source_label,
@@ -46,7 +46,7 @@ async def question_bank_source_labels(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    course = await get_course_or_404(db, course_id, user_id=user.id)
+    course = await get_course_for_read_or_404(db, course_id, user=user)
     labels = await list_course_source_labels(db, course=course)
     return {"course_id": str(course.id), "labels": labels}
 
@@ -77,7 +77,7 @@ async def question_bank_summary(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    course = await get_course_or_404(db, course_id, user_id=user.id)
+    course = await get_course_for_read_or_404(db, course_id, user=user)
     return await get_question_bank_summary(db, user_id=user.id, course=course)
 
 
@@ -108,7 +108,7 @@ async def question_bank_list(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     return await list_question_bank(
         db,
         user_id=user.id,
