@@ -1,17 +1,20 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FolderSync, ListChecks, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { FolderSync, ListChecks, Pencil, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { useT } from "@/lib/i18n-context";
 import {
   archiveFlashcard,
   generateFlashcards,
+  getConceptFlashcardCoverage,
   getDueFlashcards,
   getLectorOrderedFlashcards,
   listGeneratedFlashcardBatches,
   reconcileCourseChapters,
   reviewFlashcard,
   saveGeneratedFlashcards,
+  syncFlashcardsByConcepts,
+  type ConceptFlashcardCoverageResponse,
   type Flashcard,
   type FlashcardRef,
   type LectorFlashcard,
@@ -83,6 +86,8 @@ export function FlashcardView({
   const [retryCount, setRetryCount] = useState(0);
   const [unassignedOnly, setUnassignedOnly] = useState(false);
   const [reconcilingChapters, setReconcilingChapters] = useState(false);
+  const [conceptCoverage, setConceptCoverage] = useState<ConceptFlashcardCoverageResponse | null>(null);
+  const [syncingByConcepts, setSyncingByConcepts] = useState(false);
 
   // Edit / Delete / Batch manage states
   const [editOpen, setEditOpen] = useState(false);
@@ -108,7 +113,40 @@ export function FlashcardView({
     setLoadError(null);
     setDueCount(0);
     setUnassignedOnly(false);
+    setConceptCoverage(null);
   }, [scopeKey]);
+
+  const refreshConceptCoverage = useCallback(async () => {
+    try {
+      const cov = await getConceptFlashcardCoverage(
+        courseId,
+        contentNodeId ? { contentNodeId, includeDescendants } : undefined,
+      );
+      setConceptCoverage(cov);
+    } catch {
+      // 覆盖率属于辅助信息，失败时静默降级不阻塞刷卡
+    }
+  }, [courseId, contentNodeId, includeDescendants]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const cov = await getConceptFlashcardCoverage(
+          courseId,
+          contentNodeId ? { contentNodeId, includeDescendants } : undefined,
+        );
+        if (!cancelled) {
+          setConceptCoverage(cov);
+        }
+      } catch {
+        // 静默降级
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [courseId, contentNodeId, includeDescendants, refreshKey, retryCount]);
 
   useEffect(() => {
     let cancelled = false;
@@ -208,6 +246,68 @@ export function FlashcardView({
       setReconcilingChapters(false);
     }
   }, [courseId, reconcilingChapters, t]);
+
+  const handleSyncByConcepts = useCallback(async () => {
+    if (syncingByConcepts || !aiActionsEnabled) return;
+    setSyncingByConcepts(true);
+    try {
+      const mode = useWorkspaceStore.getState().spaceLayout.mode ?? undefined;
+      const result = await syncFlashcardsByConcepts({
+        course_id: courseId,
+        content_node_id: contentNodeId,
+        include_descendants: includeDescendants,
+        mode,
+      });
+      if (result.status === "no_concepts") {
+        toast.warning(t("flashcard.syncByConceptsNoConcepts"));
+      } else if (result.status === "up_to_date") {
+        toast.success(t("flashcard.syncByConceptsUpToDate"));
+      } else if (result.cards.length > 0) {
+        if (unassignedOnly) {
+          setUnassignedOnly(false);
+        }
+        setCards((prev) => {
+          const remaining = prev.slice(index);
+          return [...result.cards, ...remaining];
+        });
+        setDueCount((prev) => Math.max(prev, 0) + result.cards.length);
+        setIndex(0);
+        setFlipped(false);
+        setReviewed(0);
+        void loadBatches?.();
+        if (result.remaining_missing_concepts > 0) {
+          toast.success(
+            t("flashcard.syncByConceptsDoneRemaining")
+              .replace("{concepts}", String(result.generated_concepts.length))
+              .replace("{cards}", String(result.created_count))
+              .replace("{remaining}", String(result.remaining_missing_concepts)),
+          );
+        } else {
+          toast.success(
+            t("flashcard.syncByConceptsDone")
+              .replace("{concepts}", String(result.generated_concepts.length))
+              .replace("{cards}", String(result.created_count)),
+          );
+        }
+      }
+      void refreshConceptCoverage();
+    } catch (error) {
+      toast.error((error as Error).message || t("flashcard.syncByConceptsFailed"));
+    } finally {
+      setSyncingByConcepts(false);
+    }
+  }, [
+    aiActionsEnabled,
+    contentNodeId,
+    courseId,
+    includeDescendants,
+    index,
+    loadBatches,
+    refreshConceptCoverage,
+    syncingByConcepts,
+    t,
+    unassignedOnly,
+  ]);
 
   const handleGenerate = useCallback(async () => {
     setLoading(true);
@@ -427,6 +527,15 @@ export function FlashcardView({
   const hasPersistedCards = cards.some((c) => Boolean(c.batch_id) && c.card_index !== undefined);
   const generateLabel = contentNodeId ? t("flashcard.generateChapter") : t("flashcard.generate");
   const generateShortLabel = contentNodeId ? t("flashcard.generateChapterShort") : t("flashcard.generateMore");
+  const hasScopedConcepts = Boolean(conceptCoverage && conceptCoverage.total_concepts > 0);
+  const missingConceptCount = conceptCoverage?.missing_concepts ?? 0;
+  const conceptSyncButtonLabel = syncingByConcepts
+    ? t("flashcard.syncByConceptsRunning")
+    : missingConceptCount > 0
+      ? t("flashcard.syncByConceptsMissing").replace("{count}", String(missingConceptCount))
+      : t("flashcard.syncByConceptsCovered");
+  const conceptSyncDisabled =
+    !aiActionsEnabled || syncingByConcepts || submitting || !hasScopedConcepts || missingConceptCount === 0;
 
   const courseChapterBar = !contentNodeId ? (
     <div
@@ -525,9 +634,27 @@ export function FlashcardView({
                 {contentNodeId ? t("flashcard.emptyChapter") : t("flashcard.empty")}
               </p>
               {!aiActionsEnabled ? <AiFeatureBlocked compact className="mt-3 w-full max-w-sm text-left" /> : null}
-              <Button className="mt-3" size="sm" onClick={() => void handleGenerate()} disabled={!aiActionsEnabled}>
-                {generateLabel}
-              </Button>
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                {hasScopedConcepts ? (
+                  <Button
+                    size="sm"
+                    data-testid="flashcard-sync-concepts-btn"
+                    onClick={() => void handleSyncByConcepts()}
+                    disabled={conceptSyncDisabled}
+                  >
+                    <Sparkles className="size-3.5 mr-1" />
+                    {conceptSyncButtonLabel}
+                  </Button>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant={hasScopedConcepts ? "outline" : "default"}
+                  onClick={() => void handleGenerate()}
+                  disabled={!aiActionsEnabled || syncingByConcepts}
+                >
+                  {generateLabel}
+                </Button>
+              </div>
             </>
           )}
         </div>
@@ -654,13 +781,26 @@ export function FlashcardView({
               {retryingSave ? "..." : t("flashcard.retrySave")}
             </Button>
           ) : null}
+          {hasScopedConcepts ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2 text-xs"
+              data-testid="flashcard-sync-concepts-btn"
+              onClick={() => void handleSyncByConcepts()}
+              disabled={conceptSyncDisabled}
+            >
+              <Sparkles className="size-3 mr-1" />
+              {conceptSyncButtonLabel}
+            </Button>
+          ) : null}
           {aiActionsEnabled ? (
             <Button
               size="sm"
               variant="ghost"
               className="h-7 px-2 text-xs"
               onClick={() => void handleGenerate()}
-              disabled={saving || retryingSave || submitting}
+              disabled={saving || retryingSave || submitting || syncingByConcepts}
             >
               + {generateShortLabel}
             </Button>

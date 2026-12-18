@@ -35,6 +35,7 @@ export interface CourseConceptItem {
   content_node_id: string | null;
   anchors: ConceptAnchorItem[];
   problem_count: number;
+  flashcard_count?: number;
   mastery: ConceptMasterySummary | null;
   created_at: string | null;
 }
@@ -42,6 +43,7 @@ export interface CourseConceptItem {
 export interface CourseConceptMetrics {
   total_concepts: number;
   concepts_without_problem: number;
+  concepts_without_flashcard?: number;
   problems_without_concept: number;
   total_active_problems: number;
   unextracted_content_nodes: number;

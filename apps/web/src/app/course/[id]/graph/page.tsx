@@ -23,6 +23,7 @@ import {
   listCourseConcepts,
   mergeCourseConcepts,
   renameCourseConcept,
+  syncFlashcardsByConcepts,
   updateCourse,
   type Course,
   type CourseConceptItem,
@@ -38,6 +39,8 @@ const RETENTION_OPTIONS: Array<{ value: number | null; labelKey?: string; label?
   { value: 0.9, label: "90%" },
   { value: 0.95, label: "95%" },
 ];
+
+const CARDS_PER_CONCEPT_OPTIONS = [1, 2, 3] as const;
 
 function CourseConceptWorkspace({ courseId }: { courseId: string }) {
   const t = useT();
@@ -65,6 +68,7 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
   const [rescheduleDate, setRescheduleDate] = useState("");
   const [acting, setActing] = useState(false);
   const [savingPolicy, setSavingPolicy] = useState(false);
+  const [syncingConceptCards, setSyncingConceptCards] = useState(false);
 
   const loadConcepts = useCallback(async () => {
     setLoading(true);
@@ -141,10 +145,15 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
     typeof course?.metadata?.desired_retention === "number"
       ? course.metadata.desired_retention
       : null;
+  const courseCardsPerConcept =
+    typeof course?.metadata?.flashcards_per_concept === "number"
+      ? course.metadata.flashcards_per_concept
+      : 2;
 
   const handleUpdateCoursePolicy = async (patch: {
     concept_scheduling_enabled?: boolean;
     desired_retention?: number | null;
+    flashcards_per_concept?: number | null;
   }) => {
     setSavingPolicy(true);
     try {
@@ -155,6 +164,31 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
       toast.error(err instanceof Error ? err.message : t("concepts.strategy.saveFailed"));
     } finally {
       setSavingPolicy(false);
+    }
+  };
+
+  const handleSyncSingleConceptFlashcards = async (conceptId: string) => {
+    if (syncingConceptCards) return;
+    setSyncingConceptCards(true);
+    try {
+      const res = await syncFlashcardsByConcepts({
+        course_id: courseId,
+        concept_ids: [conceptId],
+      });
+      if (res.status === "up_to_date") {
+        toast.success(t("flashcard.syncByConceptsUpToDate"));
+      } else if (res.created_count > 0) {
+        toast.success(
+          t("flashcard.syncByConceptsDone")
+            .replace("{concepts}", String(res.generated_concepts.length))
+            .replace("{cards}", String(res.created_count)),
+        );
+      }
+      await loadConcepts();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("flashcard.syncByConceptsFailed"));
+    } finally {
+      setSyncingConceptCards(false);
     }
   };
 
@@ -373,6 +407,30 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
               );
             })}
           </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-muted-foreground">
+              {t("concepts.strategy.cardsPerConceptLabel")}:
+            </span>
+            {CARDS_PER_CONCEPT_OPTIONS.map((cnt) => {
+              const active = courseCardsPerConcept === cnt;
+              return (
+                <button
+                  key={cnt}
+                  type="button"
+                  disabled={savingPolicy}
+                  onClick={() => void handleUpdateCoursePolicy({ flashcards_per_concept: cnt })}
+                  className={`rounded-md px-2 py-1 text-[11px] transition-colors ${
+                    active
+                      ? "bg-primary text-primary-foreground font-medium"
+                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                  }`}
+                >
+                  {t("concepts.strategy.cardsPerConceptOption").replace("{count}", String(cnt))}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
@@ -441,7 +499,11 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
                             </div>
                             <p className="text-[11px] text-muted-foreground truncate">
                               {c.anchors[0]?.chapter_title ?? t("concepts.noChapter")} ·{" "}
-                              {t("concepts.problemCount").replace("{count}", String(c.problem_count))}
+                              {t("concepts.problemCount").replace("{count}", String(c.problem_count))} ·{" "}
+                              {t("concepts.flashcardCount").replace(
+                                "{count}",
+                                String(c.flashcard_count ?? 0),
+                              )}
                             </p>
                           </div>
                           <div className="shrink-0 text-right tabular-nums">
@@ -512,7 +574,27 @@ function CourseConceptWorkspace({ courseId }: { courseId: string }) {
                   </span>
                   <span className="font-semibold">{selectedConcept.problem_count}</span>
                 </div>
+                <div>
+                  <span className="text-muted-foreground block text-[10px]">
+                    {t("concepts.drawer.flashcards")}
+                  </span>
+                  <span className="font-semibold">{selectedConcept.flashcard_count ?? 0}</span>
+                </div>
               </div>
+
+              {(selectedConcept.flashcard_count ?? 0) === 0 && (
+                <button
+                  type="button"
+                  disabled={syncingConceptCards}
+                  onClick={() => void handleSyncSingleConceptFlashcards(selectedConcept.id)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-brand/40 bg-brand/10 px-3 py-1.5 text-xs font-medium text-brand hover:bg-brand/15 disabled:opacity-50"
+                >
+                  <Sparkles className="size-3.5" />
+                  {syncingConceptCards
+                    ? t("concepts.drawer.generatingFlashcards")
+                    : t("concepts.drawer.generateFlashcards")}
+                </button>
+              )}
 
               {/* 原文锚点 */}
               {selectedConcept.anchors.length > 0 && (

@@ -33,6 +33,8 @@ class CourseMetadata(BaseModel):
     exam_date: str | None = None
     sprint_window_days: int | None = None
     sprint: bool | None = None
+    # D17: 每知识点默认配卡数（默认 2，允许 1..5）
+    flashcards_per_concept: int | None = None
 
     @field_validator("exam_date")
     @classmethod
@@ -55,6 +57,15 @@ class CourseMetadata(BaseModel):
             return None
         if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > 365:
             raise ValueError("sprint_window_days must be an integer between 0 and 365.")
+        return value
+
+    @field_validator("flashcards_per_concept", mode="before")
+    @classmethod
+    def validate_flashcards_per_concept(cls, value: Any) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > 5:
+            raise ValueError("flashcards_per_concept must be an integer between 1 and 5.")
         return value
 
     @field_validator("difficulty_structure")
