@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
 from models.user import User
 from services.auth.dependency import get_current_user
+from services.auth.guest import is_guest_user
 from services.course_access import get_course_for_read_or_404, get_course_or_404
 from services.knowledge.problem_concept_aligner import align_course_problems_to_concepts
 from services.practice.question_bank import (
@@ -201,7 +202,7 @@ async def question_bank_practice_set(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     return await build_question_bank_practice_set(
         db,
         user_id=user.id,
@@ -222,4 +223,5 @@ async def question_bank_practice_set(
         order=body.order,
         limit=body.limit,
         preview_only=body.preview_only,
+        is_guest=is_guest_user(user),
     )
