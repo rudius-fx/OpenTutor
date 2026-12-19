@@ -30,7 +30,7 @@ import { RuntimeAlert } from "@/components/shared/runtime-alert";
 export default function SettingsPage() {
   const router = useRouter();
   const t = useT();
-  const { isGuest, exitGuestMode } = useAuthRole();
+  const { isGuest, roleReady = true, exitGuestMode } = useAuthRole();
 
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
@@ -81,12 +81,12 @@ export default function SettingsPage() {
   }, [t]);
 
   useEffect(() => {
-    if (isGuest) return;
+    if (!roleReady || isGuest) return;
     void loadHealth();
     void loadRuntimeConfig();
     const id = setInterval(() => void loadHealth(), 30_000);
     return () => clearInterval(id);
-  }, [isGuest, loadHealth, loadRuntimeConfig]);
+  }, [isGuest, roleReady, loadHealth, loadRuntimeConfig]);
 
   if (isGuest) {
     return (

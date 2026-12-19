@@ -9,7 +9,7 @@ import { recordSessionVisit } from "@/lib/learner-persona";
 import { useAuthRole } from "@/hooks/use-auth-role";
 
 export function useCourseData(courseId: string) {
-  const { isGuest } = useAuthRole();
+  const { isGuest, roleReady = true } = useAuthRole();
   const [health, setHealth] = useState<HealthStatus | null>(
     () => ttlCache.get<HealthStatus>("course:health") ?? null,
   );
@@ -34,10 +34,10 @@ export function useCourseData(courseId: string) {
 
   useEffect(() => {
     void fetchContentTree(courseId);
-    if (!isGuest) {
+    if (roleReady && !isGuest) {
       void fetchIngestionJobs(courseId);
     }
-  }, [courseId, fetchContentTree, fetchIngestionJobs, isGuest]);
+  }, [courseId, fetchContentTree, fetchIngestionJobs, isGuest, roleReady]);
 
   useEffect(() => {
     getHealthStatus()

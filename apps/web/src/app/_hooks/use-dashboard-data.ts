@@ -49,7 +49,7 @@ import {
 
 export function useDashboardData() {
   const router = useRouter();
-  const { isGuest, exitGuestMode } = useAuthRole();
+  const { isGuest, roleReady = true, exitGuestMode } = useAuthRole();
   const t = useT();
   const tf = useTF();
   const tRef = useRef(t);
@@ -108,13 +108,13 @@ export function useDashboardData() {
         .catch((e) => console.error("[Dashboard] health check failed:", e));
     refreshHealth();
     const id = setInterval(refreshHealth, 30_000);
-    const cleanupNotif = isGuest ? () => {} : initStudyNotifications();
+    const cleanupNotif = !roleReady || isGuest ? () => {} : initStudyNotifications();
     return () => { clearInterval(id); cleanupNotif(); };
-  }, [isGuest]);
+  }, [isGuest, roleReady]);
 
   // Fetch cross-course review summaries
   useEffect(() => {
-    if (isGuest || courses.length === 0) return;
+    if (!roleReady || isGuest || courses.length === 0) return;
     let cancelled = false;
     const fetchReviews = async () => {
       // A disabled LECTOR is not a failure: ask the flags first, so the
@@ -148,11 +148,11 @@ export function useDashboardData() {
     };
     fetchReviews();
     return () => { cancelled = true; };
-  }, [courses, isGuest]);
+  }, [courses, isGuest, roleReady]);
 
   // Fetch notifications (agent insights) + daily digest
   useEffect(() => {
-    if (isGuest) return;
+    if (!roleReady || isGuest) return;
     listNotifications({ unreadOnly: false, limit: 20 })
       .then((res) => {
         const all = res?.notifications ?? [];
@@ -161,11 +161,11 @@ export function useDashboardData() {
         if (digest) setDailyDigest(digest);
       })
       .catch((e) => console.error("[Dashboard] notifications fetch failed:", e));
-  }, [isGuest]);
+  }, [isGuest, roleReady]);
 
   // Fetch pending approval tasks（单次 O(1) 请求拉取当前用户全部任务，按课程 ID 关联名称）
   useEffect(() => {
-    if (isGuest || courses.length === 0) {
+    if (!roleReady || isGuest || courses.length === 0) {
       setPendingTasks([]);
       return;
     }
@@ -189,11 +189,11 @@ export function useDashboardData() {
     };
     void fetchPendingTasks();
     return () => { cancelled = true; };
-  }, [courses, isGuest]);
+  }, [courses, isGuest, roleReady]);
 
   // Cross-course knowledge density（v0.14.0: LOOM 已合并转正，无需再受实验开关门控）
   useEffect(() => {
-    if (isGuest || courses.length < 2) {
+    if (!roleReady || isGuest || courses.length < 2) {
       setKnowledgeDensity(null);
       return;
     }
@@ -224,11 +224,11 @@ export function useDashboardData() {
     };
     void fetchDensity();
     return () => { cancelled = true; };
-  }, [courses, isGuest]);
+  }, [courses, isGuest, roleReady]);
 
   // Goal-driven dashboard data（O(1) 单次拉取全部 active goals + 低并发拉取进度，且不因语言初始化重跑）
   useEffect(() => {
-    if (isGuest || courses.length === 0) {
+    if (!roleReady || isGuest || courses.length === 0) {
       setUpcomingDeadlines([]);
       setModeRecommendations([]);
       return;
@@ -305,14 +305,14 @@ export function useDashboardData() {
     };
     void fetchGoalDrivenDashboardData();
     return () => { cancelled = true; };
-  }, [courses, isGuest]);
+  }, [courses, isGuest, roleReady]);
 
   // Fetch weekly report and mastery overview
   useEffect(() => {
-    if (isGuest || courses.length === 0) return;
+    if (!roleReady || isGuest || courses.length === 0) return;
     getWeeklyReport().then(setWeeklyReport).catch(() => undefined);
     getLearningOverview().then(setMasteryOverview).catch(() => undefined);
-  }, [courses.length, isGuest]);
+  }, [courses.length, isGuest, roleReady]);
 
   // Action handlers
   const actOnTask = async (taskId: string, action: "approve" | "reject") => {
@@ -359,7 +359,7 @@ export function useDashboardData() {
   };
 
   return {
-    router, t, tf, isGuest, exitGuestMode, courses, loading, error, health,
+    router, t, tf, isGuest, roleReady, exitGuestMode, courses, loading, error, health,
     reviewSummaries, notifications, pendingTasks, actingTasks,
     modeRecommendations, actingModeCourses, upcomingDeadlines,
     dailyDigest, knowledgeDensity, weeklyReport, masteryOverview,
