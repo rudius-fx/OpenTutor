@@ -232,6 +232,7 @@ function OwnerCourseView({ courseId }: { courseId: string }) {
 export default function CoursePage() {
   const params = useParams();
   const courseId = params.id as string;
-  const { isGuest } = useAuthRole();
+  const { isGuest, roleReady = true } = useAuthRole();
+  if (!roleReady) return null;
   return isGuest ? <GuestCourseView courseId={courseId} /> : <OwnerCourseView courseId={courseId} />;
 }

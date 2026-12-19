@@ -44,14 +44,12 @@ export function OllamaSection({
       const models = await getOllamaModels(ollamaBaseUrl);
       setOllamaModels(models);
       if (models.length === 0) {
-        setOllamaMessage(
-          "Ollama is reachable, but no models are installed.",
-        );
+        setOllamaMessage(t("settings.ollama.noModels"));
       }
     } catch (error) {
       setOllamaModels([]);
       setOllamaMessage(
-        (error as Error).message || "Unable to reach Ollama.",
+        (error as Error).message || t("settings.ollama.unreachable"),
       );
     } finally {
       setOllamaLoading(false);
@@ -69,10 +67,10 @@ export function OllamaSection({
       onRuntimeSaved(updated);
       onProviderChange("ollama");
       onModelChange(modelName);
-      toast.success(`Switched runtime to Ollama (${modelName})`);
+      toast.success(t("settings.ollama.switched").replace("{model}", modelName));
       await onRefreshHealth();
     } catch (error) {
-      toast.error((error as Error).message || "Failed to switch to Ollama");
+      toast.error((error as Error).message || t("settings.ollama.switchFailed"));
     } finally {
       setSavingRuntime(false);
     }
@@ -100,7 +98,7 @@ export function OllamaSection({
             onClick={() => void loadOllama()}
             disabled={ollamaLoading}
           >
-            {ollamaLoading ? "Checking..." : "Detect Models"}
+            {ollamaLoading ? t("settings.ollama.checking") : t("settings.ollama.detectModels")}
           </Button>
           <Button
             type="button"
@@ -112,7 +110,7 @@ export function OllamaSection({
               }
             }}
           >
-            Use Ollama
+            {t("settings.ollama.useOllama")}
           </Button>
         </div>
 
@@ -149,8 +147,8 @@ export function OllamaSection({
                   disabled={savingRuntime}
                 >
                   {provider === "ollama" && model === entry.name
-                    ? "Selected"
-                    : "Use Model"}
+                    ? t("settings.ollama.selected")
+                    : t("settings.ollama.useModel")}
                 </Button>
               </div>
             ))}

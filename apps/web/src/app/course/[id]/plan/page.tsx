@@ -7,6 +7,7 @@ import { PlanSection } from "@/components/sections/plan-section";
 import type { Course } from "@/lib/api";
 import type { LearningMode } from "@/lib/block-system/types";
 import { getStoredSpaceLayoutMode } from "@/lib/block-system/layout-storage";
+import { useT } from "@/lib/i18n-context";
 
 function asLearningMode(value: unknown): LearningMode | undefined {
   return value === "course_following" ||
@@ -46,8 +47,9 @@ export default function PlanPage() {
       ? requestedTab
       : "plan";
 
+  const t = useT();
   return (
-    <CourseSubpageShell fallbackTitle="Study Plan" logTag="Plan">
+    <CourseSubpageShell fallbackTitle={t("course.plan")} logTag="Plan">
       {({ courseId, course, aiActionsEnabled }) => (
         <PlanSection
           courseId={courseId}

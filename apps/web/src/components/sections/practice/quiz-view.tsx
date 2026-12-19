@@ -1,7 +1,6 @@
 "use client";
 
-import { useState } from "react";
-import { Copy, Eye, FolderSync, ListChecks, Pencil, RefreshCw, Sparkles, Terminal, Trash2, Upload } from "lucide-react";
+import { Eye, FolderSync, ListChecks, Pencil, RefreshCw, Sparkles, Trash2, Upload } from "lucide-react";
 import { useT } from "@/lib/i18n-context";
 import { getQuestionTypeConfig } from "@/lib/question-types";
 import { Button } from "@/components/ui/button";
@@ -19,6 +18,7 @@ import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { BlockSkeleton } from "@/components/shared/block-skeleton";
 import { parseChoiceAnswer } from "./quiz-options";
 import { QuestionInputRenderer } from "./question-input-renderer";
+import { LocalCodingToolbar } from "./local-coding-toolbar";
 import { QuizResult } from "./quiz-result";
 import { QuizEditDialog } from "./quiz-edit-dialog";
 import { QuizManageDialog } from "./quiz-manage-dialog";
@@ -68,14 +68,6 @@ export function QuizView({
     modeHint,
     difficultyHint,
   });
-
-  const [pasteDraft, setPasteDraft] = useState<{
-    problemId: string | null;
-    open: boolean;
-    passed: string;
-    total: string;
-    stdout: string;
-  }>({ problemId: null, open: false, passed: "", total: "", stdout: "" });
 
   if (session.loading) {
     return (
@@ -314,25 +306,9 @@ export function QuizView({
   const coreConcept = typeof metadata.core_concept === "string" ? metadata.core_concept : null;
   const bloomLevel = typeof metadata.bloom_level === "string" ? metadata.bloom_level : null;
   const isCodingProblem = getQuestionTypeConfig(problem.question_type).canonical === "coding";
-  const problemCode =
+  const initialProblemCode =
     session.problemCodes[problem.id] ??
     (typeof metadata.problem_code === "string" ? metadata.problem_code : null);
-  const currentPaste =
-    pasteDraft.problemId === problem.id
-      ? pasteDraft
-      : { problemId: problem.id, open: false, passed: "", total: "", stdout: "" };
-  const pastePanelOpen = currentPaste.open;
-  const pastePassed = currentPaste.passed;
-  const pasteTotal = currentPaste.total;
-  const pasteStdout = currentPaste.stdout;
-  const parsedPassed = Number.parseInt(pastePassed, 10);
-  const parsedTotal = Number.parseInt(pasteTotal, 10);
-  const isPasteEvidenceValid =
-    Number.isInteger(parsedPassed) &&
-    Number.isInteger(parsedTotal) &&
-    parsedTotal >= 1 &&
-    parsedPassed >= 0 &&
-    parsedPassed <= parsedTotal;
   const multiSelection = session.answeredMap[problem.id]
     ? parseChoiceAnswer(session.answeredMap[problem.id])
     : session.selectedOptions;
@@ -562,132 +538,14 @@ export function QuizView({
         </div>
 
         {isCodingProblem ? (
-          <div
-            className="rounded-lg border border-border/70 bg-muted/20 px-3 py-2 space-y-2"
-            data-testid="quiz-local-coding-bar"
-          >
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1 font-medium text-foreground">
-                <Terminal className="size-3.5 text-muted-foreground" />
-                {t("quiz.localCoding.title")}
-              </span>
-              {problemCode ? (
-                <code
-                  className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-mono text-foreground"
-                  data-testid="quiz-problem-code-badge"
-                >
-                  otp do {problemCode}
-                </code>
-              ) : null}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-6 px-2 text-[11px]"
-                disabled={session.loadingProblemCodeId === problem.id || session.submitting}
-                data-testid="quiz-copy-problem-code-btn"
-                onClick={() => void session.handleFetchProblemCode(problem.id)}
-              >
-                <Copy className="size-3 mr-1" />
-                {session.loadingProblemCodeId === problem.id
-                  ? t("quiz.localCoding.fetchingCode")
-                  : problemCode
-                    ? t("quiz.localCoding.copyCmd")
-                    : t("quiz.localCoding.getCode")}
-              </Button>
-              {!session.answeredMap[problem.id] ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 px-2 text-[11px] ml-auto"
-                  data-testid="quiz-toggle-paste-evidence-btn"
-                  onClick={() =>
-                    setPasteDraft({ ...currentPaste, problemId: problem.id, open: !pastePanelOpen })
-                  }
-                >
-                  {pastePanelOpen
-                    ? t("quiz.localCoding.hidePaste")
-                    : t("quiz.localCoding.pasteResults")}
-                </Button>
-              ) : null}
-            </div>
-
-            {pastePanelOpen && !session.answeredMap[problem.id] ? (
-              <div
-                className="pt-2 border-t border-border/50 space-y-2"
-                data-testid="quiz-paste-evidence-panel"
-              >
-                <p className="text-[11px] text-muted-foreground">{t("quiz.localCoding.pasteHint")}</p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <label className="flex items-center gap-1.5 text-xs">
-                    <span className="text-muted-foreground">{t("quiz.localCoding.passedLabel")}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      value={pastePassed}
-                      onChange={(e) =>
-                        setPasteDraft({ ...currentPaste, problemId: problem.id, passed: e.target.value })
-                      }
-                      placeholder="3"
-                      data-testid="quiz-evidence-passed-input"
-                      className="w-16 rounded-md border border-border bg-background px-2 py-1 text-xs"
-                    />
-                  </label>
-                  <label className="flex items-center gap-1.5 text-xs">
-                    <span className="text-muted-foreground">{t("quiz.localCoding.totalLabel")}</span>
-                    <input
-                      type="number"
-                      min={1}
-                      value={pasteTotal}
-                      onChange={(e) =>
-                        setPasteDraft({ ...currentPaste, problemId: problem.id, total: e.target.value })
-                      }
-                      placeholder="3"
-                      data-testid="quiz-evidence-total-input"
-                      className="w-16 rounded-md border border-border bg-background px-2 py-1 text-xs"
-                    />
-                  </label>
-                </div>
-                <textarea
-                  rows={2}
-                  value={pasteStdout}
-                  onChange={(e) =>
-                    setPasteDraft({ ...currentPaste, problemId: problem.id, stdout: e.target.value })
-                  }
-                  placeholder={t("quiz.localCoding.stdoutPlaceholder")}
-                  data-testid="quiz-evidence-stdout-input"
-                  className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-xs font-mono"
-                />
-                <div className="flex items-center justify-end">
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="h-7 text-xs"
-                    disabled={
-                      session.submitting ||
-                      !session.answerInput.trim() ||
-                      !isPasteEvidenceValid
-                    }
-                    data-testid="quiz-submit-with-evidence-btn"
-                    onClick={() => {
-                      if (!isPasteEvidenceValid || !session.answerInput.trim()) return;
-                      void session.handleOptionClick(session.answerInput.trim(), {
-                        source: "web_paste",
-                        runner: "manual",
-                        passed: parsedPassed,
-                        total: parsedTotal,
-                        exit_code: parsedPassed === parsedTotal ? 0 : 1,
-                        stdout: pasteStdout.trim() || undefined,
-                      });
-                    }}
-                  >
-                    {t("quiz.localCoding.submitWithEvidence")}
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-          </div>
+          <LocalCodingToolbar
+            problemId={problem.id}
+            initialCode={initialProblemCode}
+            answerText={session.answerInput}
+            locked={Boolean(session.answeredMap[problem.id])}
+            submitting={session.submitting}
+            onSubmitWithEvidence={(ans, evidence) => session.handleOptionClick(ans, evidence)}
+          />
         ) : null}
 
         <QuestionInputRenderer

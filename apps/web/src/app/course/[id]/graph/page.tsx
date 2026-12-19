@@ -770,8 +770,9 @@ function CourseConceptWorkspace({ courseId, isGuest = false }: { courseId: strin
 }
 
 export default function GraphPage() {
+  const t = useT();
   return (
-    <CourseSubpageShell fallbackTitle="Knowledge Graph" logTag="Graph">
+    <CourseSubpageShell fallbackTitle={t("course.knowledgeGraph")} logTag="Graph">
       {({ courseId, isGuest }) => <CourseConceptWorkspace courseId={courseId} isGuest={isGuest} />}
     </CourseSubpageShell>
   );

@@ -1,6 +1,6 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n-context";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Search, X, FileText, ArrowRight } from "lucide-react";
@@ -28,6 +28,7 @@ interface SearchDialogProps {
 }
 
 export function SearchDialog({ open, onClose, courseId }: SearchDialogProps) {
+  const t = useT();
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -82,7 +83,7 @@ export function SearchDialog({ open, onClose, courseId }: SearchDialogProps) {
       <div className="fixed inset-0 bg-black/40 backdrop-blur-sm" aria-hidden="true" onClick={handleClose} />
 
       {/* Dialog */}
-      <div ref={dialogRef} role="dialog" aria-label={translate("a11y.searchNotes")} aria-modal="true" className="relative w-full max-w-lg mx-4 bg-card rounded-2xl card-shadow overflow-hidden animate-fade-in">
+      <div ref={dialogRef} role="dialog" aria-label={t("a11y.searchNotes")} aria-modal="true" className="relative w-full max-w-lg mx-4 bg-card rounded-2xl card-shadow overflow-hidden animate-fade-in">
         {/* Search input */}
         <div className="flex items-center gap-3 px-4 py-3 border-b border-border/60">
           <Search className="size-4 text-muted-foreground shrink-0" />
@@ -91,12 +92,12 @@ export function SearchDialog({ open, onClose, courseId }: SearchDialogProps) {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            aria-label={translate("a11y.searchNotes")}
-            placeholder={translate("search.placeholder")}
+            aria-label={t("a11y.searchNotes")}
+            placeholder={t("search.placeholder")}
             className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none"
           />
           {query && (
-            <button onClick={() => setQuery("")} aria-label={translate("a11y.clearSearch")} className="text-muted-foreground hover:text-foreground">
+            <button onClick={() => setQuery("")} aria-label={t("a11y.clearSearch")} className="text-muted-foreground hover:text-foreground">
               <X className="size-3.5" />
             </button>
           )}
@@ -104,10 +105,12 @@ export function SearchDialog({ open, onClose, courseId }: SearchDialogProps) {
         </div>
 
         {/* Results */}
-        <div role="list" aria-label="Search results" className="max-h-[50vh] overflow-y-auto scrollbar-thin">
+        <div role="list" aria-label={t("search.resultsLabel")} className="max-h-[50vh] overflow-y-auto scrollbar-thin">
           {query.length >= 2 && results.length === 0 && (
             <div className="px-4 py-8 text-center">
-              <p className="text-sm text-muted-foreground">No results found for &quot;{query}&quot;</p>
+              <p className="text-sm text-muted-foreground">
+                {t("search.noResults").replace("{query}", query)}
+              </p>
             </div>
           )}
           {results.map((r) => (
@@ -134,7 +137,7 @@ export function SearchDialog({ open, onClose, courseId }: SearchDialogProps) {
           ))}
           {!query && (
             <div className="px-4 py-6 text-center">
-              <p className="text-xs text-muted-foreground">Type to search through your notes and concepts</p>
+              <p className="text-xs text-muted-foreground">{t("search.typeHint")}</p>
             </div>
           )}
         </div>

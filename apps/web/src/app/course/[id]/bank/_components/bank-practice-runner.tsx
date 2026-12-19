@@ -18,11 +18,13 @@ import {
   generateProblemExplanation,
   submitAnswer,
   type AnswerResult,
+  type ExecutionEvidencePayload,
   type QuestionBankItem,
 } from "@/lib/api";
 import { useT } from "@/lib/i18n-context";
-import { getQuestionTypeLabel } from "@/lib/question-types";
+import { getQuestionTypeConfig, getQuestionTypeLabel } from "@/lib/question-types";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
+import { LocalCodingToolbar } from "@/components/sections/practice/local-coding-toolbar";
 import { QuestionInputRenderer } from "@/components/sections/practice/question-input-renderer";
 import { QuizResult } from "@/components/sections/practice/quiz-result";
 
@@ -113,25 +115,32 @@ export function BankPracticeRunner({
   );
 
   const handleSubmit = useCallback(
-    async (answer: string) => {
-      if (!currentItem || submitting || resultsById[currentItem.id]) return;
+    async (answer: string, executionEvidence?: ExecutionEvidencePayload): Promise<boolean> => {
+      if (!currentItem || submitting || resultsById[currentItem.id]) return false;
       const cleaned = answer.trim();
-      if (!cleaned) return;
+      if (!cleaned) return false;
       const submittedProblemId = currentItem.id;
       setSubmitting(true);
       setSubmitError(null);
       try {
         const elapsed = Date.now() - startTimeRef.current;
-        const res = await submitAnswer(submittedProblemId, cleaned, elapsed);
+        const effectiveEvidence = isGuest ? undefined : executionEvidence;
+        const res = effectiveEvidence
+          ? await submitAnswer(submittedProblemId, cleaned, elapsed, undefined, {
+              executionEvidence: effectiveEvidence,
+            })
+          : await submitAnswer(submittedProblemId, cleaned, elapsed);
         setAnswersById((prev) => ({ ...prev, [submittedProblemId]: cleaned }));
         setResultsById((prev) => ({ ...prev, [submittedProblemId]: res }));
+        return true;
       } catch (err) {
         setSubmitError(err instanceof Error ? err.message : t("quiz.submitFailed"));
+        return false;
       } finally {
         setSubmitting(false);
       }
     },
-    [currentItem, resultsById, submitting, t],
+    [currentItem, isGuest, resultsById, submitting, t],
   );
 
   const handleSrsAction = useCallback(
@@ -386,6 +395,17 @@ export function BankPracticeRunner({
         <div id="quiz-question-text" className="text-sm text-foreground leading-relaxed">
           <MarkdownRenderer content={currentItem.question} />
         </div>
+
+        {!isGuest && getQuestionTypeConfig(qtype).canonical === "coding" ? (
+          <LocalCodingToolbar
+            problemId={currentItem.id}
+            initialCode={null}
+            answerText={currentTextDraft}
+            locked={Boolean(currentResult)}
+            submitting={submitting}
+            onSubmitWithEvidence={(ans, evidence) => handleSubmit(ans, evidence)}
+          />
+        ) : null}
 
         <QuestionInputRenderer
           questionType={qtype}

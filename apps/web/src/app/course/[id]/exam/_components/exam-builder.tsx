@@ -409,11 +409,11 @@ export function ExamBuilder({
               className="block h-9 w-full rounded-lg border border-border bg-background px-3 text-sm"
             >
               <option value="unlimited">{t("exam.durationUnlimited")}</option>
-              <option value="30">30 min</option>
-              <option value="45">45 min</option>
-              <option value="60">60 min</option>
-              <option value="90">90 min</option>
-              <option value="120">120 min</option>
+              <option value="30">{t("exam.minutesShort").replace("{count}", "30")}</option>
+              <option value="45">{t("exam.minutesShort").replace("{count}", "45")}</option>
+              <option value="60">{t("exam.minutesShort").replace("{count}", "60")}</option>
+              <option value="90">{t("exam.minutesShort").replace("{count}", "90")}</option>
+              <option value="120">{t("exam.minutesShort").replace("{count}", "120")}</option>
             </select>
           </label>
         </div>

@@ -28,30 +28,24 @@ Free-response (extended written/essay) questions are not automatically graded un
 
 ---
 
-## 语义等价判分（`fill_blank` / `short_answer`，本 fork 新增 2026-12）
+## 本 fork 判分演进（P2 / P3 / P5 / 访客模式，2026-12-19 更新）
 
-非数值的填空题与简答题**不是纯字面比对**。判分顺序在 `services/practice/grading.py::grade_problem_answer`：
+自 `v0.22.0`（P3）起，`services/practice/grading.py::grade_problem_answer` 收口为薄委托层，全部题型规格与判分路由统一注册在 `apps/api/services/practice/question_types/`（`registry.py` + `graders.py`）。`POST /api/quiz/submit` 的完整判分顺序如下：
 
 | # | 条件 | 判分方式 | 不可用/未命中时 |
 |---|---|---|---|
-| 1 | `question_type == "coding"` | `services/diagnosis/coding_grader.py`（LLM） | 503 `llm_unavailable`，**不落地任何记录** |
-| 2 | `question_type == "select_all"` | 集合判分（顺序无关） | 确定性，无降级 |
-| 3 | `problem_metadata.answer_type == "number"` | 十进制精确等值 | 确定性，无降级 |
-| 4 | 其余填充/简答 | `answer.strip().lower() == reference.strip().lower()` | 未命中则进第 5 步 |
-| 5 | 第 4 步未命中、非数值题、且作答非空 | `services/diagnosis/text_grader.py` LLM 语义等价 | LLM 不可用 → **回落到第 4 步结果** + 警告 `semantic_grading_unavailable` |
+| 1 | `question_type == "coding"` 且请求携带 `execution_evidence`（P5 `v0.26.0`） | `services/practice/problem_codes.py::grade_with_execution_evidence`（本地测试通过率 `passed / total`，`judge_mode="local_execution"`，**零 LLM**） | 确定性；`passed > total` 返回 422；`problem_version`/`content_hash` 漂移附带 `problem_version_drifted` 警告 |
+| 2 | `question_type == "coding"`（无 `execution_evidence`） | `services/diagnosis/coding_grader.py`（LLM） | 503 `llm_unavailable`，**不落地任何记录** |
+| 3 | `question_type == "select_all"` | 集合判分（顺序无关） | 确定性，无降级 |
+| 4 | `question_type == "calculation"`（P2 `v0.23.0`） | 先走十进制精确数值/字面快路径；未命中且 `allow_llm=True` 时走 `services/diagnosis/structured_grader.py`（`temperature=0.0`，逐条 Rubric 打勾 + `hit_ratio >= 0.8` 收敛，`judge_mode="rubric_llm"`） | LLM 不可用 → 回落为 `is_correct=False` + 警告 `structured_grading_unavailable`（不阻断提交） |
+| 5 | `problem_metadata.answer_type == "number"`（填空/简答） | 十进制精确等值 | 确定性，无降级 |
+| 6 | 其余 `fill_blank` / `short_answer` | `answer.strip().lower() == reference.strip().lower()` | 未命中且 `allow_llm=True` 时进第 7 步 |
+| 7 | 第 6 步未命中、非数值题、且作答非空 | `services/diagnosis/text_grader.py`（`temperature=0.0`，结构化 Rubric / 语义等价判分，输出 `result_score` / `quality_score` / `judge_points` / `judge_mode`） | LLM 不可用 → **回落到第 6 步结果** + 警告 `semantic_grading_unavailable` |
 
-**语义层的契约**（`grade_text_answer_semantic`）：
+**访客模式判分契约（`v0.20.0` / `v0.21.1`）**：
+- 访客全程零 LLM 消耗：凡 `requires_llm_grading=True` 或 `supports_auto_grading=False` 的题型（如 `coding`、`calculation`、`free_response`），`POST /api/quiz/submit` 直接返回 HTTP 422 `validation_error`；
+- `fill_blank` / `short_answer` 传 `allow_llm=False`，仅执行确定性比对。
 
-- 只判「等价 / 不等价」，要求返回 `{"is_correct": bool, "feedback": str}`；不是布尔就按「不可用」处理，不猜
-- **接受**：同义表述、合理缩写、参考答案括号或斜杠里的**任一**等价项（`假（或 0）` 接受 `0` 或 `假`）
-- **拒绝**：错误数值、相反逻辑、缺关键点、易混符号（C 的 `'\0'` ≠ 字符 `'0'`）
-- 超时 **10s**（`DEFAULT_TEXT_GRADING_TIMEOUT_SECONDS`）
-- **没有真实 provider，或客户端是 `MockLLMClient`，直接抛 `LLMUnavailableError`** —— 绝不做假判
-- 作答为空 → 不调 LLM，直接 `is_correct=False`
+**`free_response` 定位**：在题型注册表中标记为 `supports_auto_grading=False`（`judge_mode="manual"`），`/submit` 仍 422 拦截，前端在练习视图中提供「查看参考答案与解析」支持自测。
 
-**与 coding 的关键差别**：coding 判分不可用 → **503，用户答案不落地**；语义文本判分不可用 → **不阻断答题**，按精确比对结果落库并记 `semantic_grading_unavailable` 警告。
-这是 `v0.8.3` 的止血取舍：离线或无 key 时仍要能作答，代价是「语义层临时挂了」和「真的判错」在响应里长得一样，只能靠 warning 区分。
-
-**反馈透传**：语义层的 `feedback` 经 `GradeOutcome.feedback` → `AnswerResponse.grading_feedback` 到前端（`v0.9.3` 修的 bug 是这里读错了字段名）。
-
-**`free_response` 不适用**：它在进入判分前就被 422 拦掉（见上一节），语义层救不回来。
+**4 维评分落库（P2 `v0.23.0`）**：每次判分将 `result_score`、`quality_score`、`judge_points`、`judge_mode` 写入 `PracticeResult`（SQLite revision `sqlite_20261219_01`），并通过 `AnswerResponse` 透传前端 `QuizResult` 展示得分徽章与逐条 ✓/✗ 判分要点。

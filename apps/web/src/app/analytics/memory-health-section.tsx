@@ -25,7 +25,7 @@ export function MemoryHealthSection({
           onClick={onConsolidate}
           disabled={consolidating}
         >
-          {consolidating ? "Consolidating..." : "Consolidate"}
+          {consolidating ? t("analytics.consolidating") : t("analytics.consolidate")}
         </Button>
       </div>
       <div className="grid sm:grid-cols-4 gap-4">
@@ -35,7 +35,7 @@ export function MemoryHealthSection({
         </div>
         <div className="text-center">
           <div className="text-2xl font-semibold text-foreground">{(memStats.avg_importance * 100).toFixed(0)}%</div>
-          <div className="text-xs text-muted-foreground">Avg Importance</div>
+          <div className="text-xs text-muted-foreground">{t("analytics.avgImportance")}</div>
         </div>
         <div className="text-center">
           <div className="text-2xl font-semibold text-foreground">{memStats.merged_count}</div>
