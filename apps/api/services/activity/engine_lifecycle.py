@@ -147,6 +147,8 @@ async def resume_task(task_id: uuid.UUID, user_id: uuid.UUID, db: AsyncSession |
         task = await _get_user_task(db_session, task_id, user_id)
         if not task:
             return None
+        if task.source == "task_center" or task.task_type in {"quiz_import", "quiz_extract", "content_ingest"}:
+            raise TaskMutationError("Managed background task cannot be resumed via workflow engine.")
         if task.status == CANCEL_REQUESTED_STATUS:
             raise TaskMutationError("Task cancellation is still in progress")
         if task.status != "cancelled":
@@ -171,6 +173,8 @@ async def retry_task(task_id: uuid.UUID, user_id: uuid.UUID, db: AsyncSession | 
         task = await _get_user_task(db_session, task_id, user_id)
         if not task:
             return None
+        if task.source == "task_center" or task.task_type in {"quiz_import", "quiz_extract", "content_ingest"}:
+            raise TaskMutationError("Managed background task cannot be retried via workflow engine.")
         if task.status in {"running", CANCEL_REQUESTED_STATUS}:
             raise TaskMutationError(f"Task cannot be retried from status '{task.status}'")
         if task.status not in {"failed", "cancelled", REJECTED_TASK_STATUS}:

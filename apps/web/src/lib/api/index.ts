@@ -83,6 +83,7 @@ export {
   importQuizFile,
   startQuizImportJob,
   startQuizFileImportJob,
+  startQuizSourceImportJob,
   getQuizImportJob,
   cancelQuizImportJob,
   generateProblemExplanation,
@@ -134,6 +135,7 @@ export type {
   ImportProblemsResult,
   ImportJobStatus,
   ImportJobStatusResponse,
+  ImportSourceJobPayload,
   GenerateExplanationResult,
   UpdateCoverageResult,
   CheckCoverageResult,
@@ -191,6 +193,7 @@ export {
   submitAgentTask,
   approveAgentTask,
   rejectAgentTask,
+  cancelAgentTask,
   listStudyGoals,
   createStudyGoal,
   updateStudyGoal,
@@ -448,6 +451,19 @@ export {
   startExamFromPaper,
   exportExamPaperMarkdown,
 } from "./exam-papers";
+
+export {
+  listUploadedSources,
+  deleteUploadSession,
+  uploadFileChunked,
+} from "./uploads";
+
+export type {
+  UploadedSourcePdfInfo,
+  UploadedSourceInfo,
+  UploadSessionInfo,
+  ChunkedUploadProgress,
+} from "./uploads";
 
 export type {
   ConceptMode,

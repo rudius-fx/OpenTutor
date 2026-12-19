@@ -311,6 +311,7 @@ export {
   submitAgentTask,
   approveAgentTask,
   rejectAgentTask,
+  cancelAgentTask,
   listStudyGoals,
   createStudyGoal,
   updateStudyGoal,

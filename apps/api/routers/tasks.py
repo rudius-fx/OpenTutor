@@ -144,6 +144,30 @@ async def cancel_agent_task(
         raise ConflictError(str(exc)) from exc
     if not task:
         raise NotFoundError("Task", task_id)
+
+    # 双向取消闭环：任务中心取消 quiz_import 时同步取消底层 import_job，并在已结束时立即收敛 cancelled
+    meta = task.metadata_json if isinstance(task.metadata_json, dict) else {}
+    import_job_id_raw = meta.get("import_job_id")
+    if task.task_type == "quiz_import" and import_job_id_raw:
+        try:
+            from libs.datetime_utils import utcnow as _utcnow
+            from services.practice.import_jobs import cancel_import_job
+
+            job_res = await cancel_import_job(
+                db,
+                user_id=user.id,
+                job_id=uuid.UUID(str(import_job_id_raw)),
+                sync_center_task=False,
+            )
+            if job_res.get("status") == "cancelled" and task.status != "cancelled":
+                task.status = "cancelled"
+                task.completed_at = _utcnow()
+                task.error_message = "Cancelled by user."
+                await db.commit()
+                await db.refresh(task)
+        except Exception:
+            pass
+
     request.state.audit_action_kind = "task_cancel_http"
     request.state.audit_task_id = str(task.id)
     request.state.approval_status = task.approval_status

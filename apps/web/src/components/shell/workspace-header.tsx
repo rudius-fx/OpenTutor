@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { ArrowLeft, BarChart3, BookOpen, ClipboardCheck, Database, GitBranch, Globe, Home, LogOut, RefreshCw, Search, Settings } from "lucide-react";
 import { toast } from "sonner";
 import { NotificationBell } from "./notification-bell";
+import { TaskCenterButton } from "./task-center-button";
 import { ModeSelector } from "@/components/course/mode-selector";
 import { Button } from "@/components/ui/button";
 import { useAuthRole } from "@/hooks/use-auth-role";
@@ -278,17 +279,20 @@ export function WorkspaceHeader({
             <span>{t("guest.exitMode")}</span>
           </button>
         ) : (
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            asChild
-            className="text-muted-foreground hover:text-foreground rounded-lg"
-            title={t("nav.settings")}
-          >
-            <Link href="/settings" aria-label={t("nav.settings")}>
-              <Settings className="size-3.5" />
-            </Link>
-          </Button>
+          <>
+            <TaskCenterButton variant="icon" />
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              asChild
+              className="text-muted-foreground hover:text-foreground rounded-lg"
+              title={t("nav.settings")}
+            >
+              <Link href="/settings" aria-label={t("nav.settings")}>
+                <Settings className="size-3.5" />
+              </Link>
+            </Button>
+          </>
         )}
       </div>
     </header>
