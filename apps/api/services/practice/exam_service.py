@@ -874,21 +874,21 @@ async def submit_exam_round(
         )
     ).all()
 
-    graded_by_pid: dict[uuid.UUID, tuple[str, bool, list[str]]] = {}
+    graded_by_pid: dict[uuid.UUID, tuple[str, bool, list[str], Any]] = {}
     all_warnings: list[str] = []
 
     for _, prob in rows:
         raw_ans = answer_map.get(prob.id, "")
         spec = get_question_type_spec(prob.question_type)
         if not spec.supports_auto_grading or (is_guest and spec.requires_llm_grading):
-            # 解答/计算题（及访客模式下依赖 LLM 的编程题）跳过自动判分，交卷后由用户手动调分
-            graded_by_pid[prob.id] = (raw_ans, False, [])
+            # 解答题（及访客模式下依赖 LLM 的编程/计算题）跳过自动判分，交卷后由用户手动调分
+            graded_by_pid[prob.id] = (raw_ans, False, [], None)
             continue
         if not raw_ans.strip():
-            graded_by_pid[prob.id] = ("", False, [])
+            graded_by_pid[prob.id] = ("", False, [], None)
             continue
         outcome = await grade_problem_answer(prob, raw_ans, allow_llm=not is_guest)
-        graded_by_pid[prob.id] = (raw_ans, outcome.is_correct, list(outcome.warnings))
+        graded_by_pid[prob.id] = (raw_ans, outcome.is_correct, list(outcome.warnings), outcome)
         for w in outcome.warnings:
             if w not in all_warnings:
                 all_warnings.append(w)
@@ -925,7 +925,7 @@ async def submit_exam_round(
     ).all()
 
     for item, prob in live_rows:
-        user_ans, is_correct, _ = graded_by_pid.get(prob.id, ("", False, []))
+        user_ans, is_correct, _, outcome = graded_by_pid.get(prob.id, ("", False, [], None))
         item.user_answer = user_ans
         item.is_correct = is_correct
         item.answered_at = now_utc
@@ -936,6 +936,10 @@ async def submit_exam_round(
                 user_id=user_id,
                 user_answer=user_ans,
                 is_correct=is_correct,
+                result_score=outcome.result_score if outcome is not None else None,
+                quality_score=outcome.quality_score if outcome is not None else None,
+                judge_points=outcome.judge_points if outcome is not None else None,
+                judge_mode=outcome.judge_mode if outcome is not None else None,
                 ai_explanation=prob.explanation,
                 difficulty_layer=prob.difficulty_layer,
             )

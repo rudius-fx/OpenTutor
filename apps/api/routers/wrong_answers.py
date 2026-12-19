@@ -148,6 +148,10 @@ async def retry_wrong_answer(
             user_id=user.id,
             user_answer=body.user_answer,
             is_correct=is_correct,
+            result_score=grade_outcome.result_score,
+            quality_score=grade_outcome.quality_score,
+            judge_points=grade_outcome.judge_points,
+            judge_mode=grade_outcome.judge_mode,
             ai_explanation=final_explanation,
             difficulty_layer=problem.difficulty_layer,
         )

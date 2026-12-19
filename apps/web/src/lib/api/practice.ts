@@ -260,12 +260,23 @@ export interface QuizRoundAbandonResult {
   status: QuizRoundStatus;
 }
 
+export interface JudgePoint {
+  id: string;
+  label: string;
+  hit: boolean;
+  note?: string;
+}
+
 export interface AnswerResult {
   is_correct: boolean;
   correct_answer: string | null;
   explanation: string | null;
   explanation_cached?: boolean | null;
   grading_feedback?: string | null;
+  result_score?: number | null;
+  quality_score?: number | null;
+  judge_points?: JudgePoint[] | null;
+  judge_mode?: string | null;
   prerequisite_gaps?: PrerequisiteGap[] | null;
   round_progress?: QuizRoundProgress | null;
   warnings?: string[];

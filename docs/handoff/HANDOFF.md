@@ -5,7 +5,7 @@
 > **不在本文的东西**：部署发版 → `docs/ops/DEPLOY.md`；三层信息架构 → `docs/design/INFORMATION-ARCHITECTURE.md`；规则 vs LLM 边界 → `docs/design/rule-vs-llm-boundary.md`；
 > 概念驱动调度 → `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；历史快照与逐提交证据 → `docs/plans/HANDOFF-archive-2026-12.md`；
 > 所有文档的时效台账 → `docs/README.md`。
-> **最后核对 2026-12-19**：M1a–M1d（`v0.10.0`–`v0.13.0`）、三层信息架构与 LOOM 合并（`v0.14.0`–`v0.14.2`）、独立题库模块（`v0.15.0`）、模拟考试与考后一键重排（`v0.16.0`）、试卷模板/试卷库/仿真考场（`v0.17.0`–`v0.17.1`）、D17 闪卡按知识点配（`v0.18.0`）、D7 高风险同步待审卡片与右侧抽屉（`v0.19.0`–`v0.19.7`）、访客免密访问与开放课程（`v0.20.0`）、题库页多维组合练习模式（`v0.21.0`–`v0.21.1`），以及 **P3 前后端统一题型注册表（`v0.22.0`）** 已全部落地。
+> **最后核对 2026-12-19**：M1a–M1d（`v0.10.0`–`v0.13.0`）、三层信息架构与 LOOM 合并（`v0.14.0`–`v0.14.2`）、独立题库模块（`v0.15.0`）、模拟考试与考后一键重排（`v0.16.0`）、试卷模板/试卷库/仿真考场（`v0.17.0`–`v0.17.1`）、D17 闪卡按知识点配（`v0.18.0`）、D7 高风险同步待审卡片与右侧抽屉（`v0.19.0`–`v0.19.7`）、访客免密访问与开放课程（`v0.20.0`）、题库页多维组合练习模式（`v0.21.0`–`v0.21.1`）、P3 前后端统一题型注册表（`v0.22.0`），以及 **P2 评分模型、结构化 Rubric 判分与计算题支持（`v0.23.0`）** 已全部落地。
 
 ## 0. 一句话现状
 
@@ -15,7 +15,7 @@
 能跑通：上传/导入 → 出题 → 答题 → FSRS 排期 → 统计 → 今日队列（首页第一屏）
 已修好：题目级 FSRS（problem_srs），4 道题 = 4 条独立记忆状态
 已接通：GET /api/today 读双轨 + 概念驱动调度 M1a–M1d + 三层 IA/LOOM 合并 + 独立题库（/course/[id]/bank）+ 模拟考试与试卷库（/course/[id]/exam）+ 闪卡按知识点配（D17）+ 高风险同步待审卡片与抽屉（D7）+ 访客免密访问开放课程与零 LLM 做卷（v0.20.0）
-还没做：结构化判分（P2）、输入扩展（P6）、本地代码练习插件（P5）
+还没做：输入扩展（P6）、掌握度口径与出题约束（P7）、本地代码练习插件（P5）
 ```
 
 ## 1. 仓库关系（先搞清楚，否则一定推错地方）
@@ -165,7 +165,7 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 
 ## 5. 待办（按优先级，直接可开工）
 
-**P2（2 天）评分模型 + 结构化判分（M4 / A5 / D4）**：`PracticeResult` 加 `result_score` / `quality_score` / `judge_points` / `judge_mode`；判分器输出固定 schema、`temperature=0`、**逐条打勾**（`{points:[{id,hit,note}], result_score, quality_score, feedback}`）—— 逐条打勾是「同一答案两次判分不同」的唯一有效解药。
+**P2（✅ 已于 v0.23.0 完成）评分模型 + 结构化判分（M4 / A5 / D4）**：✅ `PracticeResult` 新增 4 个可空列（`result_score` / `quality_score` / `judge_points` / `judge_mode`，SQLite revision 推进至 `sqlite_20261219_01`）；✅ 全量 5 个 LLM 客户端透传 `temperature=0.0`；✅ 新增 `services/diagnosis/structured_grader.py`（逐条打勾 + `hit_ratio >= 0.8` 确定性收敛 + 旧 JSON 格式平滑回退）；✅ 注册 `calculation` 计算题型（`calc`/`计算`/`计算题` 别名、数值快路径 + 结构化判分、访客模式零 LLM 禁用）；✅ 前端 `QuizResult` 展示得分徽章与逐条 ✓/✗ 判分要点清单。
 
 **P3（✅ 已于 v0.22.0 完成）题型注册表（M3）**：✅ 后端已建立 `apps/api/services/practice/question_types/`（统一规格/别名/判分器/耗时估算/准入判断），收口 `grading.py`、`quiz_rounds.py`、`question_bank.py`、`exam_papers.py`、`exam_service.py`、`quiz_submission.py`、`queue_builder.py`、`concept_queue.py`；✅ 前端已扩展 `lib/question-types.ts` 并抽离统一 `QuestionInputRenderer`，重构 `quiz-view.tsx`、`bank-practice-runner.tsx` 与 `bank-practice-setup-dialog.tsx`。
 

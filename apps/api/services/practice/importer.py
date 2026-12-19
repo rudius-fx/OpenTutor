@@ -103,12 +103,13 @@ _QUESTION_TYPE_ALIASES: dict[str, str] = {
     "free_response": "free_response",
     "open": "free_response",
     "essay": "free_response",
-    "calculation": "free_response",
+    "calculation": "calculation",
+    "calc": "calculation",
     "proof": "free_response",
     "解答": "free_response",
     "解答题": "free_response",
-    "计算": "free_response",
-    "计算题": "free_response",
+    "计算": "calculation",
+    "计算题": "calculation",
     "证明": "free_response",
     "证明题": "free_response",
     "主观题": "free_response",
@@ -138,7 +139,7 @@ Strict rules:
    - For programming problems with reference code / solution outline, set "question_type": "coding", put only the problem statement in "question", put the reference code in "correct_answer", and put the solution outline/notes in "explanation".
    - For code-output reading problems with a concrete output value (e.g. "分析以下代码的输出结果" -> 1), set "question_type": "short_answer", put the exact output in "correct_answer", and put the full trace analysis in "explanation".
    - If a question truly has no explanation in the input, set "explanation": null.
-6. Allowed question_type: mc, select_all, tf, fill_blank, short_answer, matching, coding, free_response.
+6. Allowed question_type: mc, select_all, tf, fill_blank, short_answer, matching, calculation, coding, free_response.
    - For mc/select_all, provide "options" as {"A": "...", "B": "...", ...} and "correct_answer" as option key(s) like "C" or "A,C".
    - For tf, set "correct_answer" to "True" or "False".
 7. For EACH question, provide 1-3 concise, clean canonical domain concepts in "knowledge_points" (e.g. ["标识符", "命名规则"], ["指针与数组"], ["字符串结束符"], ["while循环"], ["文件操作"]). NEVER put sentence fragments ("有定义", "的值为") or string literals ("%d\\n", "ex16_1.dat") in "knowledge_points".
@@ -746,7 +747,7 @@ def _normalize_single_item(
             if normalized_tf not in {"True", "False"}:
                 return None, ImportParseFailure(index=index, reason="True/false question requires True or False answer.", snippet=snippet)
             answer = normalized_tf
-    elif qtype in {"short_answer", "fill_blank", "matching"}:
+    elif qtype in {"short_answer", "fill_blank", "matching", "calculation"}:
         if qtype == "matching" and (not options or len(options) < 2):
             return None, ImportParseFailure(index=index, reason="Matching question requires at least 2 options.", snippet=snippet)
         if answer is None and not allow_missing_answer:

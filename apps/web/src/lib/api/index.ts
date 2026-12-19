@@ -140,6 +140,7 @@ export type {
   ExtractQuizResult,
   QuizNodeFailure,
   GeneratedAssetBatchSummary,
+  JudgePoint,
   AnswerResult,
   QuizRoundKind,
   QuizRoundStatus,

@@ -1,6 +1,6 @@
 "use client";
 
-import { Sparkles } from "lucide-react";
+import { CheckCircle2, Sparkles, XCircle } from "lucide-react";
 import { useT } from "@/lib/i18n-context";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -45,12 +45,51 @@ export function QuizResult({
       ? `${t("quiz.correctAnswerLabel")} ${hasShortBadgeAnswer ? result.correct_answer.toUpperCase() : result.correct_answer}`
       : t("quiz.feedbackUnavailable");
 
+  const hasJudgePoints = Boolean(result.judge_points && result.judge_points.length > 0);
+  const scorePercent =
+    typeof result.result_score === "number" && Number.isFinite(result.result_score)
+      ? Math.round(result.result_score * 100)
+      : null;
+
   return (
     <>
       <div className="space-y-2 pt-1" aria-live="assertive">
-        <Badge variant={result.is_correct ? "default" : "destructive"}>
-          {badgeText}
-        </Badge>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge variant={result.is_correct ? "default" : "destructive"}>
+            {badgeText}
+          </Badge>
+          {hasJudgePoints && scorePercent !== null ? (
+            <Badge variant="secondary" data-testid="quiz-score-badge">
+              {t("quiz.scoreLabel")} {scorePercent}%
+            </Badge>
+          ) : null}
+        </div>
+
+        {hasJudgePoints && result.judge_points ? (
+          <div
+            className="rounded-xl border border-border/60 bg-muted/20 px-3 py-2 text-xs space-y-1.5"
+            data-testid="quiz-judge-points"
+          >
+            <p className="font-medium text-foreground">{t("quiz.judgePointsTitle")}</p>
+            <ul className="space-y-1">
+              {result.judge_points.map((pt) => (
+                <li key={pt.id} className="flex items-start gap-1.5 leading-relaxed">
+                  {pt.hit ? (
+                    <CheckCircle2 className="size-3.5 mt-0.5 shrink-0 text-green-600 dark:text-green-400" />
+                  ) : (
+                    <XCircle className="size-3.5 mt-0.5 shrink-0 text-destructive" />
+                  )}
+                  <div className="min-w-0">
+                    <span className="font-medium text-foreground">{pt.label}</span>
+                    {pt.note ? (
+                      <span className="text-muted-foreground ml-1.5">— {pt.note}</span>
+                    ) : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
 
         {result.grading_feedback ? (
           <div

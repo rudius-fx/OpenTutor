@@ -14,6 +14,8 @@ describe("question-types registry", () => {
     expect(normalizeQuestionType("true_false")).toBe("tf");
     expect(normalizeQuestionType("TRUE_FALSE")).toBe("tf");
     expect(normalizeQuestionType("code_external")).toBe("coding");
+    expect(normalizeQuestionType("calc")).toBe("calculation");
+    expect(normalizeQuestionType("CALC")).toBe("calculation");
     expect(normalizeQuestionType("mc")).toBe("mc");
     expect(normalizeQuestionType("")).toBe("unknown");
     expect(normalizeQuestionType("custom_type")).toBe("custom_type");
@@ -21,10 +23,13 @@ describe("question-types registry", () => {
 
   it("returns localized labels and guest practice eligibility", () => {
     expect(getQuestionTypeLabel("code_external", t)).toBe("questionType.coding");
+    expect(getQuestionTypeLabel("calc", t)).toBe("questionType.calculation");
     expect(getQuestionTypeLabel("true_false", t)).toBe("questionType.tf");
     expect(getQuestionTypeLabel(null, t)).toBe("questionType.unknown");
 
     expect(getQuestionTypeConfig("mc").guestPracticeAllowed).toBe(true);
+    expect(getQuestionTypeConfig("calculation").guestPracticeAllowed).toBe(false);
+    expect(getQuestionTypeConfig("calculation").inputKind).toBe("multiline");
     expect(getQuestionTypeConfig("coding").guestPracticeAllowed).toBe(false);
     expect(getQuestionTypeConfig("code_external").guestPracticeAllowed).toBe(false);
     expect(getQuestionTypeConfig("free_response").guestPracticeAllowed).toBe(false);
