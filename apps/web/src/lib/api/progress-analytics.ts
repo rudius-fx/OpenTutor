@@ -171,9 +171,16 @@ export interface NextActionResponse {
   queue_ready: boolean;
 }
 
-export async function listAgentTasks(courseId?: string): Promise<AgentTask[]> {
-  const query = courseId ? `?course_id=${courseId}` : "";
-  return request(`/tasks${query}`);
+export async function listAgentTasks(courseId?: string, limit?: number): Promise<AgentTask[]> {
+  const params = new URLSearchParams();
+  if (courseId) params.set("course_id", courseId);
+  if (limit != null) params.set("limit", String(limit));
+  const query = params.toString();
+  return request(`/tasks${query ? `?${query}` : ""}`);
+}
+
+export async function cancelAgentTask(taskId: string): Promise<AgentTask> {
+  return request(`/tasks/${taskId}/cancel`, { method: "POST" });
 }
 
 export async function submitAgentTask(body: {

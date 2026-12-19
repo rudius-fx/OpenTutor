@@ -10,11 +10,16 @@ import {
   getQuizImportJob,
   importQuizFile,
   importQuizProblems,
+  listUploadedSources,
   startQuizFileImportJob,
   startQuizImportJob,
+  startQuizSourceImportJob,
+  uploadFileChunked,
   type ImportJobStatusResponse,
   type ImportProblemsResult,
+  type UploadedSourceInfo,
 } from "@/lib/api";
+import { notifyTaskCenterUpdated } from "@/components/shell/task-center-drawer";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -37,6 +42,12 @@ interface QuizImportDialogProps {
 
 const POLL_INTERVAL_MS = 2000;
 const MAX_POLL_RETRIES = 8;
+const CHUNKED_THRESHOLD_BYTES = 4 * 1024 * 1024;
+
+function needsChunkedUpload(file: File | null): boolean {
+  if (!file) return false;
+  return file.size > CHUNKED_THRESHOLD_BYTES || file.name.toLowerCase().endsWith(".pdf");
+}
 
 function jobStorageKey(courseId: string): string {
   return `opentutor:import-job:${courseId}`;
@@ -98,8 +109,21 @@ export function QuizImportDialog({
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [preview, setPreview] = useState<ImportProblemsResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [uploadedSources, setUploadedSources] = useState<UploadedSourceInfo[]>([]);
+  const [selectedSource, setSelectedSource] = useState<UploadedSourceInfo | null>(null);
+  const [uploadingChunks, setUploadingChunks] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{
+    percent: number;
+    uploadedChunks: number;
+    totalChunks: number;
+  } | null>(null);
+  const [pageStart, setPageStart] = useState("1");
+  const [pageEnd, setPageEnd] = useState("");
+  const [maxPages, setMaxPages] = useState("30");
+  const [useVisionOcr, setUseVisionOcr] = useState(false);
 
   const startingRef = useRef(false);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   const activeJobIdRef = useRef<string | null>(null);
   activeJobIdRef.current = activeJobId;
 
@@ -135,7 +159,30 @@ export function QuizImportDialog({
     setReconnectAttempt(0);
     setPreview(null);
     setError(null);
+    setSelectedSource(null);
+    setUploadedSources([]);
+    setUploadingChunks(false);
+    setUploadProgress(null);
   }, [courseId]);
+
+  // 仅在切换到“文件上传”标签且弹窗打开时，惰性拉取已上传大文件列表供复用
+  useEffect(() => {
+    if (!open || mode !== "file") return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const list = await listUploadedSources(courseId);
+        if (!cancelled) {
+          setUploadedSources(Array.isArray(list) ? list : []);
+        }
+      } catch {
+        // 静默回退，不影响基础导入流程
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, mode, courseId]);
 
   // 弹窗打开时从 sessionStorage 自动恢复未消费的解析任务
   useEffect(() => {
@@ -254,16 +301,58 @@ export function QuizImportDialog({
     onOpenChange(nextOpen);
   };
 
-  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+  const applySelectedSource = useCallback((src: UploadedSourceInfo | null) => {
+    setSelectedSource(src);
+    if (src?.pdf_info) {
+      const total = src.pdf_info.page_count || 0;
+      const cap = 30;
+      setPageStart("1");
+      setMaxPages(String(cap));
+      setPageEnd(total > 0 ? String(Math.min(total, cap)) : "");
+      setUseVisionOcr(Boolean(src.pdf_info.is_scanned));
+    } else {
+      setPageStart("1");
+      setPageEnd("");
+      setMaxPages("30");
+      setUseVisionOcr(false);
+    }
+  }, []);
+
+  const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0] ?? null;
     setSelectedFile(file);
+    applySelectedSource(null);
     resetPreviewAndError(true);
+
+    if (file && needsChunkedUpload(file)) {
+      uploadAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      uploadAbortRef.current = ctrl;
+      setUploadingChunks(true);
+      setUploadProgress({ percent: 0, uploadedChunks: 0, totalChunks: 1 });
+      try {
+        const uploaded = await uploadFileChunked(courseId, file, {
+          signal: ctrl.signal,
+          onProgress: (p) => setUploadProgress(p),
+        });
+        applySelectedSource(uploaded);
+        setUploadedSources((prev) => [uploaded, ...prev.filter((s) => s.source_id !== uploaded.source_id)]);
+      } catch (err) {
+        if (!(err instanceof DOMException && err.name === "AbortError")) {
+          setError((err as Error).message || t("quiz.import.chunkUploadFailed"));
+        }
+      } finally {
+        setUploadingChunks(false);
+        setUploadProgress(null);
+        uploadAbortRef.current = null;
+      }
+    }
   };
 
   const parserBadgeLabel = (parserUsed?: string): string | null => {
     if (!parserUsed) return null;
     if (parserUsed === "llm") return t("quiz.import.parserLlm");
-    if (parserUsed === "vlm") return t("quiz.import.parserVlm");
+    if (parserUsed === "vlm" || parserUsed === "vision_pdf_ocr") return t("quiz.import.parserVlm");
     if (parserUsed === "xlsx") return t("quiz.import.parserXlsx");
     if (parserUsed === "apkg") return t("quiz.import.parserApkg");
     if (parserUsed === "rules_fallback") return t("quiz.import.parserFallback");
@@ -272,13 +361,13 @@ export function QuizImportDialog({
   };
 
   const startAsyncPreview = async () => {
-    if (startingRef.current || parsing || committing) return;
+    if (startingRef.current || parsing || committing || uploadingChunks) return;
     setError(null);
     if (mode === "text" && !rawText.trim()) {
       setError(t("quiz.import.emptyText"));
       return;
     }
-    if (mode === "file" && !selectedFile) {
+    if (mode === "file" && !selectedFile && !selectedSource) {
       setError(t("quiz.import.emptyFile"));
       return;
     }
@@ -291,29 +380,50 @@ export function QuizImportDialog({
     setParsing(true);
     setReconnectAttempt(0);
     try {
-      const job =
-        mode === "file" && selectedFile
-          ? await startQuizFileImportJob(courseId, selectedFile, {
-              contentNodeId,
-              assignmentMode,
-              skipDuplicates,
-              checkCoverage,
-              useLlmParser: aiActionsEnabled && useLlmParser,
-              autoCompleteSolutions: effectiveAutoComplete,
-            })
-          : await startQuizImportJob({
-              course_id: courseId,
-              content_node_id: contentNodeId ?? null,
-              assignment_mode: assignmentMode,
-              raw_text: rawText,
-              format: "auto",
-              skip_duplicates: skipDuplicates,
-              dry_run: true,
-              check_coverage: checkCoverage,
-              use_llm_parser: aiActionsEnabled && useLlmParser,
-              auto_complete_solutions: effectiveAutoComplete,
-            });
+      let job: ImportJobStatusResponse;
+      if (mode === "file" && selectedSource) {
+        const parsedStart = pageStart.trim() ? Number.parseInt(pageStart.trim(), 10) : null;
+        const parsedEnd = pageEnd.trim() ? Number.parseInt(pageEnd.trim(), 10) : null;
+        const parsedMax = Math.max(1, Math.min(100, Number.parseInt(maxPages.trim() || "30", 10) || 30));
+        job = await startQuizSourceImportJob({
+          course_id: courseId,
+          source_id: selectedSource.source_id,
+          content_node_id: contentNodeId ?? null,
+          assignment_mode: assignmentMode,
+          skip_duplicates: skipDuplicates,
+          check_coverage: checkCoverage,
+          use_llm_parser: aiActionsEnabled && useLlmParser,
+          auto_complete_solutions: effectiveAutoComplete,
+          page_start: Number.isFinite(parsedStart as number) ? parsedStart : null,
+          page_end: Number.isFinite(parsedEnd as number) ? parsedEnd : null,
+          max_pages: parsedMax,
+          use_vision_ocr: useVisionOcr,
+        });
+      } else if (mode === "file" && selectedFile) {
+        job = await startQuizFileImportJob(courseId, selectedFile, {
+          contentNodeId,
+          assignmentMode,
+          skipDuplicates,
+          checkCoverage,
+          useLlmParser: aiActionsEnabled && useLlmParser,
+          autoCompleteSolutions: effectiveAutoComplete,
+        });
+      } else {
+        job = await startQuizImportJob({
+          course_id: courseId,
+          content_node_id: contentNodeId ?? null,
+          assignment_mode: assignmentMode,
+          raw_text: rawText,
+          format: "auto",
+          skip_duplicates: skipDuplicates,
+          dry_run: true,
+          check_coverage: checkCoverage,
+          use_llm_parser: aiActionsEnabled && useLlmParser,
+          auto_complete_solutions: effectiveAutoComplete,
+        });
+      }
 
+      notifyTaskCenterUpdated();
       setJobStatus(job);
       if (job.status === "completed" && job.result) {
         writeStoredJobId(courseId, null);
@@ -455,7 +565,11 @@ export function QuizImportDialog({
     }
   };
 
-  const busy = parsing || committing;
+  const busy = parsing || committing || uploadingChunks;
+  const mustPreviewFirst =
+    mode === "file" &&
+    preview === null &&
+    (Boolean(selectedSource) || needsChunkedUpload(selectedFile));
   const totalChunks = jobStatus?.total_chunks ?? 0;
   const completedChunks = jobStatus?.completed_chunks ?? 0;
   const failedChunks = jobStatus?.failed_chunks ?? 0;
@@ -518,18 +632,140 @@ export function QuizImportDialog({
               data-testid="quiz-import-textarea"
             />
           ) : (
-            <div className="rounded-lg border border-dashed border-border p-5 text-center space-y-2 bg-muted/20">
-              <input
-                type="file"
-                disabled={busy}
-                accept=".txt,.md,.markdown,.json,.csv,.docx,.pdf,.xlsx,.apkg,.png,.jpg,.jpeg,.webp"
-                onChange={handleFileChange}
-                className="text-xs file:mr-3 file:rounded-md file:border-0 file:bg-primary/10 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-primary hover:file:bg-primary/20"
-                data-testid="quiz-import-file-input"
-              />
-              <p className="text-[11px] text-muted-foreground">
-                {selectedFile ? selectedFile.name : t("quiz.import.fileHint")}
-              </p>
+            <div className="space-y-3">
+              <div className="rounded-lg border border-dashed border-border p-5 text-center space-y-2 bg-muted/20">
+                <input
+                  type="file"
+                  disabled={busy}
+                  accept=".txt,.md,.markdown,.json,.csv,.docx,.pdf,.xlsx,.apkg,.png,.jpg,.jpeg,.webp"
+                  onChange={(e) => void handleFileChange(e)}
+                  className="text-xs file:mr-3 file:rounded-md file:border-0 file:bg-primary/10 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-primary hover:file:bg-primary/20"
+                  data-testid="quiz-import-file-input"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  {selectedSource
+                    ? `${selectedSource.filename} (${(selectedSource.size_bytes / (1024 * 1024)).toFixed(1)} MB)`
+                    : selectedFile
+                      ? selectedFile.name
+                      : t("quiz.import.fileHint")}
+                </p>
+              </div>
+
+              {uploadedSources.length > 0 && (
+                <div className="flex items-center gap-2 text-xs">
+                  <label className="text-muted-foreground shrink-0">
+                    {t("quiz.import.reuseUploadedSource")}
+                  </label>
+                  <select
+                    disabled={busy}
+                    value={selectedSource?.source_id ?? ""}
+                    onChange={(e) => {
+                      const picked =
+                        uploadedSources.find((s) => s.source_id === e.target.value) ?? null;
+                      setSelectedFile(null);
+                      applySelectedSource(picked);
+                      resetPreviewAndError(true);
+                    }}
+                    className="flex-1 rounded-md border border-border bg-background px-2 py-1 text-xs"
+                  >
+                    <option value="">{t("quiz.import.selectUploadedPlaceholder")}</option>
+                    {uploadedSources.map((src) => (
+                      <option key={src.source_id} value={src.source_id}>
+                        {src.filename} ({(src.size_bytes / (1024 * 1024)).toFixed(1)} MB
+                        {src.pdf_info ? ` · ${src.pdf_info.page_count}p` : ""})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {uploadingChunks && uploadProgress && (
+                <div className="rounded-xl border border-brand/30 bg-brand/5 p-3 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 font-medium">
+                      <Loader2 className="size-3.5 animate-spin text-brand" />
+                      {t("quiz.import.chunkUploading")
+                        .replace("{uploaded}", String(uploadProgress.uploadedChunks))
+                        .replace("{total}", String(uploadProgress.totalChunks))}
+                    </span>
+                    <span className="text-muted-foreground">{uploadProgress.percent}%</span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                    <div
+                      className="h-full bg-brand transition-all duration-200"
+                      style={{ width: `${uploadProgress.percent}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {selectedSource?.ext === ".pdf" && selectedSource.pdf_info && (
+                <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">
+                      {selectedSource.pdf_info.is_scanned
+                        ? t("quiz.import.scannedPdfDetected").replace(
+                            "{pages}",
+                            String(selectedSource.pdf_info.page_count),
+                          )
+                        : t("quiz.import.textPdfDetected").replace(
+                            "{pages}",
+                            String(selectedSource.pdf_info.page_count),
+                          )}
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        checked={useVisionOcr}
+                        disabled={busy}
+                        onChange={(e) => setUseVisionOcr(e.target.checked)}
+                      />
+                      {t("quiz.import.useVisionOcr")}
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-muted-foreground">{t("quiz.import.pageStart")}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={selectedSource.pdf_info.page_count || 9999}
+                        value={pageStart}
+                        disabled={busy}
+                        onChange={(e) => setPageStart(e.target.value)}
+                        className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-muted-foreground">{t("quiz.import.pageEnd")}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={selectedSource.pdf_info.page_count || 9999}
+                        value={pageEnd}
+                        disabled={busy}
+                        onChange={(e) => setPageEnd(e.target.value)}
+                        className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-muted-foreground">{t("quiz.import.maxPagesCap")}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={maxPages}
+                        disabled={busy}
+                        onChange={(e) => setMaxPages(e.target.value)}
+                        className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs"
+                      />
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("quiz.import.pdfBatchHint")}
+                  </p>
+                </div>
+              )}
             </div>
           )}
 
@@ -779,7 +1015,12 @@ export function QuizImportDialog({
           <Button
             type="button"
             size="sm"
-            disabled={busy || (preview !== null && (preview.preview_items?.length ?? 0) === 0)}
+            disabled={
+              busy ||
+              mustPreviewFirst ||
+              (preview !== null && (preview.preview_items?.length ?? 0) === 0)
+            }
+            title={mustPreviewFirst ? t("quiz.import.previewRequiredHint") : undefined}
             data-testid="quiz-import-confirm-btn"
             onClick={() => void runConfirmImport()}
           >

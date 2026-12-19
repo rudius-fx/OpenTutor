@@ -20,6 +20,7 @@ from schemas.quiz import (
     ImportJobStatusResponse,
     ImportProblemsRequest,
     ImportProblemsResponse,
+    ImportSourceJobRequest,
     ReconcileChaptersRequest,
     ReconcileChaptersResponse,
 )
@@ -30,6 +31,7 @@ from services.practice.explanation_service import complete_course_missing_soluti
 from services.practice.import_jobs import (
     cancel_import_job,
     create_import_job,
+    create_source_import_job,
     get_import_job,
     serialize_import_result as _serialize_import_result,
 )
@@ -203,6 +205,38 @@ async def start_import_file_job(
         filename=file.filename,
         image_payload=extracted.image_payload,
         pre_warnings=extracted.warnings,
+    )
+
+
+@router.post(
+    "/import-jobs/from-source",
+    response_model=ImportJobStatusResponse,
+    summary="Start async import preview job from an uploaded source",
+    description="Create a background parsing preview job from a chunked-uploaded source (supports text PDF page range and scanned PDF VLM OCR).",
+)
+async def start_import_source_job(
+    body: ImportSourceJobRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_or_404(db, body.course_id, user_id=user.id)
+    return await create_source_import_job(
+        db,
+        user_id=user.id,
+        course_id=body.course_id,
+        source_id=body.source_id,
+        content_node_id=body.content_node_id,
+        assignment_mode=body.assignment_mode,
+        skip_duplicates=body.skip_duplicates,
+        check_coverage=body.check_coverage,
+        use_llm_parser=body.use_llm_parser,
+        auto_complete_solutions=body.auto_complete_solutions,
+        source_priority=body.source_priority,
+        source_label=body.source_label,
+        page_start=body.page_start,
+        page_end=body.page_end,
+        max_pages=body.max_pages,
+        use_vision_ocr=body.use_vision_ocr,
     )
 
 

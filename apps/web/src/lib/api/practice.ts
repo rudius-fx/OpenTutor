@@ -2,6 +2,7 @@ import { apiFetch } from "./fetch";
 import { parseApiError, request } from "./client";
 
 import type { GeneratedBatchSummaryBase, JsonObject, SavedGeneratedAsset } from "./client";
+import type { SourcePriority } from "./question-bank";
 import type { components } from "./schema";
 
 // ── Wrong Answers ──
@@ -496,6 +497,37 @@ export async function getQuizImportJob(
     method: "GET",
     timeoutMs: 15_000,
     signal,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export interface ImportSourceJobPayload {
+  course_id: string;
+  source_id: string;
+  content_node_id?: string | null;
+  assignment_mode?: ChapterAssignmentMode;
+  skip_duplicates?: boolean;
+  check_coverage?: boolean;
+  use_llm_parser?: boolean;
+  auto_complete_solutions?: boolean;
+  source_priority?: SourcePriority;
+  source_label?: string | null;
+  page_start?: number | null;
+  page_end?: number | null;
+  max_pages?: number;
+  use_vision_ocr?: boolean;
+}
+
+export async function startQuizSourceImportJob(
+  payload: ImportSourceJobPayload,
+): Promise<ImportJobStatusResponse> {
+  const res = await apiFetch("/quiz/import-jobs/from-source", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    timeoutMs: 30_000,
   });
   if (!res.ok) {
     throw await parseApiError(res);

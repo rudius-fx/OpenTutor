@@ -233,6 +233,27 @@ async def _background_import_canvas_quizzes(
 
 async def _background_embed(course_id: uuid.UUID, job_id: uuid.UUID, user_id: uuid.UUID | None = None):
     """Fire-and-forget: compute embeddings + auto-generate assets in parallel."""
+    center_task_id: uuid.UUID | None = None
+    if user_id is not None:
+        try:
+            from services.task_center import create_center_task
+
+            async with async_session() as task_db:
+                task_row = await create_center_task(
+                    task_db,
+                    user_id=user_id,
+                    course_id=course_id,
+                    task_type="content_ingest",
+                    title="资料入库与向量索引",
+                    summary="正在后台计算向量索引与预热学习资料...",
+                    metadata_json={
+                        "ingestion_job_id": str(job_id),
+                        "action_url": f"/course/{course_id}",
+                    },
+                )
+                center_task_id = task_row.id
+        except Exception:
+            logger.debug("Task center tracking skipped for content_ingest job %s", job_id, exc_info=True)
 
     async def _do_embed():
         from services.embedding.content import embed_course_content
@@ -275,6 +296,16 @@ async def _background_embed(course_id: uuid.UUID, job_id: uuid.UUID, user_id: uu
             raise results[0]
         if isinstance(results[1], Exception):
             logger.debug("Auto-generate failed (non-critical): %s", results[1])
+        if center_task_id is not None:
+            from services.task_center import finish_center_task
+
+            await finish_center_task(
+                center_task_id,
+                status="completed",
+                summary="资料入库与向量索引完成",
+                action_url=f"/course/{course_id}",
+                action_label="查看课程",
+            )
     except (SQLAlchemyError, AppError, OSError, ValueError) as e:
         try:
             async with async_session() as db:
@@ -291,6 +322,16 @@ async def _background_embed(course_id: uuid.UUID, job_id: uuid.UUID, user_id: uu
                     await db.commit()
         except SQLAlchemyError:
             logger.exception("Failed to persist embedding failure for job %s", job_id)
+        if center_task_id is not None:
+            from services.task_center import finish_center_task
+
+            await finish_center_task(
+                center_task_id,
+                status="failed",
+                summary=f"资料入库索引失败：{e}",
+                error_message=str(e),
+                action_url=f"/course/{course_id}",
+            )
         logger.exception("Background embedding failed for job %s", job_id)
 
 
