@@ -7,6 +7,7 @@ import {
   batchArchiveProblems,
   extractQuiz,
   getActiveQuizRound,
+  getProblemCode,
   getProblemDetail,
   listPastQuizRounds,
   listProblems,
@@ -28,6 +29,7 @@ vi.mock("@/lib/api", () => ({
   listPastQuizRounds: vi.fn(),
   abandonQuizRound: vi.fn(),
   getProblemDetail: vi.fn(),
+  getProblemCode: vi.fn(),
   updateProblem: vi.fn(),
   archiveProblem: vi.fn(),
   batchArchiveProblems: vi.fn(),
@@ -624,5 +626,67 @@ describe("QuizView", () => {
       expect(batchArchiveProblems).toHaveBeenCalledWith(["p1"]);
     });
     expect(await screen.findByText("2 + 2 = ?")).toBeInTheDocument();
+  });
+
+  it("fetches problem code and submits coding answer with pasted local execution evidence", async () => {
+    vi.mocked(listProblems).mockResolvedValueOnce([
+      {
+        id: "code-1",
+        question_type: "coding",
+        question: "Write `add(a, b)` in Python.",
+        options: null,
+        order_index: 0,
+      },
+    ]);
+    vi.mocked(getProblemCode).mockResolvedValueOnce({
+      problem_id: "code-1",
+      code: "CD-XYZ123",
+    });
+    vi.mocked(submitAnswer).mockResolvedValueOnce({
+      is_correct: true,
+      correct_answer: "def add(a, b): return a + b",
+      explanation: "Return sum",
+      result_score: 1.0,
+      quality_score: 1.0,
+      judge_mode: "local_execution",
+    } as AnswerResult);
+
+    const user = userEvent.setup();
+    render(<QuizView courseId="test" />);
+
+    expect(await screen.findByTestId("quiz-local-coding-bar")).toBeInTheDocument();
+
+    // 1. 获取题号并显示 otp do CD-XYZ123
+    await user.click(screen.getByTestId("quiz-copy-problem-code-btn"));
+    expect(await screen.findByTestId("quiz-problem-code-badge")).toHaveTextContent("otp do CD-XYZ123");
+    expect(getProblemCode).toHaveBeenCalledWith("code-1");
+
+    // 2. 填写代码并展开粘贴本地测试结果面板提交
+    const answerBox = screen.getByRole("textbox");
+    await user.type(answerBox, "def add(a, b): return a + b");
+    await user.click(screen.getByTestId("quiz-toggle-paste-evidence-btn"));
+    await user.type(screen.getByTestId("quiz-evidence-passed-input"), "3");
+    await user.type(screen.getByTestId("quiz-evidence-total-input"), "3");
+    await user.type(screen.getByTestId("quiz-evidence-stdout-input"), "3 passed");
+    await user.click(screen.getByTestId("quiz-submit-with-evidence-btn"));
+
+    await waitFor(() => {
+      expect(submitAnswer).toHaveBeenCalledWith(
+        "code-1",
+        "def add(a, b): return a + b",
+        expect.any(Number),
+        undefined,
+        {
+          executionEvidence: {
+            source: "web_paste",
+            runner: "manual",
+            passed: 3,
+            total: 3,
+            exit_code: 0,
+            stdout: "3 passed",
+          },
+        },
+      );
+    });
   });
 });

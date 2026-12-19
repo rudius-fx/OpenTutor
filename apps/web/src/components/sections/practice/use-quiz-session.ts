@@ -12,6 +12,7 @@ import {
   extractQuiz,
   generateProblemExplanation,
   getActiveQuizRound,
+  getProblemCode,
   getProblemDetail,
   listPastQuizRounds,
   listProblems,
@@ -21,6 +22,7 @@ import {
   updateProblemCoverage,
   type AnswerResult,
   type CoverageFilterStatus,
+  type ExecutionEvidencePayload,
   type ProblemSourceCategory,
   type ProblemSrsAction,
   type QuizProblem,
@@ -117,6 +119,8 @@ export function useQuizSession({
   const [completingSolutions, setCompletingSolutions] = useState(false);
   const [revealedDetail, setRevealedDetail] = useState<QuizProblemDetail | null>(null);
   const [revealingDetail, setRevealingDetail] = useState(false);
+  const [problemCodes, setProblemCodes] = useState<Record<string, string>>({});
+  const [loadingProblemCodeId, setLoadingProblemCodeId] = useState<string | null>(null);
 
   // 编辑 / 删除 / 批量管理
   const [editOpen, setEditOpen] = useState(false);
@@ -341,7 +345,7 @@ export function useQuizSession({
     }
   };
 
-  const handleOptionClick = async (option: string) => {
+  const handleOptionClick = async (option: string, executionEvidence?: ExecutionEvidencePayload) => {
     const activeProblem = problems[currentIdx];
     if (!activeProblem || result || submitting) return;
 
@@ -356,9 +360,17 @@ export function useQuizSession({
       const inActiveRound = Boolean(
         activeRound && activeRound.items.some((item) => item.problem_id === problemId),
       );
-      const res = inActiveRound && activeRound
-        ? await submitAnswer(problemId, option, answerTimeMs, activeRound.id)
-        : await submitAnswer(problemId, option, answerTimeMs);
+      const res = executionEvidence
+        ? await submitAnswer(
+            problemId,
+            option,
+            answerTimeMs,
+            inActiveRound && activeRound ? activeRound.id : undefined,
+            { executionEvidence },
+          )
+        : inActiveRound && activeRound
+          ? await submitAnswer(problemId, option, answerTimeMs, activeRound.id)
+          : await submitAnswer(problemId, option, answerTimeMs);
       setResult(res);
       if (res.explanation) {
         setProblems((prev) =>
@@ -466,6 +478,39 @@ export function useQuizSession({
       toast.error((error as Error).message || t("quiz.edit.loadFailed"));
     } finally {
       setRevealingDetail(false);
+    }
+  };
+
+  const handleFetchProblemCode = async (problemId: string): Promise<string | null> => {
+    if (loadingProblemCodeId) return null;
+    const cached = problemCodes[problemId];
+    if (cached) {
+      const cmd = `otp do ${cached}`;
+      try {
+        await navigator.clipboard?.writeText(cmd);
+      } catch {
+        // Clipboard API may be unavailable in non-HTTPS / test environments
+      }
+      toast.success(t("quiz.localCoding.copied").replace("{cmd}", cmd));
+      return cached;
+    }
+    setLoadingProblemCodeId(problemId);
+    try {
+      const res = await getProblemCode(problemId);
+      setProblemCodes((prev) => ({ ...prev, [problemId]: res.code }));
+      const cmd = `otp do ${res.code}`;
+      try {
+        await navigator.clipboard?.writeText(cmd);
+      } catch {
+        // Best-effort clipboard copy
+      }
+      toast.success(t("quiz.localCoding.copied").replace("{cmd}", cmd));
+      return res.code;
+    } catch (error) {
+      toast.error((error as Error).message || t("quiz.localCoding.codeFailed"));
+      return null;
+    } finally {
+      setLoadingProblemCodeId(null);
     }
   };
 
@@ -816,6 +861,9 @@ export function useQuizSession({
     revealedDetail,
     revealingDetail,
     handleRevealFreeResponse,
+    problemCodes,
+    loadingProblemCodeId,
+    handleFetchProblemCode,
     editOpen,
     setEditOpen,
     editLoading,
