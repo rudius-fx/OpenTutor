@@ -71,6 +71,8 @@ def test_est_seconds_and_order_baseline():
     assert get_est_seconds("matching") == 90
     assert get_est_seconds("ordering") == 90
     assert get_est_seconds("short_answer") == 120
+    assert get_est_seconds("calculation") == 180
+    assert get_est_seconds("calc") == 180
     assert get_est_seconds("coding") == 300
     assert get_est_seconds("code_external") == 300
     assert get_est_seconds("free_response") == 180
@@ -85,10 +87,11 @@ def test_est_seconds_and_order_baseline():
         "matching",
         "ordering",
         "short_answer",
+        "calculation",
         "coding",
         "free_response",
     )
-    assert len(list_question_type_specs()) == 9
+    assert len(list_question_type_specs()) == 10
 
 
 def test_is_auto_gradable_problem_matrix():

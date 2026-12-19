@@ -4,7 +4,7 @@ import uuid
 from typing import Optional
 from datetime import datetime
 
-from sqlalchemy import Index, String, DateTime, ForeignKey, Text, Integer, Boolean, func
+from sqlalchemy import Index, String, DateTime, ForeignKey, Text, Integer, Float, Boolean, func
 from models.compat import CompatUUID, CompatJSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -86,6 +86,12 @@ class PracticeResult(Base):
     # conceptual | procedural | computational | reading | careless
     difficulty_layer: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     answer_time_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    # P2: 评分模型与结构化逐条打勾判分结果
+    result_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    quality_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    judge_points: Mapped[Optional[list]] = mapped_column(CompatJSONB, nullable=True)
+    judge_mode: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
 
     answered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

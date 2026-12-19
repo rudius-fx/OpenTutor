@@ -108,16 +108,21 @@ class LiteLLMClient(LLMClient):
             raise
 
     async def chat(
-        self, system_prompt: str, user_message: str, images: list[dict] | None = None
+        self,
+        system_prompt: str,
+        user_message: str,
+        images: list[dict] | None = None,
+        *,
+        temperature: float | None = None,
     ) -> tuple[str, dict]:
         try:
             messages = [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_message},
             ]
-
+            extra_kwargs = {"temperature": temperature} if temperature is not None else {}
             response = await self._litellm.acompletion(
-                **self._completion_kwargs(messages=messages)
+                **self._completion_kwargs(messages=messages, **extra_kwargs)
             )
 
             self.mark_healthy()

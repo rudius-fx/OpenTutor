@@ -27,7 +27,15 @@ class MockLLMClient(LLMClient):
         }
         yield content
 
-    async def chat(self, system_prompt: str, user_message: str, images: list[dict] | None = None) -> tuple[str, dict]:
+    async def chat(
+        self,
+        system_prompt: str,
+        user_message: str,
+        images: list[dict] | None = None,
+        *,
+        temperature: float | None = None,
+    ) -> tuple[str, dict]:
+        _ = temperature
         self.mark_healthy()
         img_note = f" (with {len(images)} image(s))" if images else ""
         content = (

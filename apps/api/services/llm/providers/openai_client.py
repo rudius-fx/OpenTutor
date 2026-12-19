@@ -114,16 +114,26 @@ class OpenAIClient(LLMClient):
             self.mark_unhealthy(str(e))
             raise
 
-    async def chat(self, system_prompt: str, user_message: str, images: list[dict] | None = None) -> tuple[str, dict]:
+    async def chat(
+        self,
+        system_prompt: str,
+        user_message: str,
+        images: list[dict] | None = None,
+        *,
+        temperature: float | None = None,
+    ) -> tuple[str, dict]:
         try:
             user_content = _build_openai_user_content(user_message, images)
-            response = await self.client.chat.completions.create(
-                model=self.model,
-                messages=[
+            create_kwargs: dict = {
+                "model": self.model,
+                "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_content},
                 ],
-            )
+            }
+            if temperature is not None:
+                create_kwargs["temperature"] = temperature
+            response = await self.client.chat.completions.create(**create_kwargs)
             self.mark_healthy()
             usage = {
                 "input_tokens": response.usage.prompt_tokens if response.usage else 0,

@@ -9,15 +9,14 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from services.practice.question_types import get_default_type_order
 from services.practice.source_policy import SourcePriority
 
 ConceptMode = Literal["any", "pool", "quotas"]
 ShortageStrategy = Literal["mark_gap", "ai_fill", "allow_reuse"]
 PaperOrigin = Literal["template_generated", "imported", "manual"]
 
-ALLOWED_EXAM_QUESTION_TYPES = frozenset(
-    {"mc", "select_all", "tf", "fill_blank", "short_answer", "matching", "coding", "free_response"}
-)
+ALLOWED_EXAM_QUESTION_TYPES = frozenset(get_default_type_order())
 
 
 class ConceptQuotaSpec(BaseModel):

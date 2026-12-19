@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 from models.practice import PracticeProblem
 
@@ -13,6 +13,10 @@ class GradeOutcome:
     is_correct: bool
     warnings: list[str] = field(default_factory=list)
     feedback: str | None = None
+    result_score: float | None = None
+    quality_score: float | None = None
+    judge_points: list[dict[str, Any]] | None = None
+    judge_mode: str | None = None
 
 
 class GraderFn(Protocol):

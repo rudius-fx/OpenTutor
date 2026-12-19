@@ -70,15 +70,25 @@ class AnthropicClient(LLMClient):
             self.mark_unhealthy(str(e))
             raise
 
-    async def chat(self, system_prompt: str, user_message: str, images: list[dict] | None = None) -> tuple[str, dict]:
+    async def chat(
+        self,
+        system_prompt: str,
+        user_message: str,
+        images: list[dict] | None = None,
+        *,
+        temperature: float | None = None,
+    ) -> tuple[str, dict]:
         try:
             user_content = _build_anthropic_user_content(user_message, images)
-            response = await self.client.messages.create(
-                model=self.model,
-                max_tokens=4096,
-                system=system_prompt,
-                messages=[{"role": "user", "content": user_content}],
-            )
+            create_kwargs: dict = {
+                "model": self.model,
+                "max_tokens": 4096,
+                "system": system_prompt,
+                "messages": [{"role": "user", "content": user_content}],
+            }
+            if temperature is not None:
+                create_kwargs["temperature"] = temperature
+            response = await self.client.messages.create(**create_kwargs)
             self.mark_healthy()
             usage = {
                 "input_tokens": response.usage.input_tokens if response.usage else 0,
