@@ -1,6 +1,6 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n-context";
 import { useEffect, useRef, useCallback, useState } from "react";
 import { Loader2, AlertCircle, AlertTriangle, X, ExternalLink } from "lucide-react";
 import { EMPTY_INGESTION_JOBS, useCourseStore } from "@/store/course";
@@ -34,6 +34,7 @@ function extractCanvasDomain(errorMessage: string): string | null {
 }
 
 export function IngestionProgress({ courseId, onIngestionComplete }: IngestionProgressProps) {
+  const t = useT();
   const ingestionJobs = useCourseStore((s) => s.ingestionJobsByCourse[courseId] ?? EMPTY_INGESTION_JOBS);
   const fetchIngestionJobs = useCourseStore((s) => s.fetchIngestionJobs);
   const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
@@ -121,7 +122,7 @@ export function IngestionProgress({ courseId, onIngestionComplete }: IngestionPr
           <div className="flex items-start gap-3">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" />
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold">{translate("chat.canvasSessionExpired")}</p>
+              <p className="text-sm font-semibold">{t("chat.canvasSessionExpired")}</p>
               <p className="text-sm text-amber-900/85">
                 Your Canvas login session has expired. Please re-login to continue syncing course content.
               </p>
@@ -141,7 +142,7 @@ export function IngestionProgress({ courseId, onIngestionComplete }: IngestionPr
               type="button"
               onClick={() => setCanvasAlertDismissed(true)}
               className="mt-0.5 shrink-0 text-amber-600 hover:text-amber-900 transition-colors"
-              aria-label={translate("a11y.dismissCanvasAlert")}
+              aria-label={t("a11y.dismissCanvasAlert")}
             >
               <X className="size-4" />
             </button>

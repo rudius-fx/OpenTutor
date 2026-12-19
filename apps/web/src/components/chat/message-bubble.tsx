@@ -1,6 +1,6 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n-context";
 import Image from "next/image";
 import { useState } from "react";
 import { cn } from "@/lib/utils";
@@ -23,6 +23,7 @@ interface MessageBubbleProps {
  * - Shows audio playback controls for voice responses.
  */
 export function MessageBubble({ message }: MessageBubbleProps) {
+  const t = useT();
   const isUser = message.role === "user";
   const actions = message.metadata?.actions;
   const verifier = message.metadata?.verifier;
@@ -111,7 +112,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
               open={verifier?.status === "failed"}
             >
               <summary className="flex cursor-pointer list-none flex-wrap items-center gap-1.5 text-[11px] font-medium opacity-80">
-                <span>{translate("chat.whyThisAnswer")}</span>
+                <span>{t("chat.whyThisAnswer")}</span>
                 {verifier ? (
                   <Badge variant="outline" className="text-[10px]">
                     {verifier.status}
@@ -148,7 +149,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
 
                 {evidenceGroups.length > 0 ? (
                   <div className="space-y-1">
-                    <p className="text-[10px] font-medium uppercase tracking-wide opacity-60">{translate("chat.mergedEvidence")}</p>
+                    <p className="text-[10px] font-medium uppercase tracking-wide opacity-60">{t("chat.mergedEvidence")}</p>
                     {evidenceGroups.map((group, index) => (
                       <div key={`${group.label ?? "group"}-${index}`} className="rounded border border-black/10 px-2 py-1.5 text-[11px] dark:border-white/10">
                         {group.label ? <p className="font-medium">{group.label}</p> : null}
@@ -176,7 +177,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
                   </div>
                 ) : contentRefs.length > 0 ? (
                   <div className="space-y-1">
-                    <p className="text-[10px] font-medium uppercase tracking-wide opacity-60">{translate("chat.evidence")}</p>
+                    <p className="text-[10px] font-medium uppercase tracking-wide opacity-60">{t("chat.evidence")}</p>
                     {contentRefs.slice(0, 2).map((ref, index) => (
                       <div key={`${ref.title ?? "evidence"}-${index}`} className="rounded border border-black/10 px-2 py-1.5 text-[11px] dark:border-white/10">
                         {ref.title ? <p className="font-medium">{ref.title}</p> : null}
@@ -202,12 +203,12 @@ export function MessageBubble({ message }: MessageBubbleProps) {
           onClick={() => setExpandedImage(null)}
           onKeyDown={(e) => { if (e.key === "Escape") setExpandedImage(null); }}
           role="dialog"
-          aria-label={translate("a11y.expandedImage")}
+          aria-label={t("a11y.expandedImage")}
           aria-modal="true"
         >
           <Image
             src={expandedImage}
-            alt={translate("a11y.expandedView")}
+            alt={t("a11y.expandedView")}
             width={1440}
             height={1080}
             unoptimized

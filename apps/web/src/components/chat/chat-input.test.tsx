@@ -81,7 +81,7 @@ describe("ChatInput", () => {
 
   it("renders textarea with correct aria-label", () => {
     render(<ChatInput courseId="test-course" />);
-    const textarea = screen.getByLabelText("消息输入");
+    const textarea = screen.getByLabelText("a11y.messageInput");
     expect(textarea).toBeInTheDocument();
     expect(textarea.tagName).toBe("TEXTAREA");
   });
