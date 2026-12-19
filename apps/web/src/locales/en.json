@@ -1919,5 +1919,11 @@
   "quiz.import.jobFailedFallback": "Parsing failed. Please try again.",
   "quiz.import.jobCancelled": "Parsing cancelled.",
   "quiz.import.jobCancelBtn": "Cancel parsing",
-  "quiz.import.jobChunkFallbackHint": "{count} chunk(s) fell back to rule-based splitting due to AI timeout."
+  "quiz.import.jobChunkFallbackHint": "{count} chunk(s) fell back to rule-based splitting due to AI timeout.",
+  "bank.list.selectAll": "Select all",
+  "bank.list.selectPage": "Select shown ({count})",
+  "bank.list.selectAllFiltered": "Select all {count} filtered",
+  "bank.list.selectingAllFiltered": "Selecting all…",
+  "bank.list.selectedCount": "{count} selected",
+  "bank.list.clearSelection": "Clear"
 }

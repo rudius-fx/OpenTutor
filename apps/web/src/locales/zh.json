@@ -1919,5 +1919,11 @@
   "quiz.import.jobFailedFallback": "题目解析失败，请重试。",
   "quiz.import.jobCancelled": "已取消解析。",
   "quiz.import.jobCancelBtn": "取消解析",
-  "quiz.import.jobChunkFallbackHint": "其中 {count} 块因 AI 超时已自动降级为规则切分。"
+  "quiz.import.jobChunkFallbackHint": "其中 {count} 块因 AI 超时已自动降级为规则切分。",
+  "bank.list.selectAll": "全选",
+  "bank.list.selectPage": "全选当前 {count} 题",
+  "bank.list.selectAllFiltered": "全选筛选出的全部 {count} 题",
+  "bank.list.selectingAllFiltered": "正在全选…",
+  "bank.list.selectedCount": "已选 {count} 题",
+  "bank.list.clearSelection": "取消选择"
 }
