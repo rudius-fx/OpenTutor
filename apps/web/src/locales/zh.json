@@ -1909,5 +1909,15 @@
   "bank.practice.guestSummarySubtitle": "本次访客练习已完成，作答记录与管理员数据完全隔离。",
   "questionType.calculation": "计算题",
   "quiz.judgePointsTitle": "判分要点",
-  "quiz.scoreLabel": "得分"
+  "quiz.scoreLabel": "得分",
+  "quiz.import.jobQueued": "已加入解析队列…",
+  "quiz.import.jobProgress": "正在解析第 {completed}/{total} 块 · 已识别 {parsed} 题",
+  "quiz.import.jobParsingGeneric": "正在后台解析题目…",
+  "quiz.import.jobBackgroundHint": "关闭弹窗不会中断解析，稍后重新打开可自动恢复进度与结果。",
+  "quiz.import.jobReconnecting": "网络波动，正在自动重连…（{attempt}/{max}）",
+  "quiz.import.jobNetworkLost": "网络连接持续中断，请稍后重新打开弹窗恢复进度或重试。",
+  "quiz.import.jobFailedFallback": "题目解析失败，请重试。",
+  "quiz.import.jobCancelled": "已取消解析。",
+  "quiz.import.jobCancelBtn": "取消解析",
+  "quiz.import.jobChunkFallbackHint": "其中 {count} 块因 AI 超时已自动降级为规则切分。"
 }

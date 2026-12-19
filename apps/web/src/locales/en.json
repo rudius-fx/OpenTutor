@@ -1909,5 +1909,15 @@
   "bank.practice.guestSummarySubtitle": "Guest practice session finished. Your practice results are isolated and do not affect owner progress.",
   "questionType.calculation": "Calculation",
   "quiz.judgePointsTitle": "Grading Checkpoints",
-  "quiz.scoreLabel": "Score"
+  "quiz.scoreLabel": "Score",
+  "quiz.import.jobQueued": "Queued for parsing…",
+  "quiz.import.jobProgress": "Parsing chunk {completed}/{total} · {parsed} question(s) found",
+  "quiz.import.jobParsingGeneric": "Parsing questions in background…",
+  "quiz.import.jobBackgroundHint": "You can safely close this dialog — parsing continues in the background and resumes when you reopen.",
+  "quiz.import.jobReconnecting": "Network hiccup detected, reconnecting automatically… ({attempt}/{max})",
+  "quiz.import.jobNetworkLost": "Lost connection while checking parsing progress. Reopen or retry to check status.",
+  "quiz.import.jobFailedFallback": "Parsing failed. Please try again.",
+  "quiz.import.jobCancelled": "Parsing cancelled.",
+  "quiz.import.jobCancelBtn": "Cancel parsing",
+  "quiz.import.jobChunkFallbackHint": "{count} chunk(s) fell back to rule-based splitting due to AI timeout."
 }

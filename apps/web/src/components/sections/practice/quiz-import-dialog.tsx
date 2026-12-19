@@ -1,13 +1,18 @@
 "use client";
 
-import { useState, type ChangeEvent } from "react";
-import { FileUp, Sparkles, Upload } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { FileUp, Loader2, Sparkles, Upload, WifiOff, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n-context";
 import { getQuestionTypeLabel } from "@/lib/question-types";
 import {
+  cancelQuizImportJob,
+  getQuizImportJob,
   importQuizFile,
   importQuizProblems,
+  startQuizFileImportJob,
+  startQuizImportJob,
+  type ImportJobStatusResponse,
   type ImportProblemsResult,
 } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -30,6 +35,44 @@ interface QuizImportDialogProps {
   onImported: () => Promise<void> | void;
 }
 
+const POLL_INTERVAL_MS = 2000;
+const MAX_POLL_RETRIES = 8;
+
+function jobStorageKey(courseId: string): string {
+  return `opentutor:import-job:${courseId}`;
+}
+
+function readStoredJobId(courseId: string): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage.getItem(jobStorageKey(courseId));
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredJobId(courseId: string, jobId: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    const key = jobStorageKey(courseId);
+    if (jobId) {
+      window.sessionStorage.setItem(key, jobId);
+    } else {
+      window.sessionStorage.removeItem(key);
+    }
+  } catch {
+    // 隐私模式或存储受限时静默忽略
+  }
+}
+
+function getErrorStatus(err: unknown): number | null {
+  if (err && typeof err === "object" && "status" in err) {
+    const val = (err as { status?: unknown }).status;
+    if (typeof val === "number") return val;
+  }
+  return null;
+}
+
 export function QuizImportDialog({
   open,
   courseId,
@@ -47,18 +90,166 @@ export function QuizImportDialog({
   const [useLlmParser, setUseLlmParser] = useState(true);
   const [autoCompleteSolutions, setAutoCompleteSolutions] = useState(true);
   const [autoAssignChapter, setAutoAssignChapter] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
+  const [parsing, setParsing] = useState(false);
+  const [committing, setCommitting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [jobStatus, setJobStatus] = useState<ImportJobStatusResponse | null>(null);
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [preview, setPreview] = useState<ImportProblemsResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const resetState = () => {
+  const startingRef = useRef(false);
+  const activeJobIdRef = useRef<string | null>(null);
+  activeJobIdRef.current = activeJobId;
+
+  const clearStoredAndLocalJob = useCallback(
+    (targetCourseId: string = courseId) => {
+      writeStoredJobId(targetCourseId, null);
+      activeJobIdRef.current = null;
+      setActiveJobId(null);
+      setJobStatus(null);
+      setParsing(false);
+      setReconnectAttempt(0);
+    },
+    [courseId],
+  );
+
+  const resetPreviewAndError = useCallback(
+    (clearJob = false) => {
+      setPreview(null);
+      setError(null);
+      if (clearJob) {
+        clearStoredAndLocalJob();
+      }
+    },
+    [clearStoredAndLocalJob],
+  );
+
+  // 切换课程时重置局部状态，避免串课
+  useEffect(() => {
+    activeJobIdRef.current = null;
+    setActiveJobId(null);
+    setJobStatus(null);
+    setParsing(false);
+    setReconnectAttempt(0);
     setPreview(null);
     setError(null);
-  };
+  }, [courseId]);
+
+  // 弹窗打开时从 sessionStorage 自动恢复未消费的解析任务
+  useEffect(() => {
+    if (!open) return;
+    if (activeJobId || preview) return;
+    const saved = readStoredJobId(courseId);
+    if (saved) {
+      setActiveJobId(saved);
+      setParsing(true);
+      setError(null);
+    }
+  }, [open, courseId, activeJobId, preview]);
+
+  // 轮询异步解析任务：关闭弹窗立即停止轮询但保留 sessionStorage；网络波动自动宽容重试
+  useEffect(() => {
+    if (!open || !activeJobId) return;
+
+    let stopped = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let controller: AbortController | null = null;
+    let consecutiveFailures = 0;
+
+    const scheduleNext = (delayMs: number) => {
+      if (stopped) return;
+      timerId = setTimeout(() => {
+        void pollOnce();
+      }, delayMs);
+    };
+
+    const pollOnce = async () => {
+      if (stopped || activeJobIdRef.current !== activeJobId) return;
+      controller = new AbortController();
+      try {
+        const snap = await getQuizImportJob(activeJobId, controller.signal);
+        if (stopped || activeJobIdRef.current !== activeJobId) return;
+
+        consecutiveFailures = 0;
+        setReconnectAttempt(0);
+        setJobStatus(snap);
+
+        if (snap.status === "completed") {
+          writeStoredJobId(courseId, null);
+          activeJobIdRef.current = null;
+          setActiveJobId(null);
+          setParsing(false);
+          if (snap.result) {
+            setPreview(snap.result);
+          } else {
+            setError(t("quiz.import.jobFailedFallback"));
+          }
+          return;
+        }
+        if (snap.status === "failed") {
+          writeStoredJobId(courseId, null);
+          activeJobIdRef.current = null;
+          setActiveJobId(null);
+          setParsing(false);
+          setError(snap.error || t("quiz.import.jobFailedFallback"));
+          return;
+        }
+        if (snap.status === "cancelled") {
+          writeStoredJobId(courseId, null);
+          activeJobIdRef.current = null;
+          setActiveJobId(null);
+          setParsing(false);
+          setError(t("quiz.import.jobCancelled"));
+          return;
+        }
+        scheduleNext(POLL_INTERVAL_MS);
+      } catch (err) {
+        if (stopped || activeJobIdRef.current !== activeJobId) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+
+        const status = getErrorStatus(err);
+        // 确定性 4xx（如 401/403/404/422）立即终止轮询并清理存储
+        if (status !== null && status >= 400 && status < 500) {
+          writeStoredJobId(courseId, null);
+          activeJobIdRef.current = null;
+          setActiveJobId(null);
+          setParsing(false);
+          setReconnectAttempt(0);
+          setError((err as Error).message || t("quiz.import.jobFailedFallback"));
+          return;
+        }
+
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= MAX_POLL_RETRIES) {
+          setParsing(false);
+          setReconnectAttempt(0);
+          setError(t("quiz.import.jobNetworkLost"));
+          return;
+        }
+        setReconnectAttempt(consecutiveFailures);
+        const backoffMs = Math.min(8000, POLL_INTERVAL_MS * Math.pow(1.5, consecutiveFailures - 1));
+        scheduleNext(backoffMs);
+      }
+    };
+
+    void pollOnce();
+
+    return () => {
+      stopped = true;
+      if (timerId !== null) clearTimeout(timerId);
+      if (controller) controller.abort();
+    };
+  }, [open, activeJobId, courseId, t]);
 
   const handleClose = (nextOpen: boolean) => {
     if (!nextOpen) {
-      resetState();
+      if (committing) return;
+      // 解析进行中关闭弹窗：仅关闭窗口停止轮询，不清空 sessionStorage 中的 job_id
+      if (!parsing) {
+        resetPreviewAndError(false);
+      }
     }
     onOpenChange(nextOpen);
   };
@@ -66,7 +257,7 @@ export function QuizImportDialog({
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0] ?? null;
     setSelectedFile(file);
-    resetState();
+    resetPreviewAndError(true);
   };
 
   const parserBadgeLabel = (parserUsed?: string): string | null => {
@@ -77,11 +268,92 @@ export function QuizImportDialog({
     return parserUsed.toUpperCase();
   };
 
-  const runImport = async (dryRun: boolean) => {
+  const startAsyncPreview = async () => {
+    if (startingRef.current || parsing || committing) return;
+    setError(null);
+    if (mode === "text" && !rawText.trim()) {
+      setError(t("quiz.import.emptyText"));
+      return;
+    }
+    if (mode === "file" && !selectedFile) {
+      setError(t("quiz.import.emptyFile"));
+      return;
+    }
+
+    const assignmentMode = contentNodeId && !autoAssignChapter ? "fixed" : "auto";
+    const effectiveAutoComplete = aiActionsEnabled && autoCompleteSolutions;
+
+    startingRef.current = true;
+    setPreview(null);
+    setParsing(true);
+    setReconnectAttempt(0);
+    try {
+      const job =
+        mode === "file" && selectedFile
+          ? await startQuizFileImportJob(courseId, selectedFile, {
+              contentNodeId,
+              assignmentMode,
+              skipDuplicates,
+              checkCoverage,
+              useLlmParser: aiActionsEnabled && useLlmParser,
+              autoCompleteSolutions: effectiveAutoComplete,
+            })
+          : await startQuizImportJob({
+              course_id: courseId,
+              content_node_id: contentNodeId ?? null,
+              assignment_mode: assignmentMode,
+              raw_text: rawText,
+              format: "auto",
+              skip_duplicates: skipDuplicates,
+              dry_run: true,
+              check_coverage: checkCoverage,
+              use_llm_parser: aiActionsEnabled && useLlmParser,
+              auto_complete_solutions: effectiveAutoComplete,
+            });
+
+      setJobStatus(job);
+      if (job.status === "completed" && job.result) {
+        writeStoredJobId(courseId, null);
+        setParsing(false);
+        setPreview(job.result);
+      } else if (job.status === "failed") {
+        writeStoredJobId(courseId, null);
+        setParsing(false);
+        setError(job.error || t("quiz.import.jobFailedFallback"));
+      } else {
+        writeStoredJobId(courseId, job.job_id);
+        activeJobIdRef.current = job.job_id;
+        setActiveJobId(job.job_id);
+      }
+    } catch (err) {
+      setParsing(false);
+      setError((err as Error).message || t("quiz.import.failed"));
+    } finally {
+      startingRef.current = false;
+    }
+  };
+
+  const handleCancelParsing = async () => {
+    const jid = activeJobIdRef.current;
+    if (!jid || cancelling) return;
+    setCancelling(true);
+    try {
+      await cancelQuizImportJob(jid);
+      clearStoredAndLocalJob();
+      setError(t("quiz.import.jobCancelled"));
+    } catch (err) {
+      setError((err as Error).message || t("quiz.import.failed"));
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const runConfirmImport = async () => {
+    if (committing || parsing) return;
     setError(null);
 
     // 若已完成预览且有可用结构化条目，确认导入时直接复用预览结果，不二次调用 LLM
-    const canReusePreview = !dryRun && preview !== null && (preview.preview_items?.length ?? 0) > 0;
+    const canReusePreview = preview !== null && (preview.preview_items?.length ?? 0) > 0;
 
     if (!canReusePreview) {
       if (mode === "text" && !rawText.trim()) {
@@ -97,7 +369,7 @@ export function QuizImportDialog({
     const assignmentMode = contentNodeId && !autoAssignChapter ? "fixed" : "auto";
     const effectiveAutoComplete = aiActionsEnabled && autoCompleteSolutions;
 
-    setSubmitting(true);
+    setCommitting(true);
     try {
       const res = canReusePreview
         ? await importQuizProblems({
@@ -125,7 +397,7 @@ export function QuizImportDialog({
               contentNodeId,
               assignmentMode,
               skipDuplicates,
-              dryRun,
+              dryRun: false,
               checkCoverage,
               useLlmParser: aiActionsEnabled && useLlmParser,
               autoCompleteSolutions: effectiveAutoComplete,
@@ -137,16 +409,13 @@ export function QuizImportDialog({
               raw_text: rawText,
               format: "auto",
               skip_duplicates: skipDuplicates,
-              dry_run: dryRun,
+              dry_run: false,
               check_coverage: checkCoverage,
               use_llm_parser: aiActionsEnabled && useLlmParser,
               auto_complete_solutions: effectiveAutoComplete,
             });
 
-      if (dryRun) {
-        setPreview(res);
-      } else if (res.created_count === 0 && (res.failed_items?.length ?? 0) > 0) {
-        // 全部失败时绝不清空输入或关闭弹窗，展示具体失败原因供用户排查
+      if (res.created_count === 0 && (res.failed_items?.length ?? 0) > 0) {
         setPreview(res);
         setError(
           t("quiz.import.allFailed").replace("{count}", String(res.failed_items?.length ?? 0)),
@@ -172,16 +441,24 @@ export function QuizImportDialog({
         toast.success(msg);
         setRawText("");
         setSelectedFile(null);
-        resetState();
+        resetPreviewAndError(true);
         onOpenChange(false);
         await onImported();
       }
     } catch (err) {
       setError((err as Error).message || t("quiz.import.failed"));
     } finally {
-      setSubmitting(false);
+      setCommitting(false);
     }
   };
+
+  const busy = parsing || committing;
+  const totalChunks = jobStatus?.total_chunks ?? 0;
+  const completedChunks = jobStatus?.completed_chunks ?? 0;
+  const failedChunks = jobStatus?.failed_chunks ?? 0;
+  const parsedCount = jobStatus?.parsed_count ?? 0;
+  const progressPercent =
+    totalChunks > 0 ? Math.min(100, Math.round((completedChunks / totalChunks) * 100)) : 0;
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -201,9 +478,10 @@ export function QuizImportDialog({
               size="sm"
               variant={mode === "text" ? "default" : "outline"}
               className="h-7 text-xs"
+              disabled={busy}
               onClick={() => {
                 setMode("text");
-                resetState();
+                resetPreviewAndError(true);
               }}
             >
               {t("quiz.import.tabText")}
@@ -213,9 +491,10 @@ export function QuizImportDialog({
               size="sm"
               variant={mode === "file" ? "default" : "outline"}
               className="h-7 text-xs"
+              disabled={busy}
               onClick={() => {
                 setMode("file");
-                resetState();
+                resetPreviewAndError(true);
               }}
             >
               <FileUp className="size-3.5 mr-1" />
@@ -226,18 +505,20 @@ export function QuizImportDialog({
           {mode === "text" ? (
             <textarea
               value={rawText}
+              disabled={busy}
               onChange={(e) => {
                 setRawText(e.target.value);
-                if (preview) setPreview(null);
+                if (preview || activeJobId) resetPreviewAndError(true);
               }}
               placeholder={t("quiz.import.placeholder")}
-              className="w-full min-h-[160px] rounded-lg border border-border bg-muted/30 p-3 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-ring resize-y"
+              className="w-full min-h-[160px] rounded-lg border border-border bg-muted/30 p-3 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-ring resize-y disabled:opacity-60"
               data-testid="quiz-import-textarea"
             />
           ) : (
             <div className="rounded-lg border border-dashed border-border p-5 text-center space-y-2 bg-muted/20">
               <input
                 type="file"
+                disabled={busy}
                 accept=".txt,.md,.markdown,.json,.csv,.docx,.pdf"
                 onChange={handleFileChange}
                 className="text-xs file:mr-3 file:rounded-md file:border-0 file:bg-primary/10 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-primary hover:file:bg-primary/20"
@@ -254,7 +535,11 @@ export function QuizImportDialog({
               <input
                 type="checkbox"
                 checked={skipDuplicates}
-                onChange={(e) => setSkipDuplicates(e.target.checked)}
+                disabled={busy}
+                onChange={(e) => {
+                  setSkipDuplicates(e.target.checked);
+                  if (preview || activeJobId) resetPreviewAndError(true);
+                }}
               />
               {t("quiz.import.skipDuplicates")}
             </label>
@@ -262,6 +547,7 @@ export function QuizImportDialog({
               <input
                 type="checkbox"
                 checked={checkCoverage}
+                disabled={busy}
                 onChange={(e) => setCheckCoverage(e.target.checked)}
               />
               {t("quiz.import.checkCoverage")}
@@ -272,9 +558,10 @@ export function QuizImportDialog({
                   <input
                     type="checkbox"
                     checked={useLlmParser}
+                    disabled={busy}
                     onChange={(e) => {
                       setUseLlmParser(e.target.checked);
-                      if (preview) setPreview(null);
+                      if (preview || activeJobId) resetPreviewAndError(true);
                     }}
                   />
                   {t("quiz.import.useLlmFallback")}
@@ -283,9 +570,10 @@ export function QuizImportDialog({
                   <input
                     type="checkbox"
                     checked={autoCompleteSolutions}
+                    disabled={busy}
                     onChange={(e) => {
                       setAutoCompleteSolutions(e.target.checked);
-                      if (preview) setPreview(null);
+                      if (preview || activeJobId) resetPreviewAndError(true);
                     }}
                     data-testid="quiz-import-auto-complete-checkbox"
                   />
@@ -298,6 +586,7 @@ export function QuizImportDialog({
                 <input
                   type="checkbox"
                   checked={autoAssignChapter}
+                  disabled={busy}
                   onChange={(e) => setAutoAssignChapter(e.target.checked)}
                   data-testid="quiz-import-auto-assign-checkbox"
                 />
@@ -305,6 +594,74 @@ export function QuizImportDialog({
               </label>
             ) : null}
           </div>
+
+          {parsing ? (
+            <div
+              className="rounded-xl border border-brand/30 bg-brand/5 p-3 space-y-2 text-xs"
+              data-testid="quiz-import-progress"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-medium text-foreground">
+                  <Loader2 className="size-3.5 animate-spin text-brand" />
+                  <span>
+                    {totalChunks > 0
+                      ? t("quiz.import.jobProgress")
+                          .replace("{completed}", String(completedChunks))
+                          .replace("{total}", String(totalChunks))
+                          .replace("{parsed}", String(parsedCount))
+                      : jobStatus?.status === "queued"
+                        ? t("quiz.import.jobQueued")
+                        : t("quiz.import.jobParsingGeneric")}
+                  </span>
+                </div>
+                {activeJobId ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+                    disabled={cancelling}
+                    data-testid="quiz-import-cancel-job-btn"
+                    onClick={() => void handleCancelParsing()}
+                  >
+                    <XCircle className="size-3 mr-1" />
+                    {t("quiz.import.jobCancelBtn")}
+                  </Button>
+                ) : null}
+              </div>
+
+              {totalChunks > 0 ? (
+                <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                  <div
+                    className="h-full bg-brand transition-all duration-300"
+                    style={{ width: `${progressPercent}%` }}
+                  />
+                </div>
+              ) : null}
+
+              {failedChunks > 0 ? (
+                <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                  {t("quiz.import.jobChunkFallbackHint").replace("{count}", String(failedChunks))}
+                </p>
+              ) : null}
+
+              {reconnectAttempt > 0 ? (
+                <p
+                  className="flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-400"
+                  data-testid="quiz-import-reconnecting"
+                >
+                  <WifiOff className="size-3" />
+                  {t("quiz.import.jobReconnecting")
+                    .replace("{attempt}", String(reconnectAttempt))
+                    .replace("{max}", String(MAX_POLL_RETRIES))}
+                </p>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">
+                  {t("quiz.import.jobBackgroundHint")}
+                </p>
+              )}
+            </div>
+          ) : null}
 
           {error ? (
             <p role="alert" className="text-xs text-destructive" data-testid="quiz-import-error">
@@ -397,27 +754,33 @@ export function QuizImportDialog({
         </div>
 
         <DialogFooter className="gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={() => handleClose(false)} disabled={submitting}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => handleClose(false)}
+            disabled={committing}
+          >
             {t("general.cancel")}
           </Button>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            disabled={submitting}
+            disabled={busy}
             data-testid="quiz-import-preview-btn"
-            onClick={() => void runImport(true)}
+            onClick={() => void startAsyncPreview()}
           >
-            {submitting ? "..." : t("quiz.import.previewAction")}
+            {parsing ? "..." : t("quiz.import.previewAction")}
           </Button>
           <Button
             type="button"
             size="sm"
-            disabled={submitting || (preview !== null && (preview.preview_items?.length ?? 0) === 0)}
+            disabled={busy || (preview !== null && (preview.preview_items?.length ?? 0) === 0)}
             data-testid="quiz-import-confirm-btn"
-            onClick={() => void runImport(false)}
+            onClick={() => void runConfirmImport()}
           >
-            {submitting ? "..." : t("quiz.import.confirmAction")}
+            {committing ? "..." : t("quiz.import.confirmAction")}
           </Button>
         </DialogFooter>
       </DialogContent>
