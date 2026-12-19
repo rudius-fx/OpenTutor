@@ -75,22 +75,9 @@ from services.practice.exam_templates import (
     update_exam_template,
 )
 from services.practice.importer import MAX_IMPORT_FILE_BYTES, extract_text_from_upload_bytes
+from services.upload_utils import read_upload_bounded
 
 router = APIRouter()
-
-_UPLOAD_CHUNK_BYTES = 256 * 1024
-
-
-async def _read_upload_bounded(file: UploadFile, max_bytes: int = MAX_IMPORT_FILE_BYTES) -> bytes:
-    buf = bytearray()
-    while True:
-        chunk = await file.read(_UPLOAD_CHUNK_BYTES)
-        if not chunk:
-            break
-        buf.extend(chunk)
-        if len(buf) > max_bytes:
-            raise ValidationError(f"Uploaded file exceeds size limit ({max_bytes // (1024 * 1024)}MB).")
-    return bytes(buf)
 
 
 # ── 1. 静态前缀：/templates/* ──
@@ -497,7 +484,7 @@ async def import_course_exam_paper_file(
     db: AsyncSession = Depends(get_db),
 ):
     course = await get_course_or_404(db, course_id, user_id=user.id)
-    data = await _read_upload_bounded(file)
+    data = await read_upload_bounded(file, max_bytes=MAX_IMPORT_FILE_BYTES)
     raw_text, format_hint = await extract_text_from_upload_bytes(file.filename, data)
     section_points: dict[str, float] | None = None
     if section_points_json:

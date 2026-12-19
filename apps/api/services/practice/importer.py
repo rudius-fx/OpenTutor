@@ -52,14 +52,22 @@ from services.practice.note_coverage import (
     load_course_knowledge_nodes,
 )
 from services.practice.source_policy import SOURCE_IMPORTED
+from services.upload_utils import (
+    DEFAULT_MAX_DOCX_ENTRIES,
+    DEFAULT_MAX_DOCX_UNCOMPRESSED_BYTES,
+    DEFAULT_MAX_PDF_PAGES,
+    extract_docx_text_from_bytes,
+    extract_pdf_text_from_bytes,
+    get_default_max_upload_bytes,
+)
 
 logger = logging.getLogger(__name__)
 
-MAX_IMPORT_FILE_BYTES = 50 * 1024 * 1024  # 50 MB（与 Nginx client_max_body_size 对齐）
+MAX_IMPORT_FILE_BYTES = get_default_max_upload_bytes()
 MAX_IMPORT_PROBLEMS = 3000
-MAX_PDF_PAGES = 1000
-MAX_DOCX_ENTRIES = 500
-MAX_DOCX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB
+MAX_PDF_PAGES = DEFAULT_MAX_PDF_PAGES
+MAX_DOCX_ENTRIES = DEFAULT_MAX_DOCX_ENTRIES
+MAX_DOCX_UNCOMPRESSED_BYTES = DEFAULT_MAX_DOCX_UNCOMPRESSED_BYTES
 
 # LLM 分块解析参数（小块并发 + 退避重试，降低超时与截断风险）
 LLM_CHUNK_MAX_CHARS = 4500
@@ -217,62 +225,15 @@ def _decode_text_bytes(data: bytes) -> str:
 
 
 def _extract_docx_text_sync(data: bytes) -> str:
-    if not data.startswith(b"PK"):
-        raise ValidationError("Invalid .docx file signature.")
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            infos = zf.infolist()
-            if len(infos) > MAX_DOCX_ENTRIES:
-                raise ValidationError(f".docx archive contains too many entries (max {MAX_DOCX_ENTRIES}).")
-            total_uncompressed = sum(info.file_size for info in infos)
-            if total_uncompressed > MAX_DOCX_UNCOMPRESSED_BYTES:
-                raise ValidationError(".docx uncompressed size exceeds safety limit (50MB).")
-            if not any(info.filename.startswith("word/") for info in infos):
-                raise ValidationError("Invalid .docx structure: missing word/ directory.")
-    except zipfile.BadZipFile as exc:
-        raise ValidationError("Corrupted .docx archive.") from exc
-
-    try:
-        from docx import Document  # type: ignore[import-untyped]
-    except ImportError as exc:
-        raise ValidationError("python-docx is not installed on the server.") from exc
-
-    doc = Document(io.BytesIO(data))
-    lines: list[str] = []
-    for para in doc.paragraphs:
-        text = para.text.strip()
-        if text:
-            lines.append(text)
-    for table in doc.tables:
-        for row in table.rows:
-            cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
-            if cells:
-                lines.append(" | ".join(cells))
-    return "\n".join(lines)
+    return extract_docx_text_from_bytes(
+        data,
+        max_entries=MAX_DOCX_ENTRIES,
+        max_uncompressed_bytes=MAX_DOCX_UNCOMPRESSED_BYTES,
+    )
 
 
 def _extract_pdf_text_sync(data: bytes) -> str:
-    if not data.startswith(b"%PDF"):
-        raise ValidationError("Invalid .pdf file signature.")
-    try:
-        from pypdf import PdfReader  # type: ignore[import-untyped]
-    except ImportError as exc:
-        raise ValidationError("pypdf is not installed on the server.") from exc
-
-    try:
-        reader = PdfReader(io.BytesIO(data))
-    except Exception as exc:
-        raise ValidationError("Failed to read .pdf file.") from exc
-
-    if len(reader.pages) > MAX_PDF_PAGES:
-        raise ValidationError(f"PDF exceeds page limit (max {MAX_PDF_PAGES} pages).")
-
-    chunks: list[str] = []
-    for page in reader.pages:
-        page_text = (page.extract_text() or "").strip()
-        if page_text:
-            chunks.append(page_text)
-    return "\n\n".join(chunks)
+    return extract_pdf_text_from_bytes(data, max_pages=MAX_PDF_PAGES)
 
 
 @dataclass

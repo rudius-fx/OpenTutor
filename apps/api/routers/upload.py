@@ -118,9 +118,13 @@ async def upload_file(
     if ext not in supported_exts:
         raise ValidationError(f"Unsupported file type: {ext}. Supported: {', '.join(supported_exts)}")
 
-    file_bytes = await file.read()
-    if len(file_bytes) > settings.max_upload_size_mb * 1024 * 1024:
-        raise ValidationError("File too large")
+    from services.upload_utils import read_upload_bounded
+
+    file_bytes = await read_upload_bounded(
+        file,
+        max_bytes=settings.max_upload_size_mb * 1024 * 1024,
+        too_large_message="File too large",
+    )
 
     # Validate magic bytes match declared extension for binary formats
     import filetype as ft
@@ -404,10 +408,14 @@ async def upload_image(
         if content_type not in supported_types:
             raise ValidationError("Unsupported image type. Supported: JPEG, PNG, WebP, GIF")
 
-    file_bytes = await file.read()
+    from services.upload_utils import read_upload_bounded
+
     max_image_size = 10 * 1024 * 1024  # 10MB
-    if len(file_bytes) > max_image_size:
-        raise ValidationError("Image too large (max 10MB)")
+    file_bytes = await read_upload_bounded(
+        file,
+        max_bytes=max_image_size,
+        too_large_message="Image too large (max 10MB)",
+    )
 
     file_hash = hashlib.sha256(file_bytes).hexdigest()[:16]
     os.makedirs(settings.upload_dir, exist_ok=True)
