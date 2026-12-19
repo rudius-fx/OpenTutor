@@ -33,7 +33,6 @@ interface SelectedSourceItem {
   role: UnifiedImportSourceRole;
   pageStart: string;
   pageEnd: string;
-  maxPages: string;
   useVisionOcr: boolean;
 }
 
@@ -118,8 +117,7 @@ export function UnifiedImportDialog({
       source: src,
       role: "auto",
       pageStart: "1",
-      pageEnd: total > 0 ? String(Math.min(total, 30)) : "",
-      maxPages: "30",
+      pageEnd: total > 0 ? String(total) : "",
       useVisionOcr: Boolean(src.pdf_info?.is_scanned),
     };
   }, []);
@@ -215,13 +213,11 @@ export function UnifiedImportDialog({
           const isPdf = it.source.ext === ".pdf";
           const ps = it.pageStart.trim() ? Number.parseInt(it.pageStart.trim(), 10) : null;
           const pe = it.pageEnd.trim() ? Number.parseInt(it.pageEnd.trim(), 10) : null;
-          const mp = Math.max(1, Math.min(100, Number.parseInt(it.maxPages.trim() || "30", 10) || 30));
           return {
             source_id: it.source.source_id,
             role: it.role,
             page_start: isPdf && Number.isFinite(ps as number) ? ps : null,
             page_end: isPdf && Number.isFinite(pe as number) ? pe : null,
-            max_pages: mp,
             use_vision_ocr: isPdf ? it.useVisionOcr : false,
           };
         }),
@@ -418,68 +414,65 @@ export function UnifiedImportDialog({
                       </div>
 
                       {it.source.ext === ".pdf" && it.source.pdf_info ? (
-                        <div className="grid grid-cols-4 gap-2 pt-1 text-[11px]">
-                          <label className="space-y-0.5">
-                            <span className="text-muted-foreground">{t("quiz.import.pageStart")}</span>
-                            <input
-                              type="number"
-                              min={1}
-                              value={it.pageStart}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setSelectedItems((prev) =>
-                                  prev.map((row, i) => (i === idx ? { ...row, pageStart: val } : row)),
-                                );
-                              }}
-                              className="w-full rounded border border-border bg-background px-1.5 py-0.5"
-                            />
-                          </label>
-                          <label className="space-y-0.5">
-                            <span className="text-muted-foreground">{t("quiz.import.pageEnd")}</span>
-                            <input
-                              type="number"
-                              min={1}
-                              value={it.pageEnd}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setSelectedItems((prev) =>
-                                  prev.map((row, i) => (i === idx ? { ...row, pageEnd: val } : row)),
-                                );
-                              }}
-                              className="w-full rounded border border-border bg-background px-1.5 py-0.5"
-                            />
-                          </label>
-                          <label className="space-y-0.5">
-                            <span className="text-muted-foreground">{t("quiz.import.maxPagesCap")}</span>
-                            <input
-                              type="number"
-                              min={1}
-                              max={100}
-                              value={it.maxPages}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setSelectedItems((prev) =>
-                                  prev.map((row, i) => (i === idx ? { ...row, maxPages: val } : row)),
-                                );
-                              }}
-                              className="w-full rounded border border-border bg-background px-1.5 py-0.5"
-                            />
-                          </label>
-                          <label className="flex items-end gap-1.5 pb-1 cursor-pointer text-muted-foreground">
-                            <input
-                              type="checkbox"
-                              checked={it.useVisionOcr}
-                              onChange={(e) => {
-                                const checked = e.target.checked;
-                                setSelectedItems((prev) =>
-                                  prev.map((row, i) =>
-                                    i === idx ? { ...row, useVisionOcr: checked } : row,
-                                  ),
-                                );
-                              }}
-                            />
-                            <span>VLM</span>
-                          </label>
+                        <div className="space-y-1.5 pt-1 text-[11px]">
+                          <div className="grid grid-cols-3 gap-2">
+                            <label className="space-y-0.5">
+                              <span className="text-muted-foreground">{t("quiz.import.pageStart")}</span>
+                              <input
+                                type="number"
+                                min={1}
+                                value={it.pageStart}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setSelectedItems((prev) =>
+                                    prev.map((row, i) => (i === idx ? { ...row, pageStart: val } : row)),
+                                  );
+                                }}
+                                className="w-full rounded border border-border bg-background px-1.5 py-0.5"
+                              />
+                            </label>
+                            <label className="space-y-0.5">
+                              <span className="text-muted-foreground">{t("quiz.import.pageEnd")}</span>
+                              <input
+                                type="number"
+                                min={1}
+                                value={it.pageEnd}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setSelectedItems((prev) =>
+                                    prev.map((row, i) => (i === idx ? { ...row, pageEnd: val } : row)),
+                                  );
+                                }}
+                                className="w-full rounded border border-border bg-background px-1.5 py-0.5"
+                              />
+                            </label>
+                            <label className="flex items-end gap-1.5 pb-1 cursor-pointer text-muted-foreground">
+                              <input
+                                type="checkbox"
+                                checked={it.useVisionOcr}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setSelectedItems((prev) =>
+                                    prev.map((row, i) =>
+                                      i === idx ? { ...row, useVisionOcr: checked } : row,
+                                    ),
+                                  );
+                                }}
+                              />
+                              <span>VLM</span>
+                            </label>
+                          </div>
+                          {it.useVisionOcr &&
+                          Math.max(
+                            0,
+                            (Number.parseInt(it.pageEnd || String(it.source.pdf_info.page_count || 0), 10) || 0) -
+                              (Number.parseInt(it.pageStart || "1", 10) || 1) +
+                              1,
+                          ) > 50 ? (
+                            <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                              {t("quiz.import.vlmLargeRangeHint")}
+                            </p>
+                          ) : null}
                         </div>
                       ) : null}
                     </div>
