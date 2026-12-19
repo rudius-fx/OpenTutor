@@ -176,7 +176,7 @@ export async function listAgentTasks(courseId?: string, limit?: number): Promise
   if (courseId) params.set("course_id", courseId);
   if (limit != null) params.set("limit", String(limit));
   const query = params.toString();
-  return request(`/tasks${query ? `?${query}` : ""}`);
+  return request(`/tasks/${query ? `?${query}` : ""}`);
 }
 
 export async function cancelAgentTask(taskId: string): Promise<AgentTask> {
