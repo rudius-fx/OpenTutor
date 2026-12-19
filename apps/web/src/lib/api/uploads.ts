@@ -90,6 +90,7 @@ export async function uploadFileChunked(
           const putRes = await apiFetch(`/uploads/sessions/${sessionId}/chunks/${idx}`, {
             method: "PUT",
             body: form,
+            includeJsonContentType: false,
             timeoutMs: 60_000,
             signal: options?.signal,
           });
