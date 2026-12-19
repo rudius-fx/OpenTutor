@@ -124,12 +124,15 @@ export async function apiFetch(
 ): Promise<Response> {
   const {
     headers,
-    includeJsonContentType = true,
+    includeJsonContentType,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     recoverAuth = true,
     credentials = "include",
     ...rest
   } = options;
+
+  const isFormData = typeof FormData !== "undefined" && rest.body instanceof FormData;
+  const effectiveJsonContentType = includeJsonContentType ?? !isFormData;
 
   const url = path.startsWith("http") ? path : `${API_BASE}${path}`;
   const method = String(rest.method ?? "GET").toUpperCase();
@@ -137,7 +140,7 @@ export async function apiFetch(
   const attempt = (): Promise<Response> =>
     send(
       url,
-      { ...rest, method, credentials, headers: buildApiHeaders(method, headers, includeJsonContentType) },
+      { ...rest, method, credentials, headers: buildApiHeaders(method, headers, effectiveJsonContentType) },
       timeoutMs,
     );
 
