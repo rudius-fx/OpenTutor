@@ -22,6 +22,7 @@ import {
 import { notifyTaskCenterUpdated } from "@/components/shell/task-center-drawer";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import {
   Dialog,
   DialogContent,
@@ -959,11 +960,14 @@ export function QuizImportDialog({
                           </span>
                         ) : null}
                       </div>
-                      <p className="text-foreground line-clamp-2 whitespace-pre-wrap">{item.question}</p>
+                      <div className="text-foreground line-clamp-3">
+                        <MarkdownRenderer content={item.question} compact disableLinks />
+                      </div>
                       {item.correct_answer ? (
-                        <p className="text-[11px] text-muted-foreground truncate">
-                          {t("quiz.correctAnswerLabel")} {item.correct_answer}
-                        </p>
+                        <div className="text-[11px] text-muted-foreground flex items-baseline gap-1 overflow-hidden">
+                          <span className="shrink-0">{t("quiz.correctAnswerLabel")}</span>
+                          <MarkdownRenderer content={item.correct_answer} inline disableLinks />
+                        </div>
                       ) : null}
                     </div>
                   ))}
