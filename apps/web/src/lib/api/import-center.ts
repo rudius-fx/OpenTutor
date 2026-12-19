@@ -1,0 +1,198 @@
+import { apiFetch } from "./fetch";
+import { parseApiError } from "./client";
+import type { SourcePriority } from "./question-bank";
+
+export type UnifiedImportSourceRole = "auto" | "questions" | "answers" | "mixed" | "outline";
+
+export interface UnifiedImportSourceSpec {
+  source_id: string;
+  role?: UnifiedImportSourceRole;
+  page_start?: number | null;
+  page_end?: number | null;
+  max_pages?: number;
+  use_vision_ocr?: boolean;
+}
+
+export interface UnifiedImportCreatePayload {
+  course_id: string;
+  sources: UnifiedImportSourceSpec[];
+  extract_outline?: boolean;
+  extract_problems?: boolean;
+  extract_answers?: boolean;
+  extract_flashcards?: boolean;
+  reorder_by_file?: boolean;
+  use_llm_parser?: boolean;
+  skip_duplicates?: boolean;
+  auto_complete_solutions?: boolean;
+  source_priority?: SourcePriority;
+  source_label?: string | null;
+}
+
+export interface UnifiedImportApplyPayload {
+  apply_chapters?: boolean;
+  create_new_chapters?: boolean;
+  reorder_by_file?: boolean | null;
+  apply_problems?: boolean;
+  apply_flashcards?: boolean;
+  skip_duplicates?: boolean | null;
+  auto_complete_solutions?: boolean | null;
+  source_priority?: SourcePriority | null;
+  source_label?: string | null;
+}
+
+export interface ChapterAlignmentItem {
+  file_title: string;
+  normalized_key: string;
+  action: "match" | "create";
+  matched_node_id: string | null;
+  matched_node_title: string | null;
+  confidence: number;
+  parent_id: string | null;
+  level: number;
+  insert_after_node_id: string | null;
+  insert_before_node_id: string | null;
+}
+
+export interface ChapterAlignmentPlan {
+  reorder_by_file: boolean;
+  matched_count: number;
+  new_count: number;
+  existing_count: number;
+  items: ChapterAlignmentItem[];
+}
+
+export interface QAMatchReport {
+  total_problems: number;
+  total_answers: number;
+  matched_count: number;
+  matched_by_chapter_and_no: number;
+  matched_by_unique_no: number;
+  unmatched_problems: number;
+  unmatched_answers: number;
+  already_had_answer: number;
+}
+
+export interface QAVerificationFlaggedSample {
+  question_no?: string | null;
+  question?: string | null;
+  matched_answer?: string | null;
+  reason?: string | null;
+}
+
+export interface QAVerificationReport {
+  status: "passed" | "warning" | "skipped";
+  sampled_count: number;
+  passed_count: number;
+  pass_rate: number | null;
+  flagged_samples: QAVerificationFlaggedSample[];
+  message?: string;
+}
+
+export interface UnifiedImportSourceSummary {
+  source_id: string;
+  filename: string;
+  role: string;
+  chapters_found: number;
+  problems_found: number;
+  answers_found: number;
+}
+
+export interface UnifiedImportProblemPreview {
+  index: number;
+  question_no?: string | null;
+  chapter_hint?: string | null;
+  question_type: string;
+  question: string;
+  correct_answer?: string | null;
+  has_explanation: boolean;
+  qa_match_strategy?: string | null;
+}
+
+export interface UnifiedImportApplyResult {
+  chapters_created: number;
+  chapters_matched: number;
+  chapters_reordered: boolean;
+  problems_created: number;
+  problems_skipped_duplicates: number;
+  flashcards_created: number;
+}
+
+export interface UnifiedImportJobResponse {
+  job_id: string;
+  course_id: string;
+  center_task_id?: string | null;
+  status: "running" | "ready_for_review" | "applying" | "applied" | "failed" | "cancelled";
+  phase: string;
+  completed_steps: number;
+  total_steps: number;
+  error?: string | null;
+  options: Record<string, unknown>;
+  sources_summary: UnifiedImportSourceSummary[];
+  chapter_plan?: ChapterAlignmentPlan | null;
+  qa_match_report?: QAMatchReport | null;
+  qa_verification?: QAVerificationReport | null;
+  problem_count: number;
+  problem_previews: UnifiedImportProblemPreview[];
+  flashcard_count: number;
+  warnings: string[];
+  apply_result?: UnifiedImportApplyResult | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export async function startUnifiedImportJob(
+  payload: UnifiedImportCreatePayload,
+): Promise<UnifiedImportJobResponse> {
+  const res = await apiFetch("/import-center/jobs", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    timeoutMs: 30_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export async function getUnifiedImportJob(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<UnifiedImportJobResponse> {
+  const res = await apiFetch(`/import-center/jobs/${jobId}`, {
+    method: "GET",
+    timeoutMs: 15_000,
+    signal,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export async function applyUnifiedImportJob(
+  jobId: string,
+  payload: UnifiedImportApplyPayload = {},
+): Promise<UnifiedImportJobResponse> {
+  const res = await apiFetch(`/import-center/jobs/${jobId}/apply`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+    timeoutMs: 120_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export async function cancelUnifiedImportJob(
+  jobId: string,
+): Promise<UnifiedImportJobResponse> {
+  const res = await apiFetch(`/import-center/jobs/${jobId}/cancel`, {
+    method: "POST",
+    timeoutMs: 15_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}

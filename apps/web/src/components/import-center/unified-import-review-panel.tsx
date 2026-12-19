@@ -1,0 +1,275 @@
+"use client";
+
+import { AlertTriangle, CheckCircle2, FolderTree, Layers, Sparkles } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { useT } from "@/lib/i18n-context";
+import { getQuestionTypeLabel } from "@/lib/question-types";
+import type { UnifiedImportJobResponse } from "@/lib/api";
+
+interface UnifiedImportReviewPanelProps {
+  job: UnifiedImportJobResponse;
+  applyChapters: boolean;
+  onApplyChaptersChange: (val: boolean) => void;
+  createNewChapters: boolean;
+  onCreateNewChaptersChange: (val: boolean) => void;
+  reorderByFile: boolean;
+  onReorderByFileChange: (val: boolean) => void;
+  applyProblems: boolean;
+  onApplyProblemsChange: (val: boolean) => void;
+  applyFlashcards: boolean;
+  onApplyFlashcardsChange: (val: boolean) => void;
+  disabled?: boolean;
+}
+
+export function UnifiedImportReviewPanel({
+  job,
+  applyChapters,
+  onApplyChaptersChange,
+  createNewChapters,
+  onCreateNewChaptersChange,
+  reorderByFile,
+  onReorderByFileChange,
+  applyProblems,
+  onApplyProblemsChange,
+  applyFlashcards,
+  onApplyFlashcardsChange,
+  disabled = false,
+}: UnifiedImportReviewPanelProps) {
+  const t = useT();
+  const chapterPlan = job.chapter_plan;
+  const qaReport = job.qa_match_report;
+  const qaVer = job.qa_verification;
+
+  return (
+    <div className="space-y-4" data-testid="unified-import-review-panel">
+      {/* 汇总指标条 */}
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <Badge variant="outline">
+          {t("importCenter.summarySources").replace("{count}", String(job.sources_summary.length))}
+        </Badge>
+        {chapterPlan ? (
+          <Badge variant="outline" className="border-brand/40 text-brand">
+            <FolderTree className="size-3 mr-1" />
+            {t("importCenter.summaryChapters")
+              .replace("{matched}", String(chapterPlan.matched_count))
+              .replace("{created}", String(chapterPlan.new_count))}
+          </Badge>
+        ) : null}
+        <Badge variant="outline">
+          {t("importCenter.summaryProblems").replace("{count}", String(job.problem_count))}
+        </Badge>
+        {job.flashcard_count > 0 ? (
+          <Badge variant="outline">
+            <Layers className="size-3 mr-1" />
+            {t("importCenter.summaryFlashcards").replace("{count}", String(job.flashcard_count))}
+          </Badge>
+        ) : null}
+      </div>
+
+      {/* 章节目录对齐预览 */}
+      {chapterPlan && chapterPlan.items.length > 0 ? (
+        <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-foreground flex items-center gap-1.5">
+              <FolderTree className="size-3.5 text-brand" />
+              {t("importCenter.chapterAlignmentTitle")}
+            </span>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={applyChapters}
+                disabled={disabled}
+                onChange={(e) => onApplyChaptersChange(e.target.checked)}
+              />
+              {t("importCenter.applyChaptersToggle")}
+            </label>
+          </div>
+
+          {applyChapters ? (
+            <>
+              <div className="flex flex-wrap items-center gap-4 text-[11px] text-muted-foreground">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={createNewChapters}
+                    disabled={disabled}
+                    onChange={(e) => onCreateNewChaptersChange(e.target.checked)}
+                  />
+                  {t("importCenter.createNewChaptersToggle")}
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-amber-700 dark:text-amber-300">
+                  <input
+                    type="checkbox"
+                    checked={reorderByFile}
+                    disabled={disabled}
+                    data-testid="unified-import-reorder-checkbox"
+                    onChange={(e) => onReorderByFileChange(e.target.checked)}
+                  />
+                  {t("importCenter.reorderByFileToggle")}
+                </label>
+              </div>
+              <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
+                {chapterPlan.items.map((ch) => (
+                  <div
+                    key={`${ch.file_title}-${ch.normalized_key}`}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-background px-2.5 py-1.5"
+                  >
+                    <span className="truncate font-medium text-foreground">{ch.file_title}</span>
+                    {ch.action === "match" ? (
+                      <Badge variant="outline" className="text-[10px] shrink-0 text-emerald-700 dark:text-emerald-300 border-emerald-500/30">
+                        {t("importCenter.chapterMatchBadge").replace(
+                          "{target}",
+                          ch.matched_node_title || "",
+                        )}
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="text-[10px] shrink-0 text-brand border-brand/30">
+                        {t("importCenter.chapterCreateBadge")}
+                      </Badge>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* 跨文件题↔答匹配与抽样校验报告 */}
+      {qaReport ? (
+        <div
+          className={`rounded-xl border p-3 space-y-2 text-xs ${
+            qaVer?.status === "warning"
+              ? "border-amber-500/50 bg-amber-500/10"
+              : "border-border bg-muted/20"
+          }`}
+          data-testid="unified-import-qa-report"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-foreground flex items-center gap-1.5">
+              {qaVer?.status === "warning" ? (
+                <AlertTriangle className="size-3.5 text-amber-600 dark:text-amber-400" />
+              ) : (
+                <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+              )}
+              {t("importCenter.qaMatchTitle")}
+            </span>
+            <span className="text-[11px] text-muted-foreground">
+              {t("importCenter.qaMatchStats")
+                .replace("{matched}", String(qaReport.matched_count))
+                .replace("{total}", String(qaReport.total_problems))}
+            </span>
+          </div>
+
+          {qaVer ? (
+            <div className="text-[11px] space-y-1.5">
+              {qaVer.status === "warning" ? (
+                <>
+                  <p className="font-medium text-amber-800 dark:text-amber-200">
+                    {t("importCenter.qaVerifyWarning").replace(
+                      "{rate}",
+                      String(Math.round((qaVer.pass_rate ?? 0) * 100)),
+                    )}
+                  </p>
+                  {qaVer.flagged_samples.length > 0 ? (
+                    <div className="space-y-1">
+                      {qaVer.flagged_samples.slice(0, 3).map((sample, idx) => (
+                        <div
+                          key={`${sample.question_no ?? idx}-${idx}`}
+                          className="rounded-md border border-amber-500/30 bg-background/80 p-2 text-[11px]"
+                        >
+                          <p className="font-medium text-foreground line-clamp-1">
+                            #{sample.question_no || idx + 1}: {sample.question}
+                          </p>
+                          <p className="text-muted-foreground">
+                            {t("importCenter.qaSampleAnswer")}: {sample.matched_answer} — {sample.reason}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </>
+              ) : qaVer.status === "passed" ? (
+                <p className="text-emerald-700 dark:text-emerald-300">
+                  {t("importCenter.qaVerifyPassed")
+                    .replace("{passed}", String(qaVer.passed_count))
+                    .replace("{sampled}", String(qaVer.sampled_count))}
+                </p>
+              ) : (
+                <p className="text-muted-foreground">{t("importCenter.qaVerifySkipped")}</p>
+              )}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* 题目与闪卡入库开关与预览 */}
+      <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+        {job.problem_count > 0 ? (
+          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={applyProblems}
+              disabled={disabled}
+              onChange={(e) => onApplyProblemsChange(e.target.checked)}
+            />
+            {t("importCenter.applyProblemsToggle").replace("{count}", String(job.problem_count))}
+          </label>
+        ) : null}
+        {job.flashcard_count > 0 ? (
+          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={applyFlashcards}
+              disabled={disabled}
+              onChange={(e) => onApplyFlashcardsChange(e.target.checked)}
+            />
+            {t("importCenter.applyFlashcardsToggle").replace("{count}", String(job.flashcard_count))}
+          </label>
+        ) : null}
+      </div>
+
+      {job.problem_previews.length > 0 && applyProblems ? (
+        <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+          {job.problem_previews.slice(0, 20).map((item) => (
+            <div
+              key={`${item.index}-${item.question.slice(0, 16)}`}
+              className="rounded-lg border border-border/60 bg-background px-2.5 py-2 text-xs space-y-1"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge variant="outline" className="text-[10px]">
+                  {getQuestionTypeLabel(item.question_type, t)}
+                </Badge>
+                {item.chapter_hint ? (
+                  <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                    {item.chapter_hint}
+                  </Badge>
+                ) : null}
+                {item.qa_match_strategy ? (
+                  <Badge variant="outline" className="text-[10px] border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
+                    <Sparkles className="size-2.5 mr-0.5" />
+                    {t("importCenter.qaMatchedBadge")}
+                  </Badge>
+                ) : null}
+              </div>
+              <p className="text-foreground line-clamp-2">{item.question}</p>
+              {item.correct_answer ? (
+                <p className="text-[11px] text-muted-foreground truncate">
+                  {t("quiz.correctAnswerLabel")} {item.correct_answer}
+                </p>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {job.warnings.length > 0 ? (
+        <div className="rounded-lg border border-border bg-muted/30 p-2.5 text-[11px] text-muted-foreground space-y-0.5">
+          {job.warnings.slice(0, 5).map((w, idx) => (
+            <p key={idx}>• {w}</p>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
