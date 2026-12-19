@@ -1,7 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@/test-utils";
+import { t as staticTranslate } from "@/lib/i18n";
 import { MessageBubble } from "./message-bubble";
 import type { ChatMessage } from "@/store/chat";
+
+vi.mock("@/lib/i18n-context", () => ({
+  useT: () => staticTranslate,
+}));
 
 vi.mock("next/image", () => ({
   default: (props: Record<string, unknown>) => {

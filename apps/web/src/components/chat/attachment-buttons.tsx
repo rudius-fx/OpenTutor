@@ -1,6 +1,6 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n-context";
 import { useRef, useCallback, useState, type ChangeEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { uploadFile } from "@/lib/api";
@@ -30,6 +30,7 @@ export function AttachmentButtons({
   onImageClick,
   onFilesUploaded,
 }: AttachmentButtonsProps) {
+  const t = useT();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [isScraping, setIsScraping] = useState(false);
@@ -82,7 +83,7 @@ export function AttachmentButtons({
         accept={ACCEPTED_FILE_TYPES}
         multiple
         className="hidden"
-        aria-label={translate("a11y.uploadFiles")}
+        aria-label={t("a11y.uploadFiles")}
         onChange={(e) => void handleFileChange(e)}
       />
 
@@ -92,8 +93,8 @@ export function AttachmentButtons({
         variant="ghost"
         size="icon-xs"
         className="mb-0.5 text-muted-foreground hover:text-foreground"
-        title={translate("a11y.attachFile")}
-        aria-label={translate("a11y.uploadFiles")}
+        title={t("a11y.attachFile")}
+        aria-label={t("a11y.uploadFiles")}
         disabled={disabled || isBusy}
         onClick={handleFileClick}
       >
@@ -113,8 +114,8 @@ export function AttachmentButtons({
           "mb-0.5 text-muted-foreground hover:text-foreground",
           pendingImageCount > 0 && "text-primary",
         )}
-        title={translate("a11y.attachImage")}
-        aria-label={translate("a11y.attachImage")}
+        title={t("a11y.attachImage")}
+        aria-label={t("a11y.attachImage")}
         disabled={disabled || isBusy || pendingImageCount >= MAX_IMAGES}
         onClick={onImageClick}
       >

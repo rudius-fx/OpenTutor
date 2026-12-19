@@ -1,6 +1,11 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@/test-utils";
+import { t as staticTranslate } from "@/lib/i18n";
 import { SendButton } from "./send-button";
+
+vi.mock("@/lib/i18n-context", () => ({
+  useT: () => staticTranslate,
+}));
 
 describe("SendButton", () => {
   it("renders send button when not streaming", () => {

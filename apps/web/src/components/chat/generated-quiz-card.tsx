@@ -1,6 +1,6 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n-context";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useBatchManager } from "@/hooks/use-batch-manager";
@@ -14,6 +14,7 @@ interface GeneratedQuizCardProps {
 }
 
 export function GeneratedQuizCard({ courseId }: GeneratedQuizCardProps) {
+  const t = useT();
   const draft = useChatStore((s) => s.generatedQuizDraft);
   const parseError = useChatStore((s) => s.generatedQuizError);
   const clearGeneratedQuizDraft = useChatStore((s) => s.clearGeneratedQuizDraft);
@@ -55,7 +56,7 @@ export function GeneratedQuizCard({ courseId }: GeneratedQuizCardProps) {
       <div className="rounded-xl border border-border/70 bg-background px-3 py-2.5" data-testid="generated-quiz-card">
         {draft ? (
           <>
-            <p className="text-sm font-medium text-foreground">{translate("chat.quizDetected")}</p>
+            <p className="text-sm font-medium text-foreground">{t("chat.quizDetected")}</p>
             <p className="mt-1 text-xs text-muted-foreground">
               {draft.questionCount} question{draft.questionCount === 1 ? "" : "s"} ready to save to the course quiz bank.
             </p>
@@ -87,7 +88,7 @@ export function GeneratedQuizCard({ courseId }: GeneratedQuizCardProps) {
           </>
         ) : (
           <>
-            <p className="text-sm font-medium text-foreground">{translate("chat.quizNotSaved")}</p>
+            <p className="text-sm font-medium text-foreground">{t("chat.quizNotSaved")}</p>
             <p className="mt-1 text-xs text-muted-foreground">{parseError}</p>
             <div className="mt-3">
               <Button

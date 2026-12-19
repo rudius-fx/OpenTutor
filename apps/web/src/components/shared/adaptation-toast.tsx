@@ -34,6 +34,7 @@ export function showAdaptationToast(
   operations: BlockUpdateOp[],
   onUndo?: () => void,
   interventionIds?: Record<string, string>,
+  t: (key: string) => string = translate,
 ): void {
   const description = operations
     .map((op) => `${ACTION_LABELS[op.action] ?? op.action} ${op.block_type} — ${op.reason}`)
@@ -48,10 +49,10 @@ export function showAdaptationToast(
         <p className="text-xs text-muted-foreground whitespace-pre-line">{description}</p>
         {firstInterventionId && (
           <div className="flex items-center gap-2 pt-1">
-            <span className="text-xs text-muted-foreground">{translate("chat.wasHelpful")}</span>
+            <span className="text-xs text-muted-foreground">{t("chat.wasHelpful")}</span>
             <button
               type="button"
-              title={translate("chat.helpful")}
+              title={t("chat.helpful")}
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs hover:bg-green-100 dark:hover:bg-green-900/30 transition-colors"
               onClick={() => {
                 submitFeedback(firstInterventionId, "helpful");
@@ -62,7 +63,7 @@ export function showAdaptationToast(
             </button>
             <button
               type="button"
-              title={translate("chat.notHelpful")}
+              title={t("chat.notHelpful")}
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs hover:bg-red-100 dark:hover:bg-red-900/30 transition-colors"
               onClick={() => {
                 submitFeedback(firstInterventionId, "not_helpful");

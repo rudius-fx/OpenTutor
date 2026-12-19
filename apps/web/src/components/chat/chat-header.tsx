@@ -1,6 +1,6 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n-context";
 import { useChatStore } from "@/store/chat";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,6 +21,7 @@ interface ChatHeaderProps {
  * Height ~36px.
  */
 export function ChatHeader({ courseId }: ChatHeaderProps) {
+  const t = useT();
   const sessionsByCourse = useChatStore((s) => s.sessionsByCourse);
   const sessionIds = useChatStore((s) => s.sessionIds);
   const isStreaming = useChatStore((s) => s.isStreaming);
@@ -57,12 +58,12 @@ export function ChatHeader({ courseId }: ChatHeaderProps) {
           size="sm"
           className="h-7 min-w-[160px] flex-1 text-xs"
           data-testid="chat-session-select"
-          aria-label={translate("a11y.selectChatSession")}
+          aria-label={t("a11y.selectChatSession")}
         >
-          <SelectValue placeholder={translate("chat.currentConversation")} />
+          <SelectValue placeholder={t("chat.currentConversation")} />
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value="__current__">{translate("chat.currentConversation")}</SelectItem>
+          <SelectItem value="__current__">{t("chat.currentConversation")}</SelectItem>
           {sessions.map((session, i) => (
             <SelectItem key={session.id} value={session.id}>
               {formatSessionLabel(session, i)}
@@ -77,11 +78,11 @@ export function ChatHeader({ courseId }: ChatHeaderProps) {
         size="sm"
         onClick={() => startNewSession(courseId)}
         disabled={isStreaming}
-        title={translate("chat.newChat")}
-        aria-label={translate("a11y.startNewChat")}
+        title={t("chat.newChat")}
+        aria-label={t("a11y.startNewChat")}
       >
         <Plus className="mr-1 size-3.5" />
-        {translate("chat.newChat")}
+        {t("chat.newChat")}
       </Button>
     </div>
   );
