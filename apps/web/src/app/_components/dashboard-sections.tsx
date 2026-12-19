@@ -293,8 +293,8 @@ export function WeeklyStatsSection({ weeklyReport }: { weeklyReport: WeeklyRepor
   if (!weeklyReport) return null;
   const { this_week, last_week, deltas } = weeklyReport;
 
-  const delta = (val: number, unit: string) => {
-    if (val === 0) return null;
+  const delta = (val: number | null, unit: string) => {
+    if (val === null || val === 0) return null;
     const sign = val > 0 ? "+" : "";
     return (
       <span className={`text-[10px] font-medium ${val > 0 ? "text-success" : "text-destructive"}`}>
@@ -314,9 +314,22 @@ export function WeeklyStatsSection({ weeklyReport }: { weeklyReport: WeeklyRepor
         </div>
         <div className="rounded-xl bg-muted/30 p-3.5 flex flex-col gap-1">
           <p className="text-[11px] text-muted-foreground">{t("home.weeklyStats.quizAccuracy")}</p>
-          <p className="text-lg font-bold text-foreground tabular-nums">{this_week.accuracy}<span className="text-xs font-normal text-muted-foreground ml-0.5">%</span></p>
+          <p className="text-lg font-bold text-foreground tabular-nums">
+            {this_week.accuracy != null ? (
+              <>
+                {this_week.accuracy}
+                <span className="text-xs font-normal text-muted-foreground ml-0.5">%</span>
+              </>
+            ) : (
+              "—"
+            )}
+          </p>
           {delta(deltas.accuracy, "%")}
-          <p className="text-[10px] text-muted-foreground">{tf("home.weeklyStats.lastWeek", { value: `${last_week.accuracy}%` })}</p>
+          <p className="text-[10px] text-muted-foreground">
+            {tf("home.weeklyStats.lastWeek", {
+              value: last_week.accuracy != null ? `${last_week.accuracy}%` : "—",
+            })}
+          </p>
         </div>
         <div className="rounded-xl bg-muted/30 p-3.5 flex flex-col gap-1">
           <p className="text-[11px] text-muted-foreground">{t("home.weeklyStats.activeDays")}</p>
@@ -355,7 +368,9 @@ export function MasteryOverviewSection({
           <div className="rounded-xl bg-muted/30 p-3.5">
             <p className="text-[11px] text-muted-foreground">{t("home.masteryOverview.average")}</p>
             <p className="text-xl font-bold text-brand tabular-nums">
-              {Math.round(masteryOverview.average_mastery * 100)}%
+              {masteryOverview.average_mastery != null
+                ? `${Math.round(masteryOverview.average_mastery * 100)}%`
+                : "—"}
             </p>
           </div>
           <div className="rounded-xl bg-muted/30 p-3.5">
@@ -378,12 +393,14 @@ export function MasteryOverviewSection({
                 <div className="mt-1 h-1.5 rounded-full bg-muted/60 overflow-hidden">
                   <div
                     className="h-full bg-brand rounded-full transition-all duration-500"
-                    style={{ width: `${Math.round(c.average_mastery * 100)}%` }}
+                    style={{
+                      width: `${c.average_mastery != null ? Math.round(c.average_mastery * 100) : 0}%`,
+                    }}
                   />
                 </div>
               </div>
               <span className="text-sm font-semibold text-brand tabular-nums shrink-0">
-                {Math.round(c.average_mastery * 100)}%
+                {c.average_mastery != null ? `${Math.round(c.average_mastery * 100)}%` : "—"}
               </span>
             </button>
           ))}

@@ -8,6 +8,7 @@ tracking. The metadata schema is generic learning analytics, not domain-specific
 """
 
 from dataclasses import dataclass, field
+import inspect
 import json
 import logging
 import math
@@ -30,7 +31,7 @@ from services.practice.explanation_service import SolutionTarget, batch_complete
 
 logger = logging.getLogger(__name__)
 
-# 8 question types
+# 9 question types
 QUESTION_TYPES = {
     "mc": "Multiple Choice — one correct answer from 4 options",
     "tf": "True/False — statement is true or false",
@@ -38,24 +39,27 @@ QUESTION_TYPES = {
     "fill_blank": "Fill in the Blank — complete the sentence",
     "matching": "Matching — match items from two columns",
     "select_all": "Select All That Apply — multiple correct answers",
+    "calculation": "Calculation — numerical or step-by-step derivation problem",
     "free_response": "Free Response — extended written answer",
     "coding": "Coding — write code to solve a problem (LLM-graded, no execution)",
 }
 
 EXTRACTION_PROMPT = """You are an expert educator creating practice questions from learning materials.
 
-Given the content below, design original, transfer-oriented practice questions grounded in its concepts. Follow these rules:
+Given the content below, design original, transfer-oriented practice questions grounded in its concepts. Follow these HARD constraints strictly:
 
-1. Generate a balanced mix of gradable question types ONLY from: `mc` (multiple choice), `tf` (true/false), `short_answer`, `fill_blank`, and `coding` (for programming/technical content). NEVER output `free_response`. Keep any single `question_type` to at most 60% of the batch.
-2. Anti-parroting & transfer: Treat concrete examples, identifiers, and numbers in the source notes (such as a single struct/variable name like `date`/`today`) ONLY as teaching vehicles, NOT as the quiz stem itself. NEVER copy the source's concrete example names repeatedly across questions. For every scenario or code question, invent a FRESH equivalent domain/identifier (e.g. `Student`, `Point`, `Book`, `Rectangle`, `Node`) to test understanding, code-output tracing, syntax bug-spotting, and boundary traps.
-3. Pitfall correction & adjacent extension boundary:
+1. Generate a balanced mix of gradable question types ONLY from: `mc` (multiple choice), `tf` (true/false), `short_answer`, `fill_blank`, `calculation` (for quantitative/math/formula derivation content), and `coding` (for programming/technical content). NEVER output `free_response`. Keep any single `question_type` to at most 60% of the batch.
+2. Strict in-scope constraint (NO out-of-syllabus drift): EVERY question's tested concept MUST be directly grounded in the provided source material. NEVER jump to unmentioned chapters, unrelated libraries, or prerequisite/advanced topics absent from the source.
+3. Coverage self-check: Distribute questions across the distinct core concepts and sub-sections present in the provided source material rather than clustering multiple redundant questions on a single sentence. Before outputting JSON, verify every item maps cleanly to a concrete concept in the source.
+4. Anti-parroting & transfer: Treat concrete examples, identifiers, and numbers in the source notes (such as a single struct/variable name like `date`/`today`) ONLY as teaching vehicles, NOT as the quiz stem itself. NEVER copy the source's concrete example names repeatedly across questions. For every scenario or code question, invent a FRESH equivalent domain/identifier (e.g. `Student`, `Point`, `Book`, `Rectangle`, `Node`) to test understanding, code-output tracing, syntax bug-spotting, and boundary traps.
+5. Pitfall correction & adjacent extension boundary:
    - NEVER treat a syntax typo or conceptual mistake in rough source notes as correct; you may design a `tf` or `mc` bug-spotting question (marking flawed syntax as `"False"` / incorrect) and gently explain the standard rule in `explanation`.
    - You may include immediately adjacent practical nuances/pitfalls of the SAME topic (e.g. default zero-initialization of omitted designated fields, pointer arrow `->`, `typedef`, shallow copy with pointer members) and tag those notes with `[延伸]` (or `[Extension]` in English) inside `explanation`, while NEVER jumping to unrelated chapters.
-4. For multiple choice (`mc`), always provide exactly 4 strictly distinct options (A, B, C, D — never duplicate option text).
-5. Markdown formatting: wrap inline code/identifiers/syntax snippets in backticks (e.g. `` `struct Book` ``), wrap multi-line code in fenced blocks (e.g. ```c ... ```), and wrap mathematical formulas in `$...$` or `$$...$$`.
-6. For EVERY question, include BOTH the exact `correct_answer` AND a complete, self-contained `explanation` in one shot (explain why the correct answer is right, key reasoning steps, and common pitfalls — never leave explanation empty or stubbed).
-7. Generate 3-8 questions depending on content length and complexity.
-8. For EACH question, anchor metadata to the source topic and follow exact validator mappings:
+6. For multiple choice (`mc`), always provide exactly 4 strictly distinct options (A, B, C, D — never duplicate option text).
+7. Markdown formatting: wrap inline code/identifiers/syntax snippets in backticks (e.g. `` `struct Book` ``), wrap multi-line code in fenced blocks (e.g. ```c ... ```), and wrap mathematical formulas in `$...$` or `$$...$$`.
+8. For EVERY question, include BOTH the exact `correct_answer` AND a complete, self-contained `explanation` in one shot (explain why the correct answer is right, key reasoning steps, and common pitfalls — never leave explanation empty or stubbed).
+9. Generate 3-8 questions depending on content length and complexity.
+10. For EACH question, anchor metadata to the source topic and follow exact validator mappings:
    - `knowledge_points`: 1-3 concise domain concept tags; put the source note's core concept FIRST (never only the fresh example's domain noun like "book management") so chapter auto-assignment stays anchored
    - `difficulty_layer` & valid `bloom_level` pairing:
      - Layer 1 (basic): `remember` | `understand` | `apply`
@@ -66,7 +70,7 @@ Given the content below, design original, transfer-oriented practice questions g
    - `layer_justification`: one short reason for the difficulty_layer choice
    - `skill_focus`: what ability is being tested (for example recall, comparison, derivation, interpretation, debugging)
    - `source_section`: the section title if obvious from context
-9. Language rule: Match the primary language of the provided source material. When the source material is in Chinese (or another non-English language), write `question`, `options` text, `explanation`, `core_concept`, `potential_traps`, `layer_justification`, and `source_section` in that same language (keep technical terms/code identifiers as written in the source). Always keep protocol enum/key fields in English: `question_type`, `bloom_level`, `mc` option keys (`A`/`B`/`C`/`D`), and `tf` `correct_answer` (`"True"` or `"False"`).
+11. Language rule: Match the primary language of the provided source material. When the source material is in Chinese (or another non-English language), write `question`, `options` text, `explanation`, `core_concept`, `potential_traps`, `layer_justification`, and `source_section` in that same language (keep technical terms/code identifiers as written in the source). Always keep protocol enum/key fields in English: `question_type`, `bloom_level`, `mc` option keys (`A`/`B`/`C`/`D`), and `tf` `correct_answer` (`"True"` or `"False"`).
 
 Output ONLY a valid JSON array with this structure:
 ```json
@@ -327,6 +331,24 @@ def _enforce_type_balance(
     return kept, discarded, warnings
 
 
+async def _call_chat_zero_temp(client: Any, system_prompt: str, user_message: str) -> tuple[str, dict]:
+    """以 temperature=0.0 调用 LLM 出题/修复接口，并兼容不接收 temperature 的测试替身。"""
+    chat_fn = getattr(client, "chat", None)
+    if chat_fn is not None:
+        try:
+            sig = inspect.signature(chat_fn)
+            params = sig.parameters
+            accepts_temp = "temperature" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts_temp = False
+        if accepts_temp:
+            return await chat_fn(system_prompt, user_message, temperature=0.0)
+        return await chat_fn(system_prompt, user_message)
+    return await client.extract(system_prompt, user_message)
+
+
 async def _repair_question(
     *,
     client: Any,
@@ -343,7 +365,7 @@ async def _repair_question(
         f"Invalid question JSON:\n{question}"
     )
     try:
-        repaired_raw, _ = await client.chat(_REPAIR_PROMPT, user_msg)
+        repaired_raw, _ = await _call_chat_zero_temp(client, _REPAIR_PROMPT, user_msg)
     except (ConnectionError, TimeoutError, ValueError, RuntimeError) as exc:
         logger.warning("Quiz repair call failed for %s: %s", title, exc)
         return None
@@ -415,7 +437,7 @@ async def _repair_questions_batch(
     }
     user_msg = json.dumps(payload, ensure_ascii=False)
     try:
-        repaired_raw, _ = await client.chat(_BATCH_REPAIR_PROMPT, user_msg)
+        repaired_raw, _ = await _call_chat_zero_temp(client, _BATCH_REPAIR_PROMPT, user_msg)
     except (ConnectionError, TimeoutError, ValueError, RuntimeError) as exc:
         logger.warning("Batch quiz repair call failed for %s: %s", title, exc)
         return {}, [f"{title}: batch quiz repair failed."]
@@ -708,7 +730,8 @@ async def extract_questions(
 
         user_msg += format_known_concepts_prompt_hint(known_concepts)
 
-    response, _ = await client.chat(
+    response, _ = await _call_chat_zero_temp(
+        client,
         EXTRACTION_PROMPT,
         user_msg,
     )
@@ -869,6 +892,7 @@ async def generate_concept_questions(
             "select_all": "【多选题格式要求】：提供至少 4 个互不重复的选项（A/B/C/D），至少 2 个正确答案，`correct_answer` 用英文逗号分隔（如 `A,C`）。",
             "tf": "【判断题格式要求】：题干必须是明确的陈述句，`options` 填 null，`correct_answer` 严格填 `True` 或 `False`。",
             "short_answer": "【简答题格式要求】：题干为开放性简答/分析/程序输出问题，`options` 填 null，`correct_answer` 给出精炼参考答案要点。",
+            "calculation": "【计算题格式要求】：题干给出明确已知条件与求解目标，`options` 填 null，`correct_answer` 给出关键推导步骤与最终数值/表达式。",
             "coding": "【编程题格式要求】：题干明确输入输出或函数签名要求，`options` 填 null，`correct_answer` 给出标准参考代码。",
         }
         extra_hint = _QTYPE_FORMAT_HINTS.get(cleaned_qtype, "")
@@ -878,10 +902,21 @@ async def generate_concept_questions(
         )
 
     try:
-        raw, _ = await client.extract(
-            "You are a precise curriculum quiz author. Output a valid JSON array only.",
-            prompt,
-        )
+        chat_fn = getattr(client, "chat", None)
+        use_chat_zero_temp = False
+        if chat_fn is not None:
+            try:
+                params = inspect.signature(chat_fn).parameters
+                use_chat_zero_temp = "temperature" in params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                )
+            except (TypeError, ValueError):
+                use_chat_zero_temp = False
+        sys_msg = "You are a precise curriculum quiz author. Output a valid JSON array only."
+        if use_chat_zero_temp:
+            raw, _ = await _call_chat_zero_temp(client, sys_msg, prompt)
+        else:
+            raw, _ = await client.extract(sys_msg, prompt)
     except Exception as exc:
         logger.warning("Concept gap question generation failed for '%s': %s", concept_name, exc)
         return [], [f"concept_gap_generation_failed:{type(exc).__name__}"]

@@ -116,4 +116,21 @@ describe("mode recommendations", () => {
     expect(suggestion?.recommendationKey).toBe("mastery");
     expect(suggestion?.suggestedMode).toBe("maintenance");
   });
+
+  it("does not treat null average_mastery as 0% low mastery", () => {
+    const suggestion = evaluateModeSuggestion({
+      currentMode: "self_paced",
+      deadlines: [],
+      progress: makeProgress({
+        average_mastery: null,
+        mastered: 0,
+        reviewed: 0,
+        in_progress: 0,
+      }),
+      t,
+      tf,
+    });
+
+    expect(suggestion).toBeNull();
+  });
 });

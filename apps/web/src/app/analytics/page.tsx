@@ -105,7 +105,11 @@ export default function AnalyticsPage() {
           />
           <MetricCard
             label="Average Mastery"
-            value={`${((overview?.average_mastery ?? 0) * 100).toFixed(0)}%`}
+            value={
+              overview?.average_mastery != null
+                ? `${(overview.average_mastery * 100).toFixed(0)}%`
+                : "—"
+            }
           />
           <MetricCard
             label="Study Time"

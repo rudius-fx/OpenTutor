@@ -43,7 +43,7 @@ interface ModeEvalGoalSnapshot {
 }
 
 interface ModeEvalProgressSnapshot {
-  average_mastery: number;
+  average_mastery: number | null;
   mastered: number;
   reviewed: number;
   in_progress: number;
@@ -79,7 +79,7 @@ function buildModeEvalFingerprint(
     .join("|");
   const progressPart = progress
     ? [
-      progress.average_mastery.toFixed(3),
+      progress.average_mastery != null ? progress.average_mastery.toFixed(3) : "null",
       progress.mastered,
       progress.reviewed,
       progress.in_progress,

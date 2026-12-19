@@ -31,7 +31,10 @@ export default function SummaryBlock({ courseId }: BlockComponentProps) {
 
       built.push({
         label: t("summary.mastery"),
-        value: `${Math.round((progress.average_mastery ?? 0) * 100)}%`,
+        value:
+          progress.average_mastery != null
+            ? `${Math.round(progress.average_mastery * 100)}%`
+            : "—",
         sub: progress.completion_percent != null
           ? t("summary.completion").replace("{n}", String(Math.round(progress.completion_percent)))
           : undefined,

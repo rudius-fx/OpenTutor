@@ -13,6 +13,7 @@ from models.practice import PracticeProblem
 from models.progress import LearningProgress
 from models.user import User
 from services.auth.dependency import get_current_user
+from services.progress.analytics import has_progress_evidence
 
 from routers.progress_analytics import router as analytics_router
 from routers.progress_knowledge import router as knowledge_router
@@ -54,7 +55,7 @@ async def get_learning_overview(
         return {
             "total_courses": 0,
             "total_study_minutes": 0,
-            "average_mastery": 0.0,
+            "average_mastery": None,
             "gap_type_breakdown": {},
             "diagnosis_breakdown": {},
             "error_category_breakdown": {},
@@ -111,16 +112,18 @@ async def get_learning_overview(
         session_by_course.setdefault(session.course_id, []).append(session)
 
     course_summaries = []
-    all_mastery_scores = [row.mastery_score for row in progress_rows]
+    evidenced_all = [row for row in progress_rows if has_progress_evidence(row)]
+    all_mastery_scores = [row.mastery_score for row in evidenced_all]
     total_study_minutes = sum(session.duration_minutes or 0 for session in sessions)
 
     for course in courses:
         course_progress = progress_by_course.get(course.id, [])
+        evidenced_course = [item for item in course_progress if has_progress_evidence(item)]
         course_wrong = wrong_by_course.get(course.id, [])
         course_sessions = session_by_course.get(course.id, [])
-        avg_mastery = (
-            sum(item.mastery_score for item in course_progress) / len(course_progress)
-            if course_progress else 0.0
+        avg_mastery: float | None = (
+            sum(item.mastery_score for item in evidenced_course) / len(evidenced_course)
+            if evidenced_course else None
         )
         course_summaries.append(
             {
@@ -141,7 +144,7 @@ async def get_learning_overview(
         "total_courses": len(courses),
         "total_study_minutes": total_study_minutes,
         "average_mastery": (
-            sum(all_mastery_scores) / len(all_mastery_scores) if all_mastery_scores else 0.0
+            sum(all_mastery_scores) / len(all_mastery_scores) if all_mastery_scores else None
         ),
         "gap_type_breakdown": gap_type_breakdown,
         "diagnosis_breakdown": diagnosis_breakdown,

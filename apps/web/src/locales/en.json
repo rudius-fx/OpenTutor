@@ -1135,7 +1135,7 @@
   "auth.disabledBody": "This instance runs without authentication, so there is nothing to sign in to. If that is not what you expect, set AUTH_ENABLED=true and restart the API.",
   "auth.goHome": "Continue to the app",
   "analytics.courseSummaries": "Course Summaries",
-  "analytics.courseSummaryLine": "Mastery {mastery}% · Study {minutes}m · Wrong answers {wrong}",
+  "analytics.courseSummaryLine": "Mastery {mastery} · Study {minutes}m · Wrong answers {wrong}",
   "analytics.diagnosedCount": "Diagnosed: {count}",
   "analytics.noAnalytics": "No learning analytics yet. Start practicing in a course first.",
   "analytics.diagnosedPatterns": "Diagnosed Patterns",
