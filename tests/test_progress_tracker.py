@@ -363,7 +363,7 @@ async def test_course_progress_empty():
 
     assert result["total_nodes"] == 0
     assert result["mastered"] == 0
-    assert result["average_mastery"] == 0.0
+    assert result["average_mastery"] is None
     assert result["completion_percent"] == 0.0
 
 

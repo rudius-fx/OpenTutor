@@ -176,6 +176,27 @@ async def save_generated_quiz(
         db.add(problem)
         created.append(problem)
 
+    # M7 出题后对照 CourseContentTree 离线确定性覆盖率自检（零额外 LLM 延迟）
+    save_warnings: list[str] = list(prepared.warnings)
+    if created:
+        from services.practice.note_coverage import (
+            apply_note_coverage,
+            evaluate_note_coverage,
+            load_course_knowledge_nodes,
+        )
+
+        knowledge_nodes = await load_course_knowledge_nodes(db, body.course_id)
+        uncovered_count = 0
+        for problem in created:
+            cov = evaluate_note_coverage(problem, knowledge_nodes)
+            apply_note_coverage(problem, cov)
+            if cov.get("status") == "uncovered":
+                uncovered_count += 1
+        if knowledge_nodes and uncovered_count > 0:
+            save_warnings.append(
+                f"course_content_self_check: {uncovered_count} generated question(s) have low overlap with course notes."
+            )
+
     await db.commit()
     return {
         "saved": len(created),
@@ -184,7 +205,7 @@ async def save_generated_quiz(
         "version": next_version,
         "replaced": bool(body.replace_batch_id),
         "discarded_count": prepared.discarded_count,
-        "warnings": prepared.warnings,
+        "warnings": save_warnings,
     }
 
 
@@ -334,9 +355,28 @@ async def extract_quiz(body: ExtractRequest, user: User = Depends(get_current_us
         meta.setdefault("chapter_assignment_source", "auto")
         problem.problem_metadata = meta
         db.add(problem)
+    warnings: list[str] = list(outcome.warnings)
+    if outcome.problems:
+        from services.practice.note_coverage import (
+            apply_note_coverage,
+            evaluate_note_coverage,
+            load_course_knowledge_nodes,
+        )
+
+        knowledge_nodes = await load_course_knowledge_nodes(db, body.course_id)
+        uncovered_count = 0
+        for problem in outcome.problems:
+            cov = evaluate_note_coverage(problem, knowledge_nodes)
+            apply_note_coverage(problem, cov)
+            if cov.get("status") == "uncovered":
+                uncovered_count += 1
+        if knowledge_nodes and uncovered_count > 0:
+            warnings.append(
+                f"course_content_self_check: {uncovered_count} generated question(s) have low overlap with course notes."
+            )
+
     await db.commit()
 
-    warnings: list[str] = list(outcome.warnings)
     if failures:
         warnings.append(
             f"Skipped {len(failures)}/{len(results)} content node(s) due to extraction errors."

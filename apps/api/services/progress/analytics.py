@@ -15,6 +15,15 @@ from models.content import CourseContentTree
 logger = logging.getLogger(__name__)
 
 
+def has_progress_evidence(progress: LearningProgress) -> bool:
+    """D11 口径：判断学习进度记录是否具备有效学习/作答证据（无证据绝不计作 0% 掌握度）。"""
+    return (
+        (progress.quiz_attempts or 0) > 0
+        or (progress.time_spent_minutes or 0) > 0
+        or (progress.mastery_score or 0.0) > 0.0
+    )
+
+
 async def get_course_progress(
     db: AsyncSession,
     user_id: uuid.UUID,
@@ -43,9 +52,10 @@ async def get_course_progress(
     reviewed = sum(1 for p in progress_entries if p.status == "reviewed")
     in_progress = sum(1 for p in progress_entries if p.status == "in_progress")
     total_time = sum(p.time_spent_minutes for p in progress_entries)
-    avg_mastery = (
-        sum(p.mastery_score for p in progress_entries) / len(progress_entries)
-        if progress_entries else 0.0
+    evidenced = [p for p in progress_entries if has_progress_evidence(p)]
+    avg_mastery: float | None = (
+        sum(p.mastery_score for p in evidenced) / len(evidenced)
+        if evidenced else None
     )
     gap_type_breakdown: dict[str, int] = {}
     for entry in progress_entries:

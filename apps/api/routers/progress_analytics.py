@@ -12,6 +12,7 @@ from database import get_db
 from models.ingestion import StudySession
 from models.progress import LearningProgress
 from models.user import User
+from services.progress.analytics import has_progress_evidence
 from services.auth.dependency import get_current_user
 from services.course_access import get_course_or_404
 
@@ -87,9 +88,10 @@ async def get_learning_trends(
                 if q.is_correct:
                     daily[d]["quiz_correct"] += 1
 
-    current_mastery = (
-        sum(p.mastery_score for p in progress_rows) / len(progress_rows)
-        if progress_rows else 0.0
+    evidenced_progress = [p for p in progress_rows if has_progress_evidence(p)]
+    current_mastery: float | None = (
+        round((sum(p.mastery_score for p in evidenced_progress) / len(evidenced_progress)) * 100, 1)
+        if evidenced_progress else None
     )
 
     trend_data = sorted(daily.values(), key=lambda x: x["date"])
@@ -102,7 +104,7 @@ async def get_learning_trends(
     return {
         "course_id": str(course_id),
         "days": days,
-        "current_mastery": round(current_mastery * 100, 1),
+        "current_mastery": current_mastery,
         "trend": trend_data,
     }
 
@@ -384,7 +386,9 @@ async def get_weekly_report(
         quizzes = quiz_result.scalars().all()
         quiz_total = len(quizzes)
         quiz_correct = sum(1 for q in quizzes if q.is_correct)
-        accuracy = round(quiz_correct / quiz_total * 100, 1) if quiz_total > 0 else 0.0
+        accuracy: float | None = (
+            round(quiz_correct / quiz_total * 100, 1) if quiz_total > 0 else None
+        )
 
         return {
             "study_minutes": study_minutes,
@@ -401,20 +405,27 @@ async def get_weekly_report(
         select(LearningProgress).where(LearningProgress.user_id == user.id)
     )
     progress_rows = progress_result.scalars().all()
-    mastery_avg = round(
-        sum(p.mastery_score for p in progress_rows) / len(progress_rows) * 100, 1
-    ) if progress_rows else 0.0
+    evidenced_rows = [p for p in progress_rows if has_progress_evidence(p)]
+    mastery_avg: float | None = (
+        round(sum(p.mastery_score for p in evidenced_rows) / len(evidenced_rows) * 100, 1)
+        if evidenced_rows else None
+    )
 
+    accuracy_delta: float | None = (
+        round(this_week["accuracy"] - last_week["accuracy"], 1)
+        if this_week["accuracy"] is not None and last_week["accuracy"] is not None
+        else None
+    )
     deltas = {
         "study_minutes": this_week["study_minutes"] - last_week["study_minutes"],
-        "accuracy": round(this_week["accuracy"] - last_week["accuracy"], 1),
+        "accuracy": accuracy_delta,
         "quiz_total": this_week["quiz_total"] - last_week["quiz_total"],
     }
 
     highlights: list[str] = []
     if this_week["active_days"] >= 5:
         highlights.append(f"Studied {this_week['active_days']} days this week!")
-    if deltas["accuracy"] > 0:
+    if deltas["accuracy"] is not None and deltas["accuracy"] > 0:
         highlights.append(f"Quiz accuracy improved by {deltas['accuracy']}%")
     if this_week["quiz_total"] > 0:
         highlights.append(f"Completed {this_week['quiz_total']} quiz questions")
