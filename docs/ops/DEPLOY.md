@@ -15,7 +15,7 @@
 | `NEXT_PUBLIC_API_URL` | `http://127.0.0.1:8008/api` | **构建时烧进产物**，端口变了必须重建前端 |
 | 域名 | **`study.rudiusfx.cn`** → `122.51.13.231` | 已备案，80 → 443 301 |
 | 证书 | TrustAsia LiteSSL RSA CA 2025，**90 天自动续签** | 续期走 **80 端口**的 `/.well-known`，不受 443 白名单影响 |
-| 访问控制 | nginx **IP 白名单**（见 `deploy/selfhost/nginx.conf.example`）**仍在**；应用层鉴权**已打开** | `AUTH_ENABLED=true` 已生效（`/api/health` 返回 `auth_enabled: true`）。撤白名单前先从别的网络实测一次 |
+| 访问控制 | 应用层鉴权**已打开**（`AUTH_ENABLED=true`）；nginx IP 白名单**已注释撤除** | 2026-12-19 实查 `study.rudiusfx.cn.conf`：`allow`/`deny` 已注释；由登录鉴权与访客总开关控制访问 |
 | SSH | **端口 5419**，只有 `root` 能用密钥登录 | `dsh` 没有装密钥；22 端口是关的 |
 | 服务重启 | `bash /root/opentutor-restart.sh`（root） | 面板守护进程重启**不会**带起这两个项目，见 §3.2 |
 
@@ -57,12 +57,12 @@ export OPENTUTOR_WEB_PORT=3003
 5. 验证：`/api/health` 200、`migration_required=false`、`/api/today` 200
 6. 动过 schema 的版本额外确认 `migration_current_revisions` 已前进，再核对表行数没少
 
-**部署债（合并去重后只留这一份）**
+**部署债（2026-12-19 线上实查更新）**
 
-- [ ] 前端仍是「构建期绑定后端端口」，改端口必须重建（解耦方案见 §8）
-- [ ] `.next` 切换与重启之间有 3–10 秒 500（见 §7 已知限制）
-- [ ] 两个宝塔项目的「开机自启」都是关的（`auto_run: false`）：机器或面板重启后站点 502，要手跑一次重启脚本
-- [ ] nginx 的 IP 白名单还在（应用层鉴权已开）——撤掉之前先从别的网络实测一次
+- [x] Nginx 直接反代 `/api/` 至 `127.0.0.1:8008`（实查 `study.rudiusfx.cn.conf` L92–93 已配置完成）
+- [x] 两个宝塔项目的开机自启均已开启（实查 `site.db` 与 `project_daemon.py`：`OpenTutor-API` `auto_run=True`，`OpenTutor` Node 项目 `is_power_on=1`）
+- [x] Nginx IP 白名单已注释撤除（实查 `study.rudiusfx.cn.conf` L114–116），由应用层鉴权与访客开关控制访问
+- [ ] `.next` 覆盖构建与重启之间有 3–10 秒 500/502（见 §7 已知限制；单人自用可接受，暂不做蓝绿双端口改造）
 
 ## 0. 一次性准备
 
@@ -277,9 +277,9 @@ bundle 里带着 tag，所以断网时回滚同样可用。
 | 无零停机 | 切换 + 重启期间约 3–10 秒访问中断 |
 | 数据库不回滚 | 见第 4 节 |
 | 前端首次构建慢 | 2 核机器约 1–3 分钟，期间旧站点正常服务 |
-| 进程存活依赖宝塔 | **两个项目的「开机自启」都是关的**（`auto_run: false`）：机器或面板重启后站点 502，要手动跑一次 `/root/opentutor-restart.sh` |
+| 进程存活与开机自启 | 2026-12-19 实查：`OpenTutor-API`（`auto_run=True`）与 `OpenTutor`（`is_power_on=1`）均已纳入宝塔 `project_daemon.py` 开机自启；日常手动重启仍使用 `/root/opentutor-restart.sh` |
 | 无 Docker | 上游 compose 声明 5G 内存，这台机器 3.6G 跑不起来 |
-| 鉴权 | **已开启**（`AUTH_ENABLED=true`，`ENVIRONMENT=production`），登录页 `/login` 可用；ngnix 白名单还在，撤掉之前先从别的网络实测一次 |
+| 鉴权 | **已开启**（`AUTH_ENABLED=true`，`ENVIRONMENT=production`），登录页 `/login` 可用；nginx IP 白名单已注释撤除 |
 
 ## 7.1 开鉴权（登录页已经有了，随时可以切）
 
