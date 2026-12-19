@@ -2,6 +2,7 @@
 
 import { BarChart3, BookOpen, LogOut, Plus, Sparkles, Settings } from "lucide-react";
 import type { Course, HealthStatus } from "@/lib/api";
+import { TaskCenterButton } from "@/components/shell/task-center-button";
 
 export function DashboardSidebar({
   health,
@@ -41,6 +42,7 @@ export function DashboardSidebar({
               <BarChart3 className="size-3.5" />
               {t("nav.analytics")}
             </button>
+            <TaskCenterButton variant="sidebar" />
             <button
               type="button"
               onClick={() => onNavigate("/settings")}
