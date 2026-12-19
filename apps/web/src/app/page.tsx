@@ -26,7 +26,7 @@ import { TodayQueueSection } from "@/components/sections/today-queue-section";
 export default function DashboardPage() {
   const { locale } = useLocale();
   const {
-    router, t, tf, isGuest, exitGuestMode, courses, loading, error, health,
+    router, t, tf, isGuest, roleReady, exitGuestMode, courses, loading, error, health,
     reviewSummaries, notifications, pendingTasks, actingTasks,
     modeRecommendations, actingModeCourses, upcomingDeadlines,
     dailyDigest, knowledgeDensity, weeklyReport, masteryOverview,
@@ -104,7 +104,7 @@ export default function DashboardPage() {
             </div>
 
             {/* Landing surface (D6): what is due right now, before any dashboard data. */}
-            {!isGuest && <TodayQueueSection />}
+            {roleReady && !isGuest && <TodayQueueSection />}
 
             {/* Course Spaces brought directly into the first viewport */}
             {loading && <CourseCardsSkeleton />}

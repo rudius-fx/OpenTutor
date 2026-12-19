@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { submitAnswer, type QuestionBankItem } from "@/lib/api";
+import { getProblemCode, submitAnswer, type QuestionBankItem } from "@/lib/api";
 import { BankPracticeRunner } from "./bank-practice-runner";
 
 vi.mock("@/lib/i18n-context", () => ({
@@ -13,6 +13,7 @@ vi.mock("sonner", () => ({
 
 vi.mock("@/lib/api", () => ({
   submitAnswer: vi.fn(),
+  getProblemCode: vi.fn(),
   applyProblemSrsAction: vi.fn(),
   generateProblemExplanation: vi.fn(),
 }));
@@ -168,5 +169,76 @@ describe("BankPracticeRunner", () => {
     expect(screen.queryByTestId("quiz-generate-explanation-btn")).not.toBeInTheDocument();
     expect(screen.queryByText("today.runner.easyAction")).not.toBeInTheDocument();
     expect(screen.queryByText("today.runner.suspendAction")).not.toBeInTheDocument();
+  });
+
+  it("renders LocalCodingToolbar for coding items in owner mode and hides it for guests", async () => {
+    const codingItem = makeItem({
+      id: "code-bank-1",
+      question_type: "coding",
+      question: "SELECT * FROM students;",
+      options: null,
+    });
+    vi.mocked(getProblemCode).mockResolvedValueOnce({
+      problem_id: "code-bank-1",
+      code: "CD-BANK01",
+    });
+    mockSubmitAnswer.mockResolvedValueOnce({
+      is_correct: true,
+      correct_answer: "SELECT * FROM students;",
+      explanation: null,
+      result_score: 1,
+      quality_score: 1,
+      judge_mode: "local_execution",
+    });
+
+    const { rerender } = render(
+      <BankPracticeRunner
+        items={[codingItem]}
+        isGuest
+        onExit={vi.fn()}
+        onReconfigure={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("quiz-local-coding-bar")).not.toBeInTheDocument();
+
+    rerender(
+      <BankPracticeRunner
+        items={[codingItem]}
+        isGuest={false}
+        onExit={vi.fn()}
+        onReconfigure={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("quiz-local-coding-bar")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("quiz-copy-problem-code-btn"));
+    expect(await screen.findByTestId("quiz-problem-code-badge")).toHaveTextContent("otp do CD-BANK01");
+
+    fireEvent.change(screen.getByPlaceholderText("bank.practice.textPlaceholder"), {
+      target: { value: "SELECT * FROM students;" },
+    });
+    fireEvent.click(screen.getByTestId("quiz-toggle-paste-evidence-btn"));
+    fireEvent.change(screen.getByTestId("quiz-evidence-passed-input"), { target: { value: "2" } });
+    fireEvent.change(screen.getByTestId("quiz-evidence-total-input"), { target: { value: "2" } });
+    fireEvent.click(screen.getByTestId("quiz-submit-with-evidence-btn"));
+
+    await waitFor(() =>
+      expect(mockSubmitAnswer).toHaveBeenCalledWith(
+        "code-bank-1",
+        "SELECT * FROM students;",
+        expect.any(Number),
+        undefined,
+        {
+          executionEvidence: {
+            source: "web_paste",
+            runner: "manual",
+            passed: 2,
+            total: 2,
+            exit_code: 0,
+            stdout: undefined,
+          },
+        },
+      ),
+    );
   });
 });

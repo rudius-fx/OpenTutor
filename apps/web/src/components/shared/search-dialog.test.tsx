@@ -4,16 +4,16 @@ import { SearchDialog } from "./search-dialog";
 
 const mockPush = vi.fn();
 
-// The dialog's labels come from the module-level translator, which is outside
-// the React tree here; give it the English strings so the assertions stay
-// readable instead of matching raw keys.
-vi.mock("@/lib/i18n", () => {
+vi.mock("@/lib/i18n-context", () => {
   const MESSAGES: Record<string, string> = {
     "search.placeholder": "Search notes, concepts...",
     "a11y.searchNotes": "Search notes and concepts",
     "a11y.clearSearch": "Clear search",
+    "search.resultsLabel": "Search results",
+    "search.noResults": 'No results found for "{query}"',
+    "search.typeHint": "Type to search through your notes and concepts",
   };
-  return { t: (key: string) => MESSAGES[key] ?? key };
+  return { useT: () => (key: string) => MESSAGES[key] ?? key };
 });
 
 vi.mock("next/navigation", () => ({

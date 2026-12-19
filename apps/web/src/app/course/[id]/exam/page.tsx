@@ -36,7 +36,7 @@ type ExamTab = "papers" | "templates" | "free" | "history";
 export default function CourseExamPage() {
   const params = useParams<{ id: string }>();
   const courseId = params?.id ?? "";
-  const { isGuest } = useAuthRole();
+  const { isGuest, roleReady = true } = useAuthRole();
   const t = useT();
   const tf = useTF();
 
@@ -84,7 +84,7 @@ export default function CourseExamPage() {
   );
 
   useEffect(() => {
-    if (!courseId) return;
+    if (!courseId || !roleReady) return;
     let active = true;
     void Promise.all([
       listCourseOverview(),
@@ -115,7 +115,7 @@ export default function CourseExamPage() {
     return () => {
       active = false;
     };
-  }, [courseId, isGuest, t]);
+  }, [courseId, isGuest, roleReady, t]);
 
   const handleOpenHistoryReport = async (roundId: string) => {
     try {

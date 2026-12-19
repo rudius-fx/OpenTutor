@@ -28,19 +28,20 @@ interface RetryState {
   } | null;
 }
 
-const CATEGORY_LABELS: Record<string, string> = {
-  conceptual: "Conceptual",
-  procedural: "Procedural",
-  computational: "Computational",
-  reading: "Reading",
-  careless: "Careless",
+const CATEGORY_KEYS: Record<string, string> = {
+  conceptual: "errorCategory.conceptual",
+  procedural: "errorCategory.procedural",
+  computational: "errorCategory.computational",
+  reading: "errorCategory.reading",
+  careless: "errorCategory.careless",
 };
 
-const DIAGNOSIS_LABELS: Record<string, string> = {
-  fundamental_gap: "Fundamental gap",
-  trap_vulnerability: "Trap vulnerability",
-  carelessness: "Carelessness",
-  mastered: "Mastered",
+const DIAGNOSIS_KEYS: Record<string, string> = {
+  fundamental_gap: "diagnosis.fundamentalGap",
+  transfer_gap: "diagnosis.transferGap",
+  trap_vulnerability: "diagnosis.trapVulnerability",
+  carelessness: "diagnosis.carelessness",
+  mastered: "diagnosis.mastered",
 };
 
 function formatBadgeLabel(value: string): string {
@@ -83,7 +84,7 @@ function WrongAnswerRow({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 space-y-2">
           <p className="text-sm font-medium text-foreground">
-            {item.question ?? "Untitled question"}
+            {item.question ?? t("wrongAnswers.untitled")}
           </p>
           <div className="flex flex-wrap gap-2">
             {item.question_type ? (
@@ -91,25 +92,25 @@ function WrongAnswerRow({
             ) : null}
             {item.error_category ? (
               <Badge variant="secondary">
-                {CATEGORY_LABELS[item.error_category] ?? formatBadgeLabel(item.error_category)}
+                {CATEGORY_KEYS[item.error_category] ? t(CATEGORY_KEYS[item.error_category]) : formatBadgeLabel(item.error_category)}
               </Badge>
             ) : null}
             {item.diagnosis ? (
               <Badge variant="secondary">
-                {DIAGNOSIS_LABELS[item.diagnosis] ?? formatBadgeLabel(item.diagnosis)}
+                {DIAGNOSIS_KEYS[item.diagnosis] ? t(DIAGNOSIS_KEYS[item.diagnosis]) : formatBadgeLabel(item.diagnosis)}
               </Badge>
             ) : null}
-            <Badge variant="outline">Reviewed {item.review_count}x</Badge>
+            <Badge variant="outline">{t("wrongAnswers.reviewedCount").replace("{count}", String(item.review_count))}</Badge>
           </div>
         </div>
         <Badge variant={item.mastered ? "secondary" : "outline"}>
-          {item.mastered ? "Mastered" : "Needs retry"}
+          {item.mastered ? t("diagnosis.mastered") : t("wrongAnswers.needsRetry")}
         </Badge>
       </div>
 
       <div className="rounded-xl bg-muted/30 p-3 text-sm space-y-1">
         <p className="text-muted-foreground">
-          Your last answer: <span className="text-foreground">{item.user_answer || "—"}</span>
+          {t("wrongAnswers.yourLastAnswer")}: <span className="text-foreground">{item.user_answer || "—"}</span>
         </p>
         {item.knowledge_points?.length ? (
           <div className="flex flex-wrap gap-1.5 pt-1">
@@ -157,7 +158,7 @@ function WrongAnswerRow({
             disabled={submitting || !value.trim()}
             onClick={() => onRetrySubmit(item, value)}
           >
-            {submitting ? "Retrying..." : "Retry"}
+            {submitting ? t("wrongAnswers.retrying") : t("wrongAnswers.retryAction")}
           </Button>
         </div>
       )}
@@ -176,11 +177,11 @@ function WrongAnswerRow({
             ) : (
               <AlertTriangle className="size-4 text-warning-foreground" />
             )}
-            <span>{feedback.is_correct ? "Correct on retry" : "Still needs work"}</span>
+            <span>{feedback.is_correct ? t("wrongAnswers.correctOnRetry") : t("wrongAnswers.stillNeedsWork")}</span>
           </div>
           {feedback.correct_answer ? (
             <p className="text-sm text-muted-foreground">
-              Correct answer: <span className="text-foreground">{feedback.correct_answer}</span>
+              {t("wrongAnswers.correctAnswerLabel")}: <span className="text-foreground">{feedback.correct_answer}</span>
             </p>
           ) : null}
           {feedback.explanation ? (
@@ -272,10 +273,10 @@ export function WrongAnswersView({
       }));
 
       if (result.is_correct) {
-        toast.success("Wrong answer cleared");
+        toast.success(t("wrongAnswers.clearedToast"));
         await loadWrongAnswers();
       } else {
-        toast.error("Still incorrect. Review the explanation and try again.");
+        toast.error(t("wrongAnswers.stillIncorrectToast"));
       }
     } catch (error) {
       setRetryStateById((prev) => ({
@@ -286,9 +287,9 @@ export function WrongAnswersView({
           feedback: prev[item.id]?.feedback ?? null,
         },
       }));
-      toast.error((error as Error).message || "Retry failed");
+      toast.error((error as Error).message || t("wrongAnswers.retryFailed"));
     }
-  }, [loadWrongAnswers]);
+  }, [loadWrongAnswers, t]);
 
   if (loading) {
     return (
@@ -308,7 +309,7 @@ export function WrongAnswersView({
         <div>
           <p className="text-sm font-medium">{t("wrongAnswers.noActive")}</p>
           <p className="text-xs text-muted-foreground">
-            New misses will show up here for quick retry and cleanup.
+            {t("wrongAnswers.emptyHint")}
           </p>
         </div>
       </div>
@@ -328,7 +329,7 @@ export function WrongAnswersView({
           <span>{t("wrongAnswers.title")}</span>
         </div>
         <p className="mt-1 text-xs text-muted-foreground">
-          Retry recent mistakes directly here before they harden into habits.
+          {t("wrongAnswers.headerHint")}
         </p>
       </div>
 

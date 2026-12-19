@@ -55,7 +55,7 @@ export function ProgressView({ courseId }: ProgressViewProps) {
         className="flex-1 flex items-center justify-center p-8 text-xs text-muted-foreground"
         data-testid="progress-panel"
       >
-        Failed to load progress.
+        {t("progress.loadFailed")}
       </div>
     );
   }
@@ -72,10 +72,10 @@ export function ProgressView({ courseId }: ProgressViewProps) {
 
   const total = data.total_nodes || 1;
   const segments = [
-    { key: "mastered", count: data.mastered, color: BAR_COLORS.mastered },
-    { key: "reviewed", count: data.reviewed, color: BAR_COLORS.reviewed },
-    { key: "in_progress", count: data.in_progress, color: BAR_COLORS.in_progress },
-    { key: "not_started", count: data.not_started, color: BAR_COLORS.not_started },
+    { key: "mastered", label: t("progress.mastered"), count: data.mastered, color: BAR_COLORS.mastered },
+    { key: "reviewed", label: t("progress.reviewed"), count: data.reviewed, color: BAR_COLORS.reviewed },
+    { key: "in_progress", label: t("progress.inProgress"), count: data.in_progress, color: BAR_COLORS.in_progress },
+    { key: "not_started", label: t("progress.notStarted"), count: data.not_started, color: BAR_COLORS.not_started },
   ];
 
   const gapEntries = Object.entries(data.gap_type_breakdown).sort(
@@ -116,11 +116,11 @@ export function ProgressView({ courseId }: ProgressViewProps) {
 
       <div className="space-y-1.5">
         <div className="flex items-center justify-between text-xs text-muted-foreground">
-          <span>{data.total_nodes} topics</span>
+          <span>{t("progress.topicsCount").replace("{count}", String(data.total_nodes))}</span>
           <span>{Math.round(data.completion_percent)}%</span>
         </div>
-        <div role="progressbar" aria-valuenow={Math.round(data.completion_percent)} aria-valuemin={0} aria-valuemax={100} aria-label="Course completion" className="flex h-3 w-full rounded-full overflow-hidden bg-muted">
-          {segments.map(({ key, count, color }) => {
+        <div role="progressbar" aria-valuenow={Math.round(data.completion_percent)} aria-valuemin={0} aria-valuemax={100} aria-label={t("analytics.courseCompletion")} className="flex h-3 w-full rounded-full overflow-hidden bg-muted">
+          {segments.map(({ key, label, count, color }) => {
             const pct = (count / total) * 100;
             if (pct === 0) return null;
             return (
@@ -128,16 +128,16 @@ export function ProgressView({ courseId }: ProgressViewProps) {
                 key={key}
                 className={`${color} transition-all`}
                 style={{ width: `${pct}%` }}
-                title={`${key} ${count}`}
+                title={`${label} ${count}`}
               />
             );
           })}
         </div>
         <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          {segments.map(({ key, count, color }) => (
+          {segments.map(({ key, label, count, color }) => (
             <span key={key} className="flex items-center gap-1">
               <span className={`inline-block w-2 h-2 rounded-full ${color}`} />
-              {key.replace("_", " ")} {count}
+              {label} {count}
             </span>
           ))}
         </div>
@@ -146,7 +146,7 @@ export function ProgressView({ courseId }: ProgressViewProps) {
       {gapEntries.length > 0 ? (
         <div className="space-y-2" data-testid="progress-gap-breakdown">
           <h4 className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-            Gap Breakdown
+            {t("progress.gapBreakdown")}
           </h4>
           <ul className="space-y-1.5">
             {gapEntries.map(([type, count]) => (

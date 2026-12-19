@@ -1,6 +1,6 @@
 "use client";
 
-import { useT } from "@/lib/i18n-context";
+import { useLocale, useT } from "@/lib/i18n-context";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { listStudyGoals, type StudyGoal } from "@/lib/api";
@@ -17,14 +17,22 @@ function getFirstDayOfWeek(year: number, month: number): number {
   return new Date(year, month, 1).getDay();
 }
 
-const MONTH_NAMES = [
+const MONTH_NAMES_EN = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",
 ];
-const DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTH_NAMES_ZH = [
+  "1 月", "2 月", "3 月", "4 月", "5 月", "6 月",
+  "7 月", "8 月", "9 月", "10 月", "11 月", "12 月",
+];
+const DAY_LABELS_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DAY_LABELS_ZH = ["日", "一", "二", "三", "四", "五", "六"];
 
 export function CalendarView({ courseId }: CalendarViewProps) {
   const t = useT();
+  const { locale } = useLocale();
+  const MONTH_NAMES = locale === "zh" ? MONTH_NAMES_ZH : MONTH_NAMES_EN;
+  const DAY_LABELS = locale === "zh" ? DAY_LABELS_ZH : DAY_LABELS_EN;
   const [goals, setGoals] = useState<StudyGoal[]>([]);
   const [currentMonth, setCurrentMonth] = useState(() => {
     const now = new Date();

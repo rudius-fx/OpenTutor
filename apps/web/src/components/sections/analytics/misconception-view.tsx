@@ -9,20 +9,20 @@ interface MisconceptionViewProps {
   courseId: string;
 }
 
-const DIAGNOSIS_LABELS: Record<string, string> = {
-  fundamental_gap: "Fundamental Gap",
-  transfer_gap: "Transfer Gap",
-  trap_vulnerability: "Trap Vulnerability",
-  carelessness: "Carelessness",
-  mastered: "Mastered",
+const DIAGNOSIS_KEYS: Record<string, string> = {
+  fundamental_gap: "diagnosis.fundamentalGap",
+  transfer_gap: "diagnosis.transferGap",
+  trap_vulnerability: "diagnosis.trapVulnerability",
+  carelessness: "diagnosis.carelessness",
+  mastered: "diagnosis.mastered",
 };
 
-const MISCONCEPTION_TYPE_LABELS: Record<string, string> = {
-  surface_memorization: "Surface Memorization",
-  confused_similar: "Confused Similar Concepts",
-  missing_prerequisite: "Missing Prerequisite",
-  procedural_only: "Procedural Only",
-  partial_understanding: "Partial Understanding",
+const MISCONCEPTION_TYPE_KEYS: Record<string, string> = {
+  surface_memorization: "misconception.type.surfaceMemorization",
+  confused_similar: "misconception.type.confusedSimilar",
+  missing_prerequisite: "misconception.type.missingPrerequisite",
+  procedural_only: "misconception.type.proceduralOnly",
+  partial_understanding: "misconception.type.partialUnderstanding",
 };
 
 const DIAGNOSIS_COLORS: Record<string, string> = {
@@ -44,6 +44,7 @@ function PriorityBar({ score }: { score: number }) {
 }
 
 function MisconceptionCard({ item, rank }: { item: MisconceptionItem; rank: number }) {
+  const t = useT();
   const [expanded, setExpanded] = useState(false);
 
   return (
@@ -66,7 +67,7 @@ function MisconceptionCard({ item, rank }: { item: MisconceptionItem; rank: numb
         <div className="flex items-center gap-2 shrink-0">
           <PriorityBar score={item.priority_score} />
           <span className="text-xs tabular-nums text-muted-foreground">
-            {item.active_errors} active
+            {t("misconception.activeCount").replace("{count}", String(item.active_errors))}
           </span>
         </div>
       </div>
@@ -77,17 +78,19 @@ function MisconceptionCard({ item, rank }: { item: MisconceptionItem; rank: numb
             variant="outline"
             className={`text-[10px] ${DIAGNOSIS_COLORS[item.dominant_diagnosis] ?? "bg-muted text-muted-foreground"}`}
           >
-            {DIAGNOSIS_LABELS[item.dominant_diagnosis] ?? item.dominant_diagnosis}
+            {DIAGNOSIS_KEYS[item.dominant_diagnosis] ? t(DIAGNOSIS_KEYS[item.dominant_diagnosis]) : item.dominant_diagnosis}
           </Badge>
         ) : null}
         {item.dominant_misconception_type ? (
           <Badge variant="outline" className="text-[10px] bg-violet-100 text-violet-800 dark:bg-violet-900/30 dark:text-violet-300">
-            {MISCONCEPTION_TYPE_LABELS[item.dominant_misconception_type] ?? item.dominant_misconception_type}
+            {MISCONCEPTION_TYPE_KEYS[item.dominant_misconception_type]
+              ? t(MISCONCEPTION_TYPE_KEYS[item.dominant_misconception_type])
+              : item.dominant_misconception_type}
           </Badge>
         ) : null}
         {item.resolution_rate > 0 ? (
           <Badge variant="outline" className="text-[10px] bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300">
-            {item.resolution_rate}% resolved
+            {t("misconception.resolvedRate").replace("{rate}", String(item.resolution_rate))}
           </Badge>
         ) : null}
       </div>
@@ -95,16 +98,16 @@ function MisconceptionCard({ item, rank }: { item: MisconceptionItem; rank: numb
       {expanded && item.sample_questions.length > 0 ? (
         <div className="mt-2 space-y-2 border-t border-border/60 pt-2">
           <span className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-            Sample errors
+            {t("misconception.sampleErrors")}
           </span>
           {item.sample_questions.map((q, i) => (
             <div key={i} className="text-xs space-y-0.5 pl-2 border-l-2 border-muted">
               <p className="text-foreground line-clamp-2">{q.question}</p>
               <p className="text-red-600 dark:text-red-400">
-                Your answer: {q.user_answer || "—"}
+                {t("misconception.yourAnswer")}: {q.user_answer || "—"}
               </p>
               <p className="text-green-600 dark:text-green-400">
-                Correct: {q.correct_answer || "—"}
+                {t("misconception.correctAnswer")}: {q.correct_answer || "—"}
               </p>
             </div>
           ))}
@@ -139,7 +142,7 @@ export function MisconceptionView({ courseId }: MisconceptionViewProps) {
         className="flex-1 flex items-center justify-center p-8 text-xs text-muted-foreground"
         data-testid="misconception-panel"
       >
-        Failed to load misconception data.
+        {t("misconception.loadFailed")}
       </div>
     );
   }
@@ -163,9 +166,9 @@ export function MisconceptionView({ courseId }: MisconceptionViewProps) {
         data-testid="misconception-panel"
       >
         <span className="text-2xl">&#10003;</span>
-        <p className="text-sm text-muted-foreground">No active misconceptions detected.</p>
+        <p className="text-sm text-muted-foreground">{t("misconception.emptyTitle")}</p>
         <p className="text-xs text-muted-foreground">
-          Keep practicing — the tutor will probe your understanding as you learn.
+          {t("misconception.emptyDesc")}
         </p>
       </div>
     );
@@ -184,10 +187,10 @@ export function MisconceptionView({ courseId }: MisconceptionViewProps) {
     >
       <div>
         <h3 className="text-sm font-medium">
-          Things You Think You Know
+          {t("misconception.title")}
         </h3>
         <p className="text-xs text-muted-foreground mt-0.5">
-          Concepts where errors suggest hidden misunderstanding, ranked by priority.
+          {t("misconception.subtitle")}
         </p>
       </div>
 
@@ -216,7 +219,7 @@ export function MisconceptionView({ courseId }: MisconceptionViewProps) {
               variant="outline"
               className={`text-[10px] ${DIAGNOSIS_COLORS[diag] ?? "bg-muted text-muted-foreground"}`}
             >
-              {DIAGNOSIS_LABELS[diag] ?? diag} ({count})
+              {DIAGNOSIS_KEYS[diag] ? t(DIAGNOSIS_KEYS[diag]) : diag} ({count})
             </Badge>
           ))}
         </div>

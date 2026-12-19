@@ -46,7 +46,7 @@ export function WrongAnswerCard({
       <div className="flex items-start justify-between gap-2">
         <div>
           <p className="text-sm font-medium">
-            {index + 1}. {item.question ?? "Untitled question"}
+            {index + 1}. {item.question ?? t("wrongAnswers.untitled")}
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
             <Badge variant="outline">{getQuestionTypeLabel(item.question_type, t)}</Badge>
@@ -74,7 +74,7 @@ export function WrongAnswerCard({
             onClick={() => void onDerive(item.id)}
             disabled={!aiActionsEnabled || derivingId === item.id}
           >
-            {derivingId === item.id ? "..." : "Derive"}
+            {derivingId === item.id ? "..." : t("wrongAnswers.deriveAction")}
           </Button>
         </div>
       </div>
