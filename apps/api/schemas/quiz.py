@@ -26,11 +26,52 @@ class ExtractRequest(BaseModel):
     difficulty: str | None = None  # easy | medium | hard
 
 
+class ExecutionEvidenceRequest(BaseModel):
+    passed: int = Field(..., ge=0, le=10000)
+    total: int = Field(..., ge=1, le=10000)
+    stdout: str | None = Field(default=None, max_length=4000)
+    stderr: str | None = Field(default=None, max_length=4000)
+    runtime: str | None = Field(default=None, max_length=80)
+    command: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def validate_passed_le_total(self) -> "ExecutionEvidenceRequest":
+        if self.passed > self.total:
+            raise ValueError("passed cannot exceed total.")
+        return self
+
+
 class SubmitAnswerRequest(BaseModel):
     problem_id: uuid.UUID
     user_answer: str = Field(..., max_length=5000)
     answer_time_ms: int | None = None  # Time from question display to answer submission
     round_id: uuid.UUID | None = None
+    execution_evidence: ExecutionEvidenceRequest | None = None
+    problem_version: int | None = None
+    content_hash: str | None = Field(default=None, max_length=64)
+
+
+class ProblemCodeResponse(BaseModel):
+    problem_id: uuid.UUID
+    code: str
+
+
+class ResolveProblemResponse(BaseModel):
+    """白名单响应：绝不返回 correct_answer / explanation。"""
+
+    problem_id: uuid.UUID
+    course_id: uuid.UUID
+    course_name: str
+    code: str
+    question_type: str
+    question: str
+    language: str
+    starter_code: str | None = None
+    test_cases: Any | None = None
+    knowledge_points: list[str] = Field(default_factory=list)
+    difficulty_layer: int | None = None
+    source_version: int = 1
+    content_hash: str
 
 
 class SaveGeneratedRequest(BaseModel):

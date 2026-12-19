@@ -671,11 +671,36 @@ export async function saveGeneratedQuiz(
   return res.json();
 }
 
+export interface ExecutionEvidencePayload {
+  source?: "cli" | "web_paste";
+  runner?: string;
+  runtime?: string;
+  command?: string;
+  passed: number;
+  total: number;
+  exit_code?: number;
+  duration_ms?: number;
+  stdout?: string;
+  stderr?: string;
+}
+
+export interface ProblemCodeResult {
+  problem_id: string;
+  code: string;
+}
+
+export async function getProblemCode(problemId: string): Promise<ProblemCodeResult> {
+  return request(`/quiz/problems/${problemId}/code`, {
+    method: "POST",
+  });
+}
+
 export async function submitAnswer(
   problemId: string,
   answer: string,
   answerTimeMs?: number,
   roundId?: string,
+  options?: { executionEvidence?: ExecutionEvidencePayload },
 ): Promise<AnswerResult> {
   const payload: Record<string, unknown> = {
     problem_id: problemId,
@@ -684,6 +709,9 @@ export async function submitAnswer(
   };
   if (roundId) {
     payload.round_id = roundId;
+  }
+  if (options?.executionEvidence) {
+    payload.execution_evidence = options.executionEvidence;
   }
   return request("/quiz/submit", {
     method: "POST",
