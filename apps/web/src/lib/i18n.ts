@@ -10,7 +10,7 @@ const SUPPORTED_LOCALES: Locale[] = ["en", "zh"];
 
 const translations: Record<Locale, Record<string, string>> = { en, zh };
 
-let currentLocale: Locale = "en";
+let currentLocale: Locale = "zh";
 
 export function setLocale(locale: Locale): void {
   currentLocale = locale;
@@ -52,7 +52,7 @@ export function initLocale(): void {
     if (saved && SUPPORTED_LOCALES.includes(saved)) {
       currentLocale = saved;
     } else {
-      currentLocale = "en";
+      currentLocale = "zh";
     }
   }
 }

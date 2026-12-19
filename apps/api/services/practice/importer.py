@@ -21,7 +21,7 @@ import json
 import logging
 from pathlib import Path
 import re
-from typing import Any, Literal
+from typing import Any, Awaitable, Callable, Literal
 import uuid
 import zipfile
 
@@ -60,6 +60,17 @@ MAX_IMPORT_PROBLEMS = 3000
 MAX_PDF_PAGES = 1000
 MAX_DOCX_ENTRIES = 500
 MAX_DOCX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB
+
+# LLM 分块解析参数（小块并发 + 退避重试，降低超时与截断风险）
+LLM_CHUNK_MAX_CHARS = 4500
+LLM_CHUNK_TIMEOUT_SECONDS = 120.0
+LLM_CHUNK_MAX_ATTEMPTS = 3
+LLM_CHUNK_RETRY_BASE_SECONDS = 1.5
+LLM_CHUNK_CONCURRENCY = 2
+
+
+class ImportJobCancelledError(Exception):
+    """异步导入解析任务被用户主动取消时抛出，不得被 LLM 降级分支吞掉。"""
 
 SUPPORTED_IMPORT_EXTENSIONS: frozenset[str] = frozenset(
     {".txt", ".md", ".markdown", ".json", ".csv", ".docx", ".pdf"}
@@ -611,32 +622,77 @@ def _parse_plain_text_items(raw_text: str) -> list[dict[str, Any]]:
     return parsed
 
 
-def _split_text_for_llm_chunks(raw_text: str, max_chars: int = 12000) -> list[str]:
-    """将长文本按段落边界切分为适合单次 LLM 调用的块。"""
+def _split_oversized_paragraph(para: str, max_chars: int) -> list[str]:
+    """对超出 max_chars 的单段按单换行二次拆分；单行仍超限时按 max_chars 硬切。"""
+    if len(para) <= max_chars:
+        return [para]
+    lines = para.split("\n")
+    parts: list[str] = []
+    buf: list[str] = []
+    buf_len = 0
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            continue
+        if len(line) > max_chars:
+            if buf:
+                parts.append("\n".join(buf))
+                buf = []
+                buf_len = 0
+            for start in range(0, len(line), max_chars):
+                parts.append(line[start : start + max_chars])
+            continue
+        if buf and buf_len + len(line) + 1 > max_chars:
+            parts.append("\n".join(buf))
+            buf = [line]
+            buf_len = len(line)
+        else:
+            buf.append(line)
+            buf_len += len(line) + (1 if buf_len > 0 else 0)
+    if buf:
+        parts.append("\n".join(buf))
+    return parts or [para[:max_chars]]
+
+
+def _split_text_for_llm_chunks(raw_text: str, max_chars: int = LLM_CHUNK_MAX_CHARS) -> list[str]:
+    """将长文本三级切分为适合单次 LLM 调用的小块（双空行 → 单换行 → 超长行硬切）。"""
     text = raw_text.strip()
     if len(text) <= max_chars:
         return [text]
     paragraphs = re.split(r"\n\s*\n", text)
-    chunks: list[str] = []
-    buf: list[str] = []
-    buf_len = 0
+    atomic_units: list[str] = []
     for para in paragraphs:
         p = para.strip()
         if not p:
             continue
-        if buf and buf_len + len(p) + 2 > max_chars:
-            chunks.append("\n\n".join(buf))
-            buf = [p]
-            buf_len = len(p)
+        if len(p) > max_chars:
+            atomic_units.extend(_split_oversized_paragraph(p, max_chars))
         else:
-            buf.append(p)
-            buf_len += len(p) + 2
+            atomic_units.append(p)
+
+    chunks: list[str] = []
+    buf: list[str] = []
+    buf_len = 0
+    for unit in atomic_units:
+        if buf and buf_len + len(unit) + 2 > max_chars:
+            chunks.append("\n\n".join(buf))
+            buf = [unit]
+            buf_len = len(unit)
+        else:
+            buf.append(unit)
+            buf_len += len(unit) + (2 if buf_len > 0 else 0)
     if buf:
         chunks.append("\n\n".join(buf))
     return chunks or [text[:max_chars]]
 
 
-async def _parse_text_with_llm_fallback(raw_text: str) -> list[dict[str, Any]]:
+async def _parse_text_with_llm_fallback(
+    raw_text: str,
+    *,
+    warnings: list[str] | None = None,
+    on_progress: Callable[[int, int, int, int], Awaitable[None]] | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
+) -> list[dict[str, Any]]:
     try:
         client = get_llm_client()
     except Exception as exc:
@@ -650,30 +706,108 @@ async def _parse_text_with_llm_fallback(raw_text: str) -> list[dict[str, Any]]:
 
     from libs.text_utils import parse_llm_json
 
-    chunks = _split_text_for_llm_chunks(raw_text)
-    all_items: list[dict[str, Any]] = []
-    for chunk in chunks:
-        try:
-            raw, _ = await asyncio.wait_for(
-                client.chat(_LLM_SPLIT_PROMPT, chunk),
-                timeout=60.0,
-            )
-        except asyncio.TimeoutError as exc:
-            raise LLMUnavailableError("LLM question parser timed out.") from exc
-        except LLMUnavailableError:
-            raise
-        except Exception as exc:
-            logger.warning("LLM import split failed (%s)", type(exc).__name__)
-            raise LLMUnavailableError("LLM question parser is temporarily unavailable.") from exc
+    chunks = _split_text_for_llm_chunks(raw_text, max_chars=LLM_CHUNK_MAX_CHARS)
+    total_chunks = len(chunks)
+    if on_progress is not None:
+        await on_progress(0, total_chunks, 0, 0)
 
-        parsed = parse_llm_json(raw) if isinstance(raw, str) else None
-        if isinstance(parsed, dict):
-            for key in ("items", "questions", "problems"):
-                if isinstance(parsed.get(key), list):
-                    parsed = parsed[key]
+    semaphore = asyncio.Semaphore(max(1, LLM_CHUNK_CONCURRENCY))
+    state_lock = asyncio.Lock()
+    chunk_items: dict[int, list[dict[str, Any]]] = {}
+    llm_succeeded_chunks = 0
+    completed_chunks = 0
+    failed_chunks = 0
+    failed_indices: list[int] = []
+    parsed_count = 0
+
+    def _check_cancel() -> None:
+        if is_cancelled is not None and is_cancelled():
+            raise ImportJobCancelledError("Import parsing job was cancelled.")
+
+    async def _process_chunk(idx: int, chunk: str) -> None:
+        nonlocal llm_succeeded_chunks, completed_chunks, failed_chunks, parsed_count
+        async with semaphore:
+            _check_cancel()
+            last_exc: Exception | None = None
+            parsed_list: list[dict[str, Any]] | None = None
+
+            for attempt in range(max(1, LLM_CHUNK_MAX_ATTEMPTS)):
+                _check_cancel()
+                try:
+                    raw, _ = await asyncio.wait_for(
+                        client.chat(_LLM_SPLIT_PROMPT, chunk),
+                        timeout=LLM_CHUNK_TIMEOUT_SECONDS,
+                    )
+                    parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+                    if isinstance(parsed, dict):
+                        for key in ("items", "questions", "problems"):
+                            if isinstance(parsed.get(key), list):
+                                parsed = parsed[key]
+                                break
+                    if isinstance(parsed, list):
+                        parsed_list = [item for item in parsed if isinstance(item, dict)]
+                    else:
+                        parsed_list = []
+                    last_exc = None
                     break
-        if isinstance(parsed, list):
-            all_items.extend(item for item in parsed if isinstance(item, dict))
+                except ImportJobCancelledError:
+                    raise
+                except (asyncio.TimeoutError, LLMUnavailableError, Exception) as exc:
+                    last_exc = exc
+                    logger.warning(
+                        "LLM import chunk %d/%d attempt %d failed (%s)",
+                        idx + 1,
+                        total_chunks,
+                        attempt + 1,
+                        type(exc).__name__,
+                    )
+                    if attempt + 1 < LLM_CHUNK_MAX_ATTEMPTS:
+                        delay = LLM_CHUNK_RETRY_BASE_SECONDS * (2**attempt)
+                        if delay > 0:
+                            await asyncio.sleep(delay)
+
+            _check_cancel()
+            async with state_lock:
+                if last_exc is None and parsed_list is not None:
+                    llm_succeeded_chunks += 1
+                    chunk_items[idx] = parsed_list
+                    parsed_count += len(parsed_list)
+                else:
+                    failed_chunks += 1
+                    failed_indices.append(idx)
+                completed_chunks += 1
+                snap_completed = completed_chunks
+                snap_parsed = parsed_count
+                snap_failed = failed_chunks
+
+            if on_progress is not None:
+                await on_progress(snap_completed, total_chunks, snap_parsed, snap_failed)
+
+    tasks = [asyncio.create_task(_process_chunk(i, ch)) for i, ch in enumerate(chunks)]
+    try:
+        await asyncio.gather(*tasks)
+    except ImportJobCancelledError:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+    # 没有任何一块经 LLM 成功解析时，统一抛出 LLMUnavailableError，交由外层对整篇做规则降级，
+    # 防止单块规则兜底被外层误标为 parser_used="llm" 或因切块截断题干。
+    if llm_succeeded_chunks == 0:
+        raise LLMUnavailableError("LLM question parser failed for all chunks.")
+
+    # 仅部分块失败时，对失败块局部规则兜底并记录告警，保留已成功块的结果
+    for idx in sorted(failed_indices):
+        fallback_items = _parse_plain_text_items(chunks[idx])
+        chunk_items[idx] = fallback_items
+        if warnings is not None:
+            warnings.append(f"llm_chunk_fallback:{idx + 1}")
+
+    all_items: list[dict[str, Any]] = []
+    for idx in range(total_chunks):
+        all_items.extend(chunk_items.get(idx, []))
     return all_items
 
 
@@ -885,6 +1019,8 @@ async def import_practice_problems(
     source_priority: str = "exercise",
     source_label: str | None = None,
     filename: str | None = None,
+    on_progress: Callable[[int, int, int, int], Awaitable[None]] | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
 ) -> ImportResult:
     """解析、校验、去重并可选落库原题（不提交事务，由路由统一 commit）。"""
     if content_node_id is not None:
@@ -918,7 +1054,12 @@ async def import_practice_problems(
         else:
             if use_llm_parser:
                 try:
-                    raw_items = await _parse_text_with_llm_fallback(raw_text)
+                    raw_items = await _parse_text_with_llm_fallback(
+                        raw_text,
+                        warnings=warnings,
+                        on_progress=on_progress,
+                        is_cancelled=is_cancelled,
+                    )
                     if raw_items:
                         parser_used = "llm"
                     else:

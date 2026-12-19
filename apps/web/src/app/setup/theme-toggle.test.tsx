@@ -27,7 +27,7 @@ describe("ThemeToggle", () => {
   it("exposes a labelled button", () => {
     renderToggle();
     expect(
-      screen.getByRole("button", { name: "Switch between light and dark mode" }),
+      screen.getByRole("button", { name: "切换浅色/深色模式" }),
     ).toBeInTheDocument();
   });
 

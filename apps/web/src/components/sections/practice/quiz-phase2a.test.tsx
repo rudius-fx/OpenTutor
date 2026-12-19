@@ -14,6 +14,10 @@ function renderQuiz(props: Parameters<typeof QuizView>[0]) {
 const mockListProblems = vi.fn();
 const mockSubmitAnswer = vi.fn();
 const mockImportQuizProblems = vi.fn();
+const mockStartQuizImportJob = vi.fn();
+const mockStartQuizFileImportJob = vi.fn();
+const mockGetQuizImportJob = vi.fn();
+const mockCancelQuizImportJob = vi.fn();
 const mockUpdateProblemCoverage = vi.fn();
 const mockGetProblemDetail = vi.fn();
 const mockGenerateProblemExplanation = vi.fn();
@@ -40,6 +44,10 @@ vi.mock("@/lib/api", () => ({
   batchArchiveProblems: vi.fn(),
   importQuizProblems: (...args: unknown[]) => mockImportQuizProblems(...args),
   importQuizFile: vi.fn(),
+  startQuizImportJob: (...args: unknown[]) => mockStartQuizImportJob(...args),
+  startQuizFileImportJob: (...args: unknown[]) => mockStartQuizFileImportJob(...args),
+  getQuizImportJob: (...args: unknown[]) => mockGetQuizImportJob(...args),
+  cancelQuizImportJob: (...args: unknown[]) => mockCancelQuizImportJob(...args),
   generateProblemExplanation: (...args: unknown[]) => mockGenerateProblemExplanation(...args),
   updateProblemCoverage: (...args: unknown[]) => mockUpdateProblemCoverage(...args),
   checkCourseNoteCoverage: (...args: unknown[]) => mockCheckCourseNoteCoverage(...args),
@@ -208,10 +216,28 @@ describe("QuizView Phase 2A features", () => {
           source_weight: 1.5,
         },
       ]);
-    mockImportQuizProblems
-      .mockResolvedValueOnce({
+    mockStartQuizImportJob.mockResolvedValueOnce({
+      job_id: "job-preview-1",
+      course_id: "course-1",
+      status: "queued",
+      total_chunks: 1,
+      completed_chunks: 0,
+      failed_chunks: 0,
+      parsed_count: 0,
+    });
+    mockGetQuizImportJob.mockResolvedValueOnce({
+      job_id: "job-preview-1",
+      course_id: "course-1",
+      status: "completed",
+      total_chunks: 1,
+      completed_chunks: 1,
+      failed_chunks: 0,
+      parsed_count: 1,
+      parser_used: "llm",
+      result: {
         dry_run: true,
         detected_format: "text",
+        parser_used: "llm",
         parsed_count: 1,
         created_count: 0,
         skipped_duplicates: 0,
@@ -230,18 +256,19 @@ describe("QuizView Phase 2A features", () => {
         ],
         problems: [],
         coverage_summary: {},
-      })
-      .mockResolvedValueOnce({
-        dry_run: false,
-        detected_format: "text",
-        parsed_count: 1,
-        created_count: 1,
-        skipped_duplicates: 0,
-        failed_items: [],
-        preview_items: [],
-        problems: [],
-        coverage_summary: { covered: 1, uncovered: 0 },
-      });
+      },
+    });
+    mockImportQuizProblems.mockResolvedValueOnce({
+      dry_run: false,
+      detected_format: "text",
+      parsed_count: 1,
+      created_count: 1,
+      skipped_duplicates: 0,
+      failed_items: [],
+      preview_items: [],
+      problems: [],
+      coverage_summary: { covered: 1, uncovered: 0 },
+    });
 
     renderQuiz({ courseId: "course-1" });
     await waitFor(() => expect(screen.getByTestId("quiz-import-btn")).toBeTruthy());
@@ -254,9 +281,10 @@ describe("QuizView Phase 2A features", () => {
     });
     fireEvent.click(screen.getByTestId("quiz-import-preview-btn"));
     await waitFor(() => {
-      expect(mockImportQuizProblems).toHaveBeenCalledWith(
+      expect(mockStartQuizImportJob).toHaveBeenCalledWith(
         expect.objectContaining({ course_id: "course-1", dry_run: true }),
       );
+      expect(mockGetQuizImportJob).toHaveBeenCalledWith("job-preview-1", expect.anything());
       expect(screen.getByTestId("quiz-import-preview")).toBeTruthy();
     });
 
@@ -640,5 +668,56 @@ describe("QuizView Phase 2A features", () => {
       const trueBtn = screen.getByTestId("quiz-option-True") as HTMLButtonElement;
       expect(trueBtn.disabled).toBe(false);
     });
+  });
+
+  it("recovers stored async import job on reopen and stops immediately on deterministic 404", async () => {
+    mockListProblems.mockResolvedValue([]);
+    sessionStorage.setItem("opentutor:import-job:course-recover", "job-stored-404");
+    const err404 = Object.assign(new Error("Import job not found"), { status: 404 });
+    mockGetQuizImportJob.mockRejectedValueOnce(err404);
+
+    renderQuiz({ courseId: "course-recover" });
+    await waitFor(() => expect(screen.getByTestId("quiz-import-btn")).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId("quiz-import-btn"));
+    await waitFor(() => {
+      expect(mockGetQuizImportJob).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("quiz-import-error").textContent).toContain("Import job not found");
+      expect(sessionStorage.getItem("opentutor:import-job:course-recover")).toBeNull();
+    });
+  });
+
+  it("shows reconnecting banner on transient network error during polling and allows closing dialog", async () => {
+    mockListProblems.mockResolvedValue([]);
+    mockStartQuizImportJob.mockResolvedValueOnce({
+      job_id: "job-flaky-1",
+      course_id: "course-flaky",
+      status: "running",
+      total_chunks: 3,
+      completed_chunks: 1,
+      failed_chunks: 0,
+      parsed_count: 5,
+    });
+    mockGetQuizImportJob.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    renderQuiz({ courseId: "course-flaky" });
+    await waitFor(() => expect(screen.getByTestId("quiz-import-btn")).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId("quiz-import-btn"));
+    await waitFor(() => expect(screen.getByTestId("quiz-import-textarea")).toBeTruthy());
+
+    fireEvent.change(screen.getByTestId("quiz-import-textarea"), {
+      target: { value: "1. 测试网络抖动\n答案：A" },
+    });
+    fireEvent.click(screen.getByTestId("quiz-import-preview-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("quiz-import-reconnecting")).toBeTruthy();
+      expect(sessionStorage.getItem("opentutor:import-job:course-flaky")).toBe("job-flaky-1");
+    });
+
+    // 解析期间取消按钮（关闭弹窗）不可被禁用，允许关闭让后台继续跑
+    const closeBtn = screen.getByRole("button", { name: /^(Cancel|取消)$/ }) as HTMLButtonElement;
+    expect(closeBtn.disabled).toBe(false);
   });
 });
