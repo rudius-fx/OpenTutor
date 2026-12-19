@@ -25,7 +25,10 @@ export function CourseSummaries({ courseSummaries }: CourseSummariesProps) {
               <h3 className="font-medium text-foreground">{course.course_name}</h3>
               <p className="text-sm text-muted-foreground">
                 {tf("analytics.courseSummaryLine", {
-                  mastery: (course.average_mastery * 100).toFixed(0),
+                  mastery:
+                    course.average_mastery != null
+                      ? `${(course.average_mastery * 100).toFixed(0)}%`
+                      : "—",
                   minutes: course.study_minutes,
                   wrong: course.wrong_answers,
                 })}

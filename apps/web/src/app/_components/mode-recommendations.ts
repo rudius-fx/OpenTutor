@@ -60,7 +60,10 @@ export function evaluateModeSuggestion({
     return null;
   }
 
-  const mastery = progress ? Math.round((progress.average_mastery ?? 0) * 100) : null;
+  const mastery =
+    progress && progress.average_mastery != null
+      ? Math.round(progress.average_mastery * 100)
+      : null;
   const totalAttempts = progress
     ? progress.mastered + progress.reviewed + progress.in_progress
     : 0;
