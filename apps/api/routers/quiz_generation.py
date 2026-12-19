@@ -209,17 +209,12 @@ async def save_generated_quiz(
     }
 
 
-@router.post(
-    "/extract",
-    response_model=ExtractResponse,
-    summary="Extract quiz questions",
-    description="Generate quiz questions from course content nodes using LLM.",
-)
-async def extract_quiz(body: ExtractRequest, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    """Extract questions from a content node or all nodes in a course."""
-    await get_course_or_404(db, body.course_id, user_id=user.id)
-    await ensure_llm_ready("Quiz generation")
-
+async def _execute_extract_quiz(
+    db: AsyncSession,
+    body: ExtractRequest,
+    user_id: uuid.UUID,
+) -> dict:
+    """实际执行 AI 出题与落库，供同步 /extract 与异步 /extract-async 共用。"""
     from services.knowledge.problem_concept_aligner import (
         load_course_concept_map,
         select_prompt_concepts_for_node,
@@ -392,7 +387,7 @@ async def extract_quiz(body: ExtractRequest, user: User = Depends(get_current_us
         if kp_names:
             from services.loom_graph import check_prerequisites_satisfied
             satisfied, gaps = await check_prerequisites_satisfied(
-                db, user.id, body.course_id, list(set(kp_names)),
+                db, user_id, body.course_id, list(set(kp_names)),
             )
             if not satisfied:
                 gap_names = [g["concept"] for g in gaps[:3]]
@@ -411,6 +406,92 @@ async def extract_quiz(body: ExtractRequest, user: User = Depends(get_current_us
         "discarded_count": outcome.discarded_count,
         "node_failures": [failure.to_dict() for failure in outcome.node_failures],
         "warnings": warnings,
+    }
+
+
+@router.post(
+    "/extract",
+    response_model=ExtractResponse,
+    summary="Extract quiz questions",
+    description="Generate quiz questions from course content nodes using LLM.",
+)
+async def extract_quiz(body: ExtractRequest, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Extract questions from a content node or all nodes in a course."""
+    await get_course_or_404(db, body.course_id, user_id=user.id)
+    await ensure_llm_ready("Quiz generation")
+    return await _execute_extract_quiz(db, body, user.id)
+
+
+@router.post(
+    "/extract-async",
+    summary="Extract quiz questions asynchronously",
+    description="Launch background AI quiz extraction and register a Task Center record for progress & notification.",
+)
+async def extract_quiz_async(
+    body: ExtractRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """后台异步 AI 出题，接入全局任务中心。"""
+    import asyncio
+    from services.agent.background_runtime import track_background_task
+    from services.task_center import (
+        create_center_task,
+        finish_center_task,
+        resolve_task_session_factory,
+    )
+
+    course = await get_course_or_404(db, body.course_id, user_id=user.id)
+    await ensure_llm_ready("Quiz generation")
+
+    task = await create_center_task(
+        db,
+        user_id=user.id,
+        course_id=body.course_id,
+        task_type="quiz_extract",
+        title=f"AI 出题：{course.name}",
+        summary="正在后台生成练习题...",
+        metadata_json={
+            "course_id": str(body.course_id),
+            "content_node_id": str(body.content_node_id) if body.content_node_id else None,
+            "action_url": f"/course/{body.course_id}/bank",
+        },
+    )
+    factory = resolve_task_session_factory(db)
+    task_id = task.id
+    user_id = user.id
+
+    async def _run_bg() -> None:
+        try:
+            async with factory() as bg_db:
+                res = await _execute_extract_quiz(bg_db, body, user_id)
+            created = int(res.get("problems_created") or 0)
+            await finish_center_task(
+                task_id,
+                status="completed",
+                summary=f"AI 出题完成：已生成 {created} 道练习题",
+                result_json=res,
+                action_url=f"/course/{body.course_id}/bank",
+                action_label="前往题库",
+                session_factory=factory,
+            )
+        except Exception as exc:
+            logger.exception("Async quiz extraction task %s failed", task_id)
+            err = getattr(exc, "message", None) or str(exc) or type(exc).__name__
+            await finish_center_task(
+                task_id,
+                status="failed",
+                summary=f"AI 出题失败：{err}",
+                error_message=err,
+                action_url=f"/course/{body.course_id}/bank",
+                session_factory=factory,
+            )
+
+    track_background_task(asyncio.create_task(_run_bg()))
+    return {
+        "task_id": str(task.id),
+        "status": task.status,
+        "title": task.title,
     }
 
 

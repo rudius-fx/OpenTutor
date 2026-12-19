@@ -62,9 +62,14 @@ async def upload_chunk(
     )
 
 
+class CompleteUploadSessionRequest(BaseModel):
+    sha256: str | None = Field(default=None, max_length=128)
+
+
 @router.post("/sessions/{session_id}/complete", summary="Merge chunks and inspect uploaded source")
 async def finish_upload_session(
     session_id: uuid.UUID,
+    body: CompleteUploadSessionRequest | None = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -72,6 +77,7 @@ async def finish_upload_session(
         db,
         user_id=user.id,
         session_id=session_id,
+        expected_sha256=body.sha256 if body else None,
     )
 
 

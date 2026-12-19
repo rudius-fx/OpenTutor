@@ -239,6 +239,7 @@ def _merge_chunks_streaming(
     *,
     expected_size: int,
     max_bytes: int,
+    expected_sha256: str | None = None,
 ) -> tuple[int, str]:
     """流式 1MB 块合并分片并校验总字节数与 SHA-256，防止内存暴涨或体积篡改。"""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -267,6 +268,9 @@ def _merge_chunks_streaming(
             raise ValidationError(
                 f"Merged file size ({written} bytes) does not match declared total_size ({expected_size} bytes)."
             )
+        digest = hasher.hexdigest()
+        if expected_sha256 and digest != expected_sha256.strip().lower():
+            raise ValidationError("Merged file SHA-256 checksum mismatch.")
         tmp_path.replace(dest_path)
     except Exception:
         if tmp_path.exists():
@@ -275,7 +279,7 @@ def _merge_chunks_streaming(
             except OSError:
                 pass
         raise
-    return written, hasher.hexdigest()
+    return written, digest
 
 
 async def complete_upload_session(
@@ -283,6 +287,7 @@ async def complete_upload_session(
     *,
     user_id: uuid.UUID,
     session_id: uuid.UUID,
+    expected_sha256: str | None = None,
 ) -> dict[str, Any]:
     session_row = await _get_owned_session_or_404(db, session_id, user_id)
     meta = dict(session_row.content or {})
@@ -307,6 +312,7 @@ async def complete_upload_session(
         dest_path,
         expected_size=expected_size,
         max_bytes=MAX_CHUNKED_FILE_BYTES,
+        expected_sha256=expected_sha256,
     )
 
     pdf_info: dict[str, Any] | None = None

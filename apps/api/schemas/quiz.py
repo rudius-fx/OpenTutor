@@ -368,6 +368,7 @@ class ImportProblemsResponse(BaseModel):
 class ImportJobStatusResponse(BaseModel):
     job_id: uuid.UUID
     course_id: uuid.UUID | None = None
+    center_task_id: uuid.UUID | None = None
     status: Literal["queued", "running", "completed", "failed", "cancelled"]
     total_chunks: int = 0
     completed_chunks: int = 0
@@ -378,6 +379,23 @@ class ImportJobStatusResponse(BaseModel):
     result: ImportProblemsResponse | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+
+class ImportSourceJobRequest(BaseModel):
+    course_id: uuid.UUID
+    source_id: uuid.UUID
+    content_node_id: uuid.UUID | None = None
+    assignment_mode: Literal["auto", "fixed"] = "auto"
+    skip_duplicates: bool = True
+    check_coverage: bool = True
+    use_llm_parser: bool = True
+    auto_complete_solutions: bool = True
+    source_priority: SourcePriority = "exercise"
+    source_label: str | None = Field(default=None, max_length=80)
+    page_start: int | None = Field(default=None, ge=1)
+    page_end: int | None = Field(default=None, ge=1)
+    max_pages: int = Field(default=30, ge=1, le=100)
+    use_vision_ocr: bool = False
 
 
 class BatchCompleteSolutionsRequest(BaseModel):
