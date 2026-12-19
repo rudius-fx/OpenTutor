@@ -329,26 +329,30 @@ async def create_import_job(
     await db.commit()
     await db.refresh(asset)
 
+    from services.agent.background_runtime import track_background_task
+
     factory = _resolve_session_factory(db, session_factory)
-    task = asyncio.create_task(
-        _run_import_job(
-            job_id,
-            session_factory=factory,
-            course_id=course_id,
-            items=items,
-            raw_text=raw_text,
-            input_format=input_format,
-            content_node_id=content_node_id,
-            assignment_mode=assignment_mode,
-            skip_duplicates=skip_duplicates,
-            check_coverage=check_coverage,
-            use_llm_parser=use_llm_parser,
-            auto_complete_solutions=auto_complete_solutions,
-            source_priority=source_priority,
-            source_label=source_label,
-            filename=filename,
-            image_payload=image_payload,
-            pre_warnings=pre_warnings,
+    task = track_background_task(
+        asyncio.create_task(
+            _run_import_job(
+                job_id,
+                session_factory=factory,
+                course_id=course_id,
+                items=items,
+                raw_text=raw_text,
+                input_format=input_format,
+                content_node_id=content_node_id,
+                assignment_mode=assignment_mode,
+                skip_duplicates=skip_duplicates,
+                check_coverage=check_coverage,
+                use_llm_parser=use_llm_parser,
+                auto_complete_solutions=auto_complete_solutions,
+                source_priority=source_priority,
+                source_label=source_label,
+                filename=filename,
+                image_payload=image_payload,
+                pre_warnings=pre_warnings,
+            )
         )
     )
     _ACTIVE_TASKS[job_id] = task

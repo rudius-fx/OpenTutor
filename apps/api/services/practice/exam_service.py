@@ -924,84 +924,47 @@ async def submit_exam_round(
         )
     ).all()
 
+    from services.practice.attempt_effects import apply_problem_attempt_effects
+
     for item, prob in live_rows:
         user_ans, is_correct, _, outcome = graded_by_pid.get(prob.id, ("", False, [], None))
         item.user_answer = user_ans
         item.is_correct = is_correct
         item.answered_at = now_utc
 
-        db.add(
-            PracticeResult(
-                problem_id=prob.id,
-                user_id=user_id,
-                user_answer=user_ans,
-                is_correct=is_correct,
-                result_score=outcome.result_score if outcome is not None else None,
-                quality_score=outcome.quality_score if outcome is not None else None,
-                judge_points=outcome.judge_points if outcome is not None else None,
-                judge_mode=outcome.judge_mode if outcome is not None else None,
-                ai_explanation=prob.explanation,
-                difficulty_layer=prob.difficulty_layer,
-            )
+        pr = PracticeResult(
+            problem_id=prob.id,
+            user_id=user_id,
+            user_answer=user_ans,
+            is_correct=is_correct,
+            result_score=outcome.result_score if outcome is not None else None,
+            quality_score=outcome.quality_score if outcome is not None else None,
+            judge_points=outcome.judge_points if outcome is not None else None,
+            judge_mode=outcome.judge_mode if outcome is not None else None,
+            ai_explanation=prob.explanation,
+            difficulty_layer=prob.difficulty_layer,
         )
 
         # 访客模式隔离：仅写入自身 QuizRound/PracticeResult，绝不修改共享题库或错题/FSRS/概念掌握度
         if is_guest:
+            db.add(pr)
             continue
 
-        kp_list = extract_problem_concept_names(prob.knowledge_points)
-        # 写前只读判定证据模式（与 submit_answer 保持严格一致）
-        evidence_mode = (
-            await classify_problem_evidence_mode(db, user_id=user_id, problem=prob)
-            if kp_list
-            else "fresh"
+        _, effect_warnings = await apply_problem_attempt_effects(
+            db,
+            user_id=user_id,
+            problem=prob,
+            user_answer=user_ans,
+            is_correct=is_correct,
+            practice_result=pr,
+            error_category=None,
+            error_detail=None,
+            agent_name="exam_service",
+            emit_analytics=True,
         )
-
-        promote_staging_problem_if_needed(prob)
-
-        if not is_correct:
-            db.add(
-                WrongAnswer(
-                    user_id=user_id,
-                    problem_id=prob.id,
-                    course_id=prob.course_id,
-                    user_answer=user_ans,
-                    correct_answer=prob.correct_answer,
-                    explanation=prob.explanation,
-                    error_category=None,
-                    error_detail=None,
-                    knowledge_points=prob.knowledge_points,
-                )
-            )
-
-        try:
-            await update_quiz_result(
-                db,
-                user_id,
-                prob.course_id,
-                prob.content_node_id,
-                is_correct=is_correct,
-                error_category=None,
-                problem_id=prob.id,
-            )
-        except (SQLAlchemyError, ValueError, TypeError):
-            logger.exception("Exam progress update failed for problem %s", prob.id)
-            if "progress_update_failed" not in all_warnings:
-                all_warnings.append("progress_update_failed")
-
-        if kp_list:
-            try:
-                await record_problem_concept_evidence(
-                    db,
-                    user_id=user_id,
-                    problem=prob,
-                    is_correct=is_correct,
-                    evidence_mode=evidence_mode,
-                )
-            except (SQLAlchemyError, ValueError, KeyError, TypeError):
-                logger.exception("Exam concept mastery update failed for problem %s", prob.id)
-                if "concept_mastery_update_failed" not in all_warnings:
-                    all_warnings.append("concept_mastery_update_failed")
+        for warning in effect_warnings:
+            if warning not in all_warnings:
+                all_warnings.append(warning)
 
     await db.flush()
     return await _serialize_exam_report(db, round_obj, warnings=all_warnings)

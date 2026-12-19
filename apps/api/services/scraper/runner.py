@@ -251,15 +251,19 @@ def _fire_background_embed(course_id: uuid.UUID):
 def _notify_scrape_disabled(source: ScrapeSource):
     from services.scheduler.engine import _push_notification
     try:
-        loop = asyncio.get_running_loop()
-        loop.create_task(_push_notification(
-            source.user_id,
-            "Auto-Scrape Disabled",
-            f"Scraping for '{source.label or source.url}' was disabled after "
-            f"{source.consecutive_failures} consecutive failures. "
-            "Please check the URL and re-enable.",
-            category="scrape_alert",
-        ))
+        asyncio.get_running_loop()
+        track_background_task(
+            asyncio.create_task(
+                _push_notification(
+                    source.user_id,
+                    "Auto-Scrape Disabled",
+                    f"Scraping for '{source.label or source.url}' was disabled after "
+                    f"{source.consecutive_failures} consecutive failures. "
+                    "Please check the URL and re-enable.",
+                    category="scrape_alert",
+                )
+            )
+        )
     except RuntimeError:
         logger.debug("No running event loop — scrape-disabled notification skipped")
 
@@ -267,13 +271,17 @@ def _notify_scrape_disabled(source: ScrapeSource):
 def _notify_auth_expired(source: ScrapeSource):
     from services.scheduler.engine import _push_notification
     try:
-        loop = asyncio.get_running_loop()
-        loop.create_task(_push_notification(
-            source.user_id,
-            "Authentication Expired",
-            f"Session expired for '{source.auth_domain or source.url}'. "
-            "Please re-login to continue auto-scraping.",
-            category="scrape_auth_expired",
-        ))
+        asyncio.get_running_loop()
+        track_background_task(
+            asyncio.create_task(
+                _push_notification(
+                    source.user_id,
+                    "Authentication Expired",
+                    f"Session expired for '{source.auth_domain or source.url}'. "
+                    "Please re-login to continue auto-scraping.",
+                    category="scrape_auth_expired",
+                )
+            )
+        )
     except RuntimeError:
         logger.debug("No running event loop — auth-expired notification skipped")

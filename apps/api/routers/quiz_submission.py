@@ -574,83 +574,24 @@ async def submit_answer(
             logger.exception("Error classification failed (best-effort)")
             warnings.append("error_classification_failed")
 
-    # M1c: 必须在 db.add(pr) / db.add(wa) / update_quiz_result 之前先只读判定证据模式，
-    # 防止刚写入的新错题或新冷却时间污染本次 fresh/repeat/degraded 判定。
-    from services.loom_mastery import (
-        classify_problem_evidence_mode,
-        extract_problem_concept_names,
-        record_problem_concept_evidence,
-    )
+    # v0.28.0 P2-1: 统一答题后副作用流水线（内部保证先只读判定 evidence_mode 再 db.add(pr)）
+    from services.loom_mastery import extract_problem_concept_names
+    from services.practice.attempt_effects import apply_problem_attempt_effects
 
     kp_list = extract_problem_concept_names(problem.knowledge_points)
-    concept_evidence_mode = (
-        await classify_problem_evidence_mode(db, user_id=user.id, problem=problem)
-        if kp_list
-        else "fresh"
+    wa, effect_warnings = await apply_problem_attempt_effects(
+        db,
+        user_id=user.id,
+        problem=problem,
+        user_answer=body.user_answer,
+        is_correct=is_correct,
+        practice_result=pr,
+        error_category=error_category,
+        error_detail=classification,
+        agent_name="quiz_router",
+        emit_analytics=True,
     )
-
-    db.add(pr)
-    # D15: AI 题首次作答后自动由 staging 升格为 in_bank
-    promote_staging_problem_if_needed(problem)
-
-    wa = None
-    if not is_correct:
-        from models.ingestion import WrongAnswer
-        wa = WrongAnswer(
-            user_id=user.id,
-            problem_id=problem.id,
-            course_id=problem.course_id,
-            user_answer=body.user_answer,
-            correct_answer=problem.correct_answer,
-            explanation=problem.explanation,
-            error_category=error_category,
-            error_detail=classification if error_category else None,
-            knowledge_points=problem.knowledge_points,
-        )
-        db.add(wa)
-
-    try:
-        from services.progress.tracker import update_quiz_result
-        await update_quiz_result(
-            db, user.id, problem.course_id, problem.content_node_id,
-            is_correct=is_correct,
-            error_category=error_category,
-            problem_id=problem.id,
-        )
-    except (SQLAlchemyError, ValueError, TypeError):
-        logger.exception("Progress update failed (best-effort)")
-        warnings.append("progress_update_failed")
-
-    # Update LOOM concept mastery via single writer (only primary concept advances schedule)
-    if kp_list:
-        try:
-            await record_problem_concept_evidence(
-                db,
-                user_id=user.id,
-                problem=problem,
-                is_correct=is_correct,
-                evidence_mode=concept_evidence_mode,
-            )
-        except (SQLAlchemyError, ValueError, KeyError, TypeError):
-            logger.exception("Concept mastery update failed for problem %s", problem.id)
-            warnings.append("concept_mastery_update_failed")
-
-    # Emit analytics event before committing — single transaction for atomicity
-    try:
-        from services.analytics.events import emit_quiz_answered
-        await emit_quiz_answered(
-            db,
-            user_id=user.id,
-            course_id=problem.course_id,
-            quiz_id=str(problem.id),
-            score=1.0 if is_correct else 0.0,
-            correct=is_correct,
-            agent_name="quiz_router",
-            answers={"user_answer": body.user_answer, "error_category": error_category},
-        )
-    except (SQLAlchemyError, ValueError, TypeError):
-        logger.exception("Learning event emission failed (best-effort)")
-        warnings.append("analytics_event_failed")
+    warnings.extend(effect_warnings)
 
     round_progress: QuizRoundProgressResponse | None = None
     if round_pair is not None:
