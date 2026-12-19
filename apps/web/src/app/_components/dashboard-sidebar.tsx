@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpen, LogOut, Plus, Sparkles, Settings } from "lucide-react";
+import { BarChart3, BookOpen, LogOut, Plus, Sparkles, Settings } from "lucide-react";
 import type { Course, HealthStatus } from "@/lib/api";
 
 export function DashboardSidebar({
@@ -32,14 +32,24 @@ export function DashboardSidebar({
           {t("nav.dashboard")}
         </span>
         {!isGuest && (
-          <button
-            type="button"
-            onClick={() => onNavigate("/settings")}
-            className="px-3 py-2.5 rounded-xl text-sm text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors text-left flex items-center gap-2"
-          >
-            <Settings className="size-3.5" />
-            {t("nav.settings")}
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => onNavigate("/analytics")}
+              className="px-3 py-2.5 rounded-xl text-sm text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors text-left flex items-center gap-2"
+            >
+              <BarChart3 className="size-3.5" />
+              {t("nav.analytics")}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate("/settings")}
+              className="px-3 py-2.5 rounded-xl text-sm text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors text-left flex items-center gap-2"
+            >
+              <Settings className="size-3.5" />
+              {t("nav.settings")}
+            </button>
+          </>
         )}
       </nav>
 
