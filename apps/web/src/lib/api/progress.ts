@@ -5,7 +5,7 @@ import { request } from "./client";
 interface LearningOverviewCourseSummary {
   course_id: string;
   course_name: string;
-  average_mastery: number;
+  average_mastery: number | null;
   study_minutes: number;
   wrong_answers: number;
   diagnosed_count: number;
@@ -20,7 +20,7 @@ export interface CourseProgress {
   in_progress: number;
   not_started: number;
   total_study_minutes: number;
-  average_mastery: number;
+  average_mastery: number | null;
   completion_percent: number;
   gap_type_breakdown: Record<string, number>;
 }
@@ -28,7 +28,7 @@ export interface CourseProgress {
 export interface LearningOverview {
   total_courses: number;
   total_study_minutes: number;
-  average_mastery: number;
+  average_mastery: number | null;
   gap_type_breakdown: Record<string, number>;
   diagnosis_breakdown: Record<string, number>;
   error_category_breakdown: Record<string, number>;
@@ -56,7 +56,7 @@ interface TrendDataPoint {
 export interface LearningTrends {
   days: number;
   trend: TrendDataPoint[];
-  current_mastery?: number;
+  current_mastery?: number | null;
   course_id?: string;
 }
 
@@ -119,15 +119,15 @@ interface WeekStats {
   active_days: number;
   quiz_total: number;
   quiz_correct: number;
-  accuracy: number;
+  accuracy: number | null;
 }
 
 export interface WeeklyReport {
   period: { start: string; end: string };
   this_week: WeekStats;
   last_week: WeekStats;
-  deltas: { study_minutes: number; accuracy: number; quiz_total: number };
-  mastery_avg: number;
+  deltas: { study_minutes: number; accuracy: number | null; quiz_total: number };
+  mastery_avg: number | null;
   highlights: string[];
 }
 

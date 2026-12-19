@@ -1135,7 +1135,7 @@
   "auth.disabledBody": "这套实例目前没有开启鉴权，所以没有可登录的东西。如果不是你预期的状态，请设置 AUTH_ENABLED=true 并重启 API。",
   "auth.goHome": "进入应用",
   "analytics.courseSummaries": "课程汇总",
-  "analytics.courseSummaryLine": "掌握度 {mastery}% · 学习 {minutes} 分钟 · 错题 {wrong}",
+  "analytics.courseSummaryLine": "掌握度 {mastery} · 学习 {minutes} 分钟 · 错题 {wrong}",
   "analytics.diagnosedCount": "已诊断：{count}",
   "analytics.noAnalytics": "还没有学习分析数据。先在课程里做几道题。",
   "analytics.diagnosedPatterns": "已诊断模式",
