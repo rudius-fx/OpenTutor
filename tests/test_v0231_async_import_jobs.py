@@ -110,6 +110,17 @@ def test_split_text_for_llm_chunks_handles_single_newline_and_oversized_lines():
     assert len(q_chunks) == 3
     assert "69. MAC 地址" in q_chunks[1] and "A. 6，3，3" in q_chunks[1] and "【答案】A" in q_chunks[1]
 
+    # 支持 PTA 风格题号（如 R2-8、R2-9），避免把题干和同行选项切开
+    pta_8 = "R2-8　前一道数据库题干用于逼近分块上限。\nA. 选项1 B. 选项2 C. 选项3 D. 选项4\n【答案】A"
+    pta_9 = (
+        "R2-9　关于子查询说法不正确的是：[作者 冰冰]\n"
+        "A. 子查询可以嵌套很多层 B. 子查询是嵌套在另一个查询语句中的查询 C. 子查询的执行总是先于外部查询 D. 子查询可以向外部查询提供检索的条件值\n"
+        "【答案】C"
+    )
+    pta_chunks = importer._split_text_for_llm_chunks(f"{pta_8}\n{pta_9}", max_chars=160)
+    assert len(pta_chunks) == 2
+    assert "R2-9" in pta_chunks[1] and "A. 子查询可以嵌套很多层" in pta_chunks[1] and "【答案】C" in pta_chunks[1]
+
 
 @pytest.mark.asyncio
 async def test_llm_chunk_retry_partial_fallback_and_order_preservation(monkeypatch):
