@@ -416,6 +416,104 @@ export async function importQuizFile(
   return res.json();
 }
 
+export type ImportJobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+
+export interface ImportJobStatusResponse {
+  job_id: string;
+  course_id?: string | null;
+  status: ImportJobStatus;
+  total_chunks: number;
+  completed_chunks: number;
+  failed_chunks: number;
+  parsed_count: number;
+  parser_used?: string | null;
+  error?: string | null;
+  result?: ImportProblemsResult | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export async function startQuizImportJob(
+  payload: ImportProblemsPayload,
+): Promise<ImportJobStatusResponse> {
+  const res = await apiFetch("/quiz/import-jobs", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    timeoutMs: 30_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export async function startQuizFileImportJob(
+  courseId: string,
+  file: File,
+  options?: {
+    contentNodeId?: string;
+    assignmentMode?: ChapterAssignmentMode;
+    skipDuplicates?: boolean;
+    checkCoverage?: boolean;
+    useLlmParser?: boolean;
+    autoCompleteSolutions?: boolean;
+    sourcePriority?: string;
+    sourceLabel?: string;
+  },
+): Promise<ImportJobStatusResponse> {
+  const form = new FormData();
+  form.append("course_id", courseId);
+  form.append("file", file);
+  if (options?.contentNodeId) form.append("content_node_id", options.contentNodeId);
+  if (options?.assignmentMode) form.append("assignment_mode", options.assignmentMode);
+  if (options?.skipDuplicates !== undefined) form.append("skip_duplicates", String(options.skipDuplicates));
+  if (options?.checkCoverage !== undefined) form.append("check_coverage", String(options.checkCoverage));
+  if (options?.useLlmParser !== undefined) form.append("use_llm_parser", String(options.useLlmParser));
+  if (options?.autoCompleteSolutions !== undefined) {
+    form.append("auto_complete_solutions", String(options.autoCompleteSolutions));
+  }
+  if (options?.sourcePriority) form.append("source_priority", options.sourcePriority);
+  if (options?.sourceLabel) form.append("source_label", options.sourceLabel);
+
+  const res = await apiFetch("/quiz/import-jobs/file", {
+    method: "POST",
+    includeJsonContentType: false,
+    body: form,
+    timeoutMs: 60_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+/** 轮询异步导入任务状态：直接走 apiFetch（短超时 + 无全局 toast），由调用方做宽容重试。 */
+export async function getQuizImportJob(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<ImportJobStatusResponse> {
+  const res = await apiFetch(`/quiz/import-jobs/${jobId}`, {
+    method: "GET",
+    timeoutMs: 15_000,
+    signal,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export async function cancelQuizImportJob(jobId: string): Promise<ImportJobStatusResponse> {
+  const res = await apiFetch(`/quiz/import-jobs/${jobId}/cancel`, {
+    method: "POST",
+    timeoutMs: 15_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
 export async function generateProblemExplanation(
   problemId: string,
   force = false,

@@ -90,7 +90,7 @@ describe("MessageBubble", () => {
       },
     });
     render(<MessageBubble message={msg} />);
-    expect(screen.getByText("Why this answer")).toBeInTheDocument();
+    expect(screen.getByText("为什么这样答")).toBeInTheDocument();
   });
 
   it("shows ellipsis for empty content without images", () => {

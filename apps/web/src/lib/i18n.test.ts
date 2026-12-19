@@ -58,23 +58,24 @@ describe("i18n", () => {
       expect(locale).toBe("zh");
     });
 
-    it("defaults to en for invalid locale", () => {
+    it("defaults to zh for invalid locale", () => {
       localStorage.setItem("opentutor-locale", "invalid");
       initLocale();
-      expect(getLocale()).toBe("en");
+      expect(getLocale()).toBe("zh");
     });
   });
 
   describe("initLocale()", () => {
     it("restores saved locale", () => {
-      localStorage.setItem("opentutor-locale", "zh");
-      initLocale();
-      expect(getLocale()).toBe("zh");
-    });
-
-    it("defaults to en when nothing saved", () => {
+      localStorage.setItem("opentutor-locale", "en");
       initLocale();
       expect(getLocale()).toBe("en");
+    });
+
+    it("defaults to zh when nothing saved", () => {
+      localStorage.clear();
+      initLocale();
+      expect(getLocale()).toBe("zh");
     });
   });
 });

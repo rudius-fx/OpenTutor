@@ -17,11 +17,9 @@ from schemas.quiz import (
     CheckCoverageItemResponse,
     CheckCoverageRequest,
     CheckCoverageResponse,
-    ImportFailureResponse,
-    ImportPreviewItem,
+    ImportJobStatusResponse,
     ImportProblemsRequest,
     ImportProblemsResponse,
-    ProblemResponse,
     ReconcileChaptersRequest,
     ReconcileChaptersResponse,
 )
@@ -29,9 +27,14 @@ from services.auth.dependency import get_current_user
 from services.content.chapter_assignment import reconcile_course_chapters
 from services.course_access import get_course_or_404
 from services.practice.explanation_service import complete_course_missing_solutions
+from services.practice.import_jobs import (
+    cancel_import_job,
+    create_import_job,
+    get_import_job,
+    serialize_import_result as _serialize_import_result,
+)
 from services.practice.importer import (
     MAX_IMPORT_FILE_BYTES,
-    ImportResult,
     extract_text_from_upload_bytes,
     import_practice_problems,
 )
@@ -41,26 +44,6 @@ from services.practice.source_policy import register_course_source_label
 router = APIRouter()
 
 _UPLOAD_CHUNK_BYTES = 256 * 1024  # 256 KB
-
-
-def _serialize_import_result(res: ImportResult) -> ImportProblemsResponse:
-    return ImportProblemsResponse(
-        dry_run=res.dry_run,
-        detected_format=res.detected_format,
-        parser_used=res.parser_used,
-        parsed_count=res.parsed_count,
-        created_count=res.created_count,
-        skipped_duplicates=res.skipped_duplicates,
-        failed_items=[
-            ImportFailureResponse(index=f.index, reason=f.reason, snippet=f.snippet)
-            for f in res.failed_items
-        ],
-        preview_items=[ImportPreviewItem(**item) for item in res.preview_items],
-        problems=[ProblemResponse.model_validate(p) for p in res.created_problems],
-        coverage_summary=res.coverage_summary,
-        solutions_completed=res.solutions_completed,
-        warnings=res.warnings,
-    )
 
 
 async def _read_upload_bounded(file: UploadFile, max_bytes: int = MAX_IMPORT_FILE_BYTES) -> bytes:
@@ -160,6 +143,105 @@ async def import_problems_file(
     if not dry_run and (result.created_count > 0 or label_registered):
         await db.commit()
     return _serialize_import_result(result)
+
+
+@router.post(
+    "/import-jobs",
+    response_model=ImportJobStatusResponse,
+    summary="Start async import preview job from text",
+    description="Create a background parsing job for text/JSON/CSV import preview and return job_id immediately for resilient progress polling.",
+)
+async def start_import_job(
+    body: ImportProblemsRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_or_404(db, body.course_id, user_id=user.id)
+    return await create_import_job(
+        db,
+        user_id=user.id,
+        course_id=body.course_id,
+        items=[item.model_dump() for item in body.items] if body.items is not None else None,
+        raw_text=body.raw_text,
+        input_format=body.format,
+        content_node_id=body.content_node_id,
+        assignment_mode=body.assignment_mode,
+        skip_duplicates=body.skip_duplicates,
+        check_coverage=body.check_coverage,
+        use_llm_parser=body.use_llm_parser,
+        auto_complete_solutions=body.auto_complete_solutions,
+        source_priority=body.source_priority or "exercise",
+        source_label=body.source_label,
+    )
+
+
+@router.post(
+    "/import-jobs/file",
+    response_model=ImportJobStatusResponse,
+    summary="Start async import preview job from file",
+    description="Upload .txt, .md, .json, .csv, .docx, or .pdf, extract text safely, and parse asynchronously in the background.",
+)
+async def start_import_file_job(
+    course_id: uuid.UUID = Form(...),
+    file: UploadFile = File(...),
+    content_node_id: uuid.UUID | None = Form(default=None),
+    assignment_mode: Literal["auto", "fixed"] = Form(default="auto"),
+    skip_duplicates: bool = Form(default=True),
+    check_coverage: bool = Form(default=True),
+    use_llm_parser: bool = Form(default=True),
+    auto_complete_solutions: bool = Form(default=True),
+    source_priority: Literal["past_exam", "predicted", "mock", "exercise", "ai_generated"] = Form(default="exercise"),
+    source_label: str | None = Form(default=None),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_or_404(db, course_id, user_id=user.id)
+    data = await _read_upload_bounded(file)
+    raw_text, format_hint = await extract_text_from_upload_bytes(file.filename, data)
+    return await create_import_job(
+        db,
+        user_id=user.id,
+        course_id=course_id,
+        raw_text=raw_text,
+        input_format=format_hint,
+        content_node_id=content_node_id,
+        assignment_mode=assignment_mode,
+        skip_duplicates=skip_duplicates,
+        check_coverage=check_coverage,
+        use_llm_parser=use_llm_parser,
+        auto_complete_solutions=auto_complete_solutions,
+        source_priority=source_priority,
+        source_label=source_label,
+        filename=file.filename,
+    )
+
+
+@router.get(
+    "/import-jobs/{job_id}",
+    response_model=ImportJobStatusResponse,
+    summary="Get async import preview job status",
+    description="Return current chunk progress and preview result once completed.",
+)
+async def get_import_job_status(
+    job_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await get_import_job(db, user_id=user.id, job_id=job_id)
+
+
+@router.post(
+    "/import-jobs/{job_id}/cancel",
+    response_model=ImportJobStatusResponse,
+    summary="Cancel an async import preview job",
+    description="Request cancellation of an active background import parsing job.",
+)
+async def cancel_import_job_endpoint(
+    job_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await cancel_import_job(db, user_id=user.id, job_id=job_id)
 
 
 @router.post(
