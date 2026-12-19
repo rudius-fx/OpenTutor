@@ -48,7 +48,7 @@ from services.task_center import (
 from services.upload_utils import (
     extract_pdf_pages_text,
     inspect_pdf_file,
-    render_pdf_pages_to_jpeg,
+    render_pdf_single_page_to_jpeg,
 )
 
 logger = logging.getLogger(__name__)
@@ -479,7 +479,7 @@ async def _run_scanned_pdf_import_job(
     filename: str,
     page_start: int,
     page_end: int,
-    max_pages: int,
+    max_pages: int | None,
     content_node_id: uuid.UUID | None,
     assignment_mode: Literal["auto", "fixed"],
     skip_duplicates: bool,
@@ -543,17 +543,7 @@ async def _run_scanned_pdf_import_job(
                 )
             return
 
-        await _sync_progress(0, 0, 0, f"正在渲染第 {page_start}-{page_end} 页")
-        rendered_pages = await asyncio.to_thread(
-            render_pdf_pages_to_jpeg,
-            file_path,
-            page_start,
-            page_end,
-            max_pages=max_pages,
-        )
-
-        if _is_cancelled():
-            raise ImportJobCancelledError("Import parsing job was cancelled.")
+        await _sync_progress(0, 0, 0, f"开始流式识图第 {page_start}-{page_end} 页")
 
         sem = asyncio.Semaphore(2)
         page_results: dict[int, list[dict[str, Any]]] = {}
@@ -562,16 +552,23 @@ async def _run_scanned_pdf_import_job(
         failed_pages = 0
         parsed_running = 0
 
-        async def _ocr_one(page_num: int, jpeg_bytes: bytes) -> None:
+        async def _ocr_one(page_num: int) -> None:
             nonlocal completed_pages, failed_pages, parsed_running
             async with sem:
                 if _is_cancelled():
                     raise ImportJobCancelledError("Import parsing job was cancelled.")
-                payload = {
-                    "data": base64.b64encode(jpeg_bytes).decode("ascii"),
-                    "media_type": "image/jpeg",
-                }
                 try:
+                    # 逐页按需渲染并立刻释放图片内存，彻底解除大本 PDF 内存与页数上限
+                    jpeg_bytes = await asyncio.to_thread(
+                        render_pdf_single_page_to_jpeg,
+                        file_path,
+                        page_num,
+                    )
+                    payload = {
+                        "data": base64.b64encode(jpeg_bytes).decode("ascii"),
+                        "media_type": "image/jpeg",
+                    }
+                    del jpeg_bytes
                     items = await extract_problems_from_image(
                         payload,
                         filename=f"{filename}#p{page_num}",
@@ -594,7 +591,7 @@ async def _run_scanned_pdf_import_job(
                     completed_pages += 1
                     await _sync_progress(completed_pages, parsed_running, failed_pages, "VLM 识图解析中")
 
-        await asyncio.gather(*[_ocr_one(pnum, data) for pnum, data in rendered_pages])
+        await asyncio.gather(*[_ocr_one(pnum) for pnum in range(page_start, page_end + 1)])
 
         if _is_cancelled():
             raise ImportJobCancelledError("Import parsing job was cancelled.")
@@ -747,7 +744,7 @@ async def create_source_import_job(
     source_label: str | None = None,
     page_start: int | None = None,
     page_end: int | None = None,
-    max_pages: int = 30,
+    max_pages: int | None = None,
     use_vision_ocr: bool = False,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> ImportJobStatusResponse:
@@ -771,14 +768,13 @@ async def create_source_import_job(
         if is_scanned:
             if total_pages <= 0:
                 raise ValidationError("PDF file contains no pages.")
-            effective_max = max(1, min(int(max_pages), 100))
             start = 1 if page_start is None else int(page_start)
-            end = min(total_pages, start + effective_max - 1) if page_end is None else int(page_end)
+            end = total_pages if page_end is None else int(page_end)
             if start < 1 or end < start or end > total_pages:
                 raise ValidationError(f"Invalid PDF page range: {start}-{end} (total {total_pages} pages).")
-            if (end - start + 1) > effective_max:
+            if max_pages is not None and (end - start + 1) > max(1, int(max_pages)):
                 raise ValidationError(
-                    f"Vision OCR range exceeds per-batch limit ({effective_max} pages). Please import in batches."
+                    f"Vision OCR range exceeds per-batch limit ({int(max_pages)} pages). Please import in batches."
                 )
 
             await _cleanup_stale_jobs(db, user_id=user_id)
@@ -838,7 +834,7 @@ async def create_source_import_job(
                         filename=filename,
                         page_start=start,
                         page_end=end,
-                        max_pages=effective_max,
+                        max_pages=max_pages,
                         content_node_id=content_node_id,
                         assignment_mode=assignment_mode,
                         skip_duplicates=skip_duplicates,
@@ -854,13 +850,12 @@ async def create_source_import_job(
             return _asset_to_job_response(asset)
 
         # 文本型 PDF：按页码范围抽取文本后复用标准异步导入任务
-        text_max_pages = max(int(max_pages), 500) if (page_start is None and page_end is None) else max(1, min(int(max_pages), 500))
         extracted_text = await asyncio.to_thread(
             extract_pdf_pages_text,
             file_path,
             page_start,
             page_end,
-            max_pages=text_max_pages,
+            max_pages=max_pages,
         )
         if not extracted_text.strip():
             raise ValidationError(

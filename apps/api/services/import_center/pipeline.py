@@ -64,7 +64,7 @@ from services.task_center import (
 from services.upload_utils import (
     extract_pdf_pages_text,
     inspect_pdf_file,
-    render_pdf_pages_to_jpeg,
+    render_pdf_single_page_to_jpeg,
 )
 
 logger = logging.getLogger(__name__)
@@ -267,32 +267,27 @@ async def _extract_scanned_pdf_items(
     filename: str,
     page_start: int,
     page_end: int,
-    max_pages: int,
     is_cancelled,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    rendered = await asyncio.to_thread(
-        render_pdf_pages_to_jpeg,
-        file_path,
-        page_start,
-        page_end,
-        max_pages=max_pages,
-    )
-    if is_cancelled():
-        raise ImportJobCancelledError("Unified import job cancelled.")
-
     sem = asyncio.Semaphore(2)
     page_items: dict[int, list[dict[str, Any]]] = {}
     warnings: list[str] = []
 
-    async def _ocr_one(pnum: int, jpeg_bytes: bytes) -> None:
+    async def _ocr_one(pnum: int) -> None:
         async with sem:
             if is_cancelled():
                 raise ImportJobCancelledError("Unified import job cancelled.")
-            payload = {
-                "data": base64.b64encode(jpeg_bytes).decode("ascii"),
-                "media_type": "image/jpeg",
-            }
             try:
+                jpeg_bytes = await asyncio.to_thread(
+                    render_pdf_single_page_to_jpeg,
+                    file_path,
+                    pnum,
+                )
+                payload = {
+                    "data": base64.b64encode(jpeg_bytes).decode("ascii"),
+                    "media_type": "image/jpeg",
+                }
+                del jpeg_bytes
                 items = await extract_problems_from_image(
                     payload,
                     filename=f"{filename}#p{pnum}",
@@ -308,7 +303,7 @@ async def _extract_scanned_pdf_items(
             except Exception as exc:
                 warnings.append(f"{filename} 第 {pnum} 页识图异常：{type(exc).__name__}")
 
-    await asyncio.gather(*[_ocr_one(pnum, data) for pnum, data in rendered])
+    await asyncio.gather(*[_ocr_one(pnum) for pnum in range(page_start, page_end + 1)])
     merged: list[dict[str, Any]] = []
     for pnum in range(page_start, page_end + 1):
         merged.extend(page_items.get(pnum, []))
@@ -392,7 +387,6 @@ async def _run_unified_import_job(
                         filename,
                         src["page_start"],
                         src["page_end"],
-                        src["max_pages"],
                         _is_cancelled,
                     )
                     direct_items = ocr_items
@@ -725,19 +719,15 @@ async def create_unified_import_job(
         if total_pages <= 0:
             raise ValidationError(f"PDF file '{filename}' contains no pages.")
         use_vision = bool(spec.get("use_vision_ocr") or pdf_info.get("is_scanned"))
-        req_max = int(spec.get("max_pages") or 30)
-        eff_max = max(1, min(req_max, 100)) if use_vision else max(1, min(req_max, 500))
+        req_max = spec.get("max_pages")
+        eff_max = max(1, int(req_max)) if req_max is not None else None
         p_start = 1 if spec.get("page_start") is None else int(spec["page_start"])
-        p_end = (
-            min(total_pages, p_start + eff_max - 1)
-            if spec.get("page_end") is None
-            else int(spec["page_end"])
-        )
+        p_end = total_pages if spec.get("page_end") is None else int(spec["page_end"])
         if p_start < 1 or p_end < p_start or p_end > total_pages:
             raise ValidationError(
                 f"Invalid PDF page range for '{filename}': {p_start}-{p_end} (total {total_pages} pages)."
             )
-        if (p_end - p_start + 1) > eff_max:
+        if eff_max is not None and (p_end - p_start + 1) > eff_max:
             raise ValidationError(
                 f"Selected page range for '{filename}' exceeds per-batch limit ({eff_max} pages)."
             )

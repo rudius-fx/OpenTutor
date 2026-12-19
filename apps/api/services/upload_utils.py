@@ -156,7 +156,7 @@ def extract_pdf_pages_text(
     page_start: int | None = None,
     page_end: int | None = None,
     *,
-    max_pages: int = DEFAULT_MAX_PDF_PAGES,
+    max_pages: int | None = None,
 ) -> str:
     """从落盘 PDF 文件中按 1-based 页码范围抽取文本。"""
     try:
@@ -176,7 +176,7 @@ def extract_pdf_pages_text(
     end = total_pages if page_end is None else int(page_end)
     if start < 1 or end < start or end > total_pages:
         raise ValidationError(f"Invalid PDF page range: {start}-{end} (total {total_pages} pages).")
-    if (end - start + 1) > max_pages:
+    if max_pages is not None and (end - start + 1) > max_pages:
         raise ValidationError(f"Selected PDF range exceeds page limit (max {max_pages} pages).")
 
     chunks: list[str] = []
@@ -187,22 +187,73 @@ def extract_pdf_pages_text(
     return "\n\n".join(chunks)
 
 
+def render_pdf_single_page_to_jpeg(
+    file_path: Path,
+    page_num: int,
+    *,
+    scale: float = 1.5,
+    max_edge_px: int = 1600,
+) -> bytes:
+    """按需流式渲染单个 PDF 页面（1-based）为归一化 JPEG 字节，用完即释放显存/内存。"""
+    if page_num < 1:
+        raise ValidationError(f"Invalid PDF page number: {page_num}.")
+    try:
+        import pypdfium2 as pdfium  # type: ignore[import-untyped]
+    except ImportError as exc:
+        raise ValidationError("Server PDF renderer (pypdfium2) is not installed.") from exc
+
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise ValidationError("Pillow is not installed on the server.") from exc
+
+    pdf = pdfium.PdfDocument(str(file_path))
+    try:
+        total_pages = len(pdf)
+        if page_num > total_pages:
+            raise ValidationError(f"Invalid PDF page number: {page_num} (total {total_pages} pages).")
+        page = pdf[page_num - 1]
+        bitmap = None
+        try:
+            bitmap = page.render(scale=scale)
+            pil_img = bitmap.to_pil()
+            if pil_img.mode != "RGB":
+                pil_img = pil_img.convert("RGB")
+            w, h = pil_img.size
+            longest = max(w, h)
+            if longest > max_edge_px:
+                ratio = max_edge_px / float(longest)
+                pil_img = pil_img.resize(
+                    (max(1, int(w * ratio)), max(1, int(h * ratio))),
+                    Image.Resampling.LANCZOS,
+                )
+            buf = io.BytesIO()
+            pil_img.save(buf, format="JPEG", quality=85, optimize=True)
+            pil_img.close()
+            return buf.getvalue()
+        finally:
+            if bitmap is not None:
+                bitmap.close()
+            page.close()
+    finally:
+        pdf.close()
+
+
 def render_pdf_pages_to_jpeg(
     file_path: Path,
     page_start: int,
     page_end: int,
     *,
-    max_pages: int = 30,
+    max_pages: int | None = None,
     scale: float = 1.5,
     max_edge_px: int = 1600,
 ) -> list[tuple[int, bytes]]:
     """使用 pypdfium2（Apache-2.0）将指定页码范围渲染为归一化 JPEG 字节列表。"""
-    effective_max = max(1, min(int(max_pages), 100))
     if page_start < 1 or page_end < page_start:
         raise ValidationError(f"Invalid PDF page range: {page_start}-{page_end}.")
-    if (page_end - page_start + 1) > effective_max:
+    if max_pages is not None and (page_end - page_start + 1) > max(1, int(max_pages)):
         raise ValidationError(
-            f"Vision OCR range exceeds per-batch limit ({effective_max} pages). Please import in batches."
+            f"Vision OCR range exceeds per-batch limit ({int(max_pages)} pages). Please import in batches."
         )
 
     try:

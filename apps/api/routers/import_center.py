@@ -30,7 +30,7 @@ class UnifiedImportSourceSpec(BaseModel):
     role: SourceRole = "auto"
     page_start: int | None = Field(default=None, ge=1)
     page_end: int | None = Field(default=None, ge=1)
-    max_pages: int = Field(default=30, ge=1, le=100)
+    max_pages: int | None = Field(default=None, ge=1)
     use_vision_ocr: bool = False
 
 
