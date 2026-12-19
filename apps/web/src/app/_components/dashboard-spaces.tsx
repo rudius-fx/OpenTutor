@@ -43,7 +43,12 @@ export function CourseSpacesSection({
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="text-xs text-muted-foreground line-clamp-1 flex-1">
-                  {course.description || `${t("dashboard.scenePrefix")}: ${course.last_scene_id || "study_session"}`}
+                  {course.description ||
+                    `${t("dashboard.scenePrefix")}: ${
+                      course.last_scene_id && course.last_scene_id !== "study_session"
+                        ? course.last_scene_id
+                        : t("dashboard.scene.studySession")
+                    }`}
                 </span>
                 <ModeBadge mode={getCourseMode(course)} />
               </div>

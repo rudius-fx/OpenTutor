@@ -9,6 +9,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
+import { useT } from "@/lib/i18n-context";
 
 interface TrendDataPoint {
   date: string;
@@ -23,9 +24,10 @@ interface QuizActivityChartProps {
 }
 
 export function QuizActivityChart({ data }: QuizActivityChartProps) {
+  const t = useT();
   return (
     <section className="rounded-xl border border-border bg-card p-4">
-      <h2 className="font-medium mb-4 text-foreground">Quiz Activity (last 30 days)</h2>
+      <h2 className="font-medium mb-4 text-foreground">{t("analytics.quizActivity30d")}</h2>
       <div className="h-64">
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={data}>
@@ -40,7 +42,7 @@ export function QuizActivityChart({ data }: QuizActivityChartProps) {
               labelFormatter={(v) => String(v)}
               formatter={(value, name) => [
                 value,
-                name === "quiz_correct" ? "Correct" : "Total",
+                name === "quiz_correct" ? t("analytics.correct") : t("analytics.total"),
               ]}
             />
             <Bar dataKey="quiz_total" fill="var(--color-muted-foreground, #a3a3a3)" name="quiz_total" radius={[2, 2, 0, 0]} />

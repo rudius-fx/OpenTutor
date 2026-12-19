@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect } from "react"
+import { useEffect, useRef } from "react"
 import {
   CircleCheckIcon,
   InfoIcon,
@@ -11,23 +11,30 @@ import {
 import { useTheme } from "next-themes"
 import { Toaster as Sonner, toast, type ToasterProps } from "sonner"
 import { setApiErrorNotifier, type ApiError } from "@/lib/api/client"
+import { useT } from "@/lib/i18n-context"
 import { subscribeUiEvents } from "@/lib/ui-events"
 import { showAdaptationToast } from "@/components/shared/adaptation-toast"
 
-function showApiErrorToast(err: ApiError): void {
-  const description =
-    err.status === 429
-      ? "Rate limit reached. Please wait a moment."
-      : err.status === 503
-        ? "Service temporarily unavailable."
-        : err.detail || err.message
-  toast.error("Request failed", { description, duration: 5000 })
-}
-
 const Toaster = ({ ...props }: ToasterProps) => {
   const { theme = "system" } = useTheme()
+  const t = useT()
+  const tRef = useRef(t)
+  useEffect(() => {
+    tRef.current = t
+  }, [t])
 
   useEffect(() => {
+    const showApiErrorToast = (err: ApiError): void => {
+      const translate = tRef.current
+      const description =
+        err.status === 429
+          ? translate("common.apiError.rateLimited")
+          : err.status === 503
+            ? translate("common.apiError.serviceUnavailable")
+            : err.detail || err.message
+      toast.error(translate("common.apiError.requestFailed"), { description, duration: 5000 })
+    }
+
     const unregisterApiNotifier = setApiErrorNotifier(showApiErrorToast)
     const unsubscribeEvents = subscribeUiEvents((event) => {
       if (event.type === "warning") {

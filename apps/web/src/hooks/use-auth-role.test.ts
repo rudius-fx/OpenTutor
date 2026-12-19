@@ -33,6 +33,7 @@ describe("useAuthRole", () => {
       id: "guest-1",
       email: "guest@local",
       name: "Guest",
+      is_active: true,
       role: "guest",
     });
 

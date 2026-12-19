@@ -1,6 +1,6 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n-context";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -23,6 +23,7 @@ import { MemoryTimelineSection } from "./memory-timeline-section";
 import { CourseSummaries } from "./course-summaries";
 
 export default function AnalyticsPage() {
+  const t = useT();
   const router = useRouter();
   const [overview, setOverview] = useState<LearningOverview | null>(null);
   const [trends, setTrends] = useState<LearningTrends | null>(null);
@@ -73,7 +74,7 @@ export default function AnalyticsPage() {
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
-        <span className="text-muted-foreground animate-pulse">Loading...</span>
+        <span className="text-muted-foreground animate-pulse">{t("common.loading")}</span>
       </div>
     );
   }
@@ -88,11 +89,11 @@ export default function AnalyticsPage() {
           type="button"
           onClick={() => router.push("/")}
           className="text-sm text-muted-foreground hover:text-foreground"
-          title={translate("analytics.backToDashboard")}
+          title={t("analytics.backToDashboard")}
         >
-          &larr; Back
+          &larr; {t("common.back")}
         </button>
-        <h1 className="text-lg font-semibold text-foreground">{translate("analytics.title")}</h1>
+        <h1 className="text-lg font-semibold text-foreground">{t("analytics.title")}</h1>
         <div className="ml-auto" />
       </header>
 
@@ -100,11 +101,11 @@ export default function AnalyticsPage() {
         {/* Key Metrics */}
         <div className="grid md:grid-cols-4 gap-4">
           <MetricCard
-            label="Courses"
+            label={t("analytics.metric.courses")}
             value={String(overview?.total_courses ?? 0)}
           />
           <MetricCard
-            label="Average Mastery"
+            label={t("analytics.metric.avgMastery")}
             value={
               overview?.average_mastery != null
                 ? `${(overview.average_mastery * 100).toFixed(0)}%`
@@ -112,11 +113,11 @@ export default function AnalyticsPage() {
             }
           />
           <MetricCard
-            label="Study Time"
+            label={t("analytics.metric.studyTime")}
             value={totalMinutes >= 60 ? `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m` : `${totalMinutes}m`}
           />
           <MetricCard
-            label="Quiz Questions"
+            label={t("analytics.metric.quizQuestions")}
             value={String(trendData.reduce((sum, d) => sum + d.quiz_total, 0))}
           />
         </div>

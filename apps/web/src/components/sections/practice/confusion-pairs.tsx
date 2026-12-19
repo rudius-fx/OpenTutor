@@ -1,18 +1,20 @@
 "use client";
 
 import type { ConfusionPair } from "@/lib/api";
+import { useT } from "@/lib/i18n-context";
 
 interface ConfusionPairsProps {
   pairs: ConfusionPair[];
 }
 
 export function ConfusionPairs({ pairs }: ConfusionPairsProps) {
+  const t = useT();
   if (pairs.length === 0) return null;
 
   return (
     <div className="space-y-3" data-testid="confusion-pairs">
       <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-        Confused Concepts
+        {t("wrongAnswers.confusedConcepts")}
       </h4>
       {pairs.slice(0, 5).map((pair) => (
         <div
@@ -38,7 +40,7 @@ export function ConfusionPairs({ pairs }: ConfusionPairsProps) {
             </div>
           </div>
           <p className="text-[10px] text-muted-foreground mt-2">
-            Confused {pair.weight}× — review both concepts side by side
+            {t("wrongAnswers.confusedCount").replace("{count}", String(pair.weight))}
           </p>
         </div>
       ))}

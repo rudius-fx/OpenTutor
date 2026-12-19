@@ -8,12 +8,12 @@ interface ForecastViewProps {
   courseId: string;
 }
 
-const URGENCY_STYLES: Record<string, { bg: string; text: string; label: string }> = {
-  overdue: { bg: "bg-red-100 dark:bg-red-900/30", text: "text-red-700 dark:text-red-400", label: "Overdue" },
-  urgent: { bg: "bg-orange-100 dark:bg-orange-900/30", text: "text-orange-700 dark:text-orange-400", label: "Urgent" },
-  warning: { bg: "bg-yellow-100 dark:bg-yellow-900/30", text: "text-yellow-700 dark:text-yellow-400", label: "Soon" },
-  ok: { bg: "bg-zinc-100 dark:bg-zinc-800", text: "text-zinc-600 dark:text-zinc-400", label: "OK" },
-  suspended: { bg: "bg-muted", text: "text-muted-foreground", label: "Paused" },
+const URGENCY_STYLES: Record<string, { bg: string; text: string; labelKey: string }> = {
+  overdue: { bg: "bg-red-100 dark:bg-red-900/30", text: "text-red-700 dark:text-red-400", labelKey: "forecast.urgency.overdue" },
+  urgent: { bg: "bg-orange-100 dark:bg-orange-900/30", text: "text-orange-700 dark:text-orange-400", labelKey: "forecast.urgency.urgent" },
+  warning: { bg: "bg-yellow-100 dark:bg-yellow-900/30", text: "text-yellow-700 dark:text-yellow-400", labelKey: "forecast.urgency.soon" },
+  ok: { bg: "bg-zinc-100 dark:bg-zinc-800", text: "text-zinc-600 dark:text-zinc-400", labelKey: "forecast.urgency.ok" },
+  suspended: { bg: "bg-muted", text: "text-muted-foreground", labelKey: "forecast.urgency.paused" },
 };
 
 function RetrievabilityBar({ value }: { value: number }) {
@@ -36,10 +36,11 @@ function RetrievabilityBar({ value }: { value: number }) {
 }
 
 function PredictionRow({ prediction }: { prediction: ForgettingPrediction }) {
+  const t = useT();
   const style = URGENCY_STYLES[prediction.urgency] ?? URGENCY_STYLES.ok;
   const daysText =
     prediction.days_until_threshold <= 0
-      ? "now"
+      ? t("forecast.now")
       : prediction.days_until_threshold < 1
         ? "< 1d"
         : `${Math.round(prediction.days_until_threshold)}d`;
@@ -55,20 +56,20 @@ function PredictionRow({ prediction }: { prediction: ForgettingPrediction }) {
           <p className="text-xs font-medium truncate">{prediction.title}</p>
           {prediction.needs_variant && (
             <span className="shrink-0 rounded-full bg-amber-100 dark:bg-amber-900/30 px-1.5 py-0.5 text-[9px] font-medium text-amber-700 dark:text-amber-300">
-              Variant
+              {t("forecast.variant")}
             </span>
           )}
         </div>
         <p className="text-[10px] text-muted-foreground">
-          Last: {lastReviewed} · Stability: {prediction.stability_days}d
-          {prediction.due_date ? ` · Due: ${prediction.due_date}` : ""}
+          {t("forecast.lastLabel")}: {lastReviewed} · {t("forecast.stabilityLabel")}: {prediction.stability_days}d
+          {prediction.due_date ? ` · ${t("forecast.dueLabel")}: ${prediction.due_date}` : ""}
         </p>
       </div>
       <RetrievabilityBar value={prediction.current_retrievability} />
       <span
         className={`shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded-full ${style.bg} ${style.text}`}
       >
-        {prediction.urgency === "ok" ? daysText : style.label}
+        {prediction.urgency === "ok" ? daysText : t(style.labelKey)}
       </span>
     </div>
   );
@@ -108,9 +109,9 @@ export function ForecastView({ courseId }: ForecastViewProps) {
   if (data.total_items === 0) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-        <p className="text-sm text-muted-foreground">No review data yet.</p>
+        <p className="text-sm text-muted-foreground">{t("forecast.emptyTitle")}</p>
         <p className="text-xs text-muted-foreground mt-1">
-          Complete some quizzes to see your forgetting forecast.
+          {t("forecast.emptyDesc")}
         </p>
       </div>
     );
@@ -147,7 +148,7 @@ export function ForecastView({ courseId }: ForecastViewProps) {
       {needsAttention.length > 0 && (
         <div className="px-4 pb-2">
           <h4 className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-1">
-            Needs Review ({needsAttention.length})
+            {t("forecast.needsReview").replace("{count}", String(needsAttention.length))}
           </h4>
           <div className="space-y-0.5">
             {needsAttention.map((p, i) => (
@@ -161,7 +162,7 @@ export function ForecastView({ courseId }: ForecastViewProps) {
       {okItems.length > 0 && (
         <div className="px-4 pb-4">
           <h4 className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-1">
-            On Track ({okItems.length})
+            {t("forecast.onTrack").replace("{count}", String(okItems.length))}
           </h4>
           <div className="space-y-0.5">
             {okItems.map((p, i) => (
