@@ -32,6 +32,8 @@ export interface QuestionInputRendererProps {
   renderFreeResponse?: () => ReactNode;
   /** 无选项/未知题型的降级模式：quiz-view 显示不支持提示，题库练习器降级为多行输入 */
   fallbackMode?: "unsupported_hint" | "multiline";
+  /** 考场模式下隐藏单题提交按钮并禁用单行输入框 Enter 提交，点选/输入即暂存草稿 */
+  hideSubmitButton?: boolean;
 }
 
 export function QuestionInputRenderer({
@@ -54,6 +56,7 @@ export function QuestionInputRenderer({
   showMultiSelectHint = false,
   renderFreeResponse,
   fallbackMode = "unsupported_hint",
+  hideSubmitButton = false,
 }: QuestionInputRendererProps) {
   const t = useT();
   const cfg = getQuestionTypeConfig(questionType);
@@ -115,7 +118,7 @@ export function QuestionInputRenderer({
             type="text"
             {...commonProps}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !disabled && trimmed.length > 0) {
+              if (!hideSubmitButton && e.key === "Enter" && !disabled && trimmed.length > 0) {
                 e.preventDefault();
                 onTextSubmit(trimmed);
               }
@@ -124,7 +127,7 @@ export function QuestionInputRenderer({
         ) : (
           <textarea {...commonProps} spellCheck={!isCode} />
         )}
-        {!result && !locked && (
+        {!hideSubmitButton && !result && !locked && (
           <Button
             type="button"
             size="sm"
@@ -178,7 +181,7 @@ export function QuestionInputRenderer({
             onMultiToggle(key);
           }}
         />
-        {!result && !locked && (
+        {!hideSubmitButton && !result && !locked && (
           <Button
             type="button"
             size="sm"

@@ -13,12 +13,14 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n-context";
+import { getQuestionTypeConfig } from "@/lib/question-types";
 import {
   applyProblemSrsAction,
   generateProblemExplanation,
   reviewFlashcard,
   submitAnswer,
   type AnswerResult,
+  type ExecutionEvidencePayload,
 } from "@/lib/api/practice";
 import type {
   TodayQueueCardItem,
@@ -26,9 +28,11 @@ import type {
   TodayQueueItem,
   TodayQueueProblem,
 } from "@/lib/api/today";
-import { QuizOptions } from "./practice/quiz-options";
+import { LocalCodingToolbar } from "./practice/local-coding-toolbar";
+import { QuestionInputRenderer } from "./practice/question-input-renderer";
 import { QuizResult } from "./practice/quiz-result";
 import { FlashcardCard } from "./practice/flashcard-card";
+import { useProblemActions } from "./practice/use-problem-actions";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 
 interface TodaySessionRunnerProps {
@@ -37,22 +41,6 @@ interface TodaySessionRunnerProps {
   startIndex: number;
   onExit: () => void;
   onCompleted: () => void;
-}
-
-const DEFAULT_TF_OPTIONS: Record<string, string> = {
-  True: "True",
-  False: "False",
-};
-
-function resolveProblemOptions(item: TodayQueueProblem): Record<string, string> | null {
-  const opts = item.options;
-  if (opts && Object.keys(opts).length > 0) {
-    return opts;
-  }
-  if (item.question_type === "tf") {
-    return DEFAULT_TF_OPTIONS;
-  }
-  return null;
 }
 
 export function TodaySessionRunner({
@@ -75,11 +63,18 @@ export function TodaySessionRunner({
   const [selectedOptions, setSelectedOptions] = useState<string[]>([]);
   const [answerInput, setAnswerInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [srsActionLoading, setSrsActionLoading] = useState(false);
-  const [generatingExplanation, setGeneratingExplanation] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [result, setResult] = useState<AnswerResult | null>(null);
   const startTimeRef = useRef<number>(Date.now());
+  const {
+    srsActing: srsActionLoading,
+    generatingExplanation,
+    runSrsAction,
+    runGenerateExplanation,
+  } = useProblemActions({
+    applySrsActionFn: applyProblemSrsAction,
+    generateExplanationFn: generateProblemExplanation,
+  });
 
   // 闪卡翻转与报错状态
   const [flipped, setFlipped] = useState(false);
@@ -100,8 +95,6 @@ export function TodaySessionRunner({
     setSelectedOptions([]);
     setAnswerInput("");
     setSubmitting(false);
-    setSrsActionLoading(false);
-    setGeneratingExplanation(false);
     setSubmitError(null);
     setResult(null);
     setFlipped(false);
@@ -128,17 +121,23 @@ export function TodaySessionRunner({
   );
 
   const handleSubmitAnswer = useCallback(
-    async (answer: string) => {
-      if (!currentItem || currentItem.kind !== "problem" || submitting || result) return;
+    async (answer: string, executionEvidence?: ExecutionEvidencePayload): Promise<boolean> => {
+      if (!currentItem || currentItem.kind !== "problem" || submitting || result) return false;
       setSubmitting(true);
       setSubmitError(null);
       try {
         const elapsed = Date.now() - startTimeRef.current;
-        const res = await submitAnswer(currentItem.problem_id, answer, elapsed);
+        const res = executionEvidence
+          ? await submitAnswer(currentItem.problem_id, answer, elapsed, undefined, {
+              executionEvidence,
+            })
+          : await submitAnswer(currentItem.problem_id, answer, elapsed);
         setResult(res);
+        return true;
       } catch (err) {
         setSelectedOption(null);
         setSubmitError(err instanceof Error ? err.message : t("quiz.submitFailed"));
+        return false;
       } finally {
         setSubmitting(false);
       }
@@ -149,50 +148,32 @@ export function TodaySessionRunner({
   const handleProblemSrsAction = useCallback(
     async (action: "easy" | "suspend") => {
       if (!currentItem || currentItem.kind !== "problem" || submitting || srsActionLoading) return;
-      setSrsActionLoading(true);
-      try {
-        const res = await applyProblemSrsAction(currentItem.problem_id, action);
-        if (action === "easy") {
-          toast.success(
-            res.skipped_same_day
-              ? t("today.runner.easySkippedSameDay")
-              : t("today.runner.easySuccess"),
-          );
-          advance({ completed: 1, correct: 1 });
-        } else {
-          toast.success(t("today.runner.suspendSuccess"));
-          advance({ skipped: 1 });
-        }
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : t("today.runner.srsActionFailed"));
-      } finally {
-        setSrsActionLoading(false);
+      const res = await runSrsAction(currentItem.problem_id, action);
+      if (!res) return;
+      if (action === "easy") {
+        advance({ completed: 1, correct: 1 });
+      } else {
+        advance({ skipped: 1 });
       }
     },
-    [advance, currentItem, srsActionLoading, submitting, t],
+    [advance, currentItem, runSrsAction, srsActionLoading, submitting],
   );
 
   const handleGenerateExplanation = useCallback(async () => {
     if (!currentItem || currentItem.kind !== "problem" || generatingExplanation) return;
-    setGeneratingExplanation(true);
-    try {
-      const res = await generateProblemExplanation(currentItem.problem_id, false);
-      setResult((prev) =>
-        prev
-          ? {
-              ...prev,
-              explanation: res.explanation,
-              explanation_cached: res.cached,
-            }
-          : prev,
-      );
-      toast.success(t("quiz.explanationGenerated"));
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("quiz.explanationGenerateFailed"));
-    } finally {
-      setGeneratingExplanation(false);
-    }
-  }, [currentItem, generatingExplanation, t]);
+    const res = await runGenerateExplanation(currentItem.problem_id, false);
+    if (!res) return;
+    setResult((prev) =>
+      prev
+        ? {
+            ...prev,
+            explanation: res.explanation,
+            explanation_cached: res.cached,
+          }
+        : prev,
+    );
+    toast.success(t("quiz.explanationGenerated"));
+  }, [currentItem, generatingExplanation, runGenerateExplanation, t]);
 
   const handleOptionClick = useCallback(
     (key: string) => {
@@ -366,6 +347,7 @@ export function TodaySessionRunner({
               void handleSubmitAnswer(answerInput.trim());
             }
           }}
+          onSubmitWithEvidence={(ans, evidence) => handleSubmitAnswer(ans, evidence)}
           onNext={() =>
             advance({
               completed: 1,
@@ -451,6 +433,7 @@ function ProblemStep({
   onOptionClick,
   onSubmitSelectAll,
   onSubmitText,
+  onSubmitWithEvidence,
   onNext,
   onSkip,
   onEasy,
@@ -472,6 +455,7 @@ function ProblemStep({
   onOptionClick: (key: string) => void;
   onSubmitSelectAll: () => void;
   onSubmitText: () => void;
+  onSubmitWithEvidence: (answer: string, evidence: ExecutionEvidencePayload) => Promise<boolean>;
   onNext: () => void;
   onSkip: () => void;
   onEasy: () => void;
@@ -480,15 +464,9 @@ function ProblemStep({
   onOpenCourse: () => void;
   t: (key: string) => string;
 }) {
-  const isFreeResponse = item.question_type === "free_response";
-  const resolvedOptions = resolveProblemOptions(item);
-  const isChoice =
-    !isFreeResponse &&
-    (item.question_type === "mc" ||
-      item.question_type === "tf" ||
-      item.question_type === "select_all") &&
-    resolvedOptions !== null;
-  const optionKeys = resolvedOptions ? Object.keys(resolvedOptions).sort() : [];
+  const cfg = getQuestionTypeConfig(item.question_type);
+  const isFreeResponse = cfg.canonical === "free_response";
+  const isCoding = cfg.canonical === "coding";
 
   return (
     <div className="flex flex-col gap-4">
@@ -496,81 +474,66 @@ function ProblemStep({
         <MarkdownRenderer content={item.question} compact />
       </div>
 
-      {isFreeResponse ? (
-        <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-2">
-          <p className="text-xs text-muted-foreground">{t("today.runner.unsupportedType")}</p>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" onClick={onOpenCourse}>
-              {t("today.runner.openInCourse")}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={srsActionLoading}
-              data-testid="today-runner-easy-btn"
-              onClick={onEasy}
-            >
-              {t("today.runner.easyAction")}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={srsActionLoading}
-              data-testid="today-runner-suspend-btn"
-              onClick={onSuspend}
-            >
-              {t("today.runner.suspendAction")}
-            </Button>
-            <Button size="sm" onClick={onSkip} disabled={srsActionLoading}>
-              {t("today.runner.skip")}
-            </Button>
+      {isCoding ? (
+        <LocalCodingToolbar
+          problemId={item.problem_id}
+          initialCode={null}
+          answerText={answerInput}
+          locked={Boolean(result)}
+          submitting={submitting}
+          onSubmitWithEvidence={onSubmitWithEvidence}
+        />
+      ) : null}
+
+      <QuestionInputRenderer
+        questionType={item.question_type}
+        options={item.options}
+        singleValue={selectedOption}
+        multiValue={selectedOptions}
+        textValue={answerInput}
+        result={result}
+        submitting={submitting}
+        locked={Boolean(result)}
+        textPlaceholder={t("today.runner.answerPlaceholder")}
+        submitLabel={t("today.runner.submit")}
+        fallbackMode="multiline"
+        onSingleSubmit={onOptionClick}
+        onMultiToggle={onOptionClick}
+        onMultiSubmit={onSubmitSelectAll}
+        onTextChange={onAnswerInputChange}
+        onTextSubmit={onSubmitText}
+        renderFreeResponse={() => (
+          <div className="rounded-xl border border-border bg-muted/30 p-4 space-y-2">
+            <p className="text-xs text-muted-foreground">{t("today.runner.unsupportedType")}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" onClick={onOpenCourse}>
+                {t("today.runner.openInCourse")}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={srsActionLoading}
+                data-testid="today-runner-easy-btn"
+                onClick={onEasy}
+              >
+                {t("today.runner.easyAction")}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={srsActionLoading}
+                data-testid="today-runner-suspend-btn"
+                onClick={onSuspend}
+              >
+                {t("today.runner.suspendAction")}
+              </Button>
+              <Button size="sm" onClick={onSkip} disabled={srsActionLoading}>
+                {t("today.runner.skip")}
+              </Button>
+            </div>
           </div>
-        </div>
-      ) : isChoice && resolvedOptions ? (
-        <>
-          <QuizOptions
-            optionKeys={optionKeys}
-            options={resolvedOptions}
-            selectedOption={selectedOption}
-            multiple={item.question_type === "select_all"}
-            selectedOptions={selectedOptions}
-            result={result}
-            submitting={submitting}
-            onOptionClick={onOptionClick}
-          />
-          {item.question_type === "select_all" && !result && (
-            <Button
-              size="sm"
-              onClick={onSubmitSelectAll}
-              disabled={submitting || selectedOptions.length === 0}
-              className="self-start"
-            >
-              {t("today.runner.submit")}
-            </Button>
-          )}
-        </>
-      ) : (
-        <div className="flex flex-col gap-2">
-          <textarea
-            value={answerInput}
-            onChange={(e) => onAnswerInputChange(e.target.value)}
-            disabled={submitting || Boolean(result)}
-            rows={item.question_type === "coding" || item.question_type === "code_external" ? 6 : 3}
-            placeholder={t("today.runner.answerPlaceholder")}
-            className="w-full rounded-xl border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-brand/40 font-sans"
-          />
-          {!result && (
-            <Button
-              size="sm"
-              onClick={onSubmitText}
-              disabled={submitting || !answerInput.trim()}
-              className="self-start"
-            >
-              {t("today.runner.submit")}
-            </Button>
-          )}
-        </div>
-      )}
+        )}
+      />
 
       {submitError && (
         <p role="alert" className="text-xs text-destructive">
