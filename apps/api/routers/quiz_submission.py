@@ -12,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import async_session, get_db
-from libs.exceptions import AppError, ConflictError, LLMUnavailableError, NotFoundError, ValidationError
+from libs.exceptions import AppError, ConflictError, LLMUnavailableError, NotFoundError, PermissionDeniedError, ValidationError
 from models.practice import PracticeProblem, PracticeResult
 from models.quiz_round import QuizRound, QuizRoundItem
 from models.user import User
@@ -22,12 +22,14 @@ from schemas.quiz import (
     GenerateExplanationRequest,
     GenerateExplanationResponse,
     MasterySnapshotResponse,
+    ProblemCodeResponse,
     ProblemDetailResponse,
     ProblemResponse,
     ProblemSrsActionRequest,
     ProblemSrsActionResponse,
     ProblemUpdateRequest,
     QuizRoundProgressResponse,
+    ResolveProblemResponse,
     SubmitAnswerRequest,
     UpdateCoverageRequest,
     UpdateCoverageResponse,
@@ -42,6 +44,13 @@ from services.practice.explanation_service import (
     generate_explanation_text,
 )
 from services.practice.grading import grade_problem_answer
+from services.practice.problem_codes import (
+    compute_problem_content_hash,
+    ensure_problem_code,
+    grade_with_execution_evidence,
+    infer_coding_language,
+    resolve_problem_by_code,
+)
 from services.practice.question_types import get_question_type_spec
 from services.practice.note_coverage import set_problem_coverage_status
 from services.practice.problem_repo import (
@@ -252,6 +261,60 @@ async def problem_srs_action(
     )
     await db.commit()
     return ProblemSrsActionResponse(**outcome)
+
+
+@router.post(
+    "/problems/{problem_id}/code",
+    response_model=ProblemCodeResponse,
+    summary="Get or allocate short problem code for local coding CLI",
+    description="Lazily allocate a non-enumerable code (e.g. CD-7K3M9X) for a coding problem owned by the current user.",
+)
+async def get_or_create_problem_code(
+    problem_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if is_guest_user(user):
+        raise PermissionDeniedError("Guest users cannot access local coding problem codes.")
+    problem = await get_owned_problem_or_404(db, problem_id, user.id, include_archived=False)
+    code, created = await ensure_problem_code(db, user_id=user.id, problem=problem)
+    if created:
+        await db.commit()
+    return ProblemCodeResponse(problem_id=problem.id, code=code)
+
+
+@router.get(
+    "/resolve",
+    response_model=ResolveProblemResponse,
+    summary="Resolve a problem code for local coding CLI",
+    description="Return problem statement, language, starter code, and version hash by short code without leaking reference answers.",
+)
+async def resolve_problem_code(
+    code: str = Query(..., min_length=3, max_length=32),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if is_guest_user(user):
+        raise PermissionDeniedError("Guest users cannot resolve local coding problem codes.")
+    problem, course_name = await resolve_problem_by_code(db, user_id=user.id, raw_code=code)
+    meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
+    raw_kps = problem.knowledge_points if isinstance(problem.knowledge_points, list) else []
+    kps = [str(k).strip() for k in raw_kps if str(k or "").strip()]
+    return ResolveProblemResponse(
+        problem_id=problem.id,
+        course_id=problem.course_id,
+        course_name=course_name,
+        code=str(meta.get("problem_code") or code.strip().upper()),
+        question_type=problem.question_type,
+        question=problem.question,
+        language=infer_coding_language(problem),
+        starter_code=str(meta["starter_code"]) if meta.get("starter_code") else None,
+        test_cases=meta.get("test_cases"),
+        knowledge_points=kps,
+        difficulty_layer=problem.difficulty_layer,
+        source_version=int(problem.source_version or 1),
+        content_hash=compute_problem_content_hash(problem),
+    )
 
 
 @router.get("/{course_id}", response_model=list[ProblemResponse], summary="List practice problems", description="Return paginated practice problems for a course, optionally scoped to a content node subtree, source category, or note coverage status.")
@@ -466,9 +529,19 @@ async def submit_answer(
             problem_id=problem.id,
         )
 
-    grade_outcome = await grade_problem_answer(problem, body.user_answer)
+    drift_warnings: list[str] = []
+    if body.problem_version is not None and int(problem.source_version or 1) != body.problem_version:
+        drift_warnings.append("problem_version_drifted")
+    elif body.content_hash is not None and compute_problem_content_hash(problem) != body.content_hash:
+        drift_warnings.append("problem_version_drifted")
+
+    # P5 并置判分：coding 题带本地执行证据时，判分阶段零 LLM 消耗；否则回退既有 LLM 判分
+    if spec.canonical == "coding" and body.execution_evidence is not None:
+        grade_outcome = grade_with_execution_evidence(body.execution_evidence)
+    else:
+        grade_outcome = await grade_problem_answer(problem, body.user_answer)
     is_correct = grade_outcome.is_correct
-    warnings: list[str] = list(grade_outcome.warnings)
+    warnings: list[str] = [*drift_warnings, *grade_outcome.warnings]
 
     pr = PracticeResult(
         problem_id=problem.id,
@@ -497,7 +570,7 @@ async def submit_answer(
             )
             error_category = classification["category"]
             pr.error_category = error_category
-        except (ValueError, KeyError, TypeError, OSError):
+        except Exception:
             logger.exception("Error classification failed (best-effort)")
             warnings.append("error_classification_failed")
 

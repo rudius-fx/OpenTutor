@@ -1932,5 +1932,18 @@
   "flashcard.importApkg": "导入 .apkg",
   "flashcard.importingApkg": "导入中…",
   "flashcard.importApkgSuccess": "已从「{title}」导入 {count} 张闪卡",
-  "flashcard.importApkgFailed": "导入 .apkg 牌组失败"
+  "flashcard.importApkgFailed": "导入 .apkg 牌组失败",
+  "quiz.localCoding.title": "本地编码练习",
+  "quiz.localCoding.getCode": "获取题号",
+  "quiz.localCoding.fetchingCode": "获取中…",
+  "quiz.localCoding.copyCmd": "复制拉题命令",
+  "quiz.localCoding.copied": "已复制：{cmd}",
+  "quiz.localCoding.codeFailed": "获取题号失败",
+  "quiz.localCoding.pasteResults": "粘贴本地测试结果（可选）",
+  "quiz.localCoding.hidePaste": "收起测试结果",
+  "quiz.localCoding.pasteHint": "在本地跑完测试了？填写通过数/总数，可直接按本地结果确定性判分（零 LLM 消耗）。",
+  "quiz.localCoding.passedLabel": "通过数",
+  "quiz.localCoding.totalLabel": "总数",
+  "quiz.localCoding.stdoutPlaceholder": "可选：粘贴本地测试输出摘要（stdout）…",
+  "quiz.localCoding.submitWithEvidence": "提交代码 + 本地测试结果"
 }

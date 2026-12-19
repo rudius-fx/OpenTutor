@@ -1932,5 +1932,18 @@
   "flashcard.importApkg": "Import .apkg",
   "flashcard.importingApkg": "Importing…",
   "flashcard.importApkgSuccess": "Imported {count} flashcards from {title}",
-  "flashcard.importApkgFailed": "Failed to import .apkg deck"
+  "flashcard.importApkgFailed": "Failed to import .apkg deck",
+  "quiz.localCoding.title": "Local Coding",
+  "quiz.localCoding.getCode": "Get Problem Code",
+  "quiz.localCoding.fetchingCode": "Loading…",
+  "quiz.localCoding.copyCmd": "Copy CLI Command",
+  "quiz.localCoding.copied": "Copied: {cmd}",
+  "quiz.localCoding.codeFailed": "Failed to fetch problem code",
+  "quiz.localCoding.pasteResults": "Paste local test results (optional)",
+  "quiz.localCoding.hidePaste": "Hide local results",
+  "quiz.localCoding.pasteHint": "Ran tests locally? Enter passed/total test counts to grade deterministically without LLM.",
+  "quiz.localCoding.passedLabel": "Passed",
+  "quiz.localCoding.totalLabel": "Total",
+  "quiz.localCoding.stdoutPlaceholder": "Optional: paste test output summary (stdout)…",
+  "quiz.localCoding.submitWithEvidence": "Submit Code + Local Results"
 }

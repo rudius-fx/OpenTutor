@@ -172,7 +172,7 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 **P4（✅ 已于 v0.16.0 完成）冲刺覆盖层（M2 / A2 / D3）**：✅ 配置走 `Course.metadata_` JSON（`exam_date` / `sprint_window_days` / `sprint: true`），✅ 只在队列排序生效，✅ `POST /api/courses/{id}/post-exam-reset` 考后解除冲刺与双轨平滑重排已上线。
 > 配置放 JSON 不放列：`app_auto_create_tables` 只跑 `create_all`，**不会 ALTER 已存在的表**；加列会让已有安装缺列报错。
 
-**P5（2–3 天）本地代码练习插件**：⚠️ 方向已变更（2026-12-08）——通用部分留 OpenTutor，**做题与代码执行留在本地**（题码 + 本地 CLI + 可选 agent 适配），**不修改 `.agents/skills/practice-loop`、不满足其目录契约**（只参考方法论）。设计见 `docs/design/CODE-PRACTICE-PLUGIN.md`。只有「长期 token」（`POST /api/auth/tokens`，不存密码）仍值得做；`POST /api/practice-rounds/ingest` 保留；**兜底入口先做「粘贴结果页」**。
+**P5（✅ 已于 v0.26.0 完成）本地代码练习插件**：✅ 服务端零执行用户代码，零 SQLite schema 变更；✅ 新增 `services/practice/problem_codes.py`、`POST /api/quiz/problems/{id}/code`（懒生成 `CD-XXXXXX` 存于 `problem_metadata["problem_code"]`）与 `GET /api/quiz/resolve?code=...`（严格白名单不泄题、支持 `ot_dev_` 长期设备令牌）；✅ `POST /api/quiz/submit` 并置判分：带 `execution_evidence` 时零 LLM 确定性判分（`judge_mode="local_execution"`）并支持 `problem_version`/`content_hash` 漂移检测，不带时回退既有 LLM 判分；✅ 新增零依赖本地 CLI `tools/otp_cli/otp.py`（`pair`/`do`/`submit`）；✅ 前端 `QuizView` 编程题新增「获取/复制题号（`otp do <CODE>`）」与可折叠「粘贴本地测试结果（可选）」兜底回填入口。设计见 `docs/design/CODE-PRACTICE-PLUGIN.md`。
 
 **P6（✅ 已于 v0.24.0 完成）输入扩展（M6 / D10）**：✅ Excel `.xlsx`（`openpyxl` MIT，复用表头别名与独立选项列，零 LLM）；✅ Anki `.apkg` 100% 手写解析（`zipfile` + `sqlite3` + `zstandard` BSD-3-Clause，支持 `collection.anki21b`/Basic/Cloze，支持导入题库与 `POST /api/flashcards/import-apkg` 一键导入闪卡）；✅ 图片（`.png/.jpg/.jpeg/.webp`）Pillow 归一化 + 多模态 VLM 直读提题（补齐 `LiteLLMClient` 视觉通道、非视觉模型 400 自动恢复 `mark_healthy()` 防误熔断）。
 
