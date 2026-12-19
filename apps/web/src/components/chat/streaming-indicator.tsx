@@ -1,6 +1,6 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n-context";
 /**
  * Three animated dots shown inline while the AI is generating a response.
  */
@@ -10,12 +10,13 @@ interface StreamingIndicatorProps {
 }
 
 export function StreamingIndicator({ phaseLabel, hint }: StreamingIndicatorProps) {
+  const t = useT();
   return (
     <div
       role="status"
       aria-live="polite"
       className="inline-flex max-w-[85%] items-start gap-2 rounded-2xl bg-muted/30 px-3 py-2 animate-fade-in"
-      aria-label={translate("a11y.aiThinking")}
+      aria-label={t("a11y.aiThinking")}
     >
       <span className="mt-1 inline-flex items-center gap-1.5">
         <span className="size-1.5 animate-bounce rounded-full bg-muted-foreground/40 [animation-delay:0ms]" />

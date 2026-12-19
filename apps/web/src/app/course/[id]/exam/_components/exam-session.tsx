@@ -1,10 +1,12 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback } from "react";
-import { AlertTriangle, CheckCircle2, Clock, Flag, Send } from "lucide-react";
+import { AlertTriangle, Clock, Flag, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useT, useTF } from "@/lib/i18n-context";
 import { getQuestionTypeLabel } from "@/lib/question-types";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
+import { QuestionInputRenderer } from "@/components/sections/practice/question-input-renderer";
 import {
   abandonExam,
   submitExam,
@@ -296,70 +298,32 @@ export function ExamSession({ exam, onSubmitted, onAbandoned }: ExamSessionProps
             </span>
           </div>
 
-          <div className="text-sm leading-relaxed whitespace-pre-wrap text-foreground">
-            {currentItem.question}
+          <div className="text-sm leading-relaxed text-foreground">
+            <MarkdownRenderer content={currentItem.question} compact />
           </div>
 
-          {/* 选项 / 输入区 */}
-          {currentItem.question_type === "tf" ? (
-            <div className="flex gap-3">
-              {["True", "False"].map((val) => {
-                const selected = answers[currentItem.problem_id] === val;
-                return (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => setAnswer(currentItem.problem_id, val)}
-                    className={`flex-1 rounded-xl border px-4 py-3 text-sm font-medium transition-colors ${
-                      selected
-                        ? "border-brand bg-brand/10 text-brand"
-                        : "border-border bg-background hover:bg-muted/50"
-                    }`}
-                  >
-                    {val === "True" ? t("exam.tfTrue") : t("exam.tfFalse")}
-                  </button>
-                );
-              })}
-            </div>
-          ) : currentItem.options && Object.keys(currentItem.options).length > 0 ? (
-            <div className="space-y-2">
-              {Object.entries(currentItem.options).map(([key, text]) => {
-                const isMulti = currentItem.question_type === "select_all";
-                const currentVal = answers[currentItem.problem_id] ?? "";
-                const selected = isMulti
-                  ? currentVal.split(",").map((s) => s.trim()).includes(key)
-                  : currentVal === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() =>
-                      isMulti
-                        ? toggleSelectAll(currentItem.problem_id, key)
-                        : setAnswer(currentItem.problem_id, key)
-                    }
-                    className={`flex w-full items-start gap-3 rounded-xl border px-4 py-3 text-left text-sm transition-colors ${
-                      selected
-                        ? "border-brand bg-brand/10 text-foreground"
-                        : "border-border bg-background hover:bg-muted/50"
-                    }`}
-                  >
-                    <span className="font-semibold text-brand shrink-0">{key}.</span>
-                    <span className="whitespace-pre-wrap">{text}</span>
-                    {selected && <CheckCircle2 className="ml-auto size-4 shrink-0 text-brand" />}
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <textarea
-              rows={4}
-              value={answers[currentItem.problem_id] ?? ""}
-              onChange={(e) => setAnswer(currentItem.problem_id, e.target.value)}
-              placeholder={t("exam.answerPlaceholder")}
-              className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-brand/40"
-            />
-          )}
+          {/* 选项 / 输入区（统一走 QuestionInputRenderer 考场草稿模式） */}
+          <QuestionInputRenderer
+            questionType={currentItem.question_type}
+            options={currentItem.options}
+            singleValue={answers[currentItem.problem_id] || null}
+            multiValue={(answers[currentItem.problem_id] ?? "")
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean)}
+            textValue={answers[currentItem.problem_id] ?? ""}
+            result={null}
+            submitting={submitting}
+            locked={false}
+            hideSubmitButton
+            fallbackMode="multiline"
+            textPlaceholder={t("exam.answerPlaceholder")}
+            onSingleSubmit={(val) => setAnswer(currentItem.problem_id, val)}
+            onMultiToggle={(key) => toggleSelectAll(currentItem.problem_id, key)}
+            onMultiSubmit={(val) => setAnswer(currentItem.problem_id, val)}
+            onTextChange={(val) => setAnswer(currentItem.problem_id, val)}
+            onTextSubmit={(val) => setAnswer(currentItem.problem_id, val)}
+          />
 
           {/* 上一题 / 下一题 */}
           <div className="flex items-center justify-between pt-2">

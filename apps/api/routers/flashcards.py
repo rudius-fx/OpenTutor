@@ -420,18 +420,13 @@ async def import_apkg_flashcards(
 
     from services.practice.importer import MAX_IMPORT_FILE_BYTES
     from services.practice.input_parsers import apkg_cards_to_flashcards, parse_apkg_bytes
+    from services.upload_utils import read_upload_bounded
 
-    buf = bytearray()
-    while True:
-        chunk = await file.read(256 * 1024)
-        if not chunk:
-            break
-        buf.extend(chunk)
-        if len(buf) > MAX_IMPORT_FILE_BYTES:
-            raise ValidationError(
-                f"Uploaded .apkg file exceeds size limit ({MAX_IMPORT_FILE_BYTES // (1024 * 1024)}MB)."
-            )
-    data = bytes(buf)
+    data = await read_upload_bounded(
+        file,
+        max_bytes=MAX_IMPORT_FILE_BYTES,
+        too_large_message=f"Uploaded .apkg file exceeds size limit ({MAX_IMPORT_FILE_BYTES // (1024 * 1024)}MB).",
+    )
     if not data:
         raise ValidationError("Uploaded .apkg file is empty.")
 

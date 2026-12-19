@@ -40,25 +40,9 @@ from services.practice.importer import (
 )
 from services.practice.note_coverage import check_course_note_coverage
 from services.practice.source_policy import register_course_source_label
+from services.upload_utils import read_upload_bounded
 
 router = APIRouter()
-
-_UPLOAD_CHUNK_BYTES = 256 * 1024  # 256 KB
-
-
-async def _read_upload_bounded(file: UploadFile, max_bytes: int = MAX_IMPORT_FILE_BYTES) -> bytes:
-    """分块流式读取上传文件，超限时立即中止避免无界内存消耗。"""
-    buffer = bytearray()
-    while True:
-        chunk = await file.read(_UPLOAD_CHUNK_BYTES)
-        if not chunk:
-            break
-        buffer.extend(chunk)
-        if len(buffer) > max_bytes:
-            raise ValidationError(
-                f"Uploaded file exceeds size limit ({max_bytes // (1024 * 1024)}MB)."
-            )
-    return bytes(buffer)
 
 
 @router.post(
@@ -119,7 +103,7 @@ async def import_problems_file(
     db: AsyncSession = Depends(get_db),
 ):
     course = await get_course_or_404(db, course_id, user_id=user.id)
-    data = await _read_upload_bounded(file)
+    data = await read_upload_bounded(file, max_bytes=MAX_IMPORT_FILE_BYTES)
     extracted = await extract_upload_payload(file.filename, data)
     result = await import_practice_problems(
         db,
@@ -199,7 +183,7 @@ async def start_import_file_job(
     db: AsyncSession = Depends(get_db),
 ):
     await get_course_or_404(db, course_id, user_id=user.id)
-    data = await _read_upload_bounded(file)
+    data = await read_upload_bounded(file, max_bytes=MAX_IMPORT_FILE_BYTES)
     extracted = await extract_upload_payload(file.filename, data)
     return await create_import_job(
         db,

@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
 import {
   ArrowLeft,
   ChevronLeft,
@@ -27,6 +26,7 @@ import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { LocalCodingToolbar } from "@/components/sections/practice/local-coding-toolbar";
 import { QuestionInputRenderer } from "@/components/sections/practice/question-input-renderer";
 import { QuizResult } from "@/components/sections/practice/quiz-result";
+import { useProblemActions } from "@/components/sections/practice/use-problem-actions";
 
 interface BankPracticeRunnerProps {
   items: QuestionBankItem[];
@@ -65,8 +65,15 @@ export function BankPracticeRunner({
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [srsActing, setSrsActing] = useState(false);
-  const [generatingExp, setGeneratingExp] = useState(false);
+  const {
+    srsActing,
+    generatingExplanation: generatingExp,
+    runSrsAction,
+    runGenerateExplanation,
+  } = useProblemActions({
+    applySrsActionFn: applyProblemSrsAction,
+    generateExplanationFn: generateProblemExplanation,
+  });
 
   const startTimeRef = useRef<number>(Date.now());
 
@@ -147,48 +154,28 @@ export function BankPracticeRunner({
     async (action: "easy" | "suspend" | "resume") => {
       if (isGuest || !currentItem || srsActing || submitting) return;
       const pid = currentItem.id;
-      setSrsActing(true);
-      try {
-        const res = await applyProblemSrsAction(pid, action);
-        if (action === "easy") {
-          toast.success(
-            res.skipped_same_day
-              ? t("today.runner.easySkippedSameDay")
-              : t("today.runner.easySuccess"),
-          );
-        } else if (action === "suspend") {
-          setSuspendedById((prev) => ({ ...prev, [pid]: true }));
-          toast.success(t("today.runner.suspendSuccess"));
-        } else {
-          setSuspendedById((prev) => ({ ...prev, [pid]: false }));
-          toast.success(t("quiz.srs.resumeSuccess"));
-        }
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : t("today.runner.srsActionFailed"));
-      } finally {
-        setSrsActing(false);
+      const res = await runSrsAction(pid, action);
+      if (!res) return;
+      if (action === "suspend") {
+        setSuspendedById((prev) => ({ ...prev, [pid]: true }));
+      } else if (action === "resume") {
+        setSuspendedById((prev) => ({ ...prev, [pid]: false }));
       }
     },
-    [currentItem, isGuest, srsActing, submitting, t],
+    [currentItem, isGuest, runSrsAction, srsActing, submitting],
   );
 
   const handleGenerateExplanation = useCallback(async () => {
     if (isGuest || !currentItem || !currentResult || generatingExp) return;
     const pid = currentItem.id;
-    setGeneratingExp(true);
-    try {
-      const res = await generateProblemExplanation(pid);
-      setResultsById((prev) => {
-        const existing = prev[pid];
-        if (!existing) return prev;
-        return { ...prev, [pid]: { ...existing, explanation: res.explanation } };
-      });
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("quiz.submitFailed"));
-    } finally {
-      setGeneratingExp(false);
-    }
-  }, [currentItem, currentResult, generatingExp, isGuest, t]);
+    const res = await runGenerateExplanation(pid);
+    if (!res) return;
+    setResultsById((prev) => {
+      const existing = prev[pid];
+      if (!existing) return prev;
+      return { ...prev, [pid]: { ...existing, explanation: res.explanation } };
+    });
+  }, [currentItem, currentResult, generatingExp, isGuest, runGenerateExplanation]);
 
   const handleRetryWrong = () => {
     if (wrongItems.length === 0) return;

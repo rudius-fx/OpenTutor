@@ -82,7 +82,7 @@ async def export_anki(
     db: AsyncSession = Depends(get_db),
 ):
     """Export practice problems as Anki-compatible tab-separated file."""
-    await get_course_or_404(db, course_id, user_id=user.id)
+    course = await get_course_or_404(db, course_id, user_id=user.id)
 
     problems = await list_active_problems(
         db,
@@ -106,9 +106,7 @@ async def export_anki(
 
     output.seek(0)
 
-    # Get course name for filename
-    course_result = await db.execute(select(Course.name).where(Course.id == course_id))
-    course_name = course_result.scalar() or "opentutor"
+    course_name = course.name or "opentutor"
     safe_name = "".join(c if c.isalnum() or c in " -_" else "_" for c in course_name).strip()
 
     return StreamingResponse(
@@ -129,6 +127,7 @@ async def export_calendar(
     db: AsyncSession = Depends(get_db),
 ):
     """Export study goal deadlines as ICS calendar file."""
+    course = await get_course_or_404(db, course_id, user_id=user.id)
     query = (
         select(StudyGoal)
         .where(
@@ -144,9 +143,7 @@ async def export_calendar(
     result = await db.execute(query)
     goals = result.scalars().all()
 
-    # Get course name
-    course_result = await db.execute(select(Course.name).where(Course.id == course_id))
-    course_name = course_result.scalar() or "OpenTutor"
+    course_name = course.name or "OpenTutor"
 
     # Build ICS
     now = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")

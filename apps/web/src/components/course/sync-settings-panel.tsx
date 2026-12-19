@@ -1,6 +1,6 @@
 "use client";
 
-import { t as translate } from "@/lib/i18n";
+import { useT } from "@/lib/i18n-context";
 import { useCallback, useEffect, useState } from "react";
 import {
   RefreshCw,
@@ -82,6 +82,7 @@ const INTERVAL_OPTIONS = [
 ];
 
 export function SyncSettingsPanel({ courseId }: SyncSettingsPanelProps) {
+  const t = useT();
   const [sources, setSources] = useState<ScrapeSource[]>([]);
   const [loading, setLoading] = useState(true);
   const [scrapingId, setScrapingId] = useState<string | null>(null);
@@ -169,7 +170,7 @@ export function SyncSettingsPanel({ courseId }: SyncSettingsPanelProps) {
     <div className="space-y-3">
       <div className="flex items-center gap-2">
         <RefreshCw className="size-4 text-muted-foreground" />
-        <h3 className="text-sm font-semibold text-foreground">{translate("blocks.autoSync")}</h3>
+        <h3 className="text-sm font-semibold text-foreground">{t("blocks.autoSync")}</h3>
       </div>
 
       <div className="space-y-2">
