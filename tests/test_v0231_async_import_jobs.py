@@ -98,6 +98,18 @@ def test_split_text_for_llm_chunks_handles_single_newline_and_oversized_lines():
     hard_chunks = importer._split_text_for_llm_chunks(huge_line, max_chars=100)
     assert [len(c) for c in hard_chunks] == [100, 100, 50]
 
+    # 按题号边界切分：绝不把同一道题的题干和 A/B/C/D 选项拆进两个不同的 chunk
+    q68 = "68. 前一道单选题题干内容比较长用于逼近分块上限。\nA. 选项一\nB. 选项二\nC. 选项三\nD. 选项四\n【答案】B"
+    q69 = (
+        "69. MAC 地址是一个（　）字节的二进制串，以太网 MAC 地址由 IEEE 负责分配。\n"
+        "A. 6，3，3\nB. 6，4，2\nC. 6，2，4\nD. 5，3，2\n【答案】A"
+    )
+    q70 = "70. 下一道单选题。\nA. 甲\nB. 乙\nC. 丙\nD. 丁\n【答案】C"
+    merged = "\n".join([q68, q69, q70])
+    q_chunks = importer._split_text_for_llm_chunks(merged, max_chars=120)
+    assert len(q_chunks) == 3
+    assert "69. MAC 地址" in q_chunks[1] and "A. 6，3，3" in q_chunks[1] and "【答案】A" in q_chunks[1]
+
 
 @pytest.mark.asyncio
 async def test_llm_chunk_retry_partial_fallback_and_order_preservation(monkeypatch):
