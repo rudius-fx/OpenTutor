@@ -5,7 +5,7 @@
 > **不在本文的东西**：部署发版 → `docs/ops/DEPLOY.md`；三层信息架构 → `docs/design/INFORMATION-ARCHITECTURE.md`；规则 vs LLM 边界 → `docs/design/rule-vs-llm-boundary.md`；
 > 概念驱动调度 → `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；历史快照与逐提交证据 → `docs/plans/HANDOFF-archive-2026-12.md`；
 > 所有文档的时效台账 → `docs/README.md`。
-> **最后核对 2026-12-19**：M1a–M1d（`v0.10.0`–`v0.13.0`）、三层信息架构与 LOOM 合并（`v0.14.0`–`v0.14.2`）、独立题库模块（`v0.15.0`）、模拟考试与考后一键重排（`v0.16.0`）、试卷模板/试卷库/仿真考场（`v0.17.0`–`v0.17.1`）、D17 闪卡按知识点配（`v0.18.0`）、D7 高风险同步待审卡片与右侧抽屉（`v0.19.0`–`v0.19.7`）、访客免密访问与开放课程（`v0.20.0`）、题库页多维组合练习模式（`v0.21.0`–`v0.21.1`）、P3 前后端统一题型注册表（`v0.22.0`）、P2 评分模型与结构化 Rubric 判分（`v0.23.0`）、题库异步解析任务与默认中文（`v0.23.1`–`v0.23.5`），以及 **P6 输入扩展（Excel / Anki `.apkg` / 图片 VLM 直读，`v0.24.0`）** 已全部落地。
+> **最后核对 2026-12-19**：M1a–M1d（`v0.10.0`–`v0.13.0`）、三层信息架构与 LOOM 合并（`v0.14.0`–`v0.14.2`）、独立题库模块（`v0.15.0`）、模拟考试与考后一键重排（`v0.16.0`）、试卷模板/试卷库/仿真考场（`v0.17.0`–`v0.17.1`）、D17 闪卡按知识点配（`v0.18.0`）、D7 高风险同步待审卡片与右侧抽屉（`v0.19.0`–`v0.19.7`）、访客免密访问与开放课程（`v0.20.0`）、题库页多维组合练习模式（`v0.21.0`–`v0.21.1`）、P3 前后端统一题型注册表（`v0.22.0`）、P2 评分模型与结构化 Rubric 判分（`v0.23.0`）、题库异步解析任务与默认中文（`v0.23.1`–`v0.23.5`）、P6 输入扩展（`v0.24.0`），以及 **P7 掌握度口径统一与出题硬约束（`v0.25.0`）** 已全部落地。
 
 ## 0. 一句话现状
 
@@ -15,7 +15,7 @@
 能跑通：上传/导入 → 出题 → 答题 → FSRS 排期 → 统计 → 今日队列（首页第一屏）
 已修好：题目级 FSRS（problem_srs），4 道题 = 4 条独立记忆状态
 已接通：GET /api/today 读双轨 + 概念驱动调度 M1a–M1d + 三层 IA/LOOM 合并 + 独立题库（/course/[id]/bank）+ 模拟考试与试卷库（/course/[id]/exam）+ 闪卡按知识点配（D17）+ 高风险同步待审卡片与抽屉（D7）+ 访客免密访问开放课程与零 LLM 做卷（v0.20.0）
-还没做：掌握度口径与出题约束（P7）、本地代码练习插件（P5）
+还没做：本地代码练习插件（P5）
 ```
 
 ## 1. 仓库关系（先搞清楚，否则一定推错地方）
@@ -176,7 +176,7 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 
 **P6（✅ 已于 v0.24.0 完成）输入扩展（M6 / D10）**：✅ Excel `.xlsx`（`openpyxl` MIT，复用表头别名与独立选项列，零 LLM）；✅ Anki `.apkg` 100% 手写解析（`zipfile` + `sqlite3` + `zstandard` BSD-3-Clause，支持 `collection.anki21b`/Basic/Cloze，支持导入题库与 `POST /api/flashcards/import-apkg` 一键导入闪卡）；✅ 图片（`.png/.jpg/.jpeg/.webp`）Pillow 归一化 + 多模态 VLM 直读提题（补齐 `LiteLLMClient` 视觉通道、非视觉模型 400 自动恢复 `mark_healthy()` 防误熔断）。
 
-**P7（2–3 天）掌握度口径 + 出题约束（M5 / M7 / D11）**：无证据写 `null` 不写 0；出题 prompt 注入硬约束（不超纲 / 覆盖率自检 / 不照本宣科 + JSON schema + `temperature=0`），出题后对照 `CourseContentTree` 自检。
+**P7（✅ 已于 v0.25.0 完成）掌握度口径 + 出题约束（M5 / M7 / D11）**：✅ 统一 `has_progress_evidence` 判定，课程进度/全局总览/趋势/周报无作答证据一律返回 `null`（绝不写 `0`），前端 8 处消费点（含 `WeeklyStatsSection`、`courseSummaryLine`、`progress-view.tsx` 缩放修复）安全显示 `—`；✅ `services/parser/quiz.py` 注入不超纲/覆盖率自检/不照本宣科硬约束与 `calculation` 支持，4 处出题/修复调用统一透传 `temperature=0.0`；✅ `extract_quiz` / `save_generated_quiz` 落库前离线对照 `CourseContentTree` 自检写入 `note_coverage` 并对低重叠题输出 `course_content_self_check` 告警。
 
 **P8（2 天）中文化（M8）**：已有 `useT()` 与 zh-CN 资源（1430/1430），只剩零星文案与术语统一。
 
