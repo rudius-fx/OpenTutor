@@ -70,7 +70,7 @@ export function ReviewSummaryView({ courseId }: ReviewSummaryViewProps) {
   if (loading) {
     return (
       <div className="flex-1 flex items-center justify-center p-8" data-testid="review-summary-panel">
-        <p className="text-xs text-muted-foreground animate-pulse">Loading review session...</p>
+        <p className="text-xs text-muted-foreground animate-pulse">{t("reviewSummary.loading")}</p>
       </div>
     );
   }
@@ -80,7 +80,7 @@ export function ReviewSummaryView({ courseId }: ReviewSummaryViewProps) {
       <div className="flex-1 flex flex-col items-center justify-center p-8 text-center" data-testid="review-summary-panel">
         <h3 className="text-sm font-medium mb-1">{t("analytics.smartReview")}</h3>
         <p className="text-xs text-muted-foreground max-w-xs">
-          No concepts need review right now. Keep learning!
+          {t("reviewSummary.empty")}
         </p>
       </div>
     );
@@ -90,18 +90,18 @@ export function ReviewSummaryView({ courseId }: ReviewSummaryViewProps) {
   const warningCount = items.filter((i) => i.urgency === "warning").length;
 
   return (
-    <div role="region" aria-label="Smart review queue" className="flex-1 flex flex-col overflow-hidden" data-testid="review-summary-panel">
+    <div role="region" aria-label={t("analytics.smartReview")} className="flex-1 flex flex-col overflow-hidden" data-testid="review-summary-panel">
       <div className="px-3 py-2 border-b border-border/60 flex items-center justify-between">
         <span className="text-xs font-medium">{t("analytics.lectorReview")}</span>
         <div className="flex gap-1.5">
           {urgentCount > 0 && (
             <Badge variant="outline" className="text-[10px] bg-red-500/10 text-red-600 border-red-200">
-              {urgentCount} urgent
+              {urgentCount} {t("forecast.urgency.urgent")}
             </Badge>
           )}
           {warningCount > 0 && (
             <Badge variant="outline" className="text-[10px] bg-yellow-500/10 text-yellow-600 border-yellow-200">
-              {warningCount} warning
+              {warningCount} {t("forecast.urgency.soon")}
             </Badge>
           )}
         </div>
@@ -120,16 +120,24 @@ export function ReviewSummaryView({ courseId }: ReviewSummaryViewProps) {
                   URGENCY_COLORS[item.urgency] ?? URGENCY_COLORS.ok
                 }`}
               >
-                {item.urgency}
+                {t(
+                  item.urgency === "overdue"
+                    ? "forecast.urgency.overdue"
+                    : item.urgency === "urgent"
+                      ? "forecast.urgency.urgent"
+                      : item.urgency === "warning"
+                        ? "forecast.urgency.soon"
+                        : "forecast.urgency.ok",
+                )}
               </span>
             </div>
             <MasteryBar value={item.mastery} />
             <div className="flex items-center gap-3 text-[10px] text-muted-foreground">
-              <span>Stability: {item.stability_days.toFixed(1)}d</span>
-              <span>Recall: {Math.round(item.retrievability * 100)}%</span>
-              {item.cluster && <span>Cluster: {item.cluster}</span>}
+              <span>{t("forecast.stabilityLabel")}: {item.stability_days.toFixed(1)}d</span>
+              <span>{t("analytics.retrievability")}: {Math.round(item.retrievability * 100)}%</span>
+              {item.cluster && <span>{item.cluster}</span>}
               {item.last_reviewed && (
-                <span>Last: {new Date(item.last_reviewed).toLocaleDateString()}</span>
+                <span>{t("forecast.lastLabel")}: {new Date(item.last_reviewed).toLocaleDateString()}</span>
               )}
             </div>
           </div>

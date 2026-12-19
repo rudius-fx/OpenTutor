@@ -624,7 +624,7 @@
   "setup.llmConnected": "AI 已连接",
   "setup.autoAdvance": "正在进入下一步...",
   "setup.connectLlm": "连接你的 AI",
-  "setup.connectLlmDesc": "OpenTutor 需要一个 LLM 来驱动学习，请选择一个提供商。",
+  "setup.connectLlmDesc": "OpenTutor 需要一个 LLM 来驱动学习，请选择一个服务商。",
   "setup.provider": "服务商",
   "setup.model": "模型",
   "setup.apiKey": "API Key",
@@ -2030,5 +2030,17 @@
   "wrongAnswers.confusedCount": "已混淆 {count} 次 — 建议对照复习这两个概念",
   "search.resultsLabel": "搜索结果",
   "search.noResults": "未找到与「{query}」匹配的内容",
-  "search.typeHint": "输入关键词以搜索你的笔记与概念"
+  "search.typeHint": "输入关键词以搜索你的笔记与概念",
+  "wrongAnswers.deriveAction": "派生变式",
+  "settings.ollama.noModels": "已连接 Ollama，但尚未安装任何模型。",
+  "settings.ollama.unreachable": "无法连接到 Ollama 服务。",
+  "settings.ollama.switched": "已切换模型运行环境至 Ollama ({model})",
+  "settings.ollama.switchFailed": "切换至 Ollama 失败",
+  "settings.ollama.checking": "检测中…",
+  "settings.ollama.detectModels": "检测模型",
+  "settings.ollama.useOllama": "使用 Ollama",
+  "settings.ollama.selected": "已选中",
+  "settings.ollama.useModel": "使用此模型",
+  "reviewSummary.loading": "正在加载复习队列…",
+  "reviewSummary.empty": "当前暂无需要复习的概念，继续保持！"
 }

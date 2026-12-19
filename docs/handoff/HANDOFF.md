@@ -177,7 +177,7 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 
 **P7（✅ 已于 v0.25.0 完成）掌握度口径 + 出题约束（M5 / M7 / D11）**：✅ 统一 `has_progress_evidence` 判定，课程进度/全局总览/趋势/周报无作答证据一律返回 `null`（绝不写 `0`），前端 8 处消费点（含 `WeeklyStatsSection`、`courseSummaryLine`、`progress-view.tsx` 缩放修复）安全显示 `—`；✅ `services/parser/quiz.py` 注入不超纲/覆盖率自检/不照本宣科硬约束与 `calculation` 支持，4 处出题/修复调用统一透传 `temperature=0.0`；✅ `extract_quiz` / `save_generated_quiz` 落库前离线对照 `CourseContentTree` 自检写入 `note_coverage` 并对低重叠题输出 `course_content_self_check` 告警。
 
-**P8（✅ 已于 v0.27.0 完成）中文化（M8）**：✅ `en.json` / `zh.json` 达 **2032/2032** 零缺失，默认语言切换中文；✅ 清理全局壳层/toast、首页、`/analytics`、错题本、模拟考、遗忘预测、认知误区、搜索弹窗与课程子页壳硬编码英文并统一术语（「模板」「可检索性」「闪卡」「服务商 / API Key」）；✅ 顺手修复实机验收发现的 `useAuthRole` 访客水合报错（#418）与题库练习模式 `BankPracticeRunner` 接入 `LocalCodingToolbar`。
+**P8（✅ 已于 v0.27.0 完成）中文化（M8）**：✅ `en.json` / `zh.json` 达 **2044/2044** 零缺失，默认语言切换中文；✅ 清理全局壳层/toast、首页、`/analytics`、错题本、模拟考、遗忘预测、认知误区、搜索弹窗与课程子页壳硬编码英文并统一术语（「模板」「可检索性」「闪卡」「服务商 / API Key」）；✅ 顺手修复实机验收发现的 `useAuthRole` 访客水合报错（#418）与题库练习模式 `BankPracticeRunner` 接入 `LocalCodingToolbar`。
 
 **X1（3–5 天，扩展项）LLM 多用户 BYOK**：见 §3.4。**只给自己用就永久搁置。**
 

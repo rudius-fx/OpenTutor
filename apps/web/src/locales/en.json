@@ -2030,5 +2030,17 @@
   "wrongAnswers.confusedCount": "Confused {count}× — review both concepts side by side",
   "search.resultsLabel": "Search results",
   "search.noResults": "No results found for \"{query}\"",
-  "search.typeHint": "Type to search through your notes and concepts"
+  "search.typeHint": "Type to search through your notes and concepts",
+  "wrongAnswers.deriveAction": "Derive",
+  "settings.ollama.noModels": "Ollama is reachable, but no models are installed.",
+  "settings.ollama.unreachable": "Unable to reach Ollama.",
+  "settings.ollama.switched": "Switched runtime to Ollama ({model})",
+  "settings.ollama.switchFailed": "Failed to switch to Ollama",
+  "settings.ollama.checking": "Checking...",
+  "settings.ollama.detectModels": "Detect Models",
+  "settings.ollama.useOllama": "Use Ollama",
+  "settings.ollama.selected": "Selected",
+  "settings.ollama.useModel": "Use Model",
+  "reviewSummary.loading": "Loading review session...",
+  "reviewSummary.empty": "No concepts need review right now. Keep learning!"
 }
