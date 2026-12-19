@@ -123,4 +123,63 @@ describe("TaskCenterButton & TaskCenterDrawer", () => {
     fireEvent.click(screen.getByRole("button"));
     expect(mockListAgentTasks).toHaveBeenCalledTimes(1);
   });
+
+  it("hides progress bar and allows cancel when task is pending_approval", async () => {
+    mockListAgentTasks.mockResolvedValue([
+      {
+        id: "task-review",
+        user_id: "u1",
+        course_id: "c1",
+        goal_id: null,
+        task_type: "unified_import",
+        status: "pending_approval",
+        title: "统一导入分析：questions.md",
+        summary: "分析完成，请审核并确认应用",
+        source: "task_center",
+        input_json: null,
+        metadata_json: { total_chunks: 3, completed_chunks: 3, action_url: "/course/c1/bank?importJob=j1" },
+        result_json: null,
+        error_message: null,
+        attempts: 1,
+        max_attempts: 1,
+        requires_approval: true,
+        task_kind: "background",
+        risk_level: "low",
+        approval_status: "pending",
+        approval_reason: null,
+        approval_action: null,
+        checkpoint_json: null,
+        step_results: [],
+        provenance: null,
+        approved_at: null,
+        started_at: new Date().toISOString(),
+        cancel_requested_at: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        completed_at: null,
+      },
+    ]);
+
+    render(
+      <LocaleProvider>
+        <TaskCenterButton variant="sidebar" />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => {
+      expect(mockListAgentTasks).toHaveBeenCalled();
+    });
+
+    fireEvent.click(screen.getByRole("button"));
+    await waitFor(() => {
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText("3 / 3")).not.toBeInTheDocument();
+    const cancelBtn = screen.getByRole("button", { name: /取消|Cancel/i });
+    fireEvent.click(cancelBtn);
+    await waitFor(() => {
+      expect(mockCancelAgentTask).toHaveBeenCalledWith("task-review");
+    });
+  });
 });

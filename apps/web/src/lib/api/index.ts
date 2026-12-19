@@ -465,6 +465,29 @@ export type {
   ChunkedUploadProgress,
 } from "./uploads";
 
+export {
+  startUnifiedImportJob,
+  getUnifiedImportJob,
+  applyUnifiedImportJob,
+  cancelUnifiedImportJob,
+} from "./import-center";
+
+export type {
+  UnifiedImportSourceRole,
+  UnifiedImportSourceSpec,
+  UnifiedImportCreatePayload,
+  UnifiedImportApplyPayload,
+  ChapterAlignmentItem,
+  ChapterAlignmentPlan,
+  QAMatchReport,
+  QAVerificationFlaggedSample,
+  QAVerificationReport,
+  UnifiedImportSourceSummary,
+  UnifiedImportProblemPreview,
+  UnifiedImportApplyResult,
+  UnifiedImportJobResponse,
+} from "./import-center";
+
 export type {
   ConceptMode,
   ShortageStrategy,

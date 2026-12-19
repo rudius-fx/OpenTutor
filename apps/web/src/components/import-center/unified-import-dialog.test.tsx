@@ -1,0 +1,194 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { LocaleProvider } from "@/lib/i18n-context";
+import { UnifiedImportDialog } from "./unified-import-dialog";
+
+const mockListUploadedSources = vi.fn();
+const mockStartUnifiedImportJob = vi.fn();
+const mockGetUnifiedImportJob = vi.fn();
+const mockApplyUnifiedImportJob = vi.fn();
+const mockCancelUnifiedImportJob = vi.fn();
+
+vi.mock("@/lib/api", () => ({
+  listUploadedSources: (...args: unknown[]) => mockListUploadedSources(...args),
+  uploadFileChunked: vi.fn(),
+  startUnifiedImportJob: (...args: unknown[]) => mockStartUnifiedImportJob(...args),
+  getUnifiedImportJob: (...args: unknown[]) => mockGetUnifiedImportJob(...args),
+  applyUnifiedImportJob: (...args: unknown[]) => mockApplyUnifiedImportJob(...args),
+  cancelUnifiedImportJob: (...args: unknown[]) => mockCancelUnifiedImportJob(...args),
+}));
+
+vi.mock("sonner", () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+  },
+}));
+
+describe("UnifiedImportDialog", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockListUploadedSources.mockResolvedValue([
+      {
+        source_id: "src-1",
+        course_id: "c1",
+        filename: "workbook.pdf",
+        ext: ".pdf",
+        size_bytes: 5 * 1024 * 1024,
+        sha256: "abc",
+        pdf_info: { page_count: 40, is_scanned: true, sample_chars_per_page: 0 },
+      },
+    ]);
+  });
+
+  it("renders review panel with chapter alignment, default-off reorder checkbox, and QA warning", async () => {
+    mockGetUnifiedImportJob.mockResolvedValue({
+      job_id: "job-1",
+      course_id: "c1",
+      center_task_id: "task-1",
+      status: "ready_for_review",
+      phase: "分析完成，等待确认应用",
+      completed_steps: 3,
+      total_steps: 3,
+      error: null,
+      options: { reorder_by_file: false },
+      sources_summary: [
+        { source_id: "src-1", filename: "questions.md", role: "questions", chapters_found: 2, problems_found: 2, answers_found: 0 },
+        { source_id: "src-2", filename: "answers.md", role: "answers", chapters_found: 2, problems_found: 0, answers_found: 2 },
+      ],
+      chapter_plan: {
+        reorder_by_file: false,
+        matched_count: 1,
+        new_count: 1,
+        existing_count: 2,
+        items: [
+          {
+            file_title: "第1章 数组",
+            normalized_key: "数组",
+            action: "match",
+            matched_node_id: "n1",
+            matched_node_title: "数组基础",
+            confidence: 0.9,
+            parent_id: null,
+            level: 0,
+            insert_after_node_id: null,
+            insert_before_node_id: null,
+          },
+          {
+            file_title: "第2章 指针",
+            normalized_key: "指针",
+            action: "create",
+            matched_node_id: null,
+            matched_node_title: null,
+            confidence: 0,
+            parent_id: null,
+            level: 0,
+            insert_after_node_id: "n1",
+            insert_before_node_id: null,
+          },
+        ],
+      },
+      qa_match_report: {
+        total_problems: 2,
+        total_answers: 2,
+        matched_count: 2,
+        matched_by_chapter_and_no: 2,
+        matched_by_unique_no: 0,
+        unmatched_problems: 0,
+        unmatched_answers: 0,
+        already_had_answer: 0,
+      },
+      qa_verification: {
+        status: "warning",
+        sampled_count: 2,
+        passed_count: 1,
+        pass_rate: 0.5,
+        flagged_samples: [
+          { question_no: "2", question: "指针存储什么？", matched_answer: "A", reason: "Possible offset" },
+        ],
+      },
+      problem_count: 2,
+      problem_previews: [
+        {
+          index: 1,
+          question_no: "1",
+          chapter_hint: "第1章 数组",
+          question_type: "mc",
+          question: "数组下标从几开始？",
+          correct_answer: "A",
+          has_explanation: true,
+          qa_match_strategy: "chapter_and_no",
+        },
+      ],
+      flashcard_count: 0,
+      warnings: [],
+      apply_result: null,
+    });
+
+    mockApplyUnifiedImportJob.mockResolvedValue({
+      job_id: "job-1",
+      course_id: "c1",
+      status: "applied",
+      phase: "已应用入库",
+      completed_steps: 3,
+      total_steps: 3,
+      options: {},
+      sources_summary: [],
+      problem_count: 2,
+      problem_previews: [],
+      flashcard_count: 0,
+      warnings: [],
+      apply_result: {
+        chapters_created: 1,
+        chapters_matched: 1,
+        chapters_reordered: false,
+        problems_created: 2,
+        problems_skipped_duplicates: 0,
+        flashcards_created: 0,
+      },
+    });
+
+    const onApplied = vi.fn();
+    const onOpenChange = vi.fn();
+
+    render(
+      <LocaleProvider>
+        <UnifiedImportDialog
+          open={true}
+          courseId="c1"
+          initialJobId="job-1"
+          onOpenChange={onOpenChange}
+          onApplied={onApplied}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("unified-import-review-panel")).toBeInTheDocument();
+    });
+
+    // 重排开关必须默认关闭
+    const reorderCheckbox = screen.getByTestId("unified-import-reorder-checkbox") as HTMLInputElement;
+    expect(reorderCheckbox.checked).toBe(false);
+
+    // 抽样校验告警卡片应高亮展示
+    expect(screen.getByTestId("unified-import-qa-report")).toBeInTheDocument();
+    expect(screen.getByText(/Possible offset/)).toBeInTheDocument();
+
+    // 点击确认应用
+    fireEvent.click(screen.getByTestId("unified-import-apply-btn"));
+    await waitFor(() => {
+      expect(mockApplyUnifiedImportJob).toHaveBeenCalledWith(
+        "job-1",
+        expect.objectContaining({
+          apply_chapters: true,
+          create_new_chapters: true,
+          reorder_by_file: false,
+          apply_problems: true,
+        }),
+      );
+    });
+    expect(onApplied).toHaveBeenCalledTimes(1);
+  });
+});

@@ -149,7 +149,12 @@ export function TaskCenterDrawer({
     const progress = getChunkProgress(task);
     const actionUrl = getActionUrl(task);
     const canCancel =
-      task.status === "running" || task.status === "queued" || task.status === "resuming";
+      task.status === "running" ||
+      task.status === "queued" ||
+      task.status === "resuming" ||
+      task.status === "pending_approval";
+    const showProgress =
+      progress !== null && isTaskActive(task.status) && task.status !== "pending_approval";
     const pct = progress ? Math.round((progress.completed / progress.total) * 100) : null;
 
     return (
@@ -176,7 +181,7 @@ export function TaskCenterDrawer({
           <div className="shrink-0">{renderStatusBadge(task.status)}</div>
         </div>
 
-        {progress && isTaskActive(task.status) && (
+        {showProgress && progress && (
           <div className="space-y-1">
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
               <div

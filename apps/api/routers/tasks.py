@@ -145,9 +145,10 @@ async def cancel_agent_task(
     if not task:
         raise NotFoundError("Task", task_id)
 
-    # 双向取消闭环：任务中心取消 quiz_import 时同步取消底层 import_job，并在已结束时立即收敛 cancelled
+    # 双向取消闭环：任务中心取消 quiz_import / unified_import 时同步取消底层任务，并在已结束时立即收敛 cancelled
     meta = task.metadata_json if isinstance(task.metadata_json, dict) else {}
     import_job_id_raw = meta.get("import_job_id")
+    unified_job_id_raw = meta.get("unified_import_job_id")
     if task.task_type == "quiz_import" and import_job_id_raw:
         try:
             from libs.datetime_utils import utcnow as _utcnow
@@ -157,6 +158,25 @@ async def cancel_agent_task(
                 db,
                 user_id=user.id,
                 job_id=uuid.UUID(str(import_job_id_raw)),
+                sync_center_task=False,
+            )
+            if getattr(job_res, "status", None) == "cancelled" and task.status != "cancelled":
+                task.status = "cancelled"
+                task.completed_at = _utcnow()
+                task.error_message = "Cancelled by user."
+                await db.commit()
+                await db.refresh(task)
+        except Exception:
+            pass
+    elif task.task_type == "unified_import" and unified_job_id_raw:
+        try:
+            from libs.datetime_utils import utcnow as _utcnow
+            from services.import_center.pipeline import cancel_unified_import_job
+
+            job_res = await cancel_unified_import_job(
+                db,
+                user_id=user.id,
+                job_id=uuid.UUID(str(unified_job_id_raw)),
                 sync_center_task=False,
             )
             if job_res.get("status") == "cancelled" and task.status != "cancelled":
