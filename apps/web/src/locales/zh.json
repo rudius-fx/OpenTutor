@@ -1400,7 +1400,7 @@
   "quiz.import.tabText": "粘贴文本 / JSON / CSV",
   "quiz.import.tabFile": "上传文件",
   "quiz.import.placeholder": "粘贴编号题干（如 1. ... A. ... B. ... 答案：A）、JSON 数组或 CSV 内容…",
-  "quiz.import.fileHint": "支持 .txt / .md / .json / .csv / .docx / .pdf（最大 10MB）",
+  "quiz.import.fileHint": "支持 .txt / .md / .json / .csv / .docx / .pdf / .xlsx / .apkg 以及图片（.png / .jpg / .webp）",
   "quiz.import.skipDuplicates": "自动跳过重复题",
   "quiz.import.checkCoverage": "导入后自动核对笔记覆盖",
   "quiz.import.useLlmFallback": "默认使用 LLM 智能切分文本/文档（推荐：自动分离答案、解析与考点）",
@@ -1925,5 +1925,12 @@
   "bank.list.selectAllFiltered": "全选筛选出的全部 {count} 题",
   "bank.list.selectingAllFiltered": "正在全选…",
   "bank.list.selectedCount": "已选 {count} 题",
-  "bank.list.clearSelection": "取消选择"
+  "bank.list.clearSelection": "取消选择",
+  "quiz.import.parserVlm": "视觉 AI 识图",
+  "quiz.import.parserXlsx": "Excel 解析",
+  "quiz.import.parserApkg": "Anki .apkg 解析",
+  "flashcard.importApkg": "导入 .apkg",
+  "flashcard.importingApkg": "导入中…",
+  "flashcard.importApkgSuccess": "已从「{title}」导入 {count} 张闪卡",
+  "flashcard.importApkgFailed": "导入 .apkg 牌组失败"
 }

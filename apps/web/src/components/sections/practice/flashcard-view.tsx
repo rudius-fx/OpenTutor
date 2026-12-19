@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { FolderSync, ListChecks, Pencil, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { FolderSync, ListChecks, Pencil, RefreshCw, Sparkles, Trash2, Upload } from "lucide-react";
 import { useT } from "@/lib/i18n-context";
 import {
   archiveFlashcard,
@@ -9,6 +9,7 @@ import {
   getConceptFlashcardCoverage,
   getDueFlashcards,
   getLectorOrderedFlashcards,
+  importApkgFlashcards,
   listGeneratedFlashcardBatches,
   reconcileCourseChapters,
   reviewFlashcard,
@@ -78,6 +79,8 @@ export function FlashcardView({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [importingApkg, setImportingApkg] = useState(false);
+  const apkgInputRef = useRef<HTMLInputElement | null>(null);
   const [retryingSave, setRetryingSave] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [reviewed, setReviewed] = useState(0);
@@ -524,6 +527,30 @@ export function FlashcardView({
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [deleteTarget, editOpen, flipped, handleRate, manageOpen, submitting]);
 
+  const handleImportApkgChange = useCallback(
+    async (event: ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (!file || importingApkg) return;
+      setImportingApkg(true);
+      try {
+        const res = await importApkgFlashcards(courseId, file, { contentNodeId });
+        toast.success(
+          t("flashcard.importApkgSuccess")
+            .replace("{count}", String(res.saved))
+            .replace("{title}", res.title),
+        );
+        void loadBatches();
+        setRetryCount((c) => c + 1);
+      } catch (error) {
+        toast.error((error as Error).message || t("flashcard.importApkgFailed"));
+      } finally {
+        setImportingApkg(false);
+      }
+    },
+    [contentNodeId, courseId, importingApkg, loadBatches, t],
+  );
+
   const hasPersistedCards = cards.some((c) => Boolean(c.batch_id) && c.card_index !== undefined);
   const generateLabel = contentNodeId ? t("flashcard.generateChapter") : t("flashcard.generate");
   const generateShortLabel = contentNodeId ? t("flashcard.generateChapterShort") : t("flashcard.generateMore");
@@ -567,6 +594,27 @@ export function FlashcardView({
         {t("flashcard.chapter.unassignedFilter")}
       </button>
       <div className="ml-auto flex items-center gap-1">
+        <input
+          ref={apkgInputRef}
+          type="file"
+          accept=".apkg"
+          className="hidden"
+          data-testid="flashcard-import-apkg-input"
+          onChange={(e) => void handleImportApkgChange(e)}
+        />
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+          disabled={importingApkg || submitting}
+          title={t("flashcard.importApkg")}
+          data-testid="flashcard-import-apkg-btn"
+          onClick={() => apkgInputRef.current?.click()}
+        >
+          <Upload className="size-3 mr-1" />
+          {importingApkg ? t("flashcard.importingApkg") : t("flashcard.importApkg")}
+        </Button>
         <Button
           type="button"
           variant="ghost"

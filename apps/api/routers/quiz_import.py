@@ -35,7 +35,7 @@ from services.practice.import_jobs import (
 )
 from services.practice.importer import (
     MAX_IMPORT_FILE_BYTES,
-    extract_text_from_upload_bytes,
+    extract_upload_payload,
     import_practice_problems,
 )
 from services.practice.note_coverage import check_course_note_coverage
@@ -120,12 +120,13 @@ async def import_problems_file(
 ):
     course = await get_course_or_404(db, course_id, user_id=user.id)
     data = await _read_upload_bounded(file)
-    raw_text, format_hint = await extract_text_from_upload_bytes(file.filename, data)
+    extracted = await extract_upload_payload(file.filename, data)
     result = await import_practice_problems(
         db,
         course_id=course_id,
-        raw_text=raw_text,
-        input_format=format_hint,
+        items=extracted.items,
+        raw_text=extracted.raw_text,
+        input_format=extracted.format_hint,
         content_node_id=content_node_id,
         assignment_mode=assignment_mode,
         skip_duplicates=skip_duplicates,
@@ -136,6 +137,8 @@ async def import_problems_file(
         source_priority=source_priority,
         source_label=source_label,
         filename=file.filename,
+        image_payload=extracted.image_payload,
+        pre_warnings=extracted.warnings,
     )
     label_registered = False
     if not dry_run and source_label:
@@ -197,13 +200,14 @@ async def start_import_file_job(
 ):
     await get_course_or_404(db, course_id, user_id=user.id)
     data = await _read_upload_bounded(file)
-    raw_text, format_hint = await extract_text_from_upload_bytes(file.filename, data)
+    extracted = await extract_upload_payload(file.filename, data)
     return await create_import_job(
         db,
         user_id=user.id,
         course_id=course_id,
-        raw_text=raw_text,
-        input_format=format_hint,
+        items=extracted.items,
+        raw_text=extracted.raw_text,
+        input_format=extracted.format_hint,
         content_node_id=content_node_id,
         assignment_mode=assignment_mode,
         skip_duplicates=skip_duplicates,
@@ -213,6 +217,8 @@ async def start_import_file_job(
         source_priority=source_priority,
         source_label=source_label,
         filename=file.filename,
+        image_payload=extracted.image_payload,
+        pre_warnings=extracted.warnings,
     )
 
 

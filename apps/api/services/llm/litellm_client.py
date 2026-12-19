@@ -23,6 +23,17 @@ logger = logging.getLogger(__name__)
 _LITELLM_TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0)
 
 
+def _build_litellm_user_content(text: str, images: list[dict] | None = None) -> str | list[dict]:
+    """Build OpenAI/LiteLLM-compatible user content with optional vision image blocks."""
+    if not images:
+        return text
+    content: list[dict] = [{"type": "text", "text": text}]
+    for img in images:
+        data_uri = f"data:{img.get('media_type', 'image/png')};base64,{img['data']}"
+        content.append({"type": "image_url", "image_url": {"url": data_uri, "detail": "auto"}})
+    return content
+
+
 class LiteLLMClient(LLMClient):
     """LLM client backed by the litellm library.
 
@@ -71,7 +82,7 @@ class LiteLLMClient(LLMClient):
         try:
             messages = [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_message},
+                {"role": "user", "content": _build_litellm_user_content(user_message, images)},
             ]
 
             response = await self._litellm.acompletion(
@@ -118,7 +129,7 @@ class LiteLLMClient(LLMClient):
         try:
             messages = [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_message},
+                {"role": "user", "content": _build_litellm_user_content(user_message, images)},
             ]
             extra_kwargs = {"temperature": temperature} if temperature is not None else {}
             response = await self._litellm.acompletion(
