@@ -319,3 +319,71 @@ async def test_async_import_job_cancel_and_orphan_detection(api, monkeypatch):
     assert odata["status"] == "failed"
     assert odata["course_id"] is None
     assert "restarted" in (odata["error"] or "").lower() or "restart" in (odata["error"] or "").lower()
+
+
+def test_single_answer_select_all_reclassified_to_mc():
+    from services.practice.annotation import validate_question_payload
+
+    # 1. AI 出题校验链路：5 选项多选题仅 1 个正确选项 → 自动归类为 mc 且不报错
+    validated = validate_question_payload(
+        {
+            "question_type": "select_all",
+            "question": "以下哪项属于操作系统内核态职责？",
+            "options": {"A": "进程调度", "B": "网页排版", "C": "视频剪辑", "D": "表格配色", "E": "字体渲染"},
+            "correct_answer": "A",
+            "explanation": "进程调度由操作系统内核负责，其余均为用户态应用功能。",
+        },
+        title="操作系统",
+    )
+    assert validated.errors == []
+    assert validated.question["question_type"] == "mc"
+    assert validated.question["correct_answer"] == "A"
+
+    # 2. 原题导入链路：单选项答案的多选题 → 自动归类为 mc
+    norm, failure = importer._normalize_single_item(
+        {
+            "question_type": "select_all",
+            "question": "HTTP 默认端口是？",
+            "options": {"A": "80", "B": "443", "C": "22", "D": "53"},
+            "correct_answer": "A",
+        },
+        index=1,
+        default_node_id=None,
+    )
+    assert failure is None
+    assert norm is not None
+    assert norm.question_type == "mc"
+    assert norm.correct_answer == "A"
+
+    # 3. 多选仍有 >=2 个正确选项时保持 select_all
+    norm_multi, failure_multi = importer._normalize_single_item(
+        {
+            "question_type": "select_all",
+            "question": "以下哪些属于传输层协议？",
+            "options": {"A": "TCP", "B": "UDP", "C": "IP", "D": "HTTP"},
+            "correct_answer": "A,B",
+        },
+        index=2,
+        default_node_id=None,
+    )
+    assert failure_multi is None
+    assert norm_multi is not None
+    assert norm_multi.question_type == "select_all"
+    assert norm_multi.correct_answer == "A,B"
+
+    # 4. 无选项但带填空括号的题被 LLM 误标为 mc → 自动降级为 fill_blank 而不报缺选项错误
+    norm_blank, failure_blank = importer._normalize_single_item(
+        {
+            "question_type": "mc",
+            "question": "MAC 地址是一个（　）字节的二进制串，前（　）个字节代表厂商代码。",
+            "options": None,
+            "correct_answer": "6；3",
+        },
+        index=69,
+        default_node_id=None,
+    )
+    assert failure_blank is None
+    assert norm_blank is not None
+    assert norm_blank.question_type == "fill_blank"
+    assert norm_blank.correct_answer == "6；3"
+

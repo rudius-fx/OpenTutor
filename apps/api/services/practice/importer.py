@@ -850,9 +850,14 @@ def _normalize_single_item(
         question=question,
     )
 
+    # 容错：若 LLM 把无选项的填空题误标为 mc / select_all，自动归类为 fill_blank 避免误报错丢题
+    if qtype in {"mc", "select_all"} and (not options or len(options) < 2):
+        if not options and re.search(r"_{2,}|（[\s\u3000]*）|\([\s\u3000]*\)", question):
+            qtype = "fill_blank"
+
     if qtype == "mc":
         if not options or len(options) < 2:
-            return None, ImportParseFailure(index=index, reason="Multiple-choice question requires at least 2 options.", snippet=snippet)
+            return None, ImportParseFailure(index=index, reason="Single-choice (mc) question requires at least 2 options.", snippet=snippet)
         if answer is None:
             if not allow_missing_answer:
                 return None, ImportParseFailure(index=index, reason="Multiple-choice correct_answer must match an option key.", snippet=snippet)
@@ -872,6 +877,9 @@ def _normalize_single_item(
             if not normalized_select:
                 return None, ImportParseFailure(index=index, reason=f"Invalid select_all option key in '{answer}'.", snippet=snippet)
             answer = normalized_select
+            # 仅含单个正确选项的多选题自动归类为单选题
+            if "," not in normalized_select and normalized_select in options:
+                qtype = "mc"
     elif qtype == "tf":
         if answer is None:
             if not allow_missing_answer:
