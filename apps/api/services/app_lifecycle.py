@@ -215,6 +215,10 @@ async def run_startup_hooks() -> None:
     await _maybe_create_tables()
     await _maybe_bootstrap_migration_tracking()
     await _maybe_seed_system_data()
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        from services.task_center import recover_orphaned_center_tasks
+
+        await recover_orphaned_center_tasks()
     if _should_run_health_monitor():
         await _detect_local_llm()
     _maybe_start_scheduler()

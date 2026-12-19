@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+import threading
 import zipfile
 
 from fastapi import UploadFile
@@ -21,6 +22,8 @@ DEFAULT_UPLOAD_CHUNK_BYTES = 256 * 1024  # 256 KB
 DEFAULT_MAX_PDF_PAGES = 1000
 DEFAULT_MAX_DOCX_ENTRIES = 500
 DEFAULT_MAX_DOCX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB
+# PDFium C 扩展非线程安全，必须通过模块级锁串行化渲染调用以杜绝多线程 SIGSEGV
+_PDFIUM_RENDER_LOCK = threading.Lock()
 
 
 def get_default_max_upload_bytes() -> int:
@@ -207,36 +210,37 @@ def render_pdf_single_page_to_jpeg(
     except ImportError as exc:
         raise ValidationError("Pillow is not installed on the server.") from exc
 
-    pdf = pdfium.PdfDocument(str(file_path))
-    try:
-        total_pages = len(pdf)
-        if page_num > total_pages:
-            raise ValidationError(f"Invalid PDF page number: {page_num} (total {total_pages} pages).")
-        page = pdf[page_num - 1]
-        bitmap = None
+    with _PDFIUM_RENDER_LOCK:
+        pdf = pdfium.PdfDocument(str(file_path))
         try:
-            bitmap = page.render(scale=scale)
-            pil_img = bitmap.to_pil()
-            if pil_img.mode != "RGB":
-                pil_img = pil_img.convert("RGB")
-            w, h = pil_img.size
-            longest = max(w, h)
-            if longest > max_edge_px:
-                ratio = max_edge_px / float(longest)
-                pil_img = pil_img.resize(
-                    (max(1, int(w * ratio)), max(1, int(h * ratio))),
-                    Image.Resampling.LANCZOS,
-                )
-            buf = io.BytesIO()
-            pil_img.save(buf, format="JPEG", quality=85, optimize=True)
-            pil_img.close()
-            return buf.getvalue()
+            total_pages = len(pdf)
+            if page_num > total_pages:
+                raise ValidationError(f"Invalid PDF page number: {page_num} (total {total_pages} pages).")
+            page = pdf[page_num - 1]
+            bitmap = None
+            try:
+                bitmap = page.render(scale=scale)
+                pil_img = bitmap.to_pil()
+                if pil_img.mode != "RGB":
+                    pil_img = pil_img.convert("RGB")
+                w, h = pil_img.size
+                longest = max(w, h)
+                if longest > max_edge_px:
+                    ratio = max_edge_px / float(longest)
+                    pil_img = pil_img.resize(
+                        (max(1, int(w * ratio)), max(1, int(h * ratio))),
+                        Image.Resampling.LANCZOS,
+                    )
+                buf = io.BytesIO()
+                pil_img.save(buf, format="JPEG", quality=85, optimize=True)
+                pil_img.close()
+                return buf.getvalue()
+            finally:
+                if bitmap is not None:
+                    bitmap.close()
+                page.close()
         finally:
-            if bitmap is not None:
-                bitmap.close()
-            page.close()
-    finally:
-        pdf.close()
+            pdf.close()
 
 
 def render_pdf_pages_to_jpeg(
@@ -266,40 +270,41 @@ def render_pdf_pages_to_jpeg(
     except ImportError as exc:
         raise ValidationError("Pillow is not installed on the server.") from exc
 
-    pdf = pdfium.PdfDocument(str(file_path))
-    results: list[tuple[int, bytes]] = []
-    try:
-        total_pages = len(pdf)
-        if page_end > total_pages:
-            raise ValidationError(
-                f"Invalid PDF page range: {page_start}-{page_end} (total {total_pages} pages)."
-            )
-        for page_num in range(page_start, page_end + 1):
-            page = pdf[page_num - 1]
-            bitmap = None
-            try:
-                bitmap = page.render(scale=scale)
-                pil_img = bitmap.to_pil()
-                if pil_img.mode not in ("RGB", "L"):
-                    pil_img = pil_img.convert("RGB")
-                elif pil_img.mode == "L":
-                    pil_img = pil_img.convert("RGB")
-                w, h = pil_img.size
-                longest = max(w, h)
-                if longest > max_edge_px:
-                    ratio = max_edge_px / float(longest)
-                    pil_img = pil_img.resize(
-                        (max(1, int(w * ratio)), max(1, int(h * ratio))),
-                        Image.Resampling.LANCZOS,
-                    )
-                buf = io.BytesIO()
-                pil_img.save(buf, format="JPEG", quality=85, optimize=True)
-                pil_img.close()
-                results.append((page_num, buf.getvalue()))
-            finally:
-                if bitmap is not None:
-                    bitmap.close()
-                page.close()
-    finally:
-        pdf.close()
-    return results
+    with _PDFIUM_RENDER_LOCK:
+        pdf = pdfium.PdfDocument(str(file_path))
+        results: list[tuple[int, bytes]] = []
+        try:
+            total_pages = len(pdf)
+            if page_end > total_pages:
+                raise ValidationError(
+                    f"Invalid PDF page range: {page_start}-{page_end} (total {total_pages} pages)."
+                )
+            for page_num in range(page_start, page_end + 1):
+                page = pdf[page_num - 1]
+                bitmap = None
+                try:
+                    bitmap = page.render(scale=scale)
+                    pil_img = bitmap.to_pil()
+                    if pil_img.mode not in ("RGB", "L"):
+                        pil_img = pil_img.convert("RGB")
+                    elif pil_img.mode == "L":
+                        pil_img = pil_img.convert("RGB")
+                    w, h = pil_img.size
+                    longest = max(w, h)
+                    if longest > max_edge_px:
+                        ratio = max_edge_px / float(longest)
+                        pil_img = pil_img.resize(
+                            (max(1, int(w * ratio)), max(1, int(h * ratio))),
+                            Image.Resampling.LANCZOS,
+                        )
+                    buf = io.BytesIO()
+                    pil_img.save(buf, format="JPEG", quality=85, optimize=True)
+                    pil_img.close()
+                    results.append((page_num, buf.getvalue()))
+                finally:
+                    if bitmap is not None:
+                        bitmap.close()
+                    page.close()
+        finally:
+            pdf.close()
+        return results
