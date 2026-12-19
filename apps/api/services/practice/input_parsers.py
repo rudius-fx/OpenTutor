@@ -61,16 +61,37 @@ _CLOZE_RE = re.compile(r"\{\{c\d+::(.*?)\}\}", flags=re.DOTALL)
 _VLM_EXTRACT_PROMPT = """You are a precise question-bank extractor reading an exam/exercise image.
 
 Strict rules:
-1. Extract EVERY visible question in the image faithfully without inventing questions.
-2. Preserve math expressions (LaTeX where helpful) and code blocks cleanly.
+1. Extract EVERY visible complete question in the image faithfully without inventing or hallucinating missing stems.
+   - If the page contains ONLY an answer key / solutions without original question stems, or ONLY a table of contents / cover / preface, return [].
+2. Math & LaTeX formatting (CRITICAL):
+   - Wrap EVERY inline mathematical expression in `$...$` (e.g. `$\\int \\cot x\\,dx$`, `$x^2 + 1$`) and display equations in `$$...$$`.
+   - NEVER output raw bare LaTeX commands like `\\int \\cot x\\,dx` outside `$...$`.
+   - Preserve code blocks cleanly with fenced markdown.
 3. Separate options, correct_answer, and explanation out of "question" if visible in the image.
    - If the image has no answer or explanation for a question, set "correct_answer": null and/or "explanation": null.
 4. Allowed question_type: mc, select_all, tf, fill_blank, short_answer, matching, calculation, coding, free_response.
+   - For math/physics/engineering computation problems (finding limits, derivatives, integrals, solving equations/matrices, numerical derivation) WITHOUT multiple-choice options, you MUST use `calculation` (not `short_answer` or `free_response`).
    - For mc/select_all, provide "options" as {"A": "...", "B": "...", ...}.
    - For tf, set "correct_answer" to "True" or "False" (or null if not shown).
-5. Provide 1-3 concise canonical concepts in "knowledge_points" and difficulty_layer (1|2|3).
-6. Preserve the original language of the image. Output ONLY a valid JSON array of objects with keys:
-   question_type, question, options, correct_answer, explanation, knowledge_points, difficulty_layer."""
+5. Extract "question_no" (e.g. "1", "2", "1.1") and "chapter_hint" (the visible chapter/section title on the page, or null) for cross-file answer matching.
+6. Provide 1-3 concise canonical concepts in "knowledge_points" and difficulty_layer (1|2|3).
+7. Preserve the original language of the image. Output ONLY a valid JSON array of objects with keys:
+   question_no, chapter_hint, question_type, question, options, correct_answer, explanation, knowledge_points, difficulty_layer."""
+
+_VLM_ANSWER_EXTRACT_PROMPT = """You are a precise answer-key extractor reading a scanned answer/solution page.
+
+Strict rules:
+1. Extract EVERY visible numbered answer and its explanation/solution steps faithfully.
+   - Do NOT invent question stems. If the page is a cover/TOC/blank page with no answers, return [].
+2. Math & LaTeX formatting (CRITICAL):
+   - Wrap EVERY inline mathematical expression in `$...$` (e.g. `$\\ln|\\sin x| + C$`) and display equations in `$$...$$`.
+   - NEVER output raw bare LaTeX commands outside `$...$`.
+3. For each entry, return:
+   - "chapter_hint": visible chapter/section heading on this page (or null)
+   - "question_no": the question number string (e.g. "1", "2", "15")
+   - "answer": concise final answer (e.g. "B", "$\\ln|\\sin x| + C$", "True")
+   - "explanation": full step-by-step solution/analysis if shown (or null)
+4. Preserve the original language of the image. Output ONLY a valid JSON array of objects."""
 
 
 @dataclass
@@ -566,6 +587,69 @@ async def extract_problems_from_image(
     parsed = parse_llm_json(raw) if isinstance(raw, str) else None
     if isinstance(parsed, dict):
         for key in ("items", "questions", "problems"):
+            if isinstance(parsed.get(key), list):
+                parsed = parsed[key]
+                break
+    if not isinstance(parsed, list):
+        return []
+    return [item for item in parsed if isinstance(item, dict)]
+
+
+async def extract_answers_from_image(
+    image_payload: dict[str, str],
+    *,
+    filename: str | None = None,
+    timeout_seconds: float = 120.0,
+    is_cancelled: Callable[[], bool] | None = None,
+) -> list[dict[str, Any]]:
+    """通过多模态 VLM 从扫描件答案页中提取结构化 (chapter_hint, question_no, answer, explanation) 列表。"""
+    try:
+        client = get_llm_client()
+    except Exception as exc:
+        raise LLMUnavailableError("Image answer extraction requires a configured vision LLM provider.") from exc
+    if getattr(client, "provider_name", None) == "mock":
+        raise LLMUnavailableError("Image answer extraction requires a real vision LLM provider.")
+
+    if is_cancelled is not None and is_cancelled():
+        from services.practice.importer import ImportJobCancelledError
+
+        raise ImportJobCancelledError("Import parsing job was cancelled.")
+
+    user_msg = (
+        f"Extract all numbered answers and solutions from the attached answer-key image"
+        f"{f' ({filename})' if filename else ''} into the required JSON array."
+    )
+
+    try:
+        raw, _ = await asyncio.wait_for(
+            client.chat(
+                _VLM_ANSWER_EXTRACT_PROMPT,
+                user_msg,
+                images=[image_payload],
+                temperature=0.0,
+            ),
+            timeout=timeout_seconds,
+        )
+    except asyncio.TimeoutError as exc:
+        raise LLMUnavailableError("Vision LLM answer extraction timed out.") from exc
+    except LLMUnavailableError:
+        raise
+    except Exception as exc:
+        if _is_vision_unsupported_error(exc):
+            if hasattr(client, "mark_healthy"):
+                client.mark_healthy()
+            raise ValidationError(
+                "Current LLM provider/model does not support image vision input. "
+                "Please switch to a vision-capable model (e.g. Gemini, GPT-4o, Claude, Qwen-VL) in Settings."
+            ) from exc
+        logger.warning("VLM image answer extraction failed (%s)", type(exc).__name__)
+        raise LLMUnavailableError("Vision LLM answer extraction is temporarily unavailable.") from exc
+
+    from libs.text_utils import parse_llm_json
+
+    parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+    if isinstance(parsed, dict):
+        for key in ("items", "answers", "solutions"):
             if isinstance(parsed.get(key), list):
                 parsed = parsed[key]
                 break

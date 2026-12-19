@@ -2,6 +2,7 @@
 
 import { AlertTriangle, CheckCircle2, FolderTree, Layers, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { useT } from "@/lib/i18n-context";
 import { getQuestionTypeLabel } from "@/lib/question-types";
 import type { UnifiedImportJobResponse } from "@/lib/api";
@@ -252,11 +253,14 @@ export function UnifiedImportReviewPanel({
                   </Badge>
                 ) : null}
               </div>
-              <p className="text-foreground line-clamp-2">{item.question}</p>
+              <div className="text-foreground line-clamp-3">
+                <MarkdownRenderer content={item.question} compact disableLinks />
+              </div>
               {item.correct_answer ? (
-                <p className="text-[11px] text-muted-foreground truncate">
-                  {t("quiz.correctAnswerLabel")} {item.correct_answer}
-                </p>
+                <div className="text-[11px] text-muted-foreground flex items-baseline gap-1 overflow-hidden">
+                  <span className="shrink-0">{t("quiz.correctAnswerLabel")}</span>
+                  <MarkdownRenderer content={item.correct_answer} inline disableLinks />
+                </div>
               ) : null}
             </div>
           ))}
