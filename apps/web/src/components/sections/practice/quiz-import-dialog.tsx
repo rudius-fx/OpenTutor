@@ -119,7 +119,6 @@ export function QuizImportDialog({
   } | null>(null);
   const [pageStart, setPageStart] = useState("1");
   const [pageEnd, setPageEnd] = useState("");
-  const [maxPages, setMaxPages] = useState("30");
   const [useVisionOcr, setUseVisionOcr] = useState(false);
 
   const startingRef = useRef(false);
@@ -305,15 +304,12 @@ export function QuizImportDialog({
     setSelectedSource(src);
     if (src?.pdf_info) {
       const total = src.pdf_info.page_count || 0;
-      const cap = 30;
       setPageStart("1");
-      setMaxPages(String(cap));
-      setPageEnd(total > 0 ? String(Math.min(total, cap)) : "");
+      setPageEnd(total > 0 ? String(total) : "");
       setUseVisionOcr(Boolean(src.pdf_info.is_scanned));
     } else {
       setPageStart("1");
       setPageEnd("");
-      setMaxPages("30");
       setUseVisionOcr(false);
     }
   }, []);
@@ -384,7 +380,6 @@ export function QuizImportDialog({
       if (mode === "file" && selectedSource) {
         const parsedStart = pageStart.trim() ? Number.parseInt(pageStart.trim(), 10) : null;
         const parsedEnd = pageEnd.trim() ? Number.parseInt(pageEnd.trim(), 10) : null;
-        const parsedMax = Math.max(1, Math.min(100, Number.parseInt(maxPages.trim() || "30", 10) || 30));
         job = await startQuizSourceImportJob({
           course_id: courseId,
           source_id: selectedSource.source_id,
@@ -396,7 +391,6 @@ export function QuizImportDialog({
           auto_complete_solutions: effectiveAutoComplete,
           page_start: Number.isFinite(parsedStart as number) ? parsedStart : null,
           page_end: Number.isFinite(parsedEnd as number) ? parsedEnd : null,
-          max_pages: parsedMax,
           use_vision_ocr: useVisionOcr,
         });
       } else if (mode === "file" && selectedFile) {
@@ -723,7 +717,7 @@ export function QuizImportDialog({
                       {t("quiz.import.useVisionOcr")}
                     </label>
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 gap-2">
                     <label className="space-y-1">
                       <span className="text-[11px] text-muted-foreground">{t("quiz.import.pageStart")}</span>
                       <input
@@ -748,19 +742,18 @@ export function QuizImportDialog({
                         className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs"
                       />
                     </label>
-                    <label className="space-y-1">
-                      <span className="text-[11px] text-muted-foreground">{t("quiz.import.maxPagesCap")}</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={100}
-                        value={maxPages}
-                        disabled={busy}
-                        onChange={(e) => setMaxPages(e.target.value)}
-                        className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs"
-                      />
-                    </label>
                   </div>
+                  {useVisionOcr &&
+                  Math.max(
+                    0,
+                    (Number.parseInt(pageEnd || String(selectedSource.pdf_info.page_count || 0), 10) || 0) -
+                      (Number.parseInt(pageStart || "1", 10) || 1) +
+                      1,
+                  ) > 50 ? (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                      {t("quiz.import.vlmLargeRangeHint")}
+                    </p>
+                  ) : null}
                   <p className="text-[11px] text-muted-foreground">
                     {t("quiz.import.pdfBatchHint")}
                   </p>
