@@ -1,0 +1,1176 @@
+"""v0.30.0 统一多文件导入中心流水线（两阶段：异步分析 → 审核后分段短事务应用）。
+
+设计要点：
+1. 零数据库 schema 变更：复用 ``GeneratedAsset(asset_type="unified_import_job")`` 与 ``AgentTask(source="task_center")``；
+2. 同步预检：任务创建前通过 ``stat().st_size`` 拦截超限非 PDF（>10MB）及不支持扩展名（如 .pptx），杜绝 OOM；
+3. SQLite 写锁安全：阶段 2 ``apply`` 严格分段短事务（抢占 applying → 章节落库 commit 释放写锁 → 无外层写锁导入题目 → 闪卡与终态落库）；
+4. 仅保存结构化分析结果（绝不持久化各文件原始全文），并带 24h 终态清理与双向取消闭环。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from datetime import datetime, timedelta, timezone
+import logging
+from pathlib import Path
+import re
+from typing import Any, Literal
+import uuid
+
+from sqlalchemy import delete as sa_delete, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from libs.datetime_utils import as_utc
+from libs.exceptions import AppError, ConflictError, NotFoundError, ValidationError
+from models.content import CourseContentTree
+from models.generated_asset import GeneratedAsset
+from services.chunked_upload import get_owned_uploaded_source_or_404
+from services.course_access import get_course_or_404
+from services.generated_assets import save_generated_asset
+from services.import_center.chapter_alignment import (
+    apply_chapter_alignment_plan,
+    build_chapter_alignment_plan,
+    deduplicate_file_chapters,
+    extract_chapters_from_text,
+    normalize_chapter_key,
+)
+from services.import_center.qa_matcher import (
+    AnswerEntry,
+    extract_answer_entries,
+    extract_question_no_from_text,
+    match_questions_with_answers,
+    verify_qa_matches_sampled,
+)
+from services.practice.importer import (
+    ImportJobCancelledError,
+    MAX_IMPORT_FILE_BYTES,
+    SUPPORTED_IMPORT_EXTENSIONS,
+    extract_upload_payload,
+    import_practice_problems,
+)
+from services.practice.input_parsers import (
+    apkg_cards_to_flashcards,
+    extract_problems_from_image,
+    parse_apkg_bytes,
+)
+from services.practice.source_policy import register_course_source_label
+from services.task_center import (
+    create_center_task,
+    finish_center_task,
+    resolve_task_session_factory,
+    update_center_task_progress,
+)
+from services.upload_utils import (
+    extract_pdf_pages_text,
+    inspect_pdf_file,
+    render_pdf_pages_to_jpeg,
+)
+
+logger = logging.getLogger(__name__)
+
+UNIFIED_IMPORT_ASSET_TYPE = "unified_import_job"
+ORPHAN_TIMEOUT_SECONDS = 45
+CLEANUP_RETENTION_HOURS = 24
+TERMINAL_UNIFIED_STATUSES = frozenset({"applied", "failed", "cancelled"})
+
+_ACTIVE_UNIFIED_TASKS: dict[uuid.UUID, asyncio.Task[None]] = {}
+_CANCELLED_UNIFIED_IDS: set[uuid.UUID] = set()
+_APPLY_LOCKS: dict[uuid.UUID, asyncio.Lock] = {}
+
+_ANSWER_SECTION_RE = re.compile(
+    r"(?:^|\n)\s*(?:#{1,3}\s*)?(?:参考答案|答案与解析|习题答案|答案解析|Answer\s*Key|Answers)\s*(?:\n|$)",
+    re.IGNORECASE,
+)
+
+
+def _get_apply_lock(job_id: uuid.UUID) -> asyncio.Lock:
+    lock = _APPLY_LOCKS.get(job_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _APPLY_LOCKS[job_id] = lock
+    return lock
+
+
+def _parse_optional_uuid(raw: Any) -> uuid.UUID | None:
+    if not raw:
+        return None
+    try:
+        return uuid.UUID(str(raw))
+    except (ValueError, TypeError):
+        return None
+
+
+def _detect_auto_role(filename: str, text: str) -> Literal["questions", "answers", "mixed", "outline"]:
+    """对 role='auto' 文件做轻量确定性角色判定。"""
+    lower_name = (filename or "").lower()
+    if any(kw in lower_name for kw in ("答案", "解析", "answer", "solution", "key")):
+        if not any(kw in lower_name for kw in ("题", "卷", "exam", "quiz", "problem")):
+            return "answers"
+
+    has_options = len(re.findall(r"(?:^|\s)[A-D][.、]\s*\S", text)) >= 2
+    has_q_marks = len(re.findall(r"[?？]|下列|以下|说法正确|不正确|简述|计算", text)) >= 2
+    answer_entries = extract_answer_entries(text)
+    chapters = extract_chapters_from_text(text)
+
+    if _ANSWER_SECTION_RE.search(text) and (has_options or has_q_marks):
+        return "mixed"
+    if len(answer_entries) >= 2 and not has_options and not has_q_marks:
+        return "answers"
+    if chapters and not has_options and not has_q_marks and len(answer_entries) == 0:
+        return "outline"
+    if chapters and (has_options or has_q_marks):
+        return "mixed"
+    return "questions"
+
+
+def _split_mixed_text(text: str) -> tuple[str, str]:
+    """将混合文档拆分为（正文/题目部分，独立参考答案部分）。"""
+    m = _ANSWER_SECTION_RE.search(text)
+    if not m:
+        return text, ""
+    return text[: m.start()].strip(), text[m.start() :].strip()
+
+
+def _strip_chapter_heading_lines(text: str, chapters: list[Any]) -> str:
+    """将已识别的章节标题行替换为空行，避免规则切题时把章节标题粘进第一题题干。"""
+    if not text or not chapters:
+        return text
+    heading_offsets = {ch.start_offset for ch in chapters}
+    out: list[str] = []
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        if offset in heading_offsets:
+            out.append("\n")
+        else:
+            out.append(line)
+        offset += len(line)
+    return "".join(out)
+
+
+def _tag_problems_with_chapter_and_no(
+    problems: list[dict[str, Any]],
+    source_text: str,
+    chapters: list[Any],
+    *,
+    default_chapter: str | None = None,
+) -> list[dict[str, Any]]:
+    """根据题目在源文本中的首次出现位置，标注 chapter_hint 与原始 question_no。"""
+    tagged: list[dict[str, Any]] = []
+    search_cursor = 0
+    chapter_local_counter: dict[str, int] = {}
+    for idx, prob in enumerate(problems):
+        item = dict(prob)
+        q_text = str(item.get("question") or "").strip()
+        qno = extract_question_no_from_text(q_text)
+
+        ch_hint = item.get("chapter_hint") or default_chapter
+        if source_text and q_text:
+            snippet = q_text[:24]
+            pos = source_text.find(snippet, search_cursor)
+            if pos < 0:
+                pos = source_text.find(snippet)
+            if pos >= 0:
+                search_cursor = pos
+                if not qno:
+                    line_start = source_text.rfind("\n", 0, pos) + 1
+                    line_end = source_text.find("\n", pos)
+                    raw_line = source_text[line_start : (line_end if line_end >= 0 else len(source_text))]
+                    qno = extract_question_no_from_text(raw_line)
+                if chapters:
+                    for ch in chapters:
+                        if ch.start_offset <= pos < ch.end_offset:
+                            ch_hint = ch.title
+                            break
+
+        if not qno:
+            ch_key = ch_hint or "__global__"
+            chapter_local_counter[ch_key] = chapter_local_counter.get(ch_key, 0) + 1
+            qno = str(chapter_local_counter[ch_key])
+
+        item["question_no"] = qno
+        item["chapter_hint"] = ch_hint
+        tagged.append(item)
+    return tagged
+
+
+async def _cleanup_stale_unified_jobs(db: AsyncSession, *, user_id: uuid.UUID) -> None:
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=CLEANUP_RETENTION_HOURS)
+    rows = (
+        await db.execute(
+            select(GeneratedAsset).where(
+                GeneratedAsset.user_id == user_id,
+                GeneratedAsset.asset_type == UNIFIED_IMPORT_ASSET_TYPE,
+                GeneratedAsset.updated_at < cutoff,
+            )
+        )
+    ).scalars().all()
+    stale_ids = [
+        row.id
+        for row in rows
+        if isinstance(row.content, dict) and row.content.get("status") in TERMINAL_UNIFIED_STATUSES
+    ]
+    if stale_ids:
+        await db.execute(sa_delete(GeneratedAsset).where(GeneratedAsset.id.in_(stale_ids)))
+
+
+async def _update_unified_job(
+    session_factory: async_sessionmaker[AsyncSession],
+    job_id: uuid.UUID,
+    updates: dict[str, Any],
+) -> None:
+    async with session_factory() as job_db:
+        row = (
+            await job_db.execute(
+                select(GeneratedAsset).where(
+                    GeneratedAsset.id == job_id,
+                    GeneratedAsset.asset_type == UNIFIED_IMPORT_ASSET_TYPE,
+                )
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            return
+        existing = row.content if isinstance(row.content, dict) else {}
+        row.content = {**existing, **updates}
+        row.updated_at = datetime.now(timezone.utc)
+        await job_db.commit()
+
+
+def _serialize_unified_job(asset: GeneratedAsset) -> dict[str, Any]:
+    c = asset.content if isinstance(asset.content, dict) else {}
+    return {
+        "job_id": str(asset.id),
+        "course_id": str(asset.course_id),
+        "center_task_id": c.get("center_task_id"),
+        "status": str(c.get("status") or "running"),
+        "phase": str(c.get("phase") or ""),
+        "completed_steps": int(c.get("completed_steps") or 0),
+        "total_steps": int(c.get("total_steps") or 0),
+        "error": c.get("error"),
+        "options": c.get("options") or {},
+        "sources_summary": c.get("sources_summary") or [],
+        "chapter_plan": c.get("chapter_plan"),
+        "qa_match_report": c.get("qa_match_report"),
+        "qa_verification": c.get("qa_verification"),
+        "problem_count": int(c.get("problem_count") or 0),
+        "problem_previews": c.get("problem_previews") or [],
+        "flashcard_count": int(c.get("flashcard_count") or 0),
+        "warnings": c.get("warnings") or [],
+        "apply_result": c.get("apply_result"),
+        "created_at": asset.created_at.isoformat() if asset.created_at else None,
+        "updated_at": asset.updated_at.isoformat() if asset.updated_at else None,
+    }
+
+
+async def _extract_scanned_pdf_items(
+    file_path: Path,
+    filename: str,
+    page_start: int,
+    page_end: int,
+    max_pages: int,
+    is_cancelled,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    rendered = await asyncio.to_thread(
+        render_pdf_pages_to_jpeg,
+        file_path,
+        page_start,
+        page_end,
+        max_pages=max_pages,
+    )
+    if is_cancelled():
+        raise ImportJobCancelledError("Unified import job cancelled.")
+
+    sem = asyncio.Semaphore(2)
+    page_items: dict[int, list[dict[str, Any]]] = {}
+    warnings: list[str] = []
+
+    async def _ocr_one(pnum: int, jpeg_bytes: bytes) -> None:
+        async with sem:
+            if is_cancelled():
+                raise ImportJobCancelledError("Unified import job cancelled.")
+            payload = {
+                "data": base64.b64encode(jpeg_bytes).decode("ascii"),
+                "media_type": "image/jpeg",
+            }
+            try:
+                items = await extract_problems_from_image(
+                    payload,
+                    filename=f"{filename}#p{pnum}",
+                    is_cancelled=is_cancelled,
+                )
+                page_items[pnum] = items
+            except ImportJobCancelledError:
+                raise
+            except AppError as exc:
+                if "does not support image" in exc.message.lower() or "requires a real vision" in exc.message.lower():
+                    raise
+                warnings.append(f"{filename} 第 {pnum} 页识图失败：{exc.message}")
+            except Exception as exc:
+                warnings.append(f"{filename} 第 {pnum} 页识图异常：{type(exc).__name__}")
+
+    await asyncio.gather(*[_ocr_one(pnum, data) for pnum, data in rendered])
+    merged: list[dict[str, Any]] = []
+    for pnum in range(page_start, page_end + 1):
+        merged.extend(page_items.get(pnum, []))
+    return merged, warnings
+
+
+async def _run_unified_import_job(
+    job_id: uuid.UUID,
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    course_id: uuid.UUID,
+    center_task_id: uuid.UUID,
+    resolved_sources: list[dict[str, Any]],
+    options: dict[str, Any],
+) -> None:
+    total_steps = len(resolved_sources) + 2
+    completed_steps = 0
+
+    def _is_cancelled() -> bool:
+        return job_id in _CANCELLED_UNIFIED_IDS
+
+    async def _progress(phase: str, step_done: int) -> None:
+        if _is_cancelled():
+            return
+        await _update_unified_job(
+            session_factory,
+            job_id,
+            {
+                "status": "running",
+                "phase": phase,
+                "completed_steps": step_done,
+                "total_steps": total_steps,
+            },
+        )
+        await update_center_task_progress(
+            center_task_id,
+            summary=f"{phase}（{step_done}/{total_steps}）",
+            metadata_patch={
+                "completed_chunks": step_done,
+                "total_chunks": total_steps,
+            },
+            session_factory=session_factory,
+        )
+
+    try:
+        if _is_cancelled():
+            raise ImportJobCancelledError("Cancelled before start")
+
+        all_chapter_titles: list[str] = []
+        all_problems: list[dict[str, Any]] = []
+        all_answers: list[AnswerEntry] = []
+        all_flashcards: list[dict[str, Any]] = []
+        sources_summary: list[dict[str, Any]] = []
+        warnings: list[str] = []
+
+        extract_outline = bool(options.get("extract_outline", True))
+        extract_problems = bool(options.get("extract_problems", True))
+        extract_answers = bool(options.get("extract_answers", True))
+        extract_flashcards = bool(options.get("extract_flashcards", False))
+        use_llm_parser = bool(options.get("use_llm_parser", True))
+        reorder_by_file = bool(options.get("reorder_by_file", False))
+
+        for src in resolved_sources:
+            if _is_cancelled():
+                raise ImportJobCancelledError("Cancelled")
+
+            filename = src["filename"]
+            ext = src["ext"]
+            file_path = Path(src["disk_path"])
+            req_role = src["role"]
+            await _progress(f"正在解析：{filename}", completed_steps)
+
+            raw_text = ""
+            direct_items: list[dict[str, Any]] | None = None
+            image_payload: dict[str, str] | None = None
+
+            if ext == ".pdf":
+                if src["use_vision_ocr"]:
+                    ocr_items, ocr_warns = await _extract_scanned_pdf_items(
+                        file_path,
+                        filename,
+                        src["page_start"],
+                        src["page_end"],
+                        src["max_pages"],
+                        _is_cancelled,
+                    )
+                    direct_items = ocr_items
+                    warnings.extend(ocr_warns)
+                else:
+                    raw_text = await asyncio.to_thread(
+                        extract_pdf_pages_text,
+                        file_path,
+                        src["page_start"],
+                        src["page_end"],
+                        max_pages=src["max_pages"],
+                    )
+            elif ext == ".apkg":
+                data = await asyncio.to_thread(file_path.read_bytes)
+                cards, apkg_warns = parse_apkg_bytes(data)
+                warnings.extend(apkg_warns)
+                if extract_flashcards:
+                    all_flashcards.extend(apkg_cards_to_flashcards(cards, course_id=course_id))
+                if extract_problems:
+                    extracted = await extract_upload_payload(filename, data)
+                    direct_items = extracted.items
+            else:
+                data = await asyncio.to_thread(file_path.read_bytes)
+                extracted = await extract_upload_payload(filename, data)
+                warnings.extend(extracted.warnings)
+                direct_items = extracted.items
+                raw_text = extracted.raw_text or ""
+                image_payload = extracted.image_payload
+
+            if _is_cancelled():
+                raise ImportJobCancelledError("Cancelled")
+
+            effective_role = (
+                req_role
+                if req_role != "auto"
+                else ("questions" if (direct_items is not None or image_payload is not None) else _detect_auto_role(filename, raw_text))
+            )
+
+            chapters_in_file = extract_chapters_from_text(raw_text) if raw_text else []
+            if extract_outline and chapters_in_file:
+                all_chapter_titles.extend(deduplicate_file_chapters(chapters_in_file))
+
+            prob_text = raw_text
+            ans_text = ""
+            if effective_role == "answers":
+                prob_text = ""
+                ans_text = raw_text
+            elif effective_role == "outline":
+                prob_text = ""
+                ans_text = ""
+            elif effective_role == "mixed" and raw_text:
+                prob_text, ans_text = _split_mixed_text(raw_text)
+
+            file_problem_count = 0
+            file_answer_count = 0
+
+            if extract_answers and ans_text:
+                ans_entries = extract_answer_entries(ans_text)
+                all_answers.extend(ans_entries)
+                file_answer_count = len(ans_entries)
+
+            if extract_problems and (direct_items or prob_text.strip() or image_payload):
+                clean_prob_text = (
+                    _strip_chapter_heading_lines(prob_text, chapters_in_file)
+                    if prob_text.strip()
+                    else ""
+                )
+                async with session_factory() as parse_db:
+                    dry_res = await import_practice_problems(
+                        parse_db,
+                        course_id=course_id,
+                        items=direct_items,
+                        raw_text=clean_prob_text if clean_prob_text.strip() else None,
+                        input_format="json" if direct_items else "auto",
+                        skip_duplicates=bool(options.get("skip_duplicates", True)),
+                        dry_run=True,
+                        check_coverage=False,
+                        use_llm_parser=use_llm_parser and (direct_items is None),
+                        # dry_run=True 下开启 allow_missing_answer（不会触发 LLM 补全），以便题答分离文件先保留无答案题目再交由 qa_matcher 匹配
+                        auto_complete_solutions=True,
+                        source_priority=str(options.get("source_priority") or "exercise"),
+                        source_label=options.get("source_label"),
+                        filename=filename,
+                        image_payload=image_payload,
+                        is_cancelled=_is_cancelled,
+                    )
+                warnings.extend(dry_res.warnings)
+                parsed_items = [dict(it) for it in dry_res.preview_items]
+                tagged = _tag_problems_with_chapter_and_no(
+                    parsed_items,
+                    prob_text,
+                    chapters_in_file,
+                )
+                all_problems.extend(tagged)
+                file_problem_count = len(tagged)
+
+            sources_summary.append(
+                {
+                    "source_id": src["source_id"],
+                    "filename": filename,
+                    "role": effective_role,
+                    "chapters_found": len(deduplicate_file_chapters(chapters_in_file)),
+                    "problems_found": file_problem_count,
+                    "answers_found": file_answer_count,
+                }
+            )
+            completed_steps += 1
+
+        if _is_cancelled():
+            raise ImportJobCancelledError("Cancelled")
+
+        # 倒数第二步：章节目录对齐 + 跨文件题↔答匹配与抽样校验
+        await _progress("正在对齐章节目录与匹配答案", completed_steps)
+
+        dedup_chapters: list[str] = []
+        seen_keys: set[str] = set()
+        for t in all_chapter_titles:
+            k = normalize_chapter_key(t)
+            if k and k not in seen_keys:
+                seen_keys.add(k)
+                dedup_chapters.append(t)
+
+        chapter_plan: dict[str, Any] | None = None
+        if extract_outline and dedup_chapters:
+            async with session_factory() as read_db:
+                existing_nodes = list(
+                    (
+                        await read_db.execute(
+                            select(CourseContentTree).where(
+                                CourseContentTree.course_id == course_id,
+                                CourseContentTree.retired_at.is_(None),
+                            )
+                        )
+                    ).scalars().all()
+                )
+            chapter_plan = build_chapter_alignment_plan(
+                dedup_chapters,
+                existing_nodes,
+                reorder_by_file=reorder_by_file,
+            )
+
+        qa_match_report: dict[str, Any] | None = None
+        qa_verification: dict[str, Any] | None = None
+        if extract_answers and all_answers and all_problems:
+            all_problems, qa_match_report, matched_pairs = match_questions_with_answers(
+                all_problems,
+                all_answers,
+            )
+            qa_verification = await verify_qa_matches_sampled(matched_pairs, sample_size=5)
+
+        if _is_cancelled():
+            raise ImportJobCancelledError("Cancelled")
+
+        completed_steps = total_steps
+        problem_previews = [
+            {
+                "index": idx + 1,
+                "question_no": p.get("question_no"),
+                "chapter_hint": p.get("chapter_hint"),
+                "question_type": p.get("question_type") or "short_answer",
+                "question": str(p.get("question") or "")[:240],
+                "correct_answer": (str(p.get("correct_answer"))[:120] if p.get("correct_answer") else None),
+                "has_explanation": bool(str(p.get("explanation") or "").strip()),
+                "qa_match_strategy": p.get("_qa_match_strategy"),
+            }
+            for idx, p in enumerate(all_problems[:50])
+        ]
+
+        await _update_unified_job(
+            session_factory,
+            job_id,
+            {
+                "status": "ready_for_review",
+                "phase": "分析完成，等待确认应用",
+                "completed_steps": completed_steps,
+                "total_steps": total_steps,
+                "error": None,
+                "sources_summary": sources_summary,
+                "chapter_plan": chapter_plan,
+                "qa_match_report": qa_match_report,
+                "qa_verification": qa_verification,
+                "problem_count": len(all_problems),
+                "problem_previews": problem_previews,
+                "candidate_problems": all_problems,
+                "flashcard_count": len(all_flashcards),
+                "candidate_flashcards": all_flashcards,
+                "warnings": warnings[:50],
+            },
+        )
+
+        summary_parts: list[str] = []
+        if chapter_plan:
+            summary_parts.append(
+                f"章节 {chapter_plan['matched_count']} 复用/{chapter_plan['new_count']} 新建"
+            )
+        if all_problems:
+            summary_parts.append(f"题目 {len(all_problems)} 道")
+        if qa_match_report and qa_match_report.get("matched_count"):
+            summary_parts.append(f"题答匹配 {qa_match_report['matched_count']} 题")
+        if all_flashcards:
+            summary_parts.append(f"闪卡 {len(all_flashcards)} 张")
+        summary_text = (
+            f"分析完成（{'，'.join(summary_parts)}），请审核并确认应用"
+            if summary_parts
+            else "分析完成，未提取到可导入内容"
+        )
+
+        await finish_center_task(
+            center_task_id,
+            status="pending_approval",
+            summary=summary_text,
+            result_json={
+                "unified_import_job_id": str(job_id),
+                "problem_count": len(all_problems),
+                "flashcard_count": len(all_flashcards),
+                "qa_verification_status": qa_verification.get("status") if qa_verification else None,
+            },
+            action_url=f"/course/{course_id}/bank?importJob={job_id}",
+            action_label="审核并应用",
+            session_factory=session_factory,
+        )
+    except (ImportJobCancelledError, asyncio.CancelledError):
+        await _update_unified_job(
+            session_factory,
+            job_id,
+            {"status": "cancelled", "phase": "已取消"},
+        )
+        await finish_center_task(
+            center_task_id,
+            status="cancelled",
+            summary="已取消统一导入任务",
+            notify=False,
+            session_factory=session_factory,
+        )
+    except AppError as exc:
+        await _update_unified_job(
+            session_factory,
+            job_id,
+            {"status": "failed", "error": exc.message},
+        )
+        await finish_center_task(
+            center_task_id,
+            status="failed",
+            summary=f"统一导入分析失败：{exc.message}",
+            error_message=exc.message,
+            action_url=f"/course/{course_id}/bank?importJob={job_id}",
+            session_factory=session_factory,
+        )
+    except Exception as exc:
+        logger.exception("Unified import job %s failed", job_id)
+        err_msg = f"Unified import analysis failed ({type(exc).__name__})."
+        await _update_unified_job(
+            session_factory,
+            job_id,
+            {"status": "failed", "error": err_msg},
+        )
+        await finish_center_task(
+            center_task_id,
+            status="failed",
+            summary=f"统一导入分析失败：{err_msg}",
+            error_message=err_msg,
+            action_url=f"/course/{course_id}/bank?importJob={job_id}",
+            session_factory=session_factory,
+        )
+    finally:
+        _ACTIVE_UNIFIED_TASKS.pop(job_id, None)
+        _CANCELLED_UNIFIED_IDS.discard(job_id)
+
+
+async def create_unified_import_job(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    course_id: uuid.UUID,
+    sources: list[dict[str, Any]],
+    options: dict[str, Any],
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+) -> dict[str, Any]:
+    """前置同步预检多文件归属、格式、体积与 PDF 页码，随后启动后台分析任务。"""
+    if not sources or len(sources) > 10:
+        raise ValidationError("Unified import requires between 1 and 10 source files.")
+
+    await get_course_or_404(db, course_id, user_id=user_id)
+    await _cleanup_stale_unified_jobs(db, user_id=user_id)
+
+    resolved_sources: list[dict[str, Any]] = []
+    for spec in sources:
+        source_id = uuid.UUID(str(spec["source_id"]))
+        src_row, file_path = await get_owned_uploaded_source_or_404(
+            db,
+            user_id=user_id,
+            course_id=course_id,
+            source_id=source_id,
+        )
+        meta = src_row.content if isinstance(src_row.content, dict) else {}
+        filename = str(meta.get("filename") or src_row.title or file_path.name)
+        ext = str(meta.get("ext") or file_path.suffix).lower()
+
+        if ext != ".pdf":
+            if ext not in SUPPORTED_IMPORT_EXTENSIONS:
+                raise ValidationError(
+                    f"Unsupported file format '{ext}' for unified import ({filename})."
+                )
+            file_size = file_path.stat().st_size
+            if file_size > MAX_IMPORT_FILE_BYTES:
+                limit_mb = max(1, MAX_IMPORT_FILE_BYTES // (1024 * 1024))
+                raise ValidationError(
+                    f"Non-PDF file '{filename}' exceeds safety limit ({limit_mb}MB)."
+                )
+            resolved_sources.append(
+                {
+                    "source_id": str(source_id),
+                    "filename": filename,
+                    "ext": ext,
+                    "disk_path": str(file_path),
+                    "role": spec.get("role") or "auto",
+                    "page_start": None,
+                    "page_end": None,
+                    "max_pages": 30,
+                    "use_vision_ocr": False,
+                }
+            )
+            continue
+
+        # PDF 预检
+        pdf_info = meta.get("pdf_info") if isinstance(meta.get("pdf_info"), dict) else None
+        if pdf_info is None:
+            pdf_info = await asyncio.to_thread(inspect_pdf_file, file_path)
+        total_pages = int(pdf_info.get("page_count") or 0)
+        if total_pages <= 0:
+            raise ValidationError(f"PDF file '{filename}' contains no pages.")
+        use_vision = bool(spec.get("use_vision_ocr") or pdf_info.get("is_scanned"))
+        req_max = int(spec.get("max_pages") or 30)
+        eff_max = max(1, min(req_max, 100)) if use_vision else max(1, min(req_max, 500))
+        p_start = 1 if spec.get("page_start") is None else int(spec["page_start"])
+        p_end = (
+            min(total_pages, p_start + eff_max - 1)
+            if spec.get("page_end") is None
+            else int(spec["page_end"])
+        )
+        if p_start < 1 or p_end < p_start or p_end > total_pages:
+            raise ValidationError(
+                f"Invalid PDF page range for '{filename}': {p_start}-{p_end} (total {total_pages} pages)."
+            )
+        if (p_end - p_start + 1) > eff_max:
+            raise ValidationError(
+                f"Selected page range for '{filename}' exceeds per-batch limit ({eff_max} pages)."
+            )
+
+        resolved_sources.append(
+            {
+                "source_id": str(source_id),
+                "filename": filename,
+                "ext": ext,
+                "disk_path": str(file_path),
+                "role": spec.get("role") or "auto",
+                "page_start": p_start,
+                "page_end": p_end,
+                "max_pages": eff_max,
+                "use_vision_ocr": use_vision,
+            }
+        )
+
+    job_id = uuid.uuid4()
+    now = datetime.now(timezone.utc)
+    title_names = ", ".join(s["filename"] for s in resolved_sources[:2])
+    if len(resolved_sources) > 2:
+        title_names += f" 等 {len(resolved_sources)} 个文件"
+
+    center_task = await create_center_task(
+        db,
+        user_id=user_id,
+        course_id=course_id,
+        task_type="unified_import",
+        title=f"统一导入分析：{title_names}",
+        summary="正在后台解析多文件、目录与答案...",
+        metadata_json={
+            "unified_import_job_id": str(job_id),
+            "source_count": len(resolved_sources),
+            "action_url": f"/course/{course_id}/bank?importJob={job_id}",
+        },
+    )
+
+    asset = GeneratedAsset(
+        id=job_id,
+        user_id=user_id,
+        course_id=course_id,
+        asset_type=UNIFIED_IMPORT_ASSET_TYPE,
+        title=f"unified_import:{title_names}"[:200],
+        content={
+            "status": "running",
+            "phase": "准备分析...",
+            "completed_steps": 0,
+            "total_steps": len(resolved_sources) + 2,
+            "center_task_id": str(center_task.id),
+            "options": options,
+            "sources_summary": [],
+            "chapter_plan": None,
+            "qa_match_report": None,
+            "qa_verification": None,
+            "problem_count": 0,
+            "problem_previews": [],
+            "candidate_problems": [],
+            "flashcard_count": 0,
+            "candidate_flashcards": [],
+            "warnings": [],
+            "apply_result": None,
+            "error": None,
+        },
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(asset)
+    await db.commit()
+    await db.refresh(asset)
+
+    from services.agent.background_runtime import track_background_task
+
+    factory = resolve_task_session_factory(db, session_factory)
+    task = track_background_task(
+        asyncio.create_task(
+            _run_unified_import_job(
+                job_id,
+                session_factory=factory,
+                course_id=course_id,
+                center_task_id=center_task.id,
+                resolved_sources=resolved_sources,
+                options=options,
+            )
+        )
+    )
+    _ACTIVE_UNIFIED_TASKS[job_id] = task
+    return _serialize_unified_job(asset)
+
+
+async def get_unified_import_job(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    job_id: uuid.UUID,
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            select(GeneratedAsset).where(
+                GeneratedAsset.id == job_id,
+                GeneratedAsset.user_id == user_id,
+                GeneratedAsset.asset_type == UNIFIED_IMPORT_ASSET_TYPE,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise NotFoundError(resource="unified_import_job", resource_id=str(job_id))
+
+    c = row.content if isinstance(row.content, dict) else {}
+    if c.get("status") == "running" and job_id not in _ACTIVE_UNIFIED_TASKS:
+        now = datetime.now(timezone.utc)
+        ref_time = as_utc(row.updated_at or row.created_at or now)
+        if (now - ref_time).total_seconds() >= ORPHAN_TIMEOUT_SECONDS:
+            row.content = {
+                **c,
+                "status": "failed",
+                "error": "Unified import analysis was interrupted by a server restart. Please retry.",
+            }
+            row.updated_at = now
+            await db.commit()
+            await db.refresh(row)
+
+    return _serialize_unified_job(row)
+
+
+async def apply_unified_import_job(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    job_id: uuid.UUID,
+    apply_chapters: bool = True,
+    create_new_chapters: bool = True,
+    reorder_by_file: bool | None = None,
+    apply_problems: bool = True,
+    apply_flashcards: bool = True,
+    skip_duplicates: bool | None = None,
+    auto_complete_solutions: bool | None = None,
+    source_priority: str | None = None,
+    source_label: str | None = None,
+) -> dict[str, Any]:
+    """分段短事务确认应用统一导入方案（绝不在持有 SQLite 写锁时等待 LLM）。"""
+    lock = _get_apply_lock(job_id)
+    async with lock:
+        # ── 短事务 0：校验归属并原子抢占 applying 状态 ──
+        row = (
+            await db.execute(
+                select(GeneratedAsset).where(
+                    GeneratedAsset.id == job_id,
+                    GeneratedAsset.user_id == user_id,
+                    GeneratedAsset.asset_type == UNIFIED_IMPORT_ASSET_TYPE,
+                )
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            raise NotFoundError(resource="unified_import_job", resource_id=str(job_id))
+
+        content = dict(row.content or {})
+        status = str(content.get("status") or "")
+        if status == "applied":
+            raise ConflictError("Unified import job has already been applied.")
+        if status == "applying":
+            raise ConflictError("Unified import job is currently being applied.")
+        if status != "ready_for_review":
+            raise ConflictError(f"Unified import job cannot be applied from status '{status}'.")
+
+        course_id = row.course_id
+        course = await get_course_or_404(db, course_id, user_id=user_id)
+        orig_opts = content.get("options") if isinstance(content.get("options"), dict) else {}
+        eff_reorder = (
+            bool(orig_opts.get("reorder_by_file", False))
+            if reorder_by_file is None
+            else bool(reorder_by_file)
+        )
+        eff_skip_dup = (
+            bool(orig_opts.get("skip_duplicates", True))
+            if skip_duplicates is None
+            else bool(skip_duplicates)
+        )
+        eff_auto_sol = (
+            bool(orig_opts.get("auto_complete_solutions", False))
+            if auto_complete_solutions is None
+            else bool(auto_complete_solutions)
+        )
+        eff_priority = source_priority or str(orig_opts.get("source_priority") or "exercise")
+        eff_label = source_label if source_label is not None else orig_opts.get("source_label")
+        chapter_plan = content.get("chapter_plan")
+        candidate_problems = list(content.get("candidate_problems") or [])
+        candidate_flashcards = list(content.get("candidate_flashcards") or [])
+        center_task_id = _parse_optional_uuid(content.get("center_task_id"))
+
+        row.content = {**content, "status": "applying", "error": None}
+        row.updated_at = datetime.now(timezone.utc)
+        await db.commit()
+
+        try:
+            # ── 短事务 1：章节对齐/新建并立即 commit 释放 SQLite 写锁 ──
+            chapter_outcome = {
+                "title_to_node_id": {},
+                "created_count": 0,
+                "matched_count": 0,
+                "reordered": False,
+            }
+            if apply_chapters and isinstance(chapter_plan, dict) and chapter_plan.get("items"):
+                chapter_outcome = await apply_chapter_alignment_plan(
+                    db,
+                    course_id=course_id,
+                    plan=chapter_plan,
+                    reorder_by_file=eff_reorder,
+                    create_new_chapters=create_new_chapters,
+                )
+                await db.commit()
+
+            title_to_node_id: dict[str, str] = chapter_outcome["title_to_node_id"]
+
+            # ── 阶段 2：无外层写锁执行题库入库（importer 内部自带无锁 LLM + 短写事务）──
+            problems_created = 0
+            problems_skipped = 0
+            if apply_problems and candidate_problems:
+                prepared_items: list[dict[str, Any]] = []
+                for p in candidate_problems:
+                    ch_hint = str(p.get("chapter_hint") or "").strip()
+                    mapped_nid = title_to_node_id.get(ch_hint) or title_to_node_id.get(
+                        normalize_chapter_key(ch_hint)
+                    )
+                    prepared_items.append(
+                        {
+                            "question": p.get("question"),
+                            "question_type": p.get("question_type"),
+                            "options": p.get("options"),
+                            "correct_answer": p.get("correct_answer"),
+                            "explanation": p.get("explanation"),
+                            "knowledge_points": p.get("knowledge_points") or [],
+                            "difficulty_layer": p.get("difficulty_layer") or 2,
+                            "content_node_id": mapped_nid,
+                            "source_priority": eff_priority,
+                        }
+                    )
+
+                imp_res = await import_practice_problems(
+                    db,
+                    course_id=course_id,
+                    items=prepared_items,
+                    input_format="json",
+                    assignment_mode="auto",
+                    skip_duplicates=eff_skip_dup,
+                    dry_run=False,
+                    check_coverage=True,
+                    use_llm_parser=False,
+                    auto_complete_solutions=eff_auto_sol,
+                    source_priority=eff_priority,
+                    source_label=eff_label,
+                )
+                problems_created = imp_res.created_count
+                problems_skipped = imp_res.skipped_duplicates
+                if eff_label:
+                    course_fresh = await get_course_or_404(db, course_id, user_id=user_id)
+                    register_course_source_label(course_fresh, eff_label)
+                await db.commit()
+
+            # ── 短事务 3：闪卡落库（完整 FSRS 结构）与任务收敛 ──
+            flashcards_created = 0
+            if apply_flashcards and candidate_flashcards:
+                normalized_cards: list[dict[str, Any]] = []
+                for card in candidate_flashcards:
+                    ch_hint = str(card.get("chapter_hint") or "").strip()
+                    mapped_nid = title_to_node_id.get(ch_hint) or title_to_node_id.get(
+                        normalize_chapter_key(ch_hint)
+                    )
+                    existing_nid = card.get("content_node_id")
+                    final_nid = str(mapped_nid or existing_nid) if (mapped_nid or existing_nid) else None
+                    fsrs_raw = card.get("fsrs") if isinstance(card.get("fsrs"), dict) else {}
+                    normalized_cards.append(
+                        {
+                            "id": str(card.get("id") or uuid.uuid4()),
+                            "course_id": str(course_id),
+                            "front": str(card.get("front") or "").strip(),
+                            "back": str(card.get("back") or "").strip(),
+                            "difficulty": str(card.get("difficulty") or "medium"),
+                            "knowledge_points": list(card.get("knowledge_points") or []),
+                            "content_node_id": final_nid,
+                            "chapter_assignment_source": "manual" if final_nid else "auto",
+                            "fsrs": {
+                                "difficulty": float(fsrs_raw.get("difficulty", 5.0)),
+                                "stability": float(fsrs_raw.get("stability", 0.0)),
+                                "reps": int(fsrs_raw.get("reps", 0)),
+                                "lapses": int(fsrs_raw.get("lapses", 0)),
+                                "state": str(fsrs_raw.get("state", "new")),
+                                "due": fsrs_raw.get("due"),
+                            },
+                        }
+                    )
+                normalized_cards = [c for c in normalized_cards if c["front"] and c["back"]]
+                if normalized_cards:
+                    await save_generated_asset(
+                        db,
+                        user_id=user_id,
+                        course_id=course_id,
+                        asset_type="flashcards",
+                        title=f"统一导入闪卡 ({len(normalized_cards)})",
+                        content={"cards": normalized_cards},
+                        metadata={
+                            "count": len(normalized_cards),
+                            "source": "unified_import",
+                            "unified_import_job_id": str(job_id),
+                        },
+                    )
+                    flashcards_created = len(normalized_cards)
+
+            apply_result = {
+                "chapters_created": chapter_outcome["created_count"],
+                "chapters_matched": chapter_outcome["matched_count"],
+                "chapters_reordered": chapter_outcome["reordered"],
+                "problems_created": problems_created,
+                "problems_skipped_duplicates": problems_skipped,
+                "flashcards_created": flashcards_created,
+            }
+
+            row_fresh = (
+                await db.execute(
+                    select(GeneratedAsset).where(
+                        GeneratedAsset.id == job_id,
+                        GeneratedAsset.user_id == user_id,
+                        GeneratedAsset.asset_type == UNIFIED_IMPORT_ASSET_TYPE,
+                    )
+                )
+            ).scalar_one()
+            row_fresh.content = {
+                **(row_fresh.content or {}),
+                "status": "applied",
+                "phase": "已应用入库",
+                "apply_result": apply_result,
+                "error": None,
+            }
+            row_fresh.updated_at = datetime.now(timezone.utc)
+            await db.commit()
+            await db.refresh(row_fresh)
+
+            if center_task_id is not None:
+                await finish_center_task(
+                    center_task_id,
+                    status="completed",
+                    summary=(
+                        f"统一导入已应用：新建章节 {chapter_outcome['created_count']} 个，"
+                        f"入库题目 {problems_created} 道，闪卡 {flashcards_created} 张"
+                    ),
+                    result_json=apply_result,
+                    action_url=f"/course/{course_id}/bank",
+                    action_label="前往题库",
+                    session_factory=resolve_task_session_factory(db),
+                )
+
+            return _serialize_unified_job(row_fresh)
+        except Exception as exc:
+            await db.rollback()
+            err_msg = getattr(exc, "message", None) or str(exc) or type(exc).__name__
+            row_revert = (
+                await db.execute(
+                    select(GeneratedAsset).where(
+                        GeneratedAsset.id == job_id,
+                        GeneratedAsset.user_id == user_id,
+                        GeneratedAsset.asset_type == UNIFIED_IMPORT_ASSET_TYPE,
+                    )
+                )
+            ).scalar_one_or_none()
+            if row_revert is not None:
+                row_revert.content = {
+                    **(row_revert.content or {}),
+                    "status": "ready_for_review",
+                    "error": err_msg[:500],
+                }
+                row_revert.updated_at = datetime.now(timezone.utc)
+                await db.commit()
+            raise
+
+
+async def cancel_unified_import_job(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    job_id: uuid.UUID,
+    sync_center_task: bool = True,
+) -> dict[str, Any]:
+    """取消进行中或待审阅的统一导入任务（幂等，默认双向同步任务中心）。"""
+    row = (
+        await db.execute(
+            select(GeneratedAsset).where(
+                GeneratedAsset.id == job_id,
+                GeneratedAsset.user_id == user_id,
+                GeneratedAsset.asset_type == UNIFIED_IMPORT_ASSET_TYPE,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise NotFoundError(resource="unified_import_job", resource_id=str(job_id))
+
+    content = dict(row.content or {})
+    status = str(content.get("status") or "")
+    if status not in TERMINAL_UNIFIED_STATUSES:
+        _CANCELLED_UNIFIED_IDS.add(job_id)
+        row.content = {**content, "status": "cancelled", "phase": "已取消"}
+        row.updated_at = datetime.now(timezone.utc)
+        await db.commit()
+        await db.refresh(row)
+
+    if sync_center_task:
+        center_task_id = _parse_optional_uuid(content.get("center_task_id"))
+        if center_task_id is not None:
+            await finish_center_task(
+                center_task_id,
+                status="cancelled",
+                summary="已取消统一导入任务",
+                notify=False,
+                session_factory=resolve_task_session_factory(db),
+            )
+
+    return _serialize_unified_job(row)
+
+
+async def wait_for_unified_import_job(job_id: uuid.UUID, *, timeout: float = 10.0) -> None:
+    task = _ACTIVE_UNIFIED_TASKS.get(job_id)
+    if task is not None:
+        await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+
+
+async def cancel_all_unified_import_jobs() -> None:
+    tasks = list(_ACTIVE_UNIFIED_TASKS.values())
+    for jid in list(_ACTIVE_UNIFIED_TASKS.keys()):
+        _CANCELLED_UNIFIED_IDS.add(jid)
+    for t in tasks:
+        if not t.done():
+            t.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    _ACTIVE_UNIFIED_TASKS.clear()
+    _CANCELLED_UNIFIED_IDS.clear()
+    _APPLY_LOCKS.clear()
