@@ -81,11 +81,19 @@ async def _commit_refreshed_task(db: AsyncSession, task: AgentTask) -> AgentTask
     return task
 
 
+def _is_managed_center_task(task: AgentTask) -> bool:
+    from services.task_center import MANAGED_TASK_TYPES, TASK_CENTER_SOURCE
+
+    return task.source == TASK_CENTER_SOURCE or task.task_type in MANAGED_TASK_TYPES
+
+
 async def approve_task(task_id: uuid.UUID, user_id: uuid.UUID, db: AsyncSession | None = None) -> AgentTask | None:
     async with _task_session(db) as db_session:
         task = await _get_user_task(db_session, task_id, user_id)
         if not task:
             return None
+        if _is_managed_center_task(task):
+            raise TaskMutationError("Managed background task must be reviewed in its dedicated dialog.")
         if task.status != APPROVAL_REQUIRED_STATUS:
             raise TaskMutationError(f"Task cannot be approved from status '{task.status}'")
         task.approved_at = _utcnow()
@@ -106,6 +114,8 @@ async def reject_task(task_id: uuid.UUID, user_id: uuid.UUID, db: AsyncSession |
         task = await _get_user_task(db_session, task_id, user_id)
         if not task:
             return None
+        if _is_managed_center_task(task):
+            raise TaskMutationError("Managed background task cannot be rejected via workflow engine; cancel it instead.")
         if task.status != APPROVAL_REQUIRED_STATUS:
             raise TaskMutationError(f"Task cannot be rejected from status '{task.status}'")
         now = _utcnow()
@@ -147,7 +157,7 @@ async def resume_task(task_id: uuid.UUID, user_id: uuid.UUID, db: AsyncSession |
         task = await _get_user_task(db_session, task_id, user_id)
         if not task:
             return None
-        if task.source == "task_center" or task.task_type in {"quiz_import", "quiz_extract", "content_ingest"}:
+        if _is_managed_center_task(task):
             raise TaskMutationError("Managed background task cannot be resumed via workflow engine.")
         if task.status == CANCEL_REQUESTED_STATUS:
             raise TaskMutationError("Task cancellation is still in progress")
@@ -173,7 +183,7 @@ async def retry_task(task_id: uuid.UUID, user_id: uuid.UUID, db: AsyncSession | 
         task = await _get_user_task(db_session, task_id, user_id)
         if not task:
             return None
-        if task.source == "task_center" or task.task_type in {"quiz_import", "quiz_extract", "content_ingest"}:
+        if _is_managed_center_task(task):
             raise TaskMutationError("Managed background task cannot be retried via workflow engine.")
         if task.status in {"running", CANCEL_REQUESTED_STATUS}:
             raise TaskMutationError(f"Task cannot be retried from status '{task.status}'")

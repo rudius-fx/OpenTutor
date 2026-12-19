@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import {
   CheckCircle2,
@@ -39,6 +40,18 @@ import { BankPracticeRunner } from "./_components/bank-practice-runner";
 import { BankPracticeSetupDialog } from "./_components/bank-practice-setup-dialog";
 import { ConceptPullDialog } from "./_components/concept-pull-dialog";
 import { QuizImportDialog } from "@/components/sections/practice/quiz-import-dialog";
+import { UnifiedImportDialog } from "@/components/import-center/unified-import-dialog";
+
+function ImportJobParamSync({ onDetectJobId }: { onDetectJobId: (jobId: string) => void }) {
+  const searchParams = useSearchParams();
+  const jobParam = searchParams.get("importJob");
+  useEffect(() => {
+    if (jobParam) {
+      onDetectJobId(jobParam);
+    }
+  }, [jobParam, onDetectJobId]);
+  return null;
+}
 
 const PRIORITY_BADGE_STYLE: Record<SourcePriority, string> = {
   past_exam: "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300",
@@ -100,7 +113,14 @@ function QuestionBankWorkspace({
   const [detailProblemId, setDetailProblemId] = useState<string | null>(null);
   const [pullOpen, setPullOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [unifiedImportOpen, setUnifiedImportOpen] = useState(false);
+  const [unifiedImportJobId, setUnifiedImportJobId] = useState<string | null>(null);
   const [practiceSetupOpen, setPracticeSetupOpen] = useState(false);
+
+  const handleDetectImportJob = useCallback((jobId: string) => {
+    setUnifiedImportJobId(jobId);
+    setUnifiedImportOpen(true);
+  }, []);
   const [practiceItems, setPracticeItems] = useState<QuestionBankItem[] | null>(null);
 
   useEffect(() => {
@@ -405,6 +425,19 @@ function QuestionBankWorkspace({
               {selectedIds.size > 0
                 ? t("bank.practice.modeBtnSelected").replace("{count}", String(selectedIds.size))
                 : t("bank.practice.modeBtn")}
+            </button>
+            <button
+              type="button"
+              disabled={acting}
+              onClick={() => {
+                setUnifiedImportJobId(null);
+                setUnifiedImportOpen(true);
+              }}
+              data-testid="bank-unified-import-btn"
+              className="inline-flex items-center gap-1.5 rounded-full border border-brand/40 bg-brand/5 px-3.5 py-1.5 text-xs font-medium text-brand hover:bg-brand/10 disabled:opacity-40"
+            >
+              <Layers className="size-3.5" />
+              {t("importCenter.openBtn")}
             </button>
             <button
               type="button"
@@ -824,6 +857,23 @@ function QuestionBankWorkspace({
             contentNodeId={chapterId || undefined}
             onOpenChange={setImportOpen}
             onImported={refreshAll}
+          />
+          <Suspense fallback={null}>
+            <ImportJobParamSync onDetectJobId={handleDetectImportJob} />
+          </Suspense>
+          <UnifiedImportDialog
+            open={unifiedImportOpen}
+            courseId={courseId}
+            initialJobId={unifiedImportJobId}
+            aiActionsEnabled={aiActionsEnabled}
+            onOpenChange={(next) => {
+              setUnifiedImportOpen(next);
+              if (!next) setUnifiedImportJobId(null);
+            }}
+            onApplied={async () => {
+              await fetchContentTree(courseId);
+              await refreshAll();
+            }}
           />
         </>
       )}

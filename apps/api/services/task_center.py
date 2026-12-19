@@ -25,7 +25,7 @@ from models.notification import Notification
 logger = logging.getLogger(__name__)
 
 TASK_CENTER_SOURCE = "task_center"
-MANAGED_TASK_TYPES = frozenset({"quiz_import", "quiz_extract", "content_ingest"})
+MANAGED_TASK_TYPES = frozenset({"quiz_import", "quiz_extract", "content_ingest", "unified_import"})
 
 
 def resolve_task_session_factory(

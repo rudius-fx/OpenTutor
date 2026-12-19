@@ -1,0 +1,678 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { FileUp, Layers, Loader2, Trash2, XCircle } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  applyUnifiedImportJob,
+  cancelUnifiedImportJob,
+  getUnifiedImportJob,
+  listUploadedSources,
+  startUnifiedImportJob,
+  uploadFileChunked,
+  type SourcePriority,
+  type UnifiedImportJobResponse,
+  type UnifiedImportSourceRole,
+  type UploadedSourceInfo,
+} from "@/lib/api";
+import { notifyTaskCenterUpdated } from "@/components/shell/task-center-drawer";
+import { useT } from "@/lib/i18n-context";
+import { UnifiedImportReviewPanel } from "./unified-import-review-panel";
+
+interface SelectedSourceItem {
+  source: UploadedSourceInfo;
+  role: UnifiedImportSourceRole;
+  pageStart: string;
+  pageEnd: string;
+  maxPages: string;
+  useVisionOcr: boolean;
+}
+
+interface UnifiedImportDialogProps {
+  open: boolean;
+  courseId: string;
+  initialJobId?: string | null;
+  aiActionsEnabled?: boolean;
+  onOpenChange: (open: boolean) => void;
+  onApplied: () => Promise<void> | void;
+}
+
+export function UnifiedImportDialog({
+  open,
+  courseId,
+  initialJobId = null,
+  aiActionsEnabled = true,
+  onOpenChange,
+  onApplied,
+}: UnifiedImportDialogProps) {
+  const t = useT();
+
+  const [existingSources, setExistingSources] = useState<UploadedSourceInfo[]>([]);
+  const [selectedItems, setSelectedItems] = useState<SelectedSourceItem[]>([]);
+  const [uploadingName, setUploadingName] = useState<string | null>(null);
+  const [uploadPercent, setUploadPercent] = useState(0);
+
+  // 分析配置
+  const [extractOutline, setExtractOutline] = useState(true);
+  const [extractProblems, setExtractProblems] = useState(true);
+  const [extractAnswers, setExtractAnswers] = useState(true);
+  const [extractFlashcards, setExtractFlashcards] = useState(false);
+  const [reorderByFile, setReorderByFile] = useState(false);
+  const [useLlmParser, setUseLlmParser] = useState(true);
+  const [sourcePriority, setSourcePriority] = useState<SourcePriority>("exercise");
+  const [sourceLabel, setSourceLabel] = useState("");
+
+  // 审核应用配置
+  const [applyChapters, setApplyChapters] = useState(true);
+  const [createNewChapters, setCreateNewChapters] = useState(true);
+  const [applyProblems, setApplyProblems] = useState(true);
+  const [applyFlashcards, setApplyFlashcards] = useState(true);
+
+  // 任务状态
+  const [activeJobId, setActiveJobId] = useState<string | null>(initialJobId);
+  const [job, setJob] = useState<UnifiedImportJobResponse | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (initialJobId) {
+      setActiveJobId(initialJobId);
+    }
+  }, [initialJobId]);
+
+  // 弹窗打开时拉取已上传源文件列表
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const list = await listUploadedSources(courseId);
+        if (!cancelled) {
+          setExistingSources(Array.isArray(list) ? list : []);
+        }
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, courseId]);
+
+  const toSelectedItem = useCallback((src: UploadedSourceInfo): SelectedSourceItem => {
+    const total = src.pdf_info?.page_count ?? 0;
+    return {
+      source: src,
+      role: "auto",
+      pageStart: "1",
+      pageEnd: total > 0 ? String(Math.min(total, 30)) : "",
+      maxPages: "30",
+      useVisionOcr: Boolean(src.pdf_info?.is_scanned),
+    };
+  }, []);
+
+  // 轮询统一导入任务状态
+  useEffect(() => {
+    if (!open || !activeJobId) return;
+    let stopped = false;
+    let ctrl: AbortController | null = null;
+
+    const poll = async () => {
+      if (stopped) return;
+      ctrl = new AbortController();
+      try {
+        const snap = await getUnifiedImportJob(activeJobId, ctrl.signal);
+        if (stopped) return;
+        setJob(snap);
+        if (snap.status === "ready_for_review") {
+          setReorderByFile(Boolean(snap.chapter_plan?.reorder_by_file ?? false));
+          return;
+        }
+        if (snap.status === "failed") {
+          setError(snap.error || t("importCenter.analysisFailed"));
+          return;
+        }
+        if (snap.status === "applied" || snap.status === "cancelled") {
+          return;
+        }
+        pollTimerRef.current = setTimeout(() => void poll(), 2000);
+      } catch (err) {
+        if (stopped) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setError((err as Error).message || t("importCenter.analysisFailed"));
+      }
+    };
+
+    void poll();
+    return () => {
+      stopped = true;
+      if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+      ctrl?.abort();
+    };
+  }, [open, activeJobId, t]);
+
+  const handleFilesSelected = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (files.length === 0) return;
+    setError(null);
+
+    for (const file of files) {
+      if (selectedItems.length >= 10) break;
+      setUploadingName(file.name);
+      setUploadPercent(0);
+      try {
+        const uploaded = await uploadFileChunked(courseId, file, {
+          onProgress: (p) => setUploadPercent(p.percent),
+        });
+        setExistingSources((prev) => [
+          uploaded,
+          ...prev.filter((s) => s.source_id !== uploaded.source_id),
+        ]);
+        setSelectedItems((prev) => {
+          if (prev.some((x) => x.source.source_id === uploaded.source_id)) return prev;
+          return [...prev, toSelectedItem(uploaded)];
+        });
+      } catch (err) {
+        setError((err as Error).message || t("quiz.import.chunkUploadFailed"));
+      }
+    }
+    setUploadingName(null);
+    setUploadPercent(0);
+  };
+
+  const handleAddExisting = (sourceId: string) => {
+    if (!sourceId) return;
+    const found = existingSources.find((s) => s.source_id === sourceId);
+    if (!found) return;
+    setSelectedItems((prev) => {
+      if (prev.some((x) => x.source.source_id === sourceId) || prev.length >= 10) return prev;
+      return [...prev, toSelectedItem(found)];
+    });
+  };
+
+  const handleStartAnalysis = async () => {
+    if (selectedItems.length === 0 || submitting || Boolean(uploadingName)) return;
+    setError(null);
+    setSubmitting(true);
+    try {
+      const created = await startUnifiedImportJob({
+        course_id: courseId,
+        sources: selectedItems.map((it) => {
+          const isPdf = it.source.ext === ".pdf";
+          const ps = it.pageStart.trim() ? Number.parseInt(it.pageStart.trim(), 10) : null;
+          const pe = it.pageEnd.trim() ? Number.parseInt(it.pageEnd.trim(), 10) : null;
+          const mp = Math.max(1, Math.min(100, Number.parseInt(it.maxPages.trim() || "30", 10) || 30));
+          return {
+            source_id: it.source.source_id,
+            role: it.role,
+            page_start: isPdf && Number.isFinite(ps as number) ? ps : null,
+            page_end: isPdf && Number.isFinite(pe as number) ? pe : null,
+            max_pages: mp,
+            use_vision_ocr: isPdf ? it.useVisionOcr : false,
+          };
+        }),
+        extract_outline: extractOutline,
+        extract_problems: extractProblems,
+        extract_answers: extractAnswers,
+        extract_flashcards: extractFlashcards,
+        reorder_by_file: reorderByFile,
+        use_llm_parser: aiActionsEnabled && useLlmParser,
+        source_priority: sourcePriority,
+        source_label: sourceLabel.trim() || null,
+      });
+      setJob(created);
+      setActiveJobId(created.job_id);
+      notifyTaskCenterUpdated();
+    } catch (err) {
+      setError((err as Error).message || t("importCenter.analysisFailed"));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancelJob = async () => {
+    if (!activeJobId || cancelling) return;
+    setCancelling(true);
+    try {
+      await cancelUnifiedImportJob(activeJobId);
+      setActiveJobId(null);
+      setJob(null);
+      notifyTaskCenterUpdated();
+      toast.info(t("taskCenter.cancelRequested"));
+    } catch (err) {
+      setError((err as Error).message || t("taskCenter.cancelFailed"));
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const handleApply = async () => {
+    if (!job || job.status !== "ready_for_review" || applying) return;
+    setError(null);
+    setApplying(true);
+    try {
+      const done = await applyUnifiedImportJob(job.job_id, {
+        apply_chapters: applyChapters,
+        create_new_chapters: createNewChapters,
+        reorder_by_file: reorderByFile,
+        apply_problems: applyProblems,
+        apply_flashcards: applyFlashcards,
+        source_priority: sourcePriority,
+        source_label: sourceLabel.trim() || null,
+      });
+      setJob(done);
+      notifyTaskCenterUpdated();
+      const res = done.apply_result;
+      toast.success(
+        t("importCenter.applySuccess")
+          .replace("{chapters}", String(res?.chapters_created ?? 0))
+          .replace("{problems}", String(res?.problems_created ?? 0))
+          .replace("{flashcards}", String(res?.flashcards_created ?? 0)),
+      );
+      setActiveJobId(null);
+      setJob(null);
+      setSelectedItems([]);
+      onOpenChange(false);
+      await onApplied();
+    } catch (err) {
+      setError((err as Error).message || t("importCenter.applyFailed"));
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const resetToSelectStep = () => {
+    setActiveJobId(null);
+    setJob(null);
+    setError(null);
+  };
+
+  const isRunning = Boolean(job && (job.status === "running" || job.status === "applying"));
+  const isReview = Boolean(job && job.status === "ready_for_review");
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && applying) return;
+        onOpenChange(next);
+      }}
+    >
+      <DialogContent
+        className="max-w-3xl max-h-[88vh] flex flex-col"
+        data-testid="unified-import-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Layers className="size-4 text-brand" />
+            {t("importCenter.title")}
+          </DialogTitle>
+          <DialogDescription>{t("importCenter.description")}</DialogDescription>
+        </DialogHeader>
+
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-1">
+          {!job ? (
+            <>
+              {/* 多文件上传区 */}
+              <div className="rounded-xl border border-dashed border-border bg-muted/20 p-4 text-center space-y-2">
+                <input
+                  type="file"
+                  multiple
+                  disabled={Boolean(uploadingName) || submitting}
+                  accept=".pdf,.docx,.txt,.md,.markdown,.json,.csv,.xlsx,.apkg,.png,.jpg,.jpeg,.webp"
+                  onChange={(e) => void handleFilesSelected(e)}
+                  className="text-xs file:mr-3 file:rounded-md file:border-0 file:bg-primary/10 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-primary hover:file:bg-primary/20"
+                  data-testid="unified-import-file-input"
+                />
+                <p className="text-[11px] text-muted-foreground">{t("importCenter.dropHint")}</p>
+              </div>
+
+              {existingSources.length > 0 ? (
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-muted-foreground shrink-0">
+                    {t("quiz.import.reuseUploadedSource")}
+                  </span>
+                  <select
+                    value=""
+                    disabled={Boolean(uploadingName) || submitting}
+                    onChange={(e) => handleAddExisting(e.target.value)}
+                    className="flex-1 rounded-md border border-border bg-background px-2 py-1 text-xs"
+                    data-testid="unified-import-reuse-select"
+                  >
+                    <option value="">{t("importCenter.addExistingPlaceholder")}</option>
+                    {existingSources.map((src) => (
+                      <option key={src.source_id} value={src.source_id}>
+                        {src.filename} ({(src.size_bytes / (1024 * 1024)).toFixed(1)} MB
+                        {src.pdf_info ? ` · ${src.pdf_info.page_count}p` : ""})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
+
+              {uploadingName ? (
+                <div className="rounded-lg border border-brand/30 bg-brand/5 p-2.5 text-xs flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 truncate">
+                    <Loader2 className="size-3.5 animate-spin text-brand shrink-0" />
+                    {uploadingName}
+                  </span>
+                  <span className="text-muted-foreground">{uploadPercent}%</span>
+                </div>
+              ) : null}
+
+              {/* 已选文件列表 + 角色与页码配置 */}
+              {selectedItems.length > 0 ? (
+                <div className="space-y-2">
+                  {selectedItems.map((it, idx) => (
+                    <div
+                      key={it.source.source_id}
+                      className="rounded-xl border border-border bg-background p-3 space-y-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium truncate flex items-center gap-1.5">
+                          <FileUp className="size-3.5 text-brand shrink-0" />
+                          {it.source.filename}
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <select
+                            value={it.role}
+                            onChange={(e) => {
+                              const role = e.target.value as UnifiedImportSourceRole;
+                              setSelectedItems((prev) =>
+                                prev.map((row, i) => (i === idx ? { ...row, role } : row)),
+                              );
+                            }}
+                            className="rounded-md border border-border bg-background px-2 py-1 text-[11px]"
+                          >
+                            <option value="auto">{t("importCenter.roleAuto")}</option>
+                            <option value="questions">{t("importCenter.roleQuestions")}</option>
+                            <option value="answers">{t("importCenter.roleAnswers")}</option>
+                            <option value="mixed">{t("importCenter.roleMixed")}</option>
+                            <option value="outline">{t("importCenter.roleOutline")}</option>
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedItems((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            aria-label={t("importCenter.removeFile")}
+                            className="p-1 text-muted-foreground hover:text-destructive"
+                          >
+                            <Trash2 className="size-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {it.source.ext === ".pdf" && it.source.pdf_info ? (
+                        <div className="grid grid-cols-4 gap-2 pt-1 text-[11px]">
+                          <label className="space-y-0.5">
+                            <span className="text-muted-foreground">{t("quiz.import.pageStart")}</span>
+                            <input
+                              type="number"
+                              min={1}
+                              value={it.pageStart}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setSelectedItems((prev) =>
+                                  prev.map((row, i) => (i === idx ? { ...row, pageStart: val } : row)),
+                                );
+                              }}
+                              className="w-full rounded border border-border bg-background px-1.5 py-0.5"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-muted-foreground">{t("quiz.import.pageEnd")}</span>
+                            <input
+                              type="number"
+                              min={1}
+                              value={it.pageEnd}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setSelectedItems((prev) =>
+                                  prev.map((row, i) => (i === idx ? { ...row, pageEnd: val } : row)),
+                                );
+                              }}
+                              className="w-full rounded border border-border bg-background px-1.5 py-0.5"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="text-muted-foreground">{t("quiz.import.maxPagesCap")}</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={100}
+                              value={it.maxPages}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setSelectedItems((prev) =>
+                                  prev.map((row, i) => (i === idx ? { ...row, maxPages: val } : row)),
+                                );
+                              }}
+                              className="w-full rounded border border-border bg-background px-1.5 py-0.5"
+                            />
+                          </label>
+                          <label className="flex items-end gap-1.5 pb-1 cursor-pointer text-muted-foreground">
+                            <input
+                              type="checkbox"
+                              checked={it.useVisionOcr}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setSelectedItems((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, useVisionOcr: checked } : row,
+                                  ),
+                                );
+                              }}
+                            />
+                            <span>VLM</span>
+                          </label>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
+              {/* 拆解目标与来源标签 */}
+              <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-4 text-muted-foreground">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={extractOutline}
+                      onChange={(e) => setExtractOutline(e.target.checked)}
+                    />
+                    {t("importCenter.optOutline")}
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={extractProblems}
+                      onChange={(e) => setExtractProblems(e.target.checked)}
+                    />
+                    {t("importCenter.optProblems")}
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={extractAnswers}
+                      onChange={(e) => setExtractAnswers(e.target.checked)}
+                    />
+                    {t("importCenter.optAnswers")}
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={extractFlashcards}
+                      onChange={(e) => setExtractFlashcards(e.target.checked)}
+                    />
+                    {t("importCenter.optFlashcards")}
+                  </label>
+                  {aiActionsEnabled ? (
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={useLlmParser}
+                        onChange={(e) => setUseLlmParser(e.target.checked)}
+                      />
+                      {t("quiz.import.useLlmFallback")}
+                    </label>
+                  ) : null}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-muted-foreground">
+                      {t("importCenter.sourcePriorityLabel")}
+                    </span>
+                    <select
+                      value={sourcePriority}
+                      onChange={(e) => setSourcePriority(e.target.value as SourcePriority)}
+                      className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs"
+                    >
+                      <option value="exercise">{t("bank.priority.exercise")}</option>
+                      <option value="past_exam">{t("bank.priority.past_exam")}</option>
+                      <option value="mock">{t("bank.priority.mock")}</option>
+                      <option value="predicted">{t("bank.priority.predicted")}</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-muted-foreground">
+                      {t("importCenter.sourceLabelInput")}
+                    </span>
+                    <input
+                      type="text"
+                      value={sourceLabel}
+                      onChange={(e) => setSourceLabel(e.target.value)}
+                      placeholder={t("importCenter.sourceLabelPlaceholder")}
+                      className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs"
+                    />
+                  </label>
+                </div>
+              </div>
+            </>
+          ) : isRunning ? (
+            <div className="rounded-xl border border-brand/30 bg-brand/5 p-4 space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2 font-medium text-foreground">
+                  <Loader2 className="size-4 animate-spin text-brand" />
+                  {job.phase || t("importCenter.analyzing")}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={cancelling}
+                  onClick={() => void handleCancelJob()}
+                  className="h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive"
+                >
+                  <XCircle className="size-3 mr-1" />
+                  {t("taskCenter.cancel")}
+                </Button>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                <div
+                  className="h-full bg-brand transition-all duration-300"
+                  style={{
+                    width: `${
+                      job.total_steps > 0
+                        ? Math.max(8, Math.round((job.completed_steps / job.total_steps) * 100))
+                        : 15
+                    }%`,
+                  }}
+                />
+              </div>
+              <p className="text-[11px] text-muted-foreground">{t("importCenter.backgroundHint")}</p>
+            </div>
+          ) : isReview ? (
+            <UnifiedImportReviewPanel
+              job={job}
+              applyChapters={applyChapters}
+              onApplyChaptersChange={setApplyChapters}
+              createNewChapters={createNewChapters}
+              onCreateNewChaptersChange={setCreateNewChapters}
+              reorderByFile={reorderByFile}
+              onReorderByFileChange={setReorderByFile}
+              applyProblems={applyProblems}
+              onApplyProblemsChange={setApplyProblems}
+              applyFlashcards={applyFlashcards}
+              onApplyFlashcardsChange={setApplyFlashcards}
+              disabled={applying}
+            />
+          ) : (
+            <div className="rounded-xl border border-border bg-muted/20 p-4 text-xs text-muted-foreground space-y-2">
+              <p>{job.phase || job.status}</p>
+              <Button type="button" size="sm" variant="outline" onClick={resetToSelectStep}>
+                {t("importCenter.startNewBtn")}
+              </Button>
+            </div>
+          )}
+
+          {error ? (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          ) : null}
+        </div>
+
+        <DialogFooter className="gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={applying}
+            onClick={() => onOpenChange(false)}
+          >
+            {t("general.cancel")}
+          </Button>
+          {!job ? (
+            <Button
+              type="button"
+              size="sm"
+              disabled={selectedItems.length === 0 || submitting || Boolean(uploadingName)}
+              data-testid="unified-import-start-btn"
+              onClick={() => void handleStartAnalysis()}
+            >
+              {submitting ? "..." : t("importCenter.startAnalysisBtn")}
+            </Button>
+          ) : isReview ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={applying || cancelling}
+                onClick={() => void handleCancelJob()}
+              >
+                {t("importCenter.discardBtn")}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={applying}
+                data-testid="unified-import-apply-btn"
+                onClick={() => void handleApply()}
+              >
+                {applying ? "..." : t("importCenter.confirmApplyBtn")}
+              </Button>
+            </>
+          ) : null}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
