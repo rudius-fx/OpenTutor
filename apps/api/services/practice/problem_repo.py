@@ -297,6 +297,9 @@ async def update_problem_fields(
             if not resolved_keys:
                 raise ValidationError("Select-all questions require at least one correct option.")
             final_answer = ",".join(resolved_keys)
+            if len(resolved_keys) == 1:
+                problem.question_type = "mc"
+                qtype = "mc"
         elif qtype in {"tf", "true_false"}:
             if "correct_answer" in fields_set:
                 normalized_tf = normalize_tf_answer(final_answer)

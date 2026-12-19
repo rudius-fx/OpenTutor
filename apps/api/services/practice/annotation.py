@@ -426,10 +426,22 @@ def normalize_problem_annotation(
     elif question_type == "mc":
         normalized_answer = _normalize_mc_answer(question.get("correct_answer"), normalized_options)
     elif question_type == "select_all":
-        normalized_answer = (
-            normalize_select_all_answer(question.get("correct_answer"), normalized_options, min_labels=1)
-            or _normalize_text_answer(question.get("correct_answer"))
+        resolved_select = normalize_select_all_answer(
+            question.get("correct_answer"),
+            normalized_options,
+            min_labels=1,
         )
+        # 仅含单个正确选项的多选题自动归类为单选题（mc），避免后续校验报错
+        if (
+            resolved_select
+            and "," not in resolved_select
+            and normalized_options
+            and resolved_select in normalized_options
+        ):
+            question_type = "mc"
+            normalized_answer = resolved_select
+        else:
+            normalized_answer = resolved_select or _normalize_text_answer(question.get("correct_answer"))
     else:
         normalized_answer = _normalize_multiline_text(question.get("correct_answer"))
 
@@ -536,8 +548,8 @@ def validate_question_payload(
         errors.append("explanation: must be present and informative")
 
     if question_type == "mc":
-        if not options or len(options) != 4:
-            errors.append("options: multiple-choice questions require exactly 4 options")
+        if not options or len(options) < 4:
+            errors.append("options: multiple-choice questions require at least 4 options")
         else:
             if len({_option_dedupe_fingerprint(v) for v in options.values()}) < len(options):
                 errors.append("options: all options must be distinct (duplicate option text detected)")
