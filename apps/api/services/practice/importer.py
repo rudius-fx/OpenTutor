@@ -654,21 +654,57 @@ def _split_oversized_paragraph(para: str, max_chars: int) -> list[str]:
     return parts or [para[:max_chars]]
 
 
+def _group_lines_by_question_boundary(text: str) -> list[str]:
+    """按题号（_BLOCK_START_RE）与大题标题（_SECTION_HEADER_RE）将文本聚合成完整题目块。
+
+    防止切块把同一道题的题干与选项/答案腰斩到两个不同的 LLM chunk 中。
+    """
+    blocks: list[list[str]] = []
+    current: list[str] = []
+    question_block_count = 0
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            if current:
+                current.append("")
+            continue
+        is_q_start = bool(_BLOCK_START_RE.match(stripped))
+        is_sec_start = bool(_SECTION_HEADER_RE.match(stripped))
+        if is_q_start or is_sec_start:
+            if current:
+                blocks.append(current)
+            current = [stripped]
+            if is_q_start:
+                question_block_count += 1
+        else:
+            current.append(stripped)
+
+    if current:
+        blocks.append(current)
+
+    if question_block_count < 2:
+        return []
+    return ["\n".join(lines).strip() for lines in blocks if any(ln.strip() for ln in lines)]
+
+
 def _split_text_for_llm_chunks(raw_text: str, max_chars: int = LLM_CHUNK_MAX_CHARS) -> list[str]:
-    """将长文本三级切分为适合单次 LLM 调用的小块（双空行 → 单换行 → 超长行硬切）。"""
+    """将长文本切分为适合单次 LLM 调用的小块：优先按完整题目边界切分，避免腰斩题干与选项。"""
     text = raw_text.strip()
     if len(text) <= max_chars:
         return [text]
-    paragraphs = re.split(r"\n\s*\n", text)
+
+    # 优先按题号边界聚合完整题目（题干 + 选项 + 答案 + 解析不拆分）
+    primary_units = _group_lines_by_question_boundary(text)
+    if not primary_units:
+        primary_units = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+
     atomic_units: list[str] = []
-    for para in paragraphs:
-        p = para.strip()
-        if not p:
-            continue
-        if len(p) > max_chars:
-            atomic_units.extend(_split_oversized_paragraph(p, max_chars))
+    for unit in primary_units:
+        if len(unit) > max_chars:
+            atomic_units.extend(_split_oversized_paragraph(unit, max_chars))
         else:
-            atomic_units.append(p)
+            atomic_units.append(unit)
 
     chunks: list[str] = []
     buf: list[str] = []
