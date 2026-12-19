@@ -324,6 +324,21 @@ class ImportProblemsResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class ImportJobStatusResponse(BaseModel):
+    job_id: uuid.UUID
+    course_id: uuid.UUID | None = None
+    status: Literal["queued", "running", "completed", "failed", "cancelled"]
+    total_chunks: int = 0
+    completed_chunks: int = 0
+    failed_chunks: int = 0
+    parsed_count: int = 0
+    parser_used: str | None = None
+    error: str | None = None
+    result: ImportProblemsResponse | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
 class BatchCompleteSolutionsRequest(BaseModel):
     problem_ids: list[uuid.UUID] | None = Field(default=None, max_length=200)
     only_imported: bool = False
