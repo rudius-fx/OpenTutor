@@ -720,4 +720,20 @@ describe("QuizView Phase 2A features", () => {
     const closeBtn = screen.getByRole("button", { name: /^(Cancel|取消)$/ }) as HTMLButtonElement;
     expect(closeBtn.disabled).toBe(false);
   });
+
+  it("exposes .xlsx, .apkg and image extensions in QuizImportDialog file input", async () => {
+    mockListProblems.mockResolvedValue([]);
+    renderQuiz({ courseId: "course-ext" });
+    await waitFor(() => expect(screen.getByTestId("quiz-import-btn")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("quiz-import-btn"));
+
+    const fileTab = await screen.findByRole("button", { name: /Upload File|上传文件/i });
+    fireEvent.click(fileTab);
+    const input = (await screen.findByTestId("quiz-import-file-input")) as HTMLInputElement;
+    expect(input.accept).toContain(".xlsx");
+    expect(input.accept).toContain(".apkg");
+    expect(input.accept).toContain(".png");
+    expect(input.accept).toContain(".jpg");
+    expect(input.accept).toContain(".webp");
+  });
 });

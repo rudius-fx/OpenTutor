@@ -72,8 +72,14 @@ LLM_CHUNK_CONCURRENCY = 2
 class ImportJobCancelledError(Exception):
     """异步导入解析任务被用户主动取消时抛出，不得被 LLM 降级分支吞掉。"""
 
-SUPPORTED_IMPORT_EXTENSIONS: frozenset[str] = frozenset(
+TEXT_IMPORT_EXTENSIONS: frozenset[str] = frozenset(
     {".txt", ".md", ".markdown", ".json", ".csv", ".docx", ".pdf"}
+)
+IMAGE_IMPORT_EXTENSIONS: frozenset[str] = frozenset(
+    {".png", ".jpg", ".jpeg", ".webp"}
+)
+SUPPORTED_IMPORT_EXTENSIONS: frozenset[str] = (
+    TEXT_IMPORT_EXTENSIONS | IMAGE_IMPORT_EXTENSIONS | {".xlsx", ".apkg"}
 )
 
 _QUESTION_TYPE_ALIASES: dict[str, str] = {
@@ -269,20 +275,29 @@ def _extract_pdf_text_sync(data: bytes) -> str:
     return "\n\n".join(chunks)
 
 
+@dataclass
+class ExtractedUploadPayload:
+    raw_text: str | None = None
+    items: list[dict[str, Any]] | None = None
+    image_payload: dict[str, str] | None = None
+    format_hint: str = "auto"
+    warnings: list[str] = field(default_factory=list)
+
+
 async def extract_text_from_upload_bytes(
     filename: str | None,
     data: bytes,
 ) -> tuple[str, str]:
-    """将上传文件的内存字节安全解码/提取为纯文本，返回 ``(raw_text, format_hint)``。"""
+    """将文本/文档类上传字节安全解码/提取为纯文本，返回 ``(raw_text, format_hint)``。"""
     if not data:
         raise ValidationError("Uploaded file is empty.")
     if len(data) > MAX_IMPORT_FILE_BYTES:
         raise ValidationError(f"Uploaded file exceeds size limit ({MAX_IMPORT_FILE_BYTES // (1024 * 1024)}MB).")
 
     ext = Path(filename or "upload.txt").suffix.lower()
-    if ext not in SUPPORTED_IMPORT_EXTENSIONS:
+    if ext not in TEXT_IMPORT_EXTENSIONS:
         raise ValidationError(
-            f"Unsupported file type '{ext or '(none)'}'. Supported: {', '.join(sorted(SUPPORTED_IMPORT_EXTENSIONS))}."
+            f"Unsupported file type '{ext or '(none)'}'. Supported: {', '.join(sorted(TEXT_IMPORT_EXTENSIONS))}."
         )
 
     if ext in {".txt", ".md", ".markdown"}:
@@ -297,6 +312,52 @@ async def extract_text_from_upload_bytes(
     if ext == ".pdf":
         text = await asyncio.to_thread(_extract_pdf_text_sync, data)
         return text, "text"
+    raise ValidationError(f"Unsupported file type '{ext}'.")
+
+
+async def extract_upload_payload(
+    filename: str | None,
+    data: bytes,
+) -> ExtractedUploadPayload:
+    """统一提取全格式上传文件（文本/文档 + .xlsx + .apkg + 图片）的导入载荷。"""
+    if not data:
+        raise ValidationError("Uploaded file is empty.")
+    if len(data) > MAX_IMPORT_FILE_BYTES:
+        raise ValidationError(f"Uploaded file exceeds size limit ({MAX_IMPORT_FILE_BYTES // (1024 * 1024)}MB).")
+
+    ext = Path(filename or "upload.txt").suffix.lower()
+    if ext not in SUPPORTED_IMPORT_EXTENSIONS:
+        raise ValidationError(
+            f"Unsupported file type '{ext or '(none)'}'. Supported: {', '.join(sorted(SUPPORTED_IMPORT_EXTENSIONS))}."
+        )
+
+    if ext in TEXT_IMPORT_EXTENSIONS:
+        raw_text, format_hint = await extract_text_from_upload_bytes(filename, data)
+        return ExtractedUploadPayload(raw_text=raw_text, format_hint=format_hint)
+
+    from services.practice.input_parsers import (
+        apkg_cards_to_problem_items,
+        parse_apkg_bytes,
+        parse_xlsx_bytes,
+        prepare_image_for_vlm,
+    )
+
+    if ext == ".xlsx":
+        items = await asyncio.to_thread(parse_xlsx_bytes, data)
+        return ExtractedUploadPayload(items=items, format_hint="xlsx")
+
+    if ext == ".apkg":
+        cards, apkg_warnings = await asyncio.to_thread(parse_apkg_bytes, data)
+        return ExtractedUploadPayload(
+            items=apkg_cards_to_problem_items(cards),
+            format_hint="apkg",
+            warnings=apkg_warnings,
+        )
+
+    if ext in IMAGE_IMPORT_EXTENSIONS:
+        img_payload = await asyncio.to_thread(prepare_image_for_vlm, filename, data)
+        return ExtractedUploadPayload(image_payload=img_payload, format_hint="image")
+
     raise ValidationError(f"Unsupported file type '{ext}'.")
 
 
@@ -375,65 +436,14 @@ def _parse_json_items(raw_text: str) -> list[dict[str, Any]]:
 
 
 def _parse_csv_items(raw_text: str) -> list[dict[str, Any]]:
+    from services.practice.input_parsers import normalize_tabular_rows
+
     reader = csv.DictReader(io.StringIO(raw_text))
     if not reader.fieldnames:
         raise ValidationError("CSV file is missing a header row.")
-
-    normalized_headers = {h.strip().lower(): h for h in reader.fieldnames if h}
-
-    def _pick(row: dict[str, Any], canonical: str) -> str | None:
-        for alias in _CSV_HEADER_ALIASES[canonical]:
-            orig = normalized_headers.get(alias.lower())
-            if orig is not None:
-                val = row.get(orig)
-                if val is not None and str(val).strip():
-                    return str(val).strip()
-        return None
-
-    items: list[dict[str, Any]] = []
-    for row in reader:
-        if not any(str(v or "").strip() for v in row.values()):
-            continue
-        options_raw: Any = _pick(row, "options")
-        options_map: dict[str, str] | None = None
-        if options_raw:
-            if options_raw.startswith("{") or options_raw.startswith("["):
-                try:
-                    options_map = normalize_question_options(json.loads(options_raw))
-                except json.JSONDecodeError:
-                    options_map = None
-            if options_map is None:
-                # 支持 "A: xxx | B: yyy" 或换行分隔
-                parts = re.split(r"\s*[|\n;；]\s*", options_raw)
-                parsed_opts: dict[str, str] = {}
-                for part in parts:
-                    m = re.match(r"^([A-Ha-h])[.、:：)\]]\s*(.+)$", part.strip())
-                    if m:
-                        parsed_opts[m.group(1).upper()] = m.group(2).strip()
-                options_map = parsed_opts or None
-        else:
-            # 支持独立列 A / B / C / D 或 选项A / option_a
-            col_opts: dict[str, str] = {}
-            for letter in ("A", "B", "C", "D", "E", "F"):
-                for alias in (letter, f"option_{letter}", f"option {letter}", f"选项{letter}"):
-                    orig = normalized_headers.get(alias.lower())
-                    if orig is not None and str(row.get(orig) or "").strip():
-                        col_opts[letter] = str(row[orig]).strip()
-                        break
-            options_map = col_opts or None
-
-        items.append(
-            {
-                "question": _pick(row, "question") or "",
-                "question_type": _pick(row, "question_type"),
-                "options": options_map,
-                "correct_answer": _pick(row, "correct_answer"),
-                "explanation": _pick(row, "explanation"),
-                "knowledge_points": _pick(row, "knowledge_points"),
-                "difficulty_layer": _pick(row, "difficulty_layer"),
-            }
-        )
-    return items
+    headers = [h for h in reader.fieldnames if h]
+    rows = [dict(row) for row in reader]
+    return normalize_tabular_rows(headers, rows)
 
 
 _SECTION_HEADER_RE = re.compile(
@@ -1063,6 +1073,8 @@ async def import_practice_problems(
     source_priority: str = "exercise",
     source_label: str | None = None,
     filename: str | None = None,
+    image_payload: dict[str, str] | None = None,
+    pre_warnings: list[str] | None = None,
     on_progress: Callable[[int, int, int, int], Awaitable[None]] | None = None,
     is_cancelled: Callable[[], bool] | None = None,
 ) -> ImportResult:
@@ -1081,12 +1093,32 @@ async def import_practice_problems(
     raw_items: list[dict[str, Any]]
     detected_format: str
     parser_used: str
-    warnings: list[str] = []
+    warnings: list[str] = list(pre_warnings or [])
 
-    if items is not None and len(items) > 0:
+    if image_payload is not None:
+        if not use_llm_parser:
+            raise ValidationError("Image import requires AI vision parsing to be enabled.")
+        from services.practice.input_parsers import extract_problems_from_image
+
+        if on_progress is not None:
+            await on_progress(0, 1, 0, 0)
+        raw_items = await extract_problems_from_image(
+            image_payload,
+            filename=filename,
+            is_cancelled=is_cancelled,
+        )
+        if on_progress is not None:
+            await on_progress(1, 1, len(raw_items), 0)
+        detected_format = "image"
+        parser_used = "vlm"
+    elif items is not None and len(items) > 0:
         raw_items = list(items)
-        detected_format = "items"
-        parser_used = "items"
+        if input_format in {"xlsx", "apkg"}:
+            detected_format = input_format
+            parser_used = input_format
+        else:
+            detected_format = "items"
+            parser_used = "items"
     elif raw_text and raw_text.strip():
         detected_format = _detect_format(raw_text, input_format)
         if detected_format == "json":

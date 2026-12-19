@@ -168,6 +168,8 @@ async def _run_import_job(
     source_priority: str,
     source_label: str | None,
     filename: str | None,
+    image_payload: dict[str, str] | None = None,
+    pre_warnings: list[str] | None = None,
 ) -> None:
     write_lock = asyncio.Lock()
 
@@ -220,6 +222,8 @@ async def _run_import_job(
                 source_priority=source_priority,
                 source_label=source_label,
                 filename=filename,
+                image_payload=image_payload,
+                pre_warnings=pre_warnings,
                 on_progress=_on_progress,
                 is_cancelled=_is_cancelled,
             )
@@ -285,13 +289,16 @@ async def create_import_job(
     source_priority: str = "exercise",
     source_label: str | None = None,
     filename: str | None = None,
+    image_payload: dict[str, str] | None = None,
+    pre_warnings: list[str] | None = None,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> ImportJobStatusResponse:
     """创建异步题库解析预览任务：先落库提交，再启动后台解析协程。"""
     has_items = items is not None and len(items) > 0
     has_text = bool(raw_text and raw_text.strip())
-    if not has_items and not has_text:
-        raise ValidationError("Either 'items' or non-empty 'raw_text' must be provided.")
+    has_image = image_payload is not None
+    if not has_items and not has_text and not has_image:
+        raise ValidationError("Either 'items', non-empty 'raw_text', or an image must be provided.")
 
     await _cleanup_stale_jobs(db, user_id=user_id)
 
@@ -340,6 +347,8 @@ async def create_import_job(
             source_priority=source_priority,
             source_label=source_label,
             filename=filename,
+            image_payload=image_payload,
+            pre_warnings=pre_warnings,
         )
     )
     _ACTIVE_TASKS[job_id] = task

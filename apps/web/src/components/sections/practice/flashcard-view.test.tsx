@@ -22,6 +22,7 @@ vi.mock("@/lib/api", () => ({
   reconcileCourseChapters: vi.fn(),
   getConceptFlashcardCoverage: vi.fn(),
   syncFlashcardsByConcepts: vi.fn(),
+  importApkgFlashcards: vi.fn(),
 }));
 
 vi.mock("@/lib/api/practice", () => ({
@@ -481,5 +482,31 @@ describe("FlashcardView", () => {
     render(<FlashcardView courseId="test-course" aiActionsEnabled={false} />);
     const syncBtn = await screen.findByTestId("flashcard-sync-concepts-btn");
     expect(syncBtn).toBeDisabled();
+  });
+
+  it("imports .apkg deck from toolbar and refreshes flashcards", async () => {
+    const api = await import("@/lib/api");
+    (api.importApkgFlashcards as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      batch_id: "batch-apkg-1",
+      saved: 5,
+      title: "vocab",
+      warnings: [],
+    });
+
+    render(<FlashcardView courseId="test-course" />);
+    const input = (await screen.findByTestId("flashcard-import-apkg-input")) as HTMLInputElement;
+    const file = new File([new Uint8Array([0x50, 0x4b])], "vocab.apkg", {
+      type: "application/octet-stream",
+    });
+    fireEvent.change(input, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(api.importApkgFlashcards).toHaveBeenCalledWith(
+        "test-course",
+        file,
+        expect.objectContaining({ contentNodeId: undefined }),
+      );
+      expect(loadBatchesMock).toHaveBeenCalled();
+    });
   });
 });

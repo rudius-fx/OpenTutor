@@ -263,6 +263,9 @@ export function QuizImportDialog({
   const parserBadgeLabel = (parserUsed?: string): string | null => {
     if (!parserUsed) return null;
     if (parserUsed === "llm") return t("quiz.import.parserLlm");
+    if (parserUsed === "vlm") return t("quiz.import.parserVlm");
+    if (parserUsed === "xlsx") return t("quiz.import.parserXlsx");
+    if (parserUsed === "apkg") return t("quiz.import.parserApkg");
     if (parserUsed === "rules_fallback") return t("quiz.import.parserFallback");
     if (parserUsed === "rules") return t("quiz.import.parserRules");
     return parserUsed.toUpperCase();
@@ -519,7 +522,7 @@ export function QuizImportDialog({
               <input
                 type="file"
                 disabled={busy}
-                accept=".txt,.md,.markdown,.json,.csv,.docx,.pdf"
+                accept=".txt,.md,.markdown,.json,.csv,.docx,.pdf,.xlsx,.apkg,.png,.jpg,.jpeg,.webp"
                 onChange={handleFileChange}
                 className="text-xs file:mr-3 file:rounded-md file:border-0 file:bg-primary/10 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-primary hover:file:bg-primary/20"
                 data-testid="quiz-import-file-input"

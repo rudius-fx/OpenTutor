@@ -1,10 +1,12 @@
 """Flashcard + FSRS spaced repetition API endpoints."""
 
+import asyncio
 import logging
+from pathlib import Path as FilePath
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, File, Form, Path, Query, UploadFile
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +22,7 @@ from schemas.flashcards import (
     FlashcardArchiveResponse,
     FlashcardMutationResponse,
     GenerateRequest,
+    ImportApkgFlashcardsResponse,
     ReviewRequest,
     SaveGeneratedFlashcardsRequest,
     SyncFlashcardsByConceptsRequest,
@@ -394,6 +397,106 @@ async def save_generated_flashcards(
 
     await db.commit()
     return result
+
+
+@router.post(
+    "/import-apkg",
+    response_model=ImportApkgFlashcardsResponse,
+    summary="Import Anki .apkg deck as flashcards",
+    description="Parse an uploaded Anki .apkg archive (hand-written zipfile + sqlite3, zero LLM) and persist as a flashcard batch.",
+)
+async def import_apkg_flashcards(
+    course_id: uuid.UUID = Form(...),
+    file: UploadFile = File(...),
+    content_node_id: uuid.UUID | None = Form(default=None),
+    title: str | None = Form(default=None),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    course = await get_course_or_404(db, course_id, user_id=user.id)
+    ext = FilePath(file.filename or "").suffix.lower()
+    if ext != ".apkg":
+        raise ValidationError("Only .apkg files are supported for Anki flashcard import.")
+
+    from services.practice.importer import MAX_IMPORT_FILE_BYTES
+    from services.practice.input_parsers import apkg_cards_to_flashcards, parse_apkg_bytes
+
+    buf = bytearray()
+    while True:
+        chunk = await file.read(256 * 1024)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > MAX_IMPORT_FILE_BYTES:
+            raise ValidationError(
+                f"Uploaded .apkg file exceeds size limit ({MAX_IMPORT_FILE_BYTES // (1024 * 1024)}MB)."
+            )
+    data = bytes(buf)
+    if not data:
+        raise ValidationError("Uploaded .apkg file is empty.")
+
+    apkg_cards, warnings = await asyncio.to_thread(parse_apkg_bytes, data)
+    flashcards = apkg_cards_to_flashcards(apkg_cards, course_id=course_id)
+
+    nodes_result = await db.execute(
+        select(CourseContentTree)
+        .where(
+            CourseContentTree.course_id == course_id,
+            CourseContentTree.retired_at.is_(None),
+        )
+        .order_by(CourseContentTree.level, CourseContentTree.order_index, CourseContentTree.created_at)
+    )
+    course_nodes = list(nodes_result.scalars().all())
+    valid_node_ids = {node.id for node in course_nodes}
+    if content_node_id is not None and content_node_id not in valid_node_ids:
+        raise ValidationError("Target content_node_id does not belong to this course.")
+
+    if content_node_id is not None:
+        fixed_nid = str(content_node_id)
+        for card in flashcards:
+            card["content_node_id"] = fixed_nid
+            card["chapter_assignment_source"] = "manual"
+    else:
+        assign_items = [
+            AssignableItem(
+                item_id=str(idx),
+                kind="flashcard",
+                text=str(card.get("front") or ""),
+                answer=str(card.get("back") or ""),
+                knowledge_points=list(card.get("knowledge_points") or []),
+            )
+            for idx, card in enumerate(flashcards)
+        ]
+        # 零 LLM 确定性章节匹配
+        matched_map = await match_items_to_chapters(assign_items, course_nodes, use_llm=False)
+        for idx, card in enumerate(flashcards):
+            matched_nid = matched_map.get(str(idx))
+            card["content_node_id"] = str(matched_nid) if matched_nid is not None else None
+            card["chapter_assignment_source"] = "auto"
+
+    deck_title = (title or FilePath(file.filename or "Anki Deck").stem or course.name).strip()[:120]
+    metadata: dict = {"count": len(flashcards), "source": "apkg_import"}
+    if content_node_id is not None:
+        metadata["content_node_id"] = str(content_node_id)
+
+    from services.generated_assets import save_generated_asset
+
+    saved_res = await save_generated_asset(
+        db,
+        user_id=user.id,
+        course_id=course_id,
+        asset_type="flashcards",
+        title=deck_title,
+        content={"cards": flashcards},
+        metadata=metadata,
+    )
+    await db.commit()
+    return ImportApkgFlashcardsResponse(
+        batch_id=str(saved_res["batch_id"]),
+        saved=len(flashcards),
+        title=deck_title,
+        warnings=warnings,
+    )
 
 
 @router.get("/generated/{course_id}", summary="List saved flashcard batches", description="Return all saved flashcard batches for a course.")

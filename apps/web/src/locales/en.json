@@ -1400,7 +1400,7 @@
   "quiz.import.tabText": "Paste Text / JSON / CSV",
   "quiz.import.tabFile": "Upload File",
   "quiz.import.placeholder": "Paste numbered questions (1. ... A. ... B. ... Answer: A), JSON array, or CSV rows...",
-  "quiz.import.fileHint": "Supports .txt, .md, .json, .csv, .docx, .pdf (max 10MB)",
+  "quiz.import.fileHint": "Supports .txt, .md, .json, .csv, .docx, .pdf, .xlsx, .apkg and images (.png, .jpg, .webp)",
   "quiz.import.skipDuplicates": "Skip duplicates",
   "quiz.import.checkCoverage": "Check note coverage automatically",
   "quiz.import.useLlmFallback": "Use LLM to parse plain text & documents (recommended: splits answers, explanations & concepts)",
@@ -1925,5 +1925,12 @@
   "bank.list.selectAllFiltered": "Select all {count} filtered",
   "bank.list.selectingAllFiltered": "Selecting all…",
   "bank.list.selectedCount": "{count} selected",
-  "bank.list.clearSelection": "Clear"
+  "bank.list.clearSelection": "Clear",
+  "quiz.import.parserVlm": "Vision AI Parsed",
+  "quiz.import.parserXlsx": "Excel Parsed",
+  "quiz.import.parserApkg": "Anki .apkg Parsed",
+  "flashcard.importApkg": "Import .apkg",
+  "flashcard.importingApkg": "Importing…",
+  "flashcard.importApkgSuccess": "Imported {count} flashcards from {title}",
+  "flashcard.importApkgFailed": "Failed to import .apkg deck"
 }
