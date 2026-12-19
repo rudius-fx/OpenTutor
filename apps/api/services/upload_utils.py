@@ -9,6 +9,7 @@ v0.28.0 架构收敛（P1-1）：
 from __future__ import annotations
 
 import io
+from pathlib import Path
 import zipfile
 
 from fastapi import UploadFile
@@ -119,3 +120,135 @@ def extract_pdf_text_from_bytes(
         if page_text:
             chunks.append(page_text)
     return "\n\n".join(chunks)
+
+
+def inspect_pdf_file(file_path: Path, *, sample_pages: int = 5) -> dict:
+    """快速检测 PDF 页数与是否为纯图片扫描件（抽样前 N 页平均去空白字数 < 20 判定为扫描件）。"""
+    try:
+        from pypdf import PdfReader  # type: ignore[import-untyped]
+    except ImportError as exc:
+        raise ValidationError("pypdf is not installed on the server.") from exc
+
+    try:
+        reader = PdfReader(str(file_path))
+    except Exception as exc:
+        raise ValidationError("Failed to inspect .pdf file.") from exc
+
+    page_count = len(reader.pages)
+    if page_count == 0:
+        return {"page_count": 0, "is_scanned": False, "sample_chars_per_page": 0.0}
+
+    checked = min(page_count, max(1, sample_pages))
+    total_chars = 0
+    for idx in range(checked):
+        text = reader.pages[idx].extract_text() or ""
+        total_chars += len("".join(text.split()))
+    avg_chars = round(total_chars / checked, 1)
+    return {
+        "page_count": page_count,
+        "is_scanned": avg_chars < 20.0,
+        "sample_chars_per_page": avg_chars,
+    }
+
+
+def extract_pdf_pages_text(
+    file_path: Path,
+    page_start: int | None = None,
+    page_end: int | None = None,
+    *,
+    max_pages: int = DEFAULT_MAX_PDF_PAGES,
+) -> str:
+    """从落盘 PDF 文件中按 1-based 页码范围抽取文本。"""
+    try:
+        from pypdf import PdfReader  # type: ignore[import-untyped]
+    except ImportError as exc:
+        raise ValidationError("pypdf is not installed on the server.") from exc
+
+    try:
+        reader = PdfReader(str(file_path))
+    except Exception as exc:
+        raise ValidationError("Failed to read .pdf file.") from exc
+
+    total_pages = len(reader.pages)
+    if total_pages == 0:
+        return ""
+    start = 1 if page_start is None else int(page_start)
+    end = total_pages if page_end is None else int(page_end)
+    if start < 1 or end < start or end > total_pages:
+        raise ValidationError(f"Invalid PDF page range: {start}-{end} (total {total_pages} pages).")
+    if (end - start + 1) > max_pages:
+        raise ValidationError(f"Selected PDF range exceeds page limit (max {max_pages} pages).")
+
+    chunks: list[str] = []
+    for idx in range(start - 1, end):
+        page_text = (reader.pages[idx].extract_text() or "").strip()
+        if page_text:
+            chunks.append(page_text)
+    return "\n\n".join(chunks)
+
+
+def render_pdf_pages_to_jpeg(
+    file_path: Path,
+    page_start: int,
+    page_end: int,
+    *,
+    max_pages: int = 30,
+    scale: float = 1.5,
+    max_edge_px: int = 1600,
+) -> list[tuple[int, bytes]]:
+    """使用 pypdfium2（Apache-2.0）将指定页码范围渲染为归一化 JPEG 字节列表。"""
+    effective_max = max(1, min(int(max_pages), 100))
+    if page_start < 1 or page_end < page_start:
+        raise ValidationError(f"Invalid PDF page range: {page_start}-{page_end}.")
+    if (page_end - page_start + 1) > effective_max:
+        raise ValidationError(
+            f"Vision OCR range exceeds per-batch limit ({effective_max} pages). Please import in batches."
+        )
+
+    try:
+        import pypdfium2 as pdfium  # type: ignore[import-untyped]
+    except ImportError as exc:
+        raise ValidationError("Server PDF renderer (pypdfium2) is not installed.") from exc
+
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise ValidationError("Pillow is not installed on the server.") from exc
+
+    pdf = pdfium.PdfDocument(str(file_path))
+    results: list[tuple[int, bytes]] = []
+    try:
+        total_pages = len(pdf)
+        if page_end > total_pages:
+            raise ValidationError(
+                f"Invalid PDF page range: {page_start}-{page_end} (total {total_pages} pages)."
+            )
+        for page_num in range(page_start, page_end + 1):
+            page = pdf[page_num - 1]
+            bitmap = None
+            try:
+                bitmap = page.render(scale=scale)
+                pil_img = bitmap.to_pil()
+                if pil_img.mode not in ("RGB", "L"):
+                    pil_img = pil_img.convert("RGB")
+                elif pil_img.mode == "L":
+                    pil_img = pil_img.convert("RGB")
+                w, h = pil_img.size
+                longest = max(w, h)
+                if longest > max_edge_px:
+                    ratio = max_edge_px / float(longest)
+                    pil_img = pil_img.resize(
+                        (max(1, int(w * ratio)), max(1, int(h * ratio))),
+                        Image.Resampling.LANCZOS,
+                    )
+                buf = io.BytesIO()
+                pil_img.save(buf, format="JPEG", quality=85, optimize=True)
+                pil_img.close()
+                results.append((page_num, buf.getvalue()))
+            finally:
+                if bitmap is not None:
+                    bitmap.close()
+                page.close()
+    finally:
+        pdf.close()
+    return results

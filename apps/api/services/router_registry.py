@@ -10,6 +10,7 @@ from routers import (
     block_routes,
     canvas,
     chat,
+    chunked_upload,
     concepts,
     courses,
     exams,
@@ -37,6 +38,7 @@ from routers import (
 CORE_ROUTERS = (
     (health.router, "/api", ["health"]),
     (upload.router, "/api/content", ["content"]),
+    (chunked_upload.router, "/api/uploads", ["uploads"]),
     (chat.router, "/api/chat", ["chat"]),
     (courses.router, "/api/courses", ["courses"]),
     (concepts.router, "/api/courses", ["concepts"]),
