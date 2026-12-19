@@ -21,6 +21,7 @@ from schemas.scrape import (
     AuthSessionResponse,
 )
 from services.auth.dependency import get_current_user
+from services.course_access import get_course_or_404
 
 router = APIRouter()
 
@@ -77,11 +78,7 @@ async def create_scrape_source(
         auth_domain = None
         session_name = None
 
-    course_result = await db.execute(
-        select(Course).where(Course.id == body.course_id, Course.user_id == user.id)
-    )
-    if not course_result.scalar_one_or_none():
-        raise NotFoundError("Course")
+    await get_course_or_404(db, body.course_id, user_id=user.id)
 
     source = ScrapeSource(
         user_id=user.id,
