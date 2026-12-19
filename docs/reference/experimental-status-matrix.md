@@ -8,7 +8,7 @@
 `apps/api/services/experiments/status_matrix.py::get_integration_status_matrix()` 直接读 `settings`：
 对应开关为真 → `active`，否则 `dormant`。**同一份代码在不同环境变量下结论不同**，所以任何"快照式"状态表都会过期。
 
-## 本 fork 的实际取值（2026-12-11 实测）
+## 本 fork 的实际取值（2026-12-19 核对）
 
 | 集成 | 开关（`apps/api/config.py`） | 源码默认 | 线上 `/api/features` |
 |---|---|---|---|
@@ -19,7 +19,7 @@
 | `vision` | `ENABLE_EXPERIMENTAL_VISION` | `False` | `false` |
 | `notion_export` | `ENABLE_EXPERIMENTAL_NOTION_EXPORT` | `False` | `false` |
 
-**结论：本 fork 全部 `dormant`。**
+**结论：除 `loom` 已于 `v0.14.0` 合并转正为正式功能（默认 `True`）外，其余 5 个实验开关均保持 `dormant`（默认 `False`）。**
 
 - 核实命令（唯一的运行时真话）：`curl -s https://study.rudiusfx.cn/api/features`
 - 要启用：给 API 项目（宝塔 id 34）的 `env_list` 加 `ENABLE_EXPERIMENTAL_<NAME>=true`，重启后端，再用上面那条 curl 核对

@@ -5,7 +5,7 @@
 > **不在本文的东西**：部署发版 → `docs/ops/DEPLOY.md`；三层信息架构 → `docs/design/INFORMATION-ARCHITECTURE.md`；规则 vs LLM 边界 → `docs/design/rule-vs-llm-boundary.md`；
 > 概念驱动调度 → `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；历史快照与逐提交证据 → `docs/plans/HANDOFF-archive-2026-12.md`；
 > 所有文档的时效台账 → `docs/README.md`。
-> **最后核对 2026-12-19**：M1a–M1d（`v0.10.0`–`v0.13.0`）、三层信息架构与 LOOM 合并（`v0.14.0`–`v0.14.2`）、独立题库模块（`v0.15.0`）、模拟考试与考后一键重排（`v0.16.0`）、试卷模板/试卷库/仿真考场（`v0.17.0`–`v0.17.1`）、D17 闪卡按知识点配（`v0.18.0`）、D7 高风险同步待审卡片与右侧抽屉（`v0.19.0`–`v0.19.7`）、访客免密访问与开放课程（`v0.20.0`）、题库页多维组合练习模式（`v0.21.0`–`v0.21.1`）、P3 前后端统一题型注册表（`v0.22.0`）、P2 评分模型与结构化 Rubric 判分（`v0.23.0`）、题库异步解析任务与默认中文（`v0.23.1`–`v0.23.5`）、P6 输入扩展（`v0.24.0`），以及 **P7 掌握度口径统一与出题硬约束（`v0.25.0`）** 已全部落地。
+> **最后核对 2026-12-19**：M1a–M1d（`v0.10.0`–`v0.13.0`）、三层信息架构与 LOOM 合并（`v0.14.0`–`v0.14.2`）、独立题库模块（`v0.15.0`）、模拟考试与考后一键重排（`v0.16.0`）、试卷模板/试卷库/仿真考场（`v0.17.0`–`v0.17.1`）、D17 闪卡按知识点配（`v0.18.0`）、D7 高风险同步待审卡片与右侧抽屉（`v0.19.0`–`v0.19.7`）、访客免密访问与开放课程（`v0.20.0`）、题库页多维组合练习模式（`v0.21.0`–`v0.21.1`）、P3 前后端统一题型注册表（`v0.22.0`）、P2 评分模型与结构化 Rubric 判分（`v0.23.0`）、题库异步解析任务与默认中文（`v0.23.1`–`v0.23.5`）、P6 输入扩展（`v0.24.0`）、P7 掌握度口径统一与出题硬约束（`v0.25.0`）、P5 本地代码练习插件与执行结果回填（`v0.26.0`），以及 **P8 全站中文化收尾、实机水合/题库编码工具条修复与文档同步（`v0.27.0`）** 已全部落地。
 
 ## 0. 一句话现状
 
@@ -14,8 +14,8 @@
 ```
 能跑通：上传/导入 → 出题 → 答题 → FSRS 排期 → 统计 → 今日队列（首页第一屏）
 已修好：题目级 FSRS（problem_srs），4 道题 = 4 条独立记忆状态
-已接通：GET /api/today 读双轨 + 概念驱动调度 M1a–M1d + 三层 IA/LOOM 合并 + 独立题库（/course/[id]/bank）+ 模拟考试与试卷库（/course/[id]/exam）+ 闪卡按知识点配（D17）+ 高风险同步待审卡片与抽屉（D7）+ 访客免密访问开放课程与零 LLM 做卷（v0.20.0）
-还没做：本地代码练习插件（P5）
+已接通：GET /api/today 读双轨 + 概念驱动调度 M1a–M1d + 三层 IA/LOOM 合并 + 独立题库（/course/[id]/bank）与多维组合练习 + 模拟考试与试卷库（/course/[id]/exam）+ 闪卡按知识点配（D17）+ 高风险同步待审（D7）+ 访客免密访问（v0.20.0）+ 统一题型注册表（P3）+ 结构化 Rubric 与计算题（P2）+ Excel/Anki/识图输入扩展（P6）+ 无证据掌握度 null 与出题约束（P7）+ 本地代码练习插件与结果回填（P5）+ 全站中文化收尾（P8）
+剩余：仅扩展项 X1（多用户 BYOK，单用户搁置）与少量运维部署债（见 ops/DEPLOY.md §0.1）
 ```
 
 ## 1. 仓库关系（先搞清楚，否则一定推错地方）
@@ -39,7 +39,7 @@
 | D1 | 定位 | 通用学习系统：**长线与短线并存**，背记与计算通吃，**手机为主但不弱化电脑** |
 | D2 | 基底 | fork OpenTutor（MIT，FastAPI + Next.js） |
 | D3 | 调度 | **单轨 FSRS + 冲刺覆盖层**；冲刺只做队列筛选/排序，**不改写间隔与历史**（被否：另建一套冲刺算法） |
-| D4 | 计算题 | 一期**纯 AI 判分**，不引 SymPy / go-judge（⚠️ `free_response` 被硬拒，见 §3.3） |
+| D4 | 计算题 | 已通过 `calculation` 独立题型（数值快路径 + `structured_grader.py` 结构化 Rubric 判分，P2 `v0.23.0`）落地，不引 SymPy / go-judge |
 | D5 | 代码题 | 出题+排期+追踪在 OpenTutor，做题在本地，结果回填（方向已改，见 `design/CODE-PRACTICE-PLUGIN.md`） |
 | D6 | 首页 | **今日队列**；原 block workspace 降级到课程详情页 |
 | D7 | 端 | 首版只做响应式 Web，**PWA / App 不做** |
@@ -80,10 +80,9 @@
 
 → **「今日队列」必须同时聚合 SQL 和 JSON**，这是它比看起来麻烦的主要原因。
 
-### 3.3 `free_response` 题型当前被硬拒
+### 3.3 `free_response` 与 `calculation` 分工（已于 P2 / P3 收口）
 
-上游两个提交（`4530cb1` / `d1b6472`）主动**拒绝不支持的 free-response 判分**。→ D4 说「计算题一期走 AI 判分」，
-但**走 `free_response` 这条路当前是堵死的**。要做之前先二选一：① 新增题型（如 `calculation`）+ 自己的结构化判分器（推荐，见 §5 P2）；② 恢复 `free_response` 的 AI 判分路径。
+上游提交（`4530cb1` / `d1b6472`）拒绝 `free_response` 自动判分。本 fork 已按方案 ① 在 `v0.22.0`–`v0.23.0` 完成收口：计算题走独立注册的 `calculation` 题型（数值快路径 + `structured_grader.py` 逐条 Rubric 判分）；`free_response` 在题型注册表（`services/practice/question_types/registry.py`）中明确为 `supports_auto_grading=False`（`judge_mode="manual"`），前端提供「查看参考答案与解析」自测。
 
 ### 3.4 LLM 配置是**进程级全局**，不支持多用户
 
@@ -178,7 +177,7 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 
 **P7（✅ 已于 v0.25.0 完成）掌握度口径 + 出题约束（M5 / M7 / D11）**：✅ 统一 `has_progress_evidence` 判定，课程进度/全局总览/趋势/周报无作答证据一律返回 `null`（绝不写 `0`），前端 8 处消费点（含 `WeeklyStatsSection`、`courseSummaryLine`、`progress-view.tsx` 缩放修复）安全显示 `—`；✅ `services/parser/quiz.py` 注入不超纲/覆盖率自检/不照本宣科硬约束与 `calculation` 支持，4 处出题/修复调用统一透传 `temperature=0.0`；✅ `extract_quiz` / `save_generated_quiz` 落库前离线对照 `CourseContentTree` 自检写入 `note_coverage` 并对低重叠题输出 `course_content_self_check` 告警。
 
-**P8（2 天）中文化（M8）**：已有 `useT()` 与 zh-CN 资源（1430/1430），只剩零星文案与术语统一。
+**P8（✅ 已于 v0.27.0 完成）中文化（M8）**：✅ `en.json` / `zh.json` 达 **2032/2032** 零缺失，默认语言切换中文；✅ 清理全局壳层/toast、首页、`/analytics`、错题本、模拟考、遗忘预测、认知误区、搜索弹窗与课程子页壳硬编码英文并统一术语（「模板」「可检索性」「闪卡」「服务商 / API Key」）；✅ 顺手修复实机验收发现的 `useAuthRole` 访客水合报错（#418）与题库练习模式 `BankPracticeRunner` 接入 `LocalCodingToolbar`。
 
 **X1（3–5 天，扩展项）LLM 多用户 BYOK**：见 §3.4。**只给自己用就永久搁置。**
 
@@ -197,8 +196,8 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 | M10-7 | ⚠️ | `next dev` 默认绑 `0.0.0.0` | 必须加 `--hostname 127.0.0.1`，否则安全组一放通就裸奔公网 |
 | M10-8 | 🔁 | 沙箱里 `nohup &` 会被 `--die-with-parent` 杀 | 用托管后台任务 / tmux / systemd |
 | M10-9 | 📝 | 数据库不在仓库里，在 `~/.opentutor/data.db` | **备份必须单独覆盖这个路径** |
-| M10-10 | 🔍 | 无 LLM 时**首次**答题提交可能 503，重试即 200 | 分类器冷启动 + 熔断切换；现已配 deepseek，未复现 |
-| M10-11 | ⚠️ | `free_response` 被上游硬拒（`4530cb1`） | D4 实现路径要重选（§3.3） |
+| M10-10 | ✅ | 无 LLM 时错题分类降级未捕获 `LLMConfigurationError` 导致 503 | 已于 `v0.26.0` 在 `quiz_submission.py` 捕获降级，不再阻断提交 |
+| M10-11 | ✅ | `free_response` 被上游硬拒（`4530cb1`） | 已于 P2/P3 收口：计算题走 `calculation` 结构化判分，`free_response` 走自测看解析（§3.3） |
 | M10-12 | 🐞 | `services/agent/agents/prompts.py` 的 `read_text()` 没写 `encoding`，Windows 按 GBK 解码炸（4 个测试红） | 改成 `read_text(encoding="utf-8")`；会动上游文件，暂时**只记不修**，Linux 无影响 |
 | M10-13 | ✅ | `demo_course.py` 播种用 `asset_type="flashcard"`（单数），9 处读取全用复数 → demo 卡片对所有接口不可见 | 改成复数；`/api/today` 同时接受两种拼写兼容旧数据 |
 | M10-14 | ✅ | **构建期依赖 Google Fonts**：`next/font/google` 拉 `Space_Grotesk`，`next build` 硬失败（`EAI_AGAIN`），`next dev` 只是宽限 | 删掉 `next/font/google`；`globals.css` 把 `var(--font-space-grotesk)` 换成字面量（**第二处不能漏**，未定义变量会让整条声明失效） |
@@ -287,7 +286,7 @@ curl -s http://127.0.0.1:8000/api/today | python3 -m json.tool | head -30
 | ❌ 把 `next dev` 绑 `0.0.0.0` | 安全组一放通即裸奔 |
 | ❌ 把 API key / token 提交进仓库 | `.env` 在 `.gitignore` 里，别绕过它 |
 | ❌ 掌握度写 0 表示「不知道」 | 会污染时间序列，必须 `null` |
-| ❌ 在 `quiz-view.tsx` 上叠第 17 个 `else if` | 先做 P3 的注册表重构 |
+| ❌ 在 `quiz-view.tsx` 或 `bank-practice-runner.tsx` 上叠硬编码题型 `else if` | 统一走 P3 题型注册表（`question_types/` 与 `QuestionInputRenderer`） |
 
 ## 10. 上游可信度提示
 

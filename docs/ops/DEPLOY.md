@@ -31,22 +31,22 @@ export OPENTUTOR_API_PORT=8008
 export OPENTUTOR_WEB_PORT=3003
 ```
 
-## 0.1 线上现状与部署债（2026-12-11 核对）
+## 0.1 线上现状与部署债（2026-12-19 核对）
 
 > 这一节原来在 `docs/handoff/HANDOFF.md` §11，2026-12-11 拆出来并合并了两段重复的「部署债」。
 
 | 项 | 值 |
 |---|---|
-| 线上代码 | **`v0.9.3`**（发版提交 `396ccc4`） |
-| 未部署的差异 | `main` 已比线上多出 **M1a 骨架**（`f38d5a2`：新 schema revision `sqlite_20261211_01`、identity 列、匹配器）与文档重排（`0c2e09d`） |
-| 判定依据 | 线上 `/api/health`（2026-12-11 实测）：`schema=ready`、`migration_current_revisions=["sqlite_20261029_01"]` ← **仍是旧 revision，说明迁移代码没上线**；`auth_enabled=true`；`llm_status=ready`（deepseek） |
+| 线上代码 | **`v0.27.0`**（P2–P8 核心路线图全部上线；`main` 与线上保持同步） |
+| 数据库 Schema | SQLite revision **`sqlite_20261219_01`**（`migration_required=false`，含 `problem_srs`、`concept_mastery`、`exam_templates`/`exam_papers`、`PracticeResult` 4 维评分列等全部表与列） |
+| 判定依据 | 线上 `/api/health`（2026-12-19 实测）：`schema=ready`、`migration_current_revisions=["sqlite_20261219_01"]`、`auth_enabled=true`、`llm_status=ready`（deepseek）、`local_beta_ready=true` |
 | ⚠️ 版本号陷阱 | `/api/health` 里的 `version: 0.1.0` 是代码里的常量，**不代表发版 tag**，别拿它对版本 |
 | 进程托管 | 宝塔项目 33（Node :3003）/ 34（Python :8008），运行用户 **`www`**；重启见 §3.2 |
-| 代码目录属主 | **`dsh:dsh`**，`/home/dsh` 是 **711**。宝塔建项目时会 chown 成 `www`，那会让 `dsh` 失去构建能力（`npm run build` 静默 `Permission denied`）→ 每次改完面板项目都要 chown 回来 |
-| 数据库 | `~/.opentutor/data.db`（在 `www` 家目录下，**不在仓库里**） |
-| 已知事故 | 宝塔用 **pnpm** 装过依赖：删了 `package-lock.json`、改了 `tsconfig.json`、加了 `pnpm-lock.yaml`。已 `git stash` 收起（`bt-pnpm-drift-*`），面板已切回 **npm** |
+| 代码目录属主 | **`dsh:dsh`**，`/home/dsh` 是 **711**，`apps/api/.env` 必须保持 **`www:www 600`**。构建前如有目录属主漂移需先 `chown -R dsh:dsh`（不可递归覆盖 `.env`） |
+| 数据库 | `/home/www/.opentutor/data.db`（在 `www` 家目录下，**不在仓库里**；动 schema 发版前必须先备份至 `/root/backups/`） |
+| 已知事故 | 宝塔曾用 **pnpm** 装过依赖：已 `git stash` 收起（`bt-pnpm-drift-*`），面板已切回 **npm** |
 
-> ⚠️ **下次部署会动 schema。** `main` 里 `REVISION` 已经是 `sqlite_20261211_01`，所以**任何一次部署都会触发一次表重建**（`_rebuild`）——不主动选也会被下一次发布顺带执行。已在服务器库副本上演练：25 节点 / 155 题 / 41 结果 / 24 调度行 / 7 错题 / 14 asset / 3 job / 41 快照全保留、0 孤儿。
+> ℹ️ 当前 `main` 的 `REVISION`（`sqlite_20261219_01`）已与线上对齐，常规发版不触发 schema 迁移。后续若推进新 revision，部署前务必先备份 `/home/www/.opentutor/data.db`。
 
 **下次推服务器的顺序**
 
