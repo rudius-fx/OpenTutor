@@ -115,3 +115,10 @@ class SyncFlashcardsByConceptsResponse(BaseModel):
     skipped_concepts: list[str] = Field(default_factory=list)
     failed_concepts: list[str] = Field(default_factory=list)
     remaining_missing_concepts: int = 0
+
+
+class ImportApkgFlashcardsResponse(BaseModel):
+    batch_id: str
+    saved: int
+    title: str
+    warnings: list[str] = Field(default_factory=list)
