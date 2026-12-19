@@ -96,6 +96,7 @@ function QuestionBankWorkspace({
 
   // 选中与抽屉/弹窗/原地练习模式
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectingAllFiltered, setSelectingAllFiltered] = useState(false);
   const [detailProblemId, setDetailProblemId] = useState<string | null>(null);
   const [pullOpen, setPullOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -167,6 +168,7 @@ function QuestionBankWorkspace({
   }, [loadMeta]);
 
   useEffect(() => {
+    setSelectedIds(new Set());
     void loadList();
   }, [loadList]);
 
@@ -215,9 +217,15 @@ function QuestionBankWorkspace({
     if (selectedIds.size === 0) return;
     setActing(true);
     try {
-      const res = await batchArchiveProblems([...selectedIds]);
+      const ids = [...selectedIds];
+      let totalArchived = 0;
+      // 后端单次 batch-archive 上限 200，超过时自动分批提交
+      for (let i = 0; i < ids.length; i += 200) {
+        const res = await batchArchiveProblems(ids.slice(i, i + 200));
+        totalArchived += res.archived_count;
+      }
       toast.success(
-        t("bank.actions.archivedDone").replace("{count}", String(res.archived_count)),
+        t("bank.actions.archivedDone").replace("{count}", String(totalArchived)),
       );
       refreshAll();
     } catch (err) {
@@ -234,6 +242,59 @@ function QuestionBankWorkspace({
       else next.add(id);
       return next;
     });
+  };
+
+  const allLoadedSelected =
+    items.length > 0 && items.every((item) => selectedIds.has(item.id));
+  const someLoadedSelected =
+    items.some((item) => selectedIds.has(item.id)) && !allLoadedSelected;
+
+  const handleToggleSelectLoaded = () => {
+    if (allLoadedSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(items.map((item) => item.id)));
+    }
+  };
+
+  const handleSelectAllFiltered = async () => {
+    if (total <= items.length) {
+      setSelectedIds(new Set(items.map((item) => item.id)));
+      return;
+    }
+    setSelectingAllFiltered(true);
+    try {
+      const collected = new Set<string>(items.map((item) => item.id));
+      let offset = items.length;
+      while (offset < total) {
+        const res = await listQuestionBank(courseId, {
+          contentNodeId: chapterId || undefined,
+          includeDescendants: true,
+          concept: conceptFilter || undefined,
+          questionType: questionType === "all" ? undefined : questionType,
+          difficultyLayer: difficulty === "all" ? undefined : Number(difficulty),
+          sourcePriority,
+          sourceLabel: sourceLabelFilter || undefined,
+          unclassifiedOnly: quickFilter === "unclassified",
+          missingSolutionOnly: quickFilter === "missing_solution",
+          includeStaging,
+          q: search.trim() || undefined,
+          sortBy,
+          limit: 200,
+          offset,
+        });
+        if (!res.items.length) break;
+        for (const item of res.items) {
+          collected.add(item.id);
+        }
+        offset += res.items.length;
+      }
+      setSelectedIds(collected);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("bank.loadFailed"));
+    } finally {
+      setSelectingAllFiltered(false);
+    }
   };
 
   const chapterOptions = useMemo(() => flattenTree(contentTree), [contentTree]);
@@ -457,7 +518,7 @@ function QuestionBankWorkspace({
             className="rounded-xl border border-border bg-background px-2.5 py-1.5"
           >
             <option value="all">{t("bank.filter.allTypes")}</option>
-            {["mc", "select_all", "tf", "fill_blank", "short_answer", "matching", "coding", "free_response"].map(
+            {["mc", "select_all", "tf", "fill_blank", "short_answer", "matching", "calculation", "coding", "free_response"].map(
               (qt) => (
                 <option key={qt} value={qt}>
                   {getQuestionTypeLabel(qt, t)}
@@ -574,10 +635,63 @@ function QuestionBankWorkspace({
 
       {/* 题目列表 */}
       <div className="rounded-2xl border border-border bg-card card-shadow overflow-hidden">
-        <div className="border-b border-border/60 px-4 py-2.5 flex items-center justify-between text-xs text-muted-foreground">
-          <span>
-            {t("bank.list.count").replace("{count}", String(total))}
-          </span>
+        <div className="border-b border-border/60 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-3">
+            {items.length > 0 ? (
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-foreground font-medium">
+                <input
+                  type="checkbox"
+                  checked={allLoadedSelected}
+                  ref={(el) => {
+                    if (el) el.indeterminate = someLoadedSelected;
+                  }}
+                  onChange={handleToggleSelectLoaded}
+                  data-testid="bank-select-all-checkbox"
+                />
+                <span>
+                  {total > items.length
+                    ? t("bank.list.selectPage").replace("{count}", String(items.length))
+                    : t("bank.list.selectAll")}
+                </span>
+              </label>
+            ) : null}
+
+            <span>
+              {t("bank.list.count").replace("{count}", String(total))}
+            </span>
+
+            {selectedIds.size > 0 ? (
+              <span className="text-brand font-medium" data-testid="bank-selected-count">
+                {t("bank.list.selectedCount").replace("{count}", String(selectedIds.size))}
+              </span>
+            ) : null}
+
+            {total > items.length && selectedIds.size < total ? (
+              <button
+                type="button"
+                disabled={selectingAllFiltered || acting}
+                onClick={() => void handleSelectAllFiltered()}
+                data-testid="bank-select-all-filtered-btn"
+                className="text-brand hover:underline disabled:opacity-50"
+              >
+                {selectingAllFiltered
+                  ? t("bank.list.selectingAllFiltered")
+                  : t("bank.list.selectAllFiltered").replace("{count}", String(total))}
+              </button>
+            ) : null}
+
+            {selectedIds.size > 0 ? (
+              <button
+                type="button"
+                disabled={acting}
+                onClick={() => setSelectedIds(new Set())}
+                className="text-muted-foreground hover:text-foreground hover:underline"
+              >
+                {t("bank.list.clearSelection")}
+              </button>
+            ) : null}
+          </div>
+
           <span className="inline-flex items-center gap-1">
             <Sparkles className="size-3 text-brand" />
             {t("bank.list.hiddenAnswerNotice")}
