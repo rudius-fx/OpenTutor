@@ -842,6 +842,36 @@ export async function reviewFlashcard(
   });
 }
 
+export interface ImportApkgFlashcardsResult {
+  batch_id: string;
+  saved: number;
+  title: string;
+  warnings: string[];
+}
+
+export async function importApkgFlashcards(
+  courseId: string,
+  file: File,
+  options?: { contentNodeId?: string; title?: string },
+): Promise<ImportApkgFlashcardsResult> {
+  const form = new FormData();
+  form.append("course_id", courseId);
+  form.append("file", file);
+  if (options?.contentNodeId) form.append("content_node_id", options.contentNodeId);
+  if (options?.title) form.append("title", options.title);
+
+  const res = await apiFetch("/flashcards/import-apkg", {
+    method: "POST",
+    includeJsonContentType: false,
+    body: form,
+    timeoutMs: 120_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
 export async function getDueFlashcards(
   courseId: string,
   options?: { contentNodeId?: string; includeDescendants?: boolean; unassignedOnly?: boolean },
