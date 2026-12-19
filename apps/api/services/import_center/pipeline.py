@@ -268,12 +268,16 @@ async def _extract_scanned_pdf_items(
     page_start: int,
     page_end: int,
     is_cancelled,
+    on_page_progress=None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     sem = asyncio.Semaphore(2)
     page_items: dict[int, list[dict[str, Any]]] = {}
     warnings: list[str] = []
+    total_pages = page_end - page_start + 1
+    completed_pages = 0
 
     async def _ocr_one(pnum: int) -> None:
+        nonlocal completed_pages
         async with sem:
             if is_cancelled():
                 raise ImportJobCancelledError("Unified import job cancelled.")
@@ -302,6 +306,10 @@ async def _extract_scanned_pdf_items(
                 warnings.append(f"{filename} 第 {pnum} 页识图失败：{exc.message}")
             except Exception as exc:
                 warnings.append(f"{filename} 第 {pnum} 页识图异常：{type(exc).__name__}")
+            finally:
+                completed_pages += 1
+                if on_page_progress is not None:
+                    await on_page_progress(completed_pages, total_pages)
 
     await asyncio.gather(*[_ocr_one(pnum) for pnum in range(page_start, page_end + 1)])
     merged: list[dict[str, Any]] = []
@@ -382,12 +390,16 @@ async def _run_unified_import_job(
 
             if ext == ".pdf":
                 if src["use_vision_ocr"]:
+                    async def _on_page(done_p: int, total_p: int, fname: str = filename) -> None:
+                        await _progress(f"VLM 识图：{fname}（{done_p}/{total_p} 页）", completed_steps)
+
                     ocr_items, ocr_warns = await _extract_scanned_pdf_items(
                         file_path,
                         filename,
                         src["page_start"],
                         src["page_end"],
                         _is_cancelled,
+                        on_page_progress=_on_page,
                     )
                     direct_items = ocr_items
                     warnings.extend(ocr_warns)

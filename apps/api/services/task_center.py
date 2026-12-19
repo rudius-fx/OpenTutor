@@ -170,3 +170,34 @@ async def finish_center_task(
             await db.commit()
     except Exception:
         logger.warning("Failed to finish center task %s -> %s", task_id, status, exc_info=True)
+
+
+async def recover_orphaned_center_tasks(
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+) -> int:
+    """服务启动时将上次进程重启遗留的 running/cancel_requested 受管任务收敛为 failed。"""
+    factory = session_factory or database.async_session
+    try:
+        async with factory() as db:
+            rows = (
+                await db.execute(
+                    select(AgentTask).where(
+                        AgentTask.source == TASK_CENTER_SOURCE,
+                        AgentTask.status.in_(("running", "cancel_requested")),
+                    )
+                )
+            ).scalars().all()
+            if not rows:
+                return 0
+            now = _utcnow()
+            for row in rows:
+                row.status = "failed"
+                row.completed_at = now
+                row.error_message = "Background task was interrupted by a server restart. Please retry."
+                row.summary = "任务因服务重启中断，请重新发起"
+            await db.commit()
+            logger.warning("Recovered %d orphaned task_center task(s) on startup", len(rows))
+            return len(rows)
+    except Exception:
+        logger.warning("Failed to recover orphaned center tasks on startup", exc_info=True)
+        return 0
