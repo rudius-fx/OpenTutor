@@ -441,7 +441,7 @@ _SECTION_HEADER_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _BLOCK_START_RE = re.compile(
-    r"^(?:#{1,4}\s*)?(?:(?:第\s*\d+\s*题)|(?:题型\s*\d+)|(?:Q\s*\d+)|(?:\d+))\s*[\.、\)）:：]\s*",
+    r"^(?:#{1,4}\s*)?(?:(?:(?:第\s*\d+\s*题)|(?:题型\s*\d+)|(?:Q\s*\d+)|(?:\d+))\s*[\.、\)）:：]\s*|(?:[A-Za-z]{1,4}\d+-\d+)(?:[\.、\)）:：]|\s|\u3000)+\s*)",
     flags=re.IGNORECASE,
 )
 _OPTION_LINE_RE = re.compile(r"^(?:[\(\（]?([A-Ha-h])[\)\）\.、:：])\s*(.+)$")
