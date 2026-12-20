@@ -48,7 +48,9 @@ export interface ChapterAlignmentItem {
   matched_node_title: string | null;
   confidence: number;
   parent_id: string | null;
+  parent_title?: string | null;
   level: number;
+  aliases?: string[];
   insert_after_node_id: string | null;
   insert_before_node_id: string | null;
 }
@@ -59,6 +61,16 @@ export interface ChapterAlignmentPlan {
   new_count: number;
   existing_count: number;
   items: ChapterAlignmentItem[];
+}
+
+/** 判定新建章节数是否异常膨胀（用于自动保护复选框与审核面板告警条，保持两处一致）。 */
+export function isSuspiciousChapterExplosion(
+  chapterPlan: ChapterAlignmentPlan | null | undefined,
+): boolean {
+  if (!chapterPlan || chapterPlan.matched_count !== 0) return false;
+  const hasHierarchy = (chapterPlan.items ?? []).some((it) => (it.level ?? 0) > 0);
+  if (!hasHierarchy && chapterPlan.new_count > 30) return true;
+  return chapterPlan.new_count > 60;
 }
 
 export interface QAMatchReport {

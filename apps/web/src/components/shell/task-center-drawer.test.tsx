@@ -176,6 +176,26 @@ describe("TaskCenterButton & TaskCenterDrawer", () => {
     });
 
     expect(screen.queryByText("3 / 3")).not.toBeInTheDocument();
+
+    // 点击「查看结果」应派发同页唤醒事件 opentutor:open-import-job
+    const openEvents: Array<{ courseId: string; jobId: string }> = [];
+    const listener = (e: Event) => {
+      openEvents.push((e as CustomEvent<{ courseId: string; jobId: string }>).detail);
+    };
+    window.addEventListener("opentutor:open-import-job", listener);
+    try {
+      const openResultLink = screen.getByRole("link", { name: /查看结果|Open result/i });
+      fireEvent.click(openResultLink);
+      expect(openEvents).toEqual([{ courseId: "c1", jobId: "j1" }]);
+    } finally {
+      window.removeEventListener("opentutor:open-import-job", listener);
+    }
+
+    // 重新打开抽屉测试取消按钮
+    fireEvent.click(screen.getByRole("button"));
+    await waitFor(() => {
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+    });
     const cancelBtn = screen.getByRole("button", { name: /取消|Cancel/i });
     fireEvent.click(cancelBtn);
     await waitFor(() => {

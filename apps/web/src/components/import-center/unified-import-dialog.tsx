@@ -16,6 +16,7 @@ import {
   applyUnifiedImportJob,
   cancelUnifiedImportJob,
   getUnifiedImportJob,
+  isSuspiciousChapterExplosion,
   listUploadedSources,
   startUnifiedImportJob,
   uploadFileChunked,
@@ -87,10 +88,16 @@ export function UnifiedImportDialog({
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    if (!open) {
+      setActiveJobId(null);
+      setJob(null);
+      setError(null);
+      return;
+    }
     if (initialJobId) {
       setActiveJobId(initialJobId);
     }
-  }, [initialJobId]);
+  }, [open, initialJobId]);
 
   // 弹窗打开时拉取已上传源文件列表
   useEffect(() => {
@@ -137,13 +144,7 @@ export function UnifiedImportDialog({
         setJob(snap);
         if (snap.status === "ready_for_review") {
           setReorderByFile(Boolean(snap.chapter_plan?.reorder_by_file ?? false));
-          if (
-            snap.chapter_plan &&
-            snap.chapter_plan.new_count > 15 &&
-            snap.chapter_plan.matched_count === 0
-          ) {
-            setCreateNewChapters(false);
-          }
+          setCreateNewChapters(!isSuspiciousChapterExplosion(snap.chapter_plan));
           return;
         }
         if (snap.status === "failed") {
