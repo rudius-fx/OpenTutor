@@ -12,20 +12,24 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import json
 import logging
 import re
+import time
 from typing import Any
 
 from libs.text_utils import parse_llm_json
 from services.import_center.chapter_alignment import (
     HeadingClassification,
+    SectionSpan,
     chapter_similarity,
     extract_section_spans,
     normalize_chapter_key,
 )
 from services.llm.router import get_llm_client
+from services.practice.importer import ImportJobCancelledError
 
 logger = logging.getLogger(__name__)
 
@@ -195,13 +199,130 @@ def _dedupe_quick_and_detailed_entries(entries: list[AnswerEntry]) -> list[Answe
     return [e for idx, e in enumerate(stage1) if idx not in drop_indices]
 
 
+ANSWER_LLM_CHUNK_MAX_CHARS = 4000
+ANSWER_LLM_CHUNK_CONCURRENCY = 4
+ANSWER_LLM_CHUNK_TIMEOUT_SECONDS = 90.0
+ANSWER_LLM_CHUNK_MAX_ATTEMPTS = 2
+ANSWER_LLM_RETRY_BASE_SECONDS = 1.5
+
+_ANSWER_EXTRACT_LLM_PROMPT = """You are a precise, lossless answer-key parser that converts raw exam/workbook answer-key text into a structured JSON array.
+
+Strict rules:
+1. Extract EVERY numbered answer entry present in the input WITHOUT inventing question numbers or merging multiple questions into one item.
+2. Handle ALL formatting styles seamlessly:
+   - Explicit labels ("[答案] C", "【答案】D", "答案：B")
+   - Direct explanation-only entries common in calculation/proof sections ("1.【精析】 原式 = ... = 2.", "2. 解：...", "3. 证明：...")
+   - Multiple entries accidentally merged onto the same line by OCR ("3.【精析】... = 1/2. 4.【精析】... = 1/4. 5.【精析】... = -1.") -> split into separate items "3", "4", "5"!
+3. SKIP non-entry content: quick-answer range lines ("1 - 5 DBDBD", "6-10 ACABC"), study tips/callouts ("技巧点拨", "易错提醒", "一题多解", "要点总结"), cover text, and standalone formulas that belong to an adjacent question's explanation.
+4. For each entry, output an object with EXACTLY 3 keys:
+   - "question_no": string question number from the input (e.g. "1", "10", "R2-9").
+   - "answer": concise final answer string:
+     * Multiple-choice: ONLY option letter(s) like "A" or "A,C".
+     * Fill-in-the-blank: exact blank answer (keep LaTeX $...$ if present).
+     * Calculation / problem-solving: extract the concise final result (e.g. "2", "-12", "$\\frac{1}{2}$", "$x^2 + C$"); if it is a pure proof or cannot be condensed to a short result, set "answer": "见解析".
+   - "explanation": full reasoning / derivation steps (keep LaTeX $...$ intact; null if no explanation is present).
+5. If the input contains NO numbered answer entries, return an empty JSON array [].
+6. Output ONLY a valid JSON array. No markdown fences, no commentary."""
+
+
+def _extract_answer_entries_from_span_text(
+    span_text: str,
+    *,
+    chapter_hint: str | None,
+    section_type: str | None,
+    sub_group: str | None,
+) -> list[AnswerEntry]:
+    """对单个 SectionSpan 正文执行确定性规则答案提取（保留完整三元组元数据）。"""
+    span_ch_key = normalize_chapter_key(chapter_hint or "")
+    span_sec_type = normalize_section_type(section_type) or None
+    entries: list[AnswerEntry] = []
+
+    current_no: str | None = None
+    current_lines: list[str] = []
+
+    def _flush() -> None:
+        nonlocal current_no, current_lines
+        if not current_no or not current_lines:
+            current_no = None
+            current_lines = []
+            return
+        body = "\n".join(current_lines).strip()
+        ans, exp = _split_answer_and_explanation(body)
+        if ans:
+            entries.append(
+                AnswerEntry(
+                    chapter_hint=chapter_hint,
+                    chapter_key=span_ch_key,
+                    question_no=current_no,
+                    answer=ans[:2000],
+                    explanation=exp[:5000] if exp else None,
+                    section_type=span_sec_type,
+                    sub_group=sub_group,
+                )
+            )
+        current_no = None
+        current_lines = []
+
+    for line in span_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        # 跳过区间速查字母串（如 "1 - 5 DBDBD" / "1-5 AAACD 6-8 ACA"），避免误抽为单题污染逐题详答
+        if _RANGE_QUICK_ANSWER_RE.match(stripped):
+            _flush()
+            continue
+
+        # 支持同行多题简短答案：如 "1. A  2. B  3. C  4. D"
+        inline_pairs = re.findall(
+            r"(?:^|\s)(\d{1,4})\s*[.、:：]\s*([A-Fa-f]{1,6}|对|错|√|×|True|False|T|F)(?=\s|$)",
+            stripped,
+        )
+        if len(inline_pairs) >= 2:
+            _flush()
+            for num, ans_val in inline_pairs:
+                entries.append(
+                    AnswerEntry(
+                        chapter_hint=chapter_hint,
+                        chapter_key=span_ch_key,
+                        question_no=normalize_question_no(num),
+                        answer=ans_val.strip(),
+                        explanation=None,
+                        section_type=span_sec_type,
+                        sub_group=sub_group,
+                    )
+                )
+            continue
+
+        m = _QUESTION_NO_PREFIX_RE.match(stripped)
+        if m:
+            qno = ""
+            for g in m.groups()[:5]:
+                if g:
+                    qno = normalize_question_no(g)
+                    break
+            rest = (m.group(6) or "").strip()
+            if qno:
+                _flush()
+                current_no = qno
+                if rest:
+                    current_lines.append(rest)
+                continue
+
+        if current_no is not None:
+            current_lines.append(stripped)
+
+    _flush()
+    return entries
+
+
 def extract_answer_entries(
     text: str,
     *,
     default_chapter: str | None = None,
     heading_map: HeadingClassification | None = None,
 ) -> list[AnswerEntry]:
-    """从独立答案文件或混合文档的答案段提取结构化答案列表（自动携带 chapter_hint、sub_group 与 section_type）。"""
+    """从独立答案文件或混合文档的答案段提取结构化答案列表（离线确定性规则版）。"""
     if not text or not text.strip():
         return []
 
@@ -210,90 +331,283 @@ def extract_answer_entries(
         return []
 
     entries: list[AnswerEntry] = []
-
     for span in spans:
-        span_chapter = span.chapter_title or default_chapter
-        span_ch_key = normalize_chapter_key(span_chapter or "")
-        span_sec_type = normalize_section_type(span.section_type) or None
-        span_sub_group = span.sub_group
-
-        current_no: str | None = None
-        current_lines: list[str] = []
-
-        def _flush() -> None:
-            nonlocal current_no, current_lines
-            if not current_no or not current_lines:
-                current_no = None
-                current_lines = []
-                return
-            body = "\n".join(current_lines).strip()
-            ans, exp = _split_answer_and_explanation(body)
-            if ans:
-                entries.append(
-                    AnswerEntry(
-                        chapter_hint=span_chapter,
-                        chapter_key=span_ch_key,
-                        question_no=current_no,
-                        answer=ans[:2000],
-                        explanation=exp[:5000] if exp else None,
-                        section_type=span_sec_type,
-                        sub_group=span_sub_group,
-                    )
-                )
-            current_no = None
-            current_lines = []
-
-        for line in span.text.splitlines():
-            stripped = line.strip()
-            if not stripped:
-                continue
-
-            # 跳过区间速查字母串（如 "1 - 5 DBDBD" / "1-5 AAACD 6-8 ACA"），避免误抽为单题污染逐题详答
-            if _RANGE_QUICK_ANSWER_RE.match(stripped):
-                _flush()
-                continue
-
-            # 支持同行多题简短答案：如 "1. A  2. B  3. C  4. D"
-            inline_pairs = re.findall(
-                r"(?:^|\s)(\d{1,4})\s*[.、:：]\s*([A-Fa-f]{1,6}|对|错|√|×|True|False|T|F)(?=\s|$)",
-                stripped,
+        entries.extend(
+            _extract_answer_entries_from_span_text(
+                span.text,
+                chapter_hint=span.chapter_title or default_chapter,
+                section_type=span.section_type,
+                sub_group=span.sub_group,
             )
-            if len(inline_pairs) >= 2:
-                _flush()
-                for num, ans_val in inline_pairs:
-                    entries.append(
+        )
+    return _dedupe_quick_and_detailed_entries(entries)
+
+
+def _split_answer_span_chunks(text: str, max_chars: int = ANSWER_LLM_CHUNK_MAX_CHARS) -> list[str]:
+    """将超长答案 span 按题号边界优先聚合切块，避免腰斩多段推导题。"""
+    stripped = (text or "").strip()
+    if not stripped:
+        return []
+    if len(stripped) <= max_chars:
+        return [stripped]
+
+    # 1. 优先按 _QUESTION_NO_PREFIX_RE 题号行聚合成完整题块
+    q_blocks: list[str] = []
+    cur_lines: list[str] = []
+    q_hits = 0
+    for ln in stripped.splitlines():
+        s = ln.strip()
+        if s and not _RANGE_QUICK_ANSWER_RE.match(s) and _QUESTION_NO_PREFIX_RE.match(s):
+            if cur_lines:
+                q_blocks.append("\n".join(cur_lines).strip())
+            cur_lines = [ln]
+            q_hits += 1
+        else:
+            cur_lines.append(ln)
+    if cur_lines:
+        q_blocks.append("\n".join(cur_lines).strip())
+
+    if q_hits >= 2:
+        primary_units = [b for b in q_blocks if b]
+    else:
+        primary_units = [p.strip() for p in re.split(r"\n\s*\n+", stripped) if p.strip()]
+
+    # 对仍超长的单个原子块按单行二次切分
+    atomic_units: list[str] = []
+    for unit in primary_units:
+        if len(unit) <= max_chars:
+            atomic_units.append(unit)
+            continue
+        buf: list[str] = []
+        buf_len = 0
+        for ln in unit.splitlines():
+            if len(ln) > max_chars:
+                if buf:
+                    atomic_units.append("\n".join(buf))
+                    buf = []
+                    buf_len = 0
+                for st in range(0, len(ln), max_chars):
+                    atomic_units.append(ln[st : st + max_chars])
+                continue
+            if buf and buf_len + len(ln) + 1 > max_chars:
+                atomic_units.append("\n".join(buf))
+                buf = [ln]
+                buf_len = len(ln)
+            else:
+                buf.append(ln)
+                buf_len += len(ln) + (1 if buf_len > 0 else 0)
+        if buf:
+            atomic_units.append("\n".join(buf))
+
+    chunks: list[str] = []
+    cur: list[str] = []
+    cur_len = 0
+    for unit in atomic_units:
+        if cur and cur_len + len(unit) + 2 > max_chars:
+            chunks.append("\n\n".join(cur))
+            cur = [unit]
+            cur_len = len(unit)
+        else:
+            cur.append(unit)
+            cur_len += len(unit) + (2 if cur_len > 0 else 0)
+    if cur:
+        chunks.append("\n\n".join(cur))
+    return chunks or [stripped[:max_chars]]
+
+
+async def extract_answer_entries_with_llm(
+    text: str,
+    *,
+    default_chapter: str | None = None,
+    heading_map: HeadingClassification | None = None,
+    on_progress: Callable[[int, int, int], Awaitable[None]] | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
+) -> tuple[list[AnswerEntry], list[str]]:
+    """使用轻量 fast LLM 按白名单 SectionSpan 并发结构化提取答案本（与题本拆题对称）。
+
+    - LLM 不可用 / mock / 全块失败时，整篇无缝降级到确定性规则 `extract_answer_entries`；
+    - 仅部分块失败时，失败块局部降级 `_extract_answer_entries_from_span_text` 保留三元组元数据；
+    - LLM 合法返回 `[]` 表示当前块无答案（如纯目录/速查块），不触发降级。
+    """
+    if not text or not text.strip():
+        return [], []
+
+    spans = extract_section_spans(text, heading_map=heading_map)
+    if not spans:
+        return [], []
+
+    work_items: list[tuple[SectionSpan, str]] = []
+    for sp in spans:
+        for ch_text in _split_answer_span_chunks(sp.text, max_chars=ANSWER_LLM_CHUNK_MAX_CHARS):
+            if ch_text.strip():
+                work_items.append((sp, ch_text))
+    if not work_items:
+        return [], []
+
+    try:
+        client = get_llm_client("fast")
+        if (
+            getattr(client, "provider_name", None) == "mock"
+            or client.__class__.__name__.startswith("Mock")
+        ):
+            return (
+                extract_answer_entries(text, default_chapter=default_chapter, heading_map=heading_map),
+                ["llm_answer_parser_unavailable_fallback_to_rules"],
+            )
+    except Exception:
+        return (
+            extract_answer_entries(text, default_chapter=default_chapter, heading_map=heading_map),
+            ["llm_answer_parser_unavailable_fallback_to_rules"],
+        )
+
+    total_chunks = len(work_items)
+    semaphore = asyncio.Semaphore(max(1, ANSWER_LLM_CHUNK_CONCURRENCY))
+    state_lock = asyncio.Lock()
+    progress_lock = asyncio.Lock()
+    last_progress_ts = 0.0
+
+    chunk_results: dict[int, list[AnswerEntry]] = {}
+    failed_indices: list[int] = []
+    llm_succeeded_chunks = 0
+    completed_chunks = 0
+    extracted_total = 0
+
+    def _check_cancel() -> None:
+        if is_cancelled is not None and is_cancelled():
+            raise ImportJobCancelledError("Answer extraction job was cancelled.")
+
+    async def _emit_progress(done_c: int, total_c: int, count_c: int, *, force: bool = False) -> None:
+        nonlocal last_progress_ts
+        if on_progress is None:
+            return
+        async with progress_lock:
+            now = time.monotonic()
+            if force or done_c == 1 or done_c >= total_c or (now - last_progress_ts) >= 1.5:
+                last_progress_ts = now
+                await on_progress(done_c, total_c, count_c)
+
+    async def _process_chunk(idx: int, span: SectionSpan, chunk_text: str) -> None:
+        nonlocal llm_succeeded_chunks, completed_chunks, extracted_total
+        async with semaphore:
+            _check_cancel()
+            last_exc: Exception | None = None
+            parsed_list: list[dict[str, Any]] | None = None
+
+            for attempt in range(max(1, ANSWER_LLM_CHUNK_MAX_ATTEMPTS)):
+                _check_cancel()
+                try:
+                    raw, _ = await asyncio.wait_for(
+                        client.chat(_ANSWER_EXTRACT_LLM_PROMPT, chunk_text, temperature=0.0),
+                        timeout=ANSWER_LLM_CHUNK_TIMEOUT_SECONDS,
+                    )
+                    parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+                    if isinstance(parsed, dict):
+                        for key in ("answers", "items", "entries", "results"):
+                            if isinstance(parsed.get(key), list):
+                                parsed = parsed[key]
+                                break
+                    if isinstance(parsed, list):
+                        parsed_list = [it for it in parsed if isinstance(it, dict)]
+                    else:
+                        raise ValueError("LLM answer response is not a JSON array")
+                    last_exc = None
+                    break
+                except ImportJobCancelledError:
+                    raise
+                except Exception as exc:
+                    last_exc = exc
+                    logger.warning(
+                        "LLM answer chunk %d/%d attempt %d failed (%s)",
+                        idx + 1,
+                        total_chunks,
+                        attempt + 1,
+                        type(exc).__name__,
+                    )
+                    if attempt + 1 < ANSWER_LLM_CHUNK_MAX_ATTEMPTS:
+                        delay = ANSWER_LLM_RETRY_BASE_SECONDS * (2**attempt)
+                        if delay > 0:
+                            await asyncio.sleep(delay)
+
+            _check_cancel()
+            span_chapter = span.chapter_title or default_chapter
+            span_ch_key = normalize_chapter_key(span_chapter or "")
+            span_sec_type = normalize_section_type(span.section_type) or None
+            span_sub_group = span.sub_group
+
+            built_entries: list[AnswerEntry] = []
+            if last_exc is None and parsed_list is not None:
+                for item in parsed_list:
+                    qno = normalize_question_no(str(item.get("question_no") or ""))
+                    if not qno:
+                        continue
+                    raw_ans = str(item.get("answer") or "").strip()
+                    raw_exp = str(item.get("explanation") or "").strip() if item.get("explanation") is not None else ""
+                    if not raw_ans and raw_exp:
+                        raw_ans = "见解析"
+                    if not raw_ans:
+                        continue
+                    built_entries.append(
                         AnswerEntry(
                             chapter_hint=span_chapter,
                             chapter_key=span_ch_key,
-                            question_no=normalize_question_no(num),
-                            answer=ans_val.strip(),
-                            explanation=None,
+                            question_no=qno,
+                            answer=raw_ans[:2000],
+                            explanation=raw_exp[:5000] if raw_exp else None,
                             section_type=span_sec_type,
                             sub_group=span_sub_group,
                         )
                     )
-                continue
 
-            m = _QUESTION_NO_PREFIX_RE.match(stripped)
-            if m:
-                qno = ""
-                for g in m.groups()[:5]:
-                    if g:
-                        qno = normalize_question_no(g)
-                        break
-                rest = (m.group(6) or "").strip()
-                if qno:
-                    _flush()
-                    current_no = qno
-                    if rest:
-                        current_lines.append(rest)
-                    continue
+            async with state_lock:
+                if last_exc is None and parsed_list is not None:
+                    llm_succeeded_chunks += 1
+                    chunk_results[idx] = built_entries
+                    extracted_total += len(built_entries)
+                else:
+                    failed_indices.append(idx)
+                completed_chunks += 1
+                snap_done = completed_chunks
+                snap_total = extracted_total
 
-            if current_no is not None:
-                current_lines.append(stripped)
+            await _emit_progress(snap_done, total_chunks, snap_total)
 
-        _flush()
-    return _dedupe_quick_and_detailed_entries(entries)
+    tasks = [
+        asyncio.create_task(_process_chunk(i, sp, ch_txt))
+        for i, (sp, ch_txt) in enumerate(work_items)
+    ]
+    try:
+        await asyncio.gather(*tasks)
+    except ImportJobCancelledError:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+    warnings: list[str] = []
+    if llm_succeeded_chunks == 0:
+        # 全部块均失败时放弃切块结果，整篇回退规则提取避免跨块腰斩
+        return (
+            extract_answer_entries(text, default_chapter=default_chapter, heading_map=heading_map),
+            ["llm_answer_parser_unavailable_fallback_to_rules"],
+        )
+
+    if failed_indices:
+        for idx in sorted(failed_indices):
+            sp, ch_txt = work_items[idx]
+            chunk_results[idx] = _extract_answer_entries_from_span_text(
+                ch_txt,
+                chapter_hint=sp.chapter_title or default_chapter,
+                section_type=sp.section_type,
+                sub_group=sp.sub_group,
+            )
+        warnings.append(f"llm_answer_chunk_fallback_to_rules ({len(failed_indices)}/{total_chunks})")
+
+    ordered_entries: list[AnswerEntry] = []
+    for idx in range(total_chunks):
+        ordered_entries.extend(chunk_results.get(idx, []))
+
+    return _dedupe_quick_and_detailed_entries(ordered_entries), warnings
 
 
 def _sub_group_compatible(prob_sg: str | None, ans_sg: str | None) -> bool:

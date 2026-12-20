@@ -133,7 +133,7 @@ async def test_llm_chunk_retry_partial_fallback_and_order_preservation(monkeypat
     class _FlakyChunkClient:
         provider_name = "deepseek"
 
-        async def chat(self, system_prompt: str, user_message: str) -> tuple[str, dict]:
+        async def chat(self, system_prompt: str, user_message: str, **_kwargs) -> tuple[str, dict]:
             if "CHUNK_ONE" in user_message:
                 attempts_by_chunk["c1"] = attempts_by_chunk.get("c1", 0) + 1
                 if attempts_by_chunk["c1"] == 1:
@@ -186,7 +186,7 @@ async def test_llm_all_chunks_failed_raises_unavailable_instead_of_faking_llm(mo
     class _AlwaysFailClient:
         provider_name = "deepseek"
 
-        async def chat(self, system_prompt: str, user_message: str) -> tuple[str, dict]:
+        async def chat(self, system_prompt: str, user_message: str, **_kwargs) -> tuple[str, dict]:
             raise asyncio.TimeoutError("always timeout")
 
     monkeypatch.setattr(importer, "get_llm_client", lambda: _AlwaysFailClient())
@@ -215,7 +215,7 @@ async def test_async_import_job_lifecycle_and_confirm_reuse(api, monkeypatch):
     class _GoodClient:
         provider_name = "deepseek"
 
-        async def chat(self, system_prompt: str, user_message: str) -> tuple[str, dict]:
+        async def chat(self, system_prompt: str, user_message: str, **_kwargs) -> tuple[str, dict]:
             return json.dumps(
                 [
                     {
@@ -295,7 +295,7 @@ async def test_async_import_job_cancel_and_orphan_detection(api, monkeypatch):
     class _SlowClient:
         provider_name = "deepseek"
 
-        async def chat(self, system_prompt: str, user_message: str) -> tuple[str, dict]:
+        async def chat(self, system_prompt: str, user_message: str, **_kwargs) -> tuple[str, dict]:
             await gate.wait()
             return "[]", {}
 

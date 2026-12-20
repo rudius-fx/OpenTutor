@@ -436,7 +436,7 @@ async def test_llm_empty_array_skips_non_question_text_without_rule_fallback(api
     class _FakeEmptyLLM:
         provider_name = "deepseek"
 
-        async def chat(self, system_prompt: str, user_prompt: str):
+        async def chat(self, system_prompt: str, user_prompt: str, **_kwargs):
             return "[]", {}
 
     monkeypatch.setattr(practice_importer, "get_llm_client", lambda *a, **kw: _FakeEmptyLLM())
@@ -461,7 +461,7 @@ async def test_llm_empty_array_skips_non_question_text_without_rule_fallback(api
     class _FakeGarbledLLM:
         provider_name = "deepseek"
 
-        async def chat(self, system_prompt: str, user_prompt: str):
+        async def chat(self, system_prompt: str, user_prompt: str, **_kwargs):
             return "not valid json at all", {}
 
     monkeypatch.setattr(practice_importer, "get_llm_client", lambda *a, **kw: _FakeGarbledLLM())
@@ -807,3 +807,108 @@ async def test_v0320_llm_heading_classifier_whitelist_and_quick_answer_dedupe(mo
 
     monkeypatch.setattr(llm_router, "get_llm_client", lambda *a, **kw: _BrokenLLM())
     assert await ca.classify_headings_with_llm(raw_headings) is None
+
+
+@pytest.mark.asyncio
+async def test_v0330_llm_answer_extraction_calculation_and_fallback(monkeypatch):
+    from services.import_center import qa_matcher as qm
+    from services.practice import importer as practice_importer
+
+    monkeypatch.setattr(qm, "ANSWER_LLM_RETRY_BASE_SECONDS", 0.0)
+    monkeypatch.setattr(qm, "ANSWER_LLM_CHUNK_MAX_ATTEMPTS", 2)
+
+    calc_answer_md = (
+        "## 第二节 极限\n"
+        "## 刷基础\n"
+        "## 计算题\n"
+        "1.【精析】 原式 $= \\lim_{x\\to 2}\\frac{x(x-2)}{x-2} = 2.$\n"
+        "3.【精析】 原式 $= \\frac{1}{2}.$ 4.【精析】 原式 $= \\frac{1}{4}.$\n\n"
+        "## 刷拔高\n"
+        "## 单项选择题\n"
+        "1. [答案] C\n"
+        "【精析】拔高第1题精析。\n"
+    )
+
+    seen_temps: list[float | None] = []
+
+    class _FakeAnswerLLM:
+        provider_name = "deepseek"
+
+        async def chat(self, system_prompt: str, user_prompt: str, temperature=None, **_kwargs):
+            seen_temps.append(temperature)
+            if "原式" in user_prompt:
+                return (
+                    json.dumps(
+                        [
+                            {"question_no": "1", "answer": "2", "explanation": "原式 = 2."},
+                            {"question_no": "3", "answer": "$\\frac{1}{2}$", "explanation": "原式 = 1/2."},
+                            {"question_no": "4", "answer": "$\\frac{1}{4}$", "explanation": "原式 = 1/4."},
+                        ],
+                        ensure_ascii=False,
+                    ),
+                    {},
+                )
+            # 模拟第 2 块（刷拔高·单选）失败，验证局部降级完整保留 sub_group="advanced" 与 section_type="mc"
+            raise RuntimeError("chunk 2 transient failure")
+
+    monkeypatch.setattr(qm, "get_llm_client", lambda *a, **kw: _FakeAnswerLLM())
+    entries, warns = await qm.extract_answer_entries_with_llm(calc_answer_md)
+    assert seen_temps and all(t == 0.0 for t in seen_temps)
+    assert len(entries) == 4
+    # 计算题 1/3/4 经 LLM 精准拆出（无 [答案] 标签 + 同行拼多题均成功）
+    by_no = {(e.sub_group, e.section_type, e.question_no): e for e in entries}
+    assert by_no[("basic", "calculation", "1")].answer == "2"
+    assert by_no[("basic", "calculation", "3")].answer == "$\\frac{1}{2}$"
+    assert by_no[("basic", "calculation", "4")].answer == "$\\frac{1}{4}$"
+    # 失败块局部降级后仍完整保留 sub_group="advanced" 与 section_type="mc"，且仅产生 1 条汇总告警
+    assert by_no[("advanced", "mc", "1")].answer == "C"
+    assert len(warns) == 1 and warns[0].startswith("llm_answer_chunk_fallback_to_rules")
+
+    # 端到端计算题匹配
+    probs = [
+        {"chapter_hint": "第二节 极限", "sub_group": "basic", "section_type": "calculation", "question_type": "calculation", "question_no": "1", "question": "求极限1", "options": None, "correct_answer": None, "explanation": None},
+        {"chapter_hint": "第二节 极限", "sub_group": "basic", "section_type": "calculation", "question_type": "calculation", "question_no": "3", "question": "求极限3", "options": None, "correct_answer": None, "explanation": None},
+        {"chapter_hint": "第二节 极限", "sub_group": "basic", "section_type": "calculation", "question_type": "calculation", "question_no": "4", "question": "求极限4", "options": None, "correct_answer": None, "explanation": None},
+    ]
+    merged, report, _ = qm.match_questions_with_answers(probs, entries, prefer_external_answers=True)
+    assert report["matched_count"] == 3
+    assert merged[0]["correct_answer"] == "2"
+    assert merged[1]["correct_answer"] == "$\\frac{1}{2}$"
+    assert merged[2]["correct_answer"] == "$\\frac{1}{4}$"
+
+    # 全块失败时整篇降级且仅 1 条告警
+    class _AlwaysFailAnswerLLM:
+        provider_name = "deepseek"
+
+        async def chat(self, *a, **kw):
+            raise RuntimeError("down")
+
+    monkeypatch.setattr(qm, "get_llm_client", lambda *a, **kw: _AlwaysFailAnswerLLM())
+    fb_entries, fb_warns = await qm.extract_answer_entries_with_llm(calc_answer_md)
+    assert fb_warns == ["llm_answer_parser_unavailable_fallback_to_rules"]
+    assert any(e.question_no == "1" and e.answer == "C" for e in fb_entries)
+
+    # 合法返回 [] 不触发降级
+    class _EmptyAnswerLLM:
+        provider_name = "deepseek"
+
+        async def chat(self, *a, **kw):
+            return "[]", {}
+
+    monkeypatch.setattr(qm, "get_llm_client", lambda *a, **kw: _EmptyAnswerLLM())
+    empty_entries, empty_warns = await qm.extract_answer_entries_with_llm(calc_answer_md)
+    assert empty_entries == [] and empty_warns == []
+
+    # 验证 importer.py 拆题透传 temperature=0.0
+    imp_temps: list[float | None] = []
+
+    class _CaptureTempImporterLLM:
+        provider_name = "deepseek"
+
+        async def chat(self, system_prompt: str, user_prompt: str, temperature=None, **_kwargs):
+            imp_temps.append(temperature)
+            return json.dumps([{"question_no": "1", "question": "1+1=?", "question_type": "short_answer", "correct_answer": "2"}]), {}
+
+    monkeypatch.setattr(practice_importer, "get_llm_client", lambda *a, **kw: _CaptureTempImporterLLM())
+    items = await practice_importer._parse_text_with_llm_fallback("1. 1+1=?")
+    assert len(items) == 1 and imp_temps == [0.0]

@@ -48,6 +48,7 @@ from services.import_center.mineru_client import (
 from services.import_center.qa_matcher import (
     AnswerEntry,
     extract_answer_entries,
+    extract_answer_entries_with_llm,
     extract_question_no_from_text,
     match_questions_with_answers,
     normalize_section_type,
@@ -581,7 +582,27 @@ async def _run_unified_import_job(
             file_answer_count = 0
 
             if extract_answers and ans_text:
-                ans_entries = extract_answer_entries(ans_text, heading_map=heading_map)
+                if use_llm_parser:
+                    async def _on_ans_progress(
+                        done_c: int,
+                        tot_c: int,
+                        cnt_c: int,
+                        _fname: str = filename,
+                    ) -> None:
+                        await _progress(
+                            f"结构化提取答案：{_fname}（分块 {done_c}/{tot_c}，已提取 {cnt_c} 条）",
+                            completed_steps,
+                        )
+
+                    ans_entries, ans_warns = await extract_answer_entries_with_llm(
+                        ans_text,
+                        heading_map=heading_map,
+                        on_progress=_on_ans_progress,
+                        is_cancelled=_is_cancelled,
+                    )
+                    warnings.extend(ans_warns)
+                else:
+                    ans_entries = extract_answer_entries(ans_text, heading_map=heading_map)
                 all_answers.extend(ans_entries)
                 file_answer_count = len(ans_entries)
 
