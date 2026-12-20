@@ -761,7 +761,7 @@ async def _parse_text_with_llm_fallback(
                 _check_cancel()
                 try:
                     raw, _ = await asyncio.wait_for(
-                        client.chat(_LLM_SPLIT_PROMPT, chunk),
+                        client.chat(_LLM_SPLIT_PROMPT, chunk, temperature=0.0),
                         timeout=LLM_CHUNK_TIMEOUT_SECONDS,
                     )
                     parsed = parse_llm_json(raw) if isinstance(raw, str) else None
