@@ -69,6 +69,11 @@ class Settings(BaseSettings):
     max_upload_size_mb: int = 50
     scrape_fixture_dir: str = ""
 
+    # MinerU Open API v4 (高精度扫描件 PDF → Markdown/LaTeX)
+    mineru_api_token: str = ""
+    mineru_api_base: str = "https://mineru.net/api/v4"
+    mineru_model_version: str = "vlm"  # vlm | pipeline
+
     # Embedding
     embedding_mode: str = "auto"  # auto | eager | skip
     # auto  = use fast provider if available, skip if only slow local provider

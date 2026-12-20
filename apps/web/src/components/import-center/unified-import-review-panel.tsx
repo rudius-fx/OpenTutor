@@ -65,6 +65,15 @@ export function UnifiedImportReviewPanel({
             {t("importCenter.summaryFlashcards").replace("{count}", String(job.flashcard_count))}
           </Badge>
         ) : null}
+        {job.sources_summary.some((s) => s.parser_engine === "mineru") ? (
+          <Badge variant="outline" className="border-emerald-500/40 text-emerald-700 dark:text-emerald-300">
+            MinerU
+          </Badge>
+        ) : job.sources_summary.some((s) => s.parser_engine === "vlm_markdown") ? (
+          <Badge variant="outline" className="text-muted-foreground">
+            VLM Markdown
+          </Badge>
+        ) : null}
       </div>
 
       {/* 章节目录对齐预览 */}
@@ -88,6 +97,14 @@ export function UnifiedImportReviewPanel({
 
           {applyChapters ? (
             <>
+              {chapterPlan.new_count > 15 ? (
+                <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                  {t("importCenter.tooManyNewChaptersHint").replace(
+                    "{count}",
+                    String(chapterPlan.new_count),
+                  )}
+                </p>
+              ) : null}
               <div className="flex flex-wrap items-center gap-4 text-[11px] text-muted-foreground">
                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                   <input

@@ -33,13 +33,19 @@ from services.import_center.chapter_alignment import (
     build_chapter_alignment_plan,
     deduplicate_file_chapters,
     extract_chapters_from_text,
+    extract_section_spans,
     normalize_chapter_key,
+)
+from services.import_center.mineru_client import (
+    is_mineru_configured,
+    parse_pdf_via_mineru,
 )
 from services.import_center.qa_matcher import (
     AnswerEntry,
     extract_answer_entries,
     extract_question_no_from_text,
     match_questions_with_answers,
+    normalize_section_type,
     verify_qa_matches_sampled,
 )
 from services.practice.importer import (
@@ -51,8 +57,7 @@ from services.practice.importer import (
 )
 from services.practice.input_parsers import (
     apkg_cards_to_flashcards,
-    extract_answers_from_image,
-    extract_problems_from_image,
+    extract_markdown_from_image,
     parse_apkg_bytes,
 )
 from services.practice.source_policy import register_course_source_label
@@ -131,11 +136,17 @@ def _detect_auto_role(filename: str, text: str) -> Literal["questions", "answers
 
 
 def _split_mixed_text(text: str) -> tuple[str, str]:
-    """将混合文档拆分为（正文/题目部分，独立参考答案部分）。"""
-    m = _ANSWER_SECTION_RE.search(text)
-    if not m:
-        return text, ""
-    return text[: m.start()].strip(), text[m.start() :].strip()
+    """将混合文档拆分为（正文/题目部分，独立参考答案部分），带后半段 + 有效答案条数防误切保护。"""
+    if not text:
+        return "", ""
+    min_pos = int(len(text) * 0.4)
+    for m in _ANSWER_SECTION_RE.finditer(text):
+        if m.start() < min_pos:
+            continue
+        tail = text[m.start() :].strip()
+        if len(extract_answer_entries(tail)) >= 2:
+            return text[: m.start()].strip(), tail
+    return text, ""
 
 
 def _strip_chapter_heading_lines(text: str, chapters: list[Any]) -> str:
@@ -268,21 +279,22 @@ def _serialize_unified_job(asset: GeneratedAsset) -> dict[str, Any]:
     }
 
 
-async def _extract_scanned_pdf_items(
+async def _extract_scanned_pdf_markdown(
     file_path: Path,
     filename: str,
     page_start: int,
     page_end: int,
     is_cancelled,
     on_page_progress=None,
-) -> tuple[list[dict[str, Any]], list[str]]:
+) -> tuple[str, list[str]]:
+    """未配置 MinerU 时的兜底通道：并发 2 逐页 VLM 转纯 Markdown 并按页序拼接为整本连续文本。"""
     sem = asyncio.Semaphore(2)
-    page_items: dict[int, list[dict[str, Any]]] = {}
+    page_md: dict[int, str] = {}
     warnings: list[str] = []
     total_pages = page_end - page_start + 1
     completed_pages = 0
 
-    async def _ocr_one(pnum: int) -> None:
+    async def _ocr_md_one(pnum: int) -> None:
         nonlocal completed_pages
         async with sem:
             if is_cancelled():
@@ -298,12 +310,13 @@ async def _extract_scanned_pdf_items(
                     "media_type": "image/jpeg",
                 }
                 del jpeg_bytes
-                items = await extract_problems_from_image(
+                md = await extract_markdown_from_image(
                     payload,
                     filename=f"{filename}#p{pnum}",
                     is_cancelled=is_cancelled,
                 )
-                page_items[pnum] = items
+                if md.strip():
+                    page_md[pnum] = md.strip()
             except ImportJobCancelledError:
                 raise
             except AppError as exc:
@@ -317,103 +330,9 @@ async def _extract_scanned_pdf_items(
                 if on_page_progress is not None:
                     await on_page_progress(completed_pages, total_pages)
 
-    await asyncio.gather(*[_ocr_one(pnum) for pnum in range(page_start, page_end + 1)])
-    merged: list[dict[str, Any]] = []
-    for pnum in range(page_start, page_end + 1):
-        merged.extend(page_items.get(pnum, []))
-    return merged, warnings
-
-
-async def _extract_scanned_pdf_answers(
-    file_path: Path,
-    filename: str,
-    page_start: int,
-    page_end: int,
-    is_cancelled,
-    on_page_progress=None,
-) -> tuple[list[AnswerEntry], list[str]]:
-    """对扫描件答案本 PDF 逐页调用专用答案 VLM 提取器，绝不当作残缺题目入库。"""
-    from services.import_center.qa_matcher import normalize_question_no
-
-    sem = asyncio.Semaphore(2)
-    page_entries: dict[int, list[AnswerEntry]] = {}
-    warnings: list[str] = []
-    total_pages = page_end - page_start + 1
-    completed_pages = 0
-
-    async def _ocr_ans_one(pnum: int) -> None:
-        nonlocal completed_pages
-        async with sem:
-            if is_cancelled():
-                raise ImportJobCancelledError("Unified import job cancelled.")
-            try:
-                jpeg_bytes = await asyncio.to_thread(
-                    render_pdf_single_page_to_jpeg,
-                    file_path,
-                    pnum,
-                )
-                payload = {
-                    "data": base64.b64encode(jpeg_bytes).decode("ascii"),
-                    "media_type": "image/jpeg",
-                }
-                del jpeg_bytes
-                raw_rows = await extract_answers_from_image(
-                    payload,
-                    filename=f"{filename}#p{pnum}",
-                    is_cancelled=is_cancelled,
-                )
-                entries: list[AnswerEntry] = []
-                for row in raw_rows:
-                    qno = normalize_question_no(str(row.get("question_no") or ""))
-                    ans = str(row.get("answer") or "").strip()
-                    exp = str(row.get("explanation") or "").strip() or None
-                    ch = str(row.get("chapter_hint") or "").strip() or None
-                    if not qno or (not ans and not exp):
-                        continue
-                    entries.append(
-                        AnswerEntry(
-                            chapter_hint=ch,
-                            chapter_key=normalize_chapter_key(ch or ""),
-                            question_no=qno,
-                            answer=(ans or (exp[:300] if exp else ""))[:2000],
-                            explanation=exp[:5000] if exp else None,
-                        )
-                    )
-                page_entries[pnum] = entries
-            except ImportJobCancelledError:
-                raise
-            except AppError as exc:
-                if "does not support image" in exc.message.lower() or "requires a real vision" in exc.message.lower():
-                    raise
-                warnings.append(f"{filename} 第 {pnum} 页答案识图失败：{exc.message}")
-            except Exception as exc:
-                warnings.append(f"{filename} 第 {pnum} 页答案识图异常：{type(exc).__name__}")
-            finally:
-                completed_pages += 1
-                if on_page_progress is not None:
-                    await on_page_progress(completed_pages, total_pages)
-
-    await asyncio.gather(*[_ocr_ans_one(pnum) for pnum in range(page_start, page_end + 1)])
-    merged: list[AnswerEntry] = []
-    last_chapter: str | None = None
-    for pnum in range(page_start, page_end + 1):
-        for ent in page_entries.get(pnum, []):
-            if ent.chapter_hint:
-                last_chapter = ent.chapter_hint
-                merged.append(ent)
-            elif last_chapter:
-                merged.append(
-                    AnswerEntry(
-                        chapter_hint=last_chapter,
-                        chapter_key=normalize_chapter_key(last_chapter),
-                        question_no=ent.question_no,
-                        answer=ent.answer,
-                        explanation=ent.explanation,
-                    )
-                )
-            else:
-                merged.append(ent)
-    return merged, warnings
+    await asyncio.gather(*[_ocr_md_one(pnum) for pnum in range(page_start, page_end + 1)])
+    parts = [page_md[p] for p in range(page_start, page_end + 1) if p in page_md]
+    return "\n\n".join(parts), warnings
 
 
 async def _run_unified_import_job(
@@ -484,40 +403,41 @@ async def _run_unified_import_job(
 
             raw_text = ""
             direct_items: list[dict[str, Any]] | None = None
-            scanned_answer_entries: list[AnswerEntry] | None = None
             image_payload: dict[str, str] | None = None
+            parser_engine: Literal["mineru", "vlm_markdown", "text"] = "text"
 
             if ext == ".pdf":
                 if src["use_vision_ocr"]:
-                    is_scanned_answer_book = req_role == "answers" or (
-                        req_role == "auto" and _is_answer_filename(filename)
-                    )
-                    if is_scanned_answer_book:
-                        async def _on_ans_page(done_p: int, total_p: int, fname: str = filename) -> None:
-                            await _progress(f"VLM 答案识图：{fname}（{done_p}/{total_p} 页）", completed_steps)
+                    if is_mineru_configured():
+                        parser_engine = "mineru"
 
-                        scanned_answer_entries, ocr_warns = await _extract_scanned_pdf_answers(
+                        async def _on_mineru_progress(msg: str) -> None:
+                            await _progress(msg, completed_steps)
+
+                        raw_text = await parse_pdf_via_mineru(
                             file_path,
                             filename,
-                            src["page_start"],
-                            src["page_end"],
-                            _is_cancelled,
-                            on_page_progress=_on_ans_page,
+                            page_start=src["page_start"],
+                            page_end=src["page_end"],
+                            total_pages=src.get("total_pages"),
+                            is_ocr=True,
+                            on_progress=_on_mineru_progress,
+                            is_cancelled=_is_cancelled,
                         )
-                        warnings.extend(ocr_warns)
                     else:
-                        async def _on_page(done_p: int, total_p: int, fname: str = filename) -> None:
-                            await _progress(f"VLM 识图：{fname}（{done_p}/{total_p} 页）", completed_steps)
+                        parser_engine = "vlm_markdown"
 
-                        ocr_items, ocr_warns = await _extract_scanned_pdf_items(
+                        async def _on_md_page(done_p: int, total_p: int, fname: str = filename) -> None:
+                            await _progress(f"VLM 转写 Markdown：{fname}（{done_p}/{total_p} 页）", completed_steps)
+
+                        raw_text, ocr_warns = await _extract_scanned_pdf_markdown(
                             file_path,
                             filename,
                             src["page_start"],
                             src["page_end"],
                             _is_cancelled,
-                            on_page_progress=_on_page,
+                            on_page_progress=_on_md_page,
                         )
-                        direct_items = ocr_items
                         warnings.extend(ocr_warns)
                 else:
                     raw_text = await asyncio.to_thread(
@@ -548,25 +468,14 @@ async def _run_unified_import_job(
                 raise ImportJobCancelledError("Cancelled")
 
             effective_role = (
-                "answers"
-                if scanned_answer_entries is not None
-                else (
-                    req_role
-                    if req_role != "auto"
-                    else ("questions" if (direct_items is not None or image_payload is not None) else _detect_auto_role(filename, raw_text))
-                )
+                req_role
+                if req_role != "auto"
+                else ("questions" if (direct_items is not None or image_payload is not None) else _detect_auto_role(filename, raw_text))
             )
 
             chapters_in_file = extract_chapters_from_text(raw_text) if raw_text else []
-            vlm_chapter_titles: list[str] = []
-            if direct_items:
-                for it in direct_items:
-                    ch = str(it.get("chapter_hint") or "").strip()
-                    if ch:
-                        vlm_chapter_titles.append(ch)
-            if extract_outline and (chapters_in_file or vlm_chapter_titles):
+            if extract_outline and chapters_in_file:
                 all_chapter_titles.extend(deduplicate_file_chapters(chapters_in_file))
-                all_chapter_titles.extend(vlm_chapter_titles)
 
             prob_text = raw_text
             ans_text = ""
@@ -582,64 +491,99 @@ async def _run_unified_import_job(
             file_problem_count = 0
             file_answer_count = 0
 
-            if extract_answers and scanned_answer_entries is not None:
-                all_answers.extend(scanned_answer_entries)
-                file_answer_count = len(scanned_answer_entries)
-            elif extract_answers and ans_text:
+            if extract_answers and ans_text:
                 ans_entries = extract_answer_entries(ans_text)
                 all_answers.extend(ans_entries)
                 file_answer_count = len(ans_entries)
 
             if extract_problems and (direct_items or prob_text.strip() or image_payload):
-                clean_prob_text = (
-                    _strip_chapter_heading_lines(prob_text, chapters_in_file)
-                    if prob_text.strip()
-                    else ""
-                )
-                async with session_factory() as parse_db:
-                    dry_res = await import_practice_problems(
-                        parse_db,
-                        course_id=course_id,
-                        items=direct_items,
-                        raw_text=clean_prob_text if clean_prob_text.strip() else None,
-                        input_format="json" if direct_items else "auto",
-                        skip_duplicates=bool(options.get("skip_duplicates", True)),
-                        dry_run=True,
-                        check_coverage=False,
-                        use_llm_parser=use_llm_parser and (direct_items is None),
-                        # dry_run=True 下开启 allow_missing_answer（不会触发 LLM 补全），以便题答分离文件先保留无答案题目再交由 qa_matcher 匹配
-                        auto_complete_solutions=True,
-                        source_priority=str(options.get("source_priority") or "exercise"),
-                        source_label=options.get("source_label"),
-                        filename=filename,
-                        image_payload=image_payload,
-                        is_cancelled=_is_cancelled,
-                    )
-                warnings.extend(dry_res.warnings)
-                parsed_items = [dict(it) for it in dry_res.preview_items]
-                # 若来自 VLM direct_items，回填 VLM 提取的 question_no 与 chapter_hint 供跨文件匹配
-                if direct_items:
-                    for p_item in parsed_items:
-                        src_idx = int(p_item.get("index") or 0) - 1
-                        if 0 <= src_idx < len(direct_items):
-                            raw_src = direct_items[src_idx]
-                            if raw_src.get("question_no"):
-                                p_item["question_no"] = str(raw_src["question_no"]).strip()
-                            if raw_src.get("chapter_hint"):
-                                p_item["chapter_hint"] = str(raw_src["chapter_hint"]).strip()
-                tagged = _tag_problems_with_chapter_and_no(
-                    parsed_items,
-                    prob_text,
-                    chapters_in_file,
-                )
-                all_problems.extend(tagged)
-                file_problem_count = len(tagged)
+                if direct_items or image_payload:
+                    async with session_factory() as parse_db:
+                        dry_res = await import_practice_problems(
+                            parse_db,
+                            course_id=course_id,
+                            items=direct_items,
+                            raw_text=None,
+                            input_format="json" if direct_items else "auto",
+                            skip_duplicates=bool(options.get("skip_duplicates", True)),
+                            dry_run=True,
+                            check_coverage=False,
+                            use_llm_parser=use_llm_parser and (direct_items is None),
+                            auto_complete_solutions=True,
+                            source_priority=str(options.get("source_priority") or "exercise"),
+                            source_label=options.get("source_label"),
+                            filename=filename,
+                            image_payload=image_payload,
+                            is_cancelled=_is_cancelled,
+                        )
+                    warnings.extend(dry_res.warnings)
+                    parsed_items = [dict(it) for it in dry_res.preview_items]
+                    tagged = _tag_problems_with_chapter_and_no(parsed_items, prob_text, chapters_in_file)
+                    all_problems.extend(tagged)
+                    file_problem_count = len(tagged)
+                else:
+                    # Stage 2：按 (chapter_title, section_type, block_text) 语义块逐块解析，杜绝偏移漂移并实时心跳
+                    spans = extract_section_spans(prob_text)
+                    total_spans = len(spans)
+                    for span_idx, span in enumerate(spans, start=1):
+                        if _is_cancelled():
+                            raise ImportJobCancelledError("Cancelled")
+                        if not span.text.strip():
+                            continue
+
+                        async def _on_chunk_progress(
+                            done_c: int,
+                            tot_c: int,
+                            parsed_c: int,
+                            _failed_c: int,
+                            _s_idx: int = span_idx,
+                            _s_tot: int = total_spans,
+                            _fname: str = filename,
+                        ) -> None:
+                            await _progress(
+                                f"结构化拆题：{_fname}（区块 {_s_idx}/{_s_tot}，分块 {done_c}/{tot_c}）",
+                                completed_steps,
+                            )
+
+                        async with session_factory() as parse_db:
+                            dry_res = await import_practice_problems(
+                                parse_db,
+                                course_id=course_id,
+                                raw_text=span.text,
+                                input_format="auto",
+                                skip_duplicates=bool(options.get("skip_duplicates", True)),
+                                dry_run=True,
+                                check_coverage=False,
+                                use_llm_parser=use_llm_parser,
+                                auto_complete_solutions=True,
+                                source_priority=str(options.get("source_priority") or "exercise"),
+                                source_label=options.get("source_label"),
+                                filename=filename,
+                                on_progress=_on_chunk_progress,
+                                is_cancelled=_is_cancelled,
+                            )
+                        warnings.extend(dry_res.warnings)
+                        span_items = [dict(it) for it in dry_res.preview_items]
+                        tagged_span = _tag_problems_with_chapter_and_no(
+                            span_items,
+                            span.text,
+                            [],
+                            default_chapter=span.chapter_title,
+                        )
+                        for t_item in tagged_span:
+                            t_item["chapter_hint"] = span.chapter_title
+                            t_item["section_type"] = span.section_type or normalize_section_type(
+                                t_item.get("question_type")
+                            ) or None
+                        all_problems.extend(tagged_span)
+                        file_problem_count += len(tagged_span)
 
             sources_summary.append(
                 {
                     "source_id": src["source_id"],
                     "filename": filename,
                     "role": effective_role,
+                    "parser_engine": parser_engine,
                     "chapters_found": len(deduplicate_file_chapters(chapters_in_file)),
                     "problems_found": file_problem_count,
                     "answers_found": file_answer_count,
@@ -893,6 +837,7 @@ async def create_unified_import_job(
                 "role": spec.get("role") or "auto",
                 "page_start": p_start,
                 "page_end": p_end,
+                "total_pages": total_pages,
                 "max_pages": eff_max,
                 "use_vision_ocr": use_vision,
             }
@@ -1129,6 +1074,7 @@ async def apply_unified_import_job(
                     check_coverage=True,
                     use_llm_parser=False,
                     auto_complete_solutions=eff_auto_sol,
+                    allow_missing_answer_override=True,
                     source_priority=eff_priority,
                     source_label=eff_label,
                 )

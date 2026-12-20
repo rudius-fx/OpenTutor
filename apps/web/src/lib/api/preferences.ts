@@ -146,6 +146,9 @@ export interface LlmRuntimeConfig {
   model: string;
   llm_required: boolean;
   providers: LlmRuntimeProviderStatus[];
+  mineru_configured?: boolean;
+  mineru_masked_token?: string | null;
+  mineru_model_version?: string;
 }
 
 export interface LlmConnectionTestResult {
@@ -162,6 +165,8 @@ interface LlmRuntimeUpdateRequest {
   llm_required?: boolean;
   provider_keys?: Record<string, string>;
   base_url?: string;
+  mineru_api_token?: string;
+  mineru_model_version?: "vlm" | "pipeline";
 }
 
 interface LlmRuntimeConnectionTestRequest {

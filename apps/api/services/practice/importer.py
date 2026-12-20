@@ -577,7 +577,13 @@ def _parse_plain_text_items(raw_text: str) -> list[dict[str, Any]]:
         question_text = "\n".join(stem_lines).strip()
         if not question_text:
             continue
-        if not options and not answer and not qtype and len(blocks) == 1:
+        if (
+            not options
+            and not answer
+            and not qtype
+            and len(blocks) == 1
+            and not re.search(r"_{2,}|（[\s\u3000]*）|\([\s\u3000]*\)", question_text)
+        ):
             continue
         parsed.append(
             {
@@ -1031,6 +1037,7 @@ async def import_practice_problems(
     check_coverage: bool = True,
     use_llm_parser: bool = True,
     auto_complete_solutions: bool = True,
+    allow_missing_answer_override: bool = False,
     source_priority: str = "exercise",
     source_label: str | None = None,
     filename: str | None = None,
@@ -1161,7 +1168,7 @@ async def import_practice_problems(
     seen_batch_keys: set[str] = set()
 
     effective_default_node_id = content_node_id if assignment_mode == "fixed" else None
-    allow_missing_answer = bool(auto_complete_solutions)
+    allow_missing_answer = bool(auto_complete_solutions or allow_missing_answer_override)
 
     from services.practice.source_policy import normalize_source_label, normalize_source_priority
 
@@ -1295,7 +1302,11 @@ async def import_practice_problems(
     filled_answers_count = 0
     filled_explanations_count = 0
     for item in accepted:
-        if item.question_type in _OBJECTIVE_REQUIRED_ANSWER_TYPES and not (item.correct_answer or "").strip():
+        if (
+            not allow_missing_answer_override
+            and item.question_type in _OBJECTIVE_REQUIRED_ANSWER_TYPES
+            and not (item.correct_answer or "").strip()
+        ):
             failures.append(
                 ImportParseFailure(
                     index=item.index,
@@ -1338,6 +1349,8 @@ async def import_practice_problems(
             meta["core_concept"] = item.knowledge_points[0]
         if item.correct_answer:
             meta["answer_source"] = "provided" if item.answer_provided else "ai_generated"
+        elif allow_missing_answer_override:
+            meta["answer_source"] = "pending"
         if item.explanation:
             meta["explanation_source"] = "provided" if item.explanation_provided else "ai_cached"
 

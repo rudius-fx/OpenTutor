@@ -31,7 +31,11 @@ LLM_ENV_FIELDS = {
     "openrouter_api_key": "OPENROUTER_API_KEY",
     "gemini_api_key": "GEMINI_API_KEY",
     "groq_api_key": "GROQ_API_KEY",
+    "mineru_api_token": "MINERU_API_TOKEN",
+    "mineru_model_version": "MINERU_MODEL_VERSION",
 }
+
+MINERU_VALID_MODELS = frozenset({"vlm", "pipeline"})
 
 PROVIDER_KEY_FIELDS = {
     "openai": "openai_api_key",
@@ -179,11 +183,27 @@ def get_llm_runtime_config() -> dict[str, Any]:
             }
         )
 
+    raw_mineru = str(
+        env_values.get("MINERU_API_TOKEN", "")
+        or getattr(settings, "mineru_api_token", "")
+        or ""
+    ).strip()
+    mineru_ver = str(
+        env_values.get("MINERU_MODEL_VERSION", "")
+        or getattr(settings, "mineru_model_version", "vlm")
+        or "vlm"
+    ).strip().lower()
+    if mineru_ver not in MINERU_VALID_MODELS:
+        mineru_ver = "vlm"
+
     return {
         "provider": settings.llm_provider,
         "model": settings.llm_model,
         "llm_required": settings.llm_required,
         "providers": providers,
+        "mineru_configured": bool(raw_mineru),
+        "mineru_masked_token": _mask_secret(raw_mineru),
+        "mineru_model_version": mineru_ver,
     }
 
 
@@ -271,6 +291,24 @@ def update_llm_runtime_config(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         updates[field] = _reject_single_line(str(secret).strip(), field)
 
+    llm_changed = bool(updates) or base_url_update is not None
+
+    if "mineru_api_token" in payload and payload["mineru_api_token"] is not None:
+        raw_token = _reject_single_line(str(payload["mineru_api_token"]).strip(), "mineru_api_token")
+        # 防止前端误将脱敏掩码 "********" 回传覆盖真实 Token
+        if raw_token != _CONFIGURED_KEY_MASK:
+            updates["mineru_api_token"] = raw_token
+
+    if "mineru_model_version" in payload and payload["mineru_model_version"] is not None:
+        ver = _reject_single_line(
+            str(payload["mineru_model_version"]).strip().lower(), "mineru_model_version"
+        )
+        if ver not in MINERU_VALID_MODELS:
+            from libs.exceptions import ValidationError
+
+            raise ValidationError("mineru_model_version must be 'vlm' or 'pipeline'.")
+        updates["mineru_model_version"] = ver
+
     env_path.touch(exist_ok=True)
     if base_url_update is not None:
         env_key, attr_field, base_url = base_url_update
@@ -287,7 +325,8 @@ def update_llm_runtime_config(payload: dict[str, Any]) -> dict[str, Any]:
             _set_env_key(env_path, env_name, serialized)
         _apply_runtime_setting(field, value)
 
-    _refresh_llm_registry()
+    if llm_changed:
+        _refresh_llm_registry()
     return get_llm_runtime_config()
 
 

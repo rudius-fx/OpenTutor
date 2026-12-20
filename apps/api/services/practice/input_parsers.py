@@ -78,6 +78,17 @@ Strict rules:
 7. Preserve the original language of the image. Output ONLY a valid JSON array of objects with keys:
    question_no, chapter_hint, question_type, question, options, correct_answer, explanation, knowledge_points, difficulty_layer."""
 
+_VLM_MARKDOWN_PROMPT = """You are a high-precision OCR-to-Markdown transcriber reading a scanned study/workbook page.
+
+Strict rules:
+1. Transcribe the visible main content faithfully into clean Markdown in reading order.
+2. Remove running page headers, page numbers, watermarks, and footers.
+3. Math & LaTeX formatting (CRITICAL):
+   - Wrap EVERY inline mathematical expression in `$...$` (e.g. `$\\int \\cot x\\,dx$`) and display equations in `$$...$$`.
+   - NEVER output raw bare LaTeX commands outside `$...$`.
+4. Preserve visible chapter headings (`#` / `##`), question section headings (e.g. `一、单项选择题`), question numbers, options (`A.`, `B.`, ...), and answers/solutions verbatim.
+5. Do NOT invent missing content or convert into JSON. Output ONLY clean Markdown text."""
+
 _VLM_ANSWER_EXTRACT_PROMPT = """You are a precise answer-key extractor reading a scanned answer/solution page.
 
 Strict rules:
@@ -656,3 +667,56 @@ async def extract_answers_from_image(
     if not isinstance(parsed, list):
         return []
     return [item for item in parsed if isinstance(item, dict)]
+
+
+async def extract_markdown_from_image(
+    image_payload: dict[str, str],
+    *,
+    filename: str | None = None,
+    timeout_seconds: float = 120.0,
+    is_cancelled: Callable[[], bool] | None = None,
+) -> str:
+    """通过多模态 VLM 将单页扫描件高保真转写为干净 Markdown + 标准 LaTeX（未配置 MinerU 时的兜底通道）。"""
+    try:
+        client = get_llm_client()
+    except Exception as exc:
+        raise LLMUnavailableError("Image OCR requires a configured vision LLM provider.") from exc
+    if getattr(client, "provider_name", None) == "mock":
+        raise LLMUnavailableError("Image OCR requires a real vision LLM provider.")
+
+    if is_cancelled is not None and is_cancelled():
+        from services.practice.importer import ImportJobCancelledError
+
+        raise ImportJobCancelledError("Import parsing job was cancelled.")
+
+    user_msg = (
+        f"Transcribe the attached scanned page"
+        f"{f' ({filename})' if filename else ''} into clean Markdown with standard LaTeX math."
+    )
+
+    try:
+        raw, _ = await asyncio.wait_for(
+            client.chat(
+                _VLM_MARKDOWN_PROMPT,
+                user_msg,
+                images=[image_payload],
+                temperature=0.0,
+            ),
+            timeout=timeout_seconds,
+        )
+    except asyncio.TimeoutError as exc:
+        raise LLMUnavailableError("Vision LLM OCR timed out.") from exc
+    except LLMUnavailableError:
+        raise
+    except Exception as exc:
+        if _is_vision_unsupported_error(exc):
+            if hasattr(client, "mark_healthy"):
+                client.mark_healthy()
+            raise ValidationError(
+                "Current LLM provider/model does not support image vision input. "
+                "Please configure a MinerU API Token or switch to a vision-capable model in Settings."
+            ) from exc
+        logger.warning("VLM markdown OCR failed (%s)", type(exc).__name__)
+        raise LLMUnavailableError("Vision LLM OCR is temporarily unavailable.") from exc
+
+    return (raw or "").strip() if isinstance(raw, str) else ""
