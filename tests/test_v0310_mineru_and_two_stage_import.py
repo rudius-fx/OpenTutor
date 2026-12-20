@@ -142,7 +142,12 @@ async def _upload_source(
 
 def test_chapter_and_question_type_separation_and_four_tier_qa_matching():
     workbook_md = """
-# 刷题一 函数、极限与连续（一刷基础·单项选择题）
+# 刷题一 函数、极限与连续/(3)
+# 第一节 函数 …… (3)
+# 难度: ★☆☆☆
+# 正确率：/39
+# 特别说明
+# 一刷基础·单项选择题
 1. 极限 $\\lim_{x \\to 0} \\frac{\\sin x}{x} =$
 A. 0
 B. 1
@@ -156,15 +161,18 @@ D. 不存在
 1. 求不定积分 $\\int \\cot x\\,dx$。
 """
     chapters = extract_chapters_from_text(workbook_md)
-    # 必须只提取出“刷题一 函数、极限与连续”，自动过滤“二、填空题”“三、计算题”并剥离括号副标题
-    assert [c.title for c in chapters] == ["刷题一 函数、极限与连续"]
+    # 必须剥离 /(3) 和 …… (3)，并过滤 难度:/正确率:/特别说明/题型标题
+    assert [c.title for c in chapters] == ["刷题一 函数、极限与连续", "第一节 函数"]
+    assert import_pipeline._is_noise_problem_item({"question": "![](images/cover.jpg)"}) is True
+    assert import_pipeline._is_noise_problem_item({"question": "题库"}) is True
+    assert import_pipeline._is_noise_problem_item({"question": "求极限 $\\lim_{x\\to 0}\\frac{\\sin x}{x}$"}) is False
 
     spans = extract_section_spans(workbook_md)
     assert len(spans) == 3
     assert [(s.chapter_title, s.section_type) for s in spans] == [
-        ("刷题一 函数、极限与连续", "mc"),
-        ("刷题一 函数、极限与连续", "fill_blank"),
-        ("刷题一 函数、极限与连续", "calculation"),
+        ("第一节 函数", "mc"),
+        ("第一节 函数", "fill_blank"),
+        ("第一节 函数", "calculation"),
     ]
 
     # 答案本故意使用略有差异的章节名，且同样按单选 1 / 填空 1 / 计算 1 重新编号
