@@ -15,6 +15,7 @@ import type { ProviderName } from "./sections/types";
 import {
   RuntimeStatusSection,
   ProviderConnectionsSection,
+  MinerUSection,
   OllamaSection,
   AppearanceSection,
   NotificationsSection,
@@ -195,6 +196,11 @@ export default function SettingsPage() {
             onRefreshConfig={() => void loadRuntimeConfig()}
             onRefreshHealth={() => void loadHealth()}
             setSavingRuntime={setSavingRuntime}
+          />
+
+          <MinerUSection
+            runtimeConfig={runtimeConfig}
+            onRuntimeSaved={handleRuntimeSaved}
           />
 
           {showOllamaSection ? (
