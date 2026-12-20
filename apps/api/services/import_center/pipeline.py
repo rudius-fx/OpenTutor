@@ -29,9 +29,12 @@ from services.chunked_upload import get_owned_uploaded_source_or_404
 from services.course_access import get_course_or_404
 from services.generated_assets import save_generated_asset
 from services.import_center.chapter_alignment import (
+    HeadingClassification,
     apply_chapter_alignment_plan,
     build_chapter_alignment_plan,
+    classify_headings_with_llm,
     clean_and_structure_chapters_with_llm,
+    collect_raw_headings,
     deduplicate_file_chapters,
     extract_chapters_from_text,
     extract_section_spans,
@@ -428,6 +431,8 @@ async def _run_unified_import_job(
         use_llm_parser = bool(options.get("use_llm_parser", True))
         reorder_by_file = bool(options.get("reorder_by_file", False))
 
+        # ── Stage 1：将全部源文件转为文本/载荷（仅推心跳，不递增 completed_steps）──
+        prepared_sources: list[dict[str, Any]] = []
         for src in resolved_sources:
             if _is_cancelled():
                 raise ImportJobCancelledError("Cancelled")
@@ -436,7 +441,7 @@ async def _run_unified_import_job(
             ext = src["ext"]
             file_path = Path(src["disk_path"])
             req_role = src["role"]
-            await _progress(f"正在解析：{filename}", completed_steps)
+            await _progress(f"正在读取：{filename}", completed_steps)
 
             raw_text = ""
             direct_items: list[dict[str, Any]] | None = None
@@ -504,13 +509,58 @@ async def _run_unified_import_job(
             if _is_cancelled():
                 raise ImportJobCancelledError("Cancelled")
 
+            prepared_sources.append(
+                {
+                    "src": src,
+                    "filename": filename,
+                    "req_role": req_role,
+                    "parser_engine": parser_engine,
+                    "raw_text": raw_text,
+                    "direct_items": direct_items,
+                    "image_payload": image_payload,
+                }
+            )
+
+        # ── Stage 1.5：跨文件汇总候选标题并调用一次轻量 LLM 统一白名单分类 ──
+        if _is_cancelled():
+            raise ImportJobCancelledError("Cancelled")
+        heading_map: HeadingClassification | None = None
+        if use_llm_parser:
+            all_raw_headings: list[str] = []
+            seen_h: set[str] = set()
+            for p_src in prepared_sources:
+                if p_src["raw_text"]:
+                    for h in collect_raw_headings(p_src["raw_text"]):
+                        if h not in seen_h:
+                            seen_h.add(h)
+                            all_raw_headings.append(h)
+            if all_raw_headings:
+                await _progress("正在识别文档章节与栏目结构", completed_steps)
+                heading_map = await classify_headings_with_llm(all_raw_headings)
+        if _is_cancelled():
+            raise ImportJobCancelledError("Cancelled")
+
+        # ── Stage 2：使用共享白名单 heading_map 逐文件切块、抽取章节/答案/题目 ──
+        for p_src in prepared_sources:
+            if _is_cancelled():
+                raise ImportJobCancelledError("Cancelled")
+
+            src = p_src["src"]
+            filename = p_src["filename"]
+            req_role = p_src["req_role"]
+            parser_engine = p_src["parser_engine"]
+            raw_text = p_src["raw_text"]
+            direct_items = p_src["direct_items"]
+            image_payload = p_src["image_payload"]
+            await _progress(f"正在解析：{filename}", completed_steps)
+
             effective_role = (
                 req_role
                 if req_role != "auto"
                 else ("questions" if (direct_items is not None or image_payload is not None) else _detect_auto_role(filename, raw_text))
             )
 
-            chapters_in_file = extract_chapters_from_text(raw_text) if raw_text else []
+            chapters_in_file = extract_chapters_from_text(raw_text, heading_map=heading_map) if raw_text else []
             if extract_outline and chapters_in_file:
                 all_chapter_titles.extend(deduplicate_file_chapters(chapters_in_file))
 
@@ -529,7 +579,7 @@ async def _run_unified_import_job(
             file_answer_count = 0
 
             if extract_answers and ans_text:
-                ans_entries = extract_answer_entries(ans_text)
+                ans_entries = extract_answer_entries(ans_text, heading_map=heading_map)
                 all_answers.extend(ans_entries)
                 file_answer_count = len(ans_entries)
 
@@ -561,8 +611,8 @@ async def _run_unified_import_job(
                     all_problems.extend(tagged)
                     file_problem_count = len(tagged)
                 else:
-                    # Stage 2：按 (chapter_title, section_type, block_text) 语义块逐块解析，杜绝偏移漂移并实时心跳
-                    spans = extract_section_spans(prob_text)
+                    # Stage 2：按 (chapter_title, sub_group, section_type, block_text) 语义块逐块解析，杜绝偏移漂移并实时心跳
+                    spans = extract_section_spans(prob_text, heading_map=heading_map)
                     total_spans = len(spans)
                     for span_idx, span in enumerate(spans, start=1):
                         if _is_cancelled():
@@ -634,6 +684,9 @@ async def _run_unified_import_job(
                     "answers_found": file_answer_count,
                 }
             )
+            # 释放已处理完毕源文件的文本与图片引用，控制内存峰值
+            p_src["raw_text"] = ""
+            p_src["image_payload"] = None
             completed_steps += 1
 
         if _is_cancelled():
