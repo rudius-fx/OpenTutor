@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -50,6 +51,9 @@ class LlmRuntimeConfigResponse(BaseModel):
     model: str
     llm_required: bool
     providers: list[LlmProviderStatus]
+    mineru_configured: bool = False
+    mineru_masked_token: str | None = None
+    mineru_model_version: str = "vlm"
 
 
 class LlmRuntimeConfigUpdate(BaseModel):
@@ -58,6 +62,8 @@ class LlmRuntimeConfigUpdate(BaseModel):
     llm_required: bool | None = None
     provider_keys: dict[str, str] | None = None
     base_url: str | None = Field(default=None, max_length=2048)
+    mineru_api_token: str | None = Field(default=None, max_length=1024)
+    mineru_model_version: Literal["vlm", "pipeline"] | None = None
 
 
 class LlmConnectionTestRequest(BaseModel):
