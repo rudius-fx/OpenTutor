@@ -187,7 +187,7 @@ async def _request_batch_upload_url(
         )
     data = resp.json()
     code = data.get("code")
-    if code not in (0, None):
+    if code != 0:
         msg = str(data.get("msg") or data.get("message") or data)
         # 若因 page_ranges 不兼容报错，交由调用方识别并降级重试
         raise ExternalServiceError(service="MinerU", message=f"MinerU API error (code={code}): {msg}")
@@ -330,7 +330,7 @@ async def parse_pdf_via_mineru(
                 continue
 
             poll_json = poll_resp.json()
-            if poll_json.get("code") not in (0, None):
+            if poll_json.get("code") != 0:
                 raise ExternalServiceError(
                     service="MinerU",
                     message=f"MinerU poll error (code={poll_json.get('code')}): {poll_json.get('msg')}",

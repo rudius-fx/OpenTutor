@@ -16,14 +16,13 @@ interface MinerUSectionProps {
 export function MinerUSection({ runtimeConfig, onRuntimeSaved }: MinerUSectionProps) {
   const t = useT();
   const [tokenInput, setTokenInput] = useState("");
-  const [modelVersion, setModelVersion] = useState<"vlm" | "pipeline">(
-    runtimeConfig?.mineru_model_version === "pipeline" ? "pipeline" : "vlm",
-  );
+  const [draftVersion, setDraftVersion] = useState<"vlm" | "pipeline" | null>(null);
   const [saving, setSaving] = useState(false);
 
   const configured = Boolean(runtimeConfig?.mineru_configured);
-  const currentVersion =
+  const currentVersion: "vlm" | "pipeline" =
     runtimeConfig?.mineru_model_version === "pipeline" ? "pipeline" : "vlm";
+  const modelVersion = draftVersion ?? currentVersion;
 
   const handleSave = async () => {
     setSaving(true);
@@ -38,6 +37,7 @@ export function MinerUSection({ runtimeConfig, onRuntimeSaved }: MinerUSectionPr
       const updated = await updateLlmRuntimeConfig(payload);
       onRuntimeSaved(updated);
       setTokenInput("");
+      setDraftVersion(null);
       toast.success(t("settings.mineru.savedToast"));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("settings.mineru.saveFailed"));
@@ -118,7 +118,7 @@ export function MinerUSection({ runtimeConfig, onRuntimeSaved }: MinerUSectionPr
           <select
             value={modelVersion}
             disabled={saving}
-            onChange={(e) => setModelVersion(e.target.value as "vlm" | "pipeline")}
+            onChange={(e) => setDraftVersion(e.target.value as "vlm" | "pipeline")}
             className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-ring"
           >
             <option value="vlm">vlm ({t("settings.mineru.modelVlmHint")})</option>
