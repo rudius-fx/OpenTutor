@@ -470,6 +470,7 @@ export {
   getUnifiedImportJob,
   applyUnifiedImportJob,
   cancelUnifiedImportJob,
+  isSuspiciousChapterExplosion,
 } from "./import-center";
 
 export type {

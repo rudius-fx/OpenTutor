@@ -9,14 +9,18 @@ const mockGetUnifiedImportJob = vi.fn();
 const mockApplyUnifiedImportJob = vi.fn();
 const mockCancelUnifiedImportJob = vi.fn();
 
-vi.mock("@/lib/api", () => ({
-  listUploadedSources: (...args: unknown[]) => mockListUploadedSources(...args),
-  uploadFileChunked: vi.fn(),
-  startUnifiedImportJob: (...args: unknown[]) => mockStartUnifiedImportJob(...args),
-  getUnifiedImportJob: (...args: unknown[]) => mockGetUnifiedImportJob(...args),
-  applyUnifiedImportJob: (...args: unknown[]) => mockApplyUnifiedImportJob(...args),
-  cancelUnifiedImportJob: (...args: unknown[]) => mockCancelUnifiedImportJob(...args),
-}));
+vi.mock("@/lib/api", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/api")>("@/lib/api");
+  return {
+    listUploadedSources: (...args: unknown[]) => mockListUploadedSources(...args),
+    uploadFileChunked: vi.fn(),
+    startUnifiedImportJob: (...args: unknown[]) => mockStartUnifiedImportJob(...args),
+    getUnifiedImportJob: (...args: unknown[]) => mockGetUnifiedImportJob(...args),
+    applyUnifiedImportJob: (...args: unknown[]) => mockApplyUnifiedImportJob(...args),
+    cancelUnifiedImportJob: (...args: unknown[]) => mockCancelUnifiedImportJob(...args),
+    isSuspiciousChapterExplosion: actual.isSuspiciousChapterExplosion,
+  };
+});
 
 vi.mock("sonner", () => ({
   toast: {
@@ -190,5 +194,131 @@ describe("UnifiedImportDialog", () => {
       );
     });
     expect(onApplied).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps createNewChapters enabled for structured 25-node hierarchy tree and renders indentation", async () => {
+    const items = [
+      {
+        file_title: "第一部分 一元函数微积分学",
+        normalized_key: "一元函数微积分学",
+        action: "create" as const,
+        matched_node_id: null,
+        matched_node_title: null,
+        confidence: 0,
+        parent_id: null,
+        parent_title: null,
+        level: 0,
+        insert_after_node_id: null,
+        insert_before_node_id: null,
+      },
+      ...Array.from({ length: 24 }, (_, idx) => ({
+        file_title: `第${idx + 1}节 小节${idx + 1}`,
+        normalized_key: `小节${idx + 1}`,
+        action: "create" as const,
+        matched_node_id: null,
+        matched_node_title: null,
+        confidence: 0,
+        parent_id: null,
+        parent_title: "第一部分 一元函数微积分学",
+        level: 1,
+        insert_after_node_id: null,
+        insert_before_node_id: null,
+      })),
+    ];
+
+    mockGetUnifiedImportJob.mockResolvedValue({
+      job_id: "job-tree",
+      course_id: "c1",
+      center_task_id: "t-tree",
+      status: "ready_for_review",
+      phase: "分析完成，等待确认应用",
+      completed_steps: 2,
+      total_steps: 2,
+      error: null,
+      options: {},
+      sources_summary: [
+        {
+          source_id: "src-1",
+          filename: "math.pdf",
+          role: "mixed",
+          parser_engine: "mineru",
+          chapters_found: 25,
+          problems_found: 10,
+          answers_found: 0,
+        },
+      ],
+      chapter_plan: {
+        reorder_by_file: false,
+        matched_count: 0,
+        new_count: 25,
+        existing_count: 0,
+        items,
+      },
+      qa_match_report: null,
+      qa_verification: null,
+      problem_count: 10,
+      problem_previews: [],
+      flashcard_count: 0,
+      warnings: [],
+      apply_result: null,
+    });
+    mockApplyUnifiedImportJob.mockResolvedValue({
+      job_id: "job-tree",
+      course_id: "c1",
+      center_task_id: "t-tree",
+      status: "applied",
+      phase: "已完成",
+      completed_steps: 2,
+      total_steps: 2,
+      error: null,
+      options: {},
+      sources_summary: [],
+      chapter_plan: null,
+      qa_match_report: null,
+      qa_verification: null,
+      problem_count: 10,
+      problem_previews: [],
+      flashcard_count: 0,
+      warnings: [],
+      apply_result: {
+        chapters_created: 25,
+        chapters_matched: 0,
+        chapters_reordered: false,
+        problems_created: 10,
+        problems_skipped_duplicates: 0,
+        flashcards_created: 0,
+      },
+    });
+
+    render(
+      <LocaleProvider>
+        <UnifiedImportDialog
+          open={true}
+          courseId="c1"
+          initialJobId="job-tree"
+          onOpenChange={vi.fn()}
+          onApplied={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("unified-import-review-panel")).toBeInTheDocument();
+    });
+
+    // 子节点应渲染树形符号 └
+    expect(screen.getAllByText("└").length).toBeGreaterThanOrEqual(1);
+
+    // 25 节点层级树不应触发误关，点击应用时 create_new_chapters 应保持 true
+    fireEvent.click(screen.getByTestId("unified-import-apply-btn"));
+    await waitFor(() => {
+      expect(mockApplyUnifiedImportJob).toHaveBeenCalledWith(
+        "job-tree",
+        expect.objectContaining({
+          apply_chapters: true,
+          create_new_chapters: true,
+        }),
+      );
+    });
   });
 });

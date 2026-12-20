@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { useT } from "@/lib/i18n-context";
 import { getQuestionTypeLabel } from "@/lib/question-types";
-import type { UnifiedImportJobResponse } from "@/lib/api";
+import { isSuspiciousChapterExplosion, type UnifiedImportJobResponse } from "@/lib/api";
 
 interface UnifiedImportReviewPanelProps {
   job: UnifiedImportJobResponse;
@@ -97,7 +97,7 @@ export function UnifiedImportReviewPanel({
 
           {applyChapters ? (
             <>
-              {chapterPlan.new_count > 15 ? (
+              {isSuspiciousChapterExplosion(chapterPlan) ? (
                 <p className="text-[11px] text-amber-700 dark:text-amber-300">
                   {t("importCenter.tooManyNewChaptersHint").replace(
                     "{count}",
@@ -127,26 +127,35 @@ export function UnifiedImportReviewPanel({
                 </label>
               </div>
               <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
-                {chapterPlan.items.map((ch) => (
-                  <div
-                    key={`${ch.file_title}-${ch.normalized_key}`}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-background px-2.5 py-1.5"
-                  >
-                    <span className="truncate font-medium text-foreground">{ch.file_title}</span>
-                    {ch.action === "match" ? (
-                      <Badge variant="outline" className="text-[10px] shrink-0 text-emerald-700 dark:text-emerald-300 border-emerald-500/30">
-                        {t("importCenter.chapterMatchBadge").replace(
-                          "{target}",
-                          ch.matched_node_title || "",
-                        )}
-                      </Badge>
-                    ) : (
-                      <Badge variant="outline" className="text-[10px] shrink-0 text-brand border-brand/30">
-                        {t("importCenter.chapterCreateBadge")}
-                      </Badge>
-                    )}
-                  </div>
-                ))}
+                {chapterPlan.items.map((ch, idx) => {
+                  const depth = Math.min(Math.max(ch.level ?? 0, 0), 2);
+                  return (
+                    <div
+                      key={`${ch.file_title}-${ch.normalized_key}-${idx}`}
+                      style={depth > 0 ? { paddingLeft: `${depth * 16 + 10}px` } : undefined}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-background px-2.5 py-1.5"
+                    >
+                      <span className="truncate font-medium text-foreground">
+                        {depth > 0 ? (
+                          <span className="mr-1.5 text-muted-foreground/70 select-none">└</span>
+                        ) : null}
+                        {ch.file_title}
+                      </span>
+                      {ch.action === "match" ? (
+                        <Badge variant="outline" className="text-[10px] shrink-0 text-emerald-700 dark:text-emerald-300 border-emerald-500/30">
+                          {t("importCenter.chapterMatchBadge").replace(
+                            "{target}",
+                            ch.matched_node_title || "",
+                          )}
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-[10px] shrink-0 text-brand border-brand/30">
+                          {t("importCenter.chapterCreateBadge")}
+                        </Badge>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </>
           ) : null}
