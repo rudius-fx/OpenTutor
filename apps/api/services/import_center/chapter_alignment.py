@@ -24,17 +24,45 @@ from models.content import CourseContentTree, INFO_CATEGORIES
 from services.ingestion.identity_match import new_identity_key
 
 _CHAPTER_HEADING_PATTERNS: tuple[re.Pattern[str], ...] = (
-    # Markdown 标题（仅 1~2 级作为章节）
+    # Markdown 标题（仅 1~2 级作为章节/分组候选）
     re.compile(r"^\s*#{1,2}\s+(.+?)\s*$"),
-    # 中文：第X章 / 第X讲 / 第X单元 / 第X篇
+    # 中文：第X章 / 第X节 / 第X讲 / 第X单元 / 第X篇 / 刷题X / 专题X
     re.compile(
-        r"^\s*(第\s*[0-9一二三四五六七八九十百零两]+\s*[章讲单元篇部]\s*(?:[:：、.\-\s].*)?)$"
+        r"^\s*((?:第\s*[0-9一二三四五六七八九十百零两]+\s*[章节讲单元篇部]|(?:刷题|专题)\s*[0-9一二三四五六七八九十百零两]+)\s*(?:[:：、.\-\s].*)?)$"
     ),
     # 英文：Chapter N / Unit N / Module N
     re.compile(
         r"^\s*((?:Chapter|Unit|Module|Part)\s+\d+\b.*)$",
         re.IGNORECASE,
     ),
+)
+
+# 纯题型/刷题分组行（如 "一、单项选择题" / "二 填空题" / "三、计算题" / "一刷基础·单项选择题"）
+_SECTION_HEADING_LINE_RE = re.compile(
+    r"^\s*(?:#{1,4}\s+)?(?:[一二三四五六七八九十百]+[、.\s]+)?(.+?)\s*$"
+)
+
+_SECTION_TYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("select_all", re.compile(r"(?:多项选择|多选题?|select[\s_]*all|multi[\s_]*select)", re.IGNORECASE)),
+    ("mc", re.compile(r"(?:单项选择|单选题?|选择题?|multiple[\s_]*choice|single[\s_]*choice)", re.IGNORECASE)),
+    ("tf", re.compile(r"(?:判断题?|是非题?|true[\s_/]*false)", re.IGNORECASE)),
+    ("fill_blank", re.compile(r"(?:填空题?|fill[\s_]*blank)", re.IGNORECASE)),
+    ("calculation", re.compile(r"(?:计算题?|解答题?|证明题?|应用题?|综合题?|求解题?|calculation)", re.IGNORECASE)),
+    ("short_answer", re.compile(r"(?:简答题?|论述题?|问答题?|分析题?|short[\s_]*answer)", re.IGNORECASE)),
+)
+
+_NON_CHAPTER_GROUP_RE = re.compile(
+    r"^(?:[一二三四五六七八九十百0-9]+[、.\s]*)?"
+    r"(?:(?:一刷基础|二刷|一刷拔高|刷拔高|基础篇|强化篇|提高篇|拔高篇|刷真题|真题演练|模拟题|专项训练|高等数学|线性代数|概率论)?[\s·\-—:：]*)?"
+    r"(?:单项选择题?|多项选择题?|单选题?|多选题?|选择题?|填空题?|判断题?|计算题?|解答题?|证明题?|简答题?|应用题?|综合题?|论述题?|题库|习题|练习|真题|一刷基础|一刷拔高|刷拔高|刷真题)$",
+    re.IGNORECASE,
+)
+
+# 剥离章节名末尾括号/破折号附带的题型副标题，如 "刷题一 函数、极限与连续（一刷基础·单项选择题）"
+_CHAPTER_SUBTITLE_STRIP_RE = re.compile(
+    r"(?:[（(][^）)]*(?:单选|多选|选择|填空|判断|计算|解答|证明|简答|一刷|拔高|刷真题|题库)[^）)]*[）)]"
+    r"|\s*[-—·:]\s*(?:[一二三四五六七八九十]+[、.\s]*)?(?:单选|多选|选择|填空|判断|计算|解答|证明|简答|一刷|拔高).*)$",
+    re.IGNORECASE,
 )
 
 _PREFIX_STRIP_RE = re.compile(
@@ -82,6 +110,49 @@ class ExtractedChapter:
     end_offset: int
 
 
+@dataclass(frozen=True)
+class SectionSpan:
+    """整本连续 Markdown 切分出的语义块（携带所属章节与当前题型分组）。"""
+
+    chapter_title: str | None
+    section_type: str | None
+    start_offset: int
+    end_offset: int
+    text: str
+
+
+def detect_section_question_type(heading: str) -> str | None:
+    """从标题文本中识别规范题型分组（mc / select_all / tf / fill_blank / calculation / short_answer）。"""
+    cleaned = (heading or "").strip()
+    if not cleaned or len(cleaned) > 80:
+        return None
+    for qtype, pat in _SECTION_TYPE_PATTERNS:
+        if pat.search(cleaned):
+            return qtype
+    return None
+
+
+def is_question_type_group_heading(heading: str) -> bool:
+    """判断标题是否为纯题型/刷题分组标题（不应作为课程章节建树）。"""
+    cleaned = re.sub(r"^[#*\s]+", "", (heading or "").strip())
+    if not cleaned:
+        return True
+    if _NON_CHAPTER_GROUP_RE.match(cleaned):
+        return True
+    # 去掉前缀编号后若仅为题型关键词则视为题型分组
+    stripped = _PREFIX_STRIP_RE.sub("", cleaned).strip()
+    if stripped and _NON_CHAPTER_GROUP_RE.match(stripped):
+        return True
+    return False
+
+
+def clean_chapter_title(raw_title: str) -> str:
+    """清洗章节标题：去掉目录页码与末尾附带的题型/刷题副标题。"""
+    cleaned = re.sub(r"\s*\.{2,}\s*\d+\s*$", "", (raw_title or "").strip()).strip()
+    cleaned = _CHAPTER_SUBTITLE_STRIP_RE.sub("", cleaned).strip()
+    return cleaned.strip(" -—·:：")
+
+
 def normalize_chapter_key(title: str) -> str:
     """去除章节编号前缀与空白标点，提取用于匹配的核心标题键。"""
     cleaned = (title or "").strip()
@@ -120,7 +191,7 @@ def chapter_similarity(title_a: str, title_b: str) -> float:
 
 
 def extract_chapters_from_text(text: str) -> list[ExtractedChapter]:
-    """从纯文本/Markdown 中抽取章节目录标题及其文本范围。"""
+    """从纯文本/Markdown 中抽取真正的课程章节目录标题及其文本范围（自动剔除纯题型分组）。"""
     if not text or not text.strip():
         return []
 
@@ -133,9 +204,10 @@ def extract_chapters_from_text(text: str) -> list[ExtractedChapter]:
             for pat in _CHAPTER_HEADING_PATTERNS:
                 m = pat.match(stripped)
                 if m:
-                    candidate = re.sub(r"\s*\.{2,}\s*\d+\s*$", "", m.group(1).strip()).strip()
-                    # 排除明显像题干的行（如末尾带问号或含选项）
-                    if candidate.endswith(("?", "？")) or "A." in candidate or "A、" in candidate:
+                    candidate = clean_chapter_title(m.group(1))
+                    if not candidate or candidate.endswith(("?", "？")) or "A." in candidate or "A、" in candidate:
+                        break
+                    if is_question_type_group_heading(candidate):
                         break
                     matched_title = candidate
                     break
@@ -148,7 +220,6 @@ def extract_chapters_from_text(text: str) -> list[ExtractedChapter]:
     if not raw_hits:
         return []
 
-    # 合并重复出现（如目录页 + 正文均出现）但保留首次正文顺序与各自区间
     chapters: list[ExtractedChapter] = []
     for idx, (title, norm_key, start) in enumerate(raw_hits):
         end = raw_hits[idx + 1][2] if idx + 1 < len(raw_hits) else len(text)
@@ -161,6 +232,83 @@ def extract_chapters_from_text(text: str) -> list[ExtractedChapter]:
             )
         )
     return chapters
+
+
+def extract_section_spans(text: str) -> list[SectionSpan]:
+    """将整本连续 Markdown 按章节标题与题型分组标题切分为语义块列表。
+
+    每个块携带 ``(chapter_title, section_type, start_offset, end_offset, text)``，
+    且块内文本已剥离纯章节/题型标题行，方便后续直接送入题库/答案解析器。
+    """
+    if not text or not text.strip():
+        return []
+
+    spans: list[SectionSpan] = []
+    current_chapter: str | None = None
+    current_section_type: str | None = None
+    buf_lines: list[str] = []
+    block_start = 0
+    offset = 0
+
+    def _flush(end_pos: int) -> None:
+        nonlocal buf_lines, block_start
+        body = "".join(buf_lines).strip()
+        if body:
+            spans.append(
+                SectionSpan(
+                    chapter_title=current_chapter,
+                    section_type=current_section_type,
+                    start_offset=block_start,
+                    end_offset=end_pos,
+                    text=body,
+                )
+            )
+        buf_lines = []
+        block_start = end_pos
+
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        line_len = len(line)
+        is_heading_boundary = False
+
+        if 2 <= len(stripped) <= 100 and not stripped.endswith(("?", "？")) and "A." not in stripped and "A、" not in stripped:
+            # 1) 检查是否为章节标题
+            for pat in _CHAPTER_HEADING_PATTERNS:
+                m = pat.match(stripped)
+                if m:
+                    raw_h = m.group(1).strip()
+                    qtype_in_h = detect_section_question_type(raw_h)
+                    if is_question_type_group_heading(raw_h):
+                        if qtype_in_h:
+                            _flush(offset)
+                            current_section_type = qtype_in_h
+                            is_heading_boundary = True
+                        break
+                    cleaned_ch = clean_chapter_title(raw_h)
+                    norm_key = normalize_chapter_key(cleaned_ch)
+                    if cleaned_ch and norm_key and norm_key not in _IGNORED_CHAPTER_TITLES:
+                        _flush(offset)
+                        current_chapter = cleaned_ch
+                        current_section_type = qtype_in_h  # 章节行若自带题型副标题则继承，否则重置
+                        is_heading_boundary = True
+                    break
+
+            # 2) 非 Markdown/章节正则命中的独立题型分组行（如 "二、填空题" / "三 计算题"）
+            if not is_heading_boundary and is_question_type_group_heading(stripped):
+                qtype_here = detect_section_question_type(stripped)
+                if qtype_here:
+                    _flush(offset)
+                    current_section_type = qtype_here
+                    is_heading_boundary = True
+
+        if is_heading_boundary:
+            block_start = offset + line_len
+        else:
+            buf_lines.append(line)
+        offset += line_len
+
+    _flush(offset)
+    return spans
 
 
 def deduplicate_file_chapters(chapters: list[ExtractedChapter]) -> list[str]:
