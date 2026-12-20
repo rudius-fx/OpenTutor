@@ -92,6 +92,7 @@ export interface UnifiedImportSourceSummary {
   source_id: string;
   filename: string;
   role: string;
+  parser_engine?: "mineru" | "vlm_markdown" | "text";
   chapters_found: number;
   problems_found: number;
   answers_found: number;

@@ -20,7 +20,8 @@ from typing import Any
 
 from libs.text_utils import parse_llm_json
 from services.import_center.chapter_alignment import (
-    extract_chapters_from_text,
+    chapter_similarity,
+    extract_section_spans,
     normalize_chapter_key,
 )
 from services.llm.router import get_llm_client
@@ -65,6 +66,17 @@ class AnswerEntry:
     question_no: str
     answer: str
     explanation: str | None = None
+    section_type: str | None = None
+
+
+def normalize_section_type(raw: str | None) -> str:
+    """将题型归一为同构匹配键（free_response 与 calculation 在数学大题场景下互通）。"""
+    val = (raw or "").strip().lower()
+    if val in {"free_response", "calculation"}:
+        return "calculation"
+    if val in {"mc", "select_all", "tf", "fill_blank", "short_answer", "matching", "coding"}:
+        return val
+    return ""
 
 
 def normalize_question_no(raw: str | None) -> str:
@@ -105,101 +117,90 @@ def extract_answer_entries(
     *,
     default_chapter: str | None = None,
 ) -> list[AnswerEntry]:
-    """从独立答案文件或混合文档的答案段提取结构化答案列表。"""
+    """从独立答案文件或混合文档的答案段提取结构化答案列表（自动携带 chapter_hint 与 section_type）。"""
     if not text or not text.strip():
         return []
 
-    chapters = extract_chapters_from_text(text)
-
-    def _chapter_at(pos: int) -> str | None:
-        for ch in chapters:
-            if ch.start_offset <= pos < ch.end_offset:
-                return ch.title
-        return default_chapter
+    spans = extract_section_spans(text)
+    if not spans:
+        return []
 
     entries: list[AnswerEntry] = []
-    current_no: str | None = None
-    current_chapter: str | None = default_chapter
-    current_lines: list[str] = []
 
-    def _flush() -> None:
-        nonlocal current_no, current_lines
-        if not current_no or not current_lines:
-            current_no = None
-            current_lines = []
-            return
-        body = "\n".join(current_lines).strip()
-        ans, exp = _split_answer_and_explanation(body)
-        if ans:
-            entries.append(
-                AnswerEntry(
-                    chapter_hint=current_chapter,
-                    chapter_key=normalize_chapter_key(current_chapter or ""),
-                    question_no=current_no,
-                    answer=ans[:2000],
-                    explanation=exp[:5000] if exp else None,
-                )
-            )
-        current_no = None
-        current_lines = []
+    for span in spans:
+        span_chapter = span.chapter_title or default_chapter
+        span_ch_key = normalize_chapter_key(span_chapter or "")
+        span_sec_type = normalize_section_type(span.section_type) or None
 
-    offset = 0
-    chapter_offsets = {ch.start_offset for ch in chapters}
-    for line in text.splitlines(keepends=True):
-        stripped = line.strip()
-        if offset in chapter_offsets:
-            _flush()
-            current_chapter = _chapter_at(offset)
-            offset += len(line)
-            continue
+        current_no: str | None = None
+        current_lines: list[str] = []
 
-        if not stripped:
-            offset += len(line)
-            continue
-
-        # 支持同行多题简短答案：如 "1. A  2. B  3. C  4. D"
-        inline_pairs = re.findall(
-            r"(?:^|\s)(\d{1,4})\s*[.、:：]\s*([A-Fa-f]{1,6}|对|错|√|×|True|False|T|F)(?=\s|$)",
-            stripped,
-        )
-        if len(inline_pairs) >= 2:
-            _flush()
-            ch_here = _chapter_at(offset)
-            for num, ans_val in inline_pairs:
+        def _flush() -> None:
+            nonlocal current_no, current_lines
+            if not current_no or not current_lines:
+                current_no = None
+                current_lines = []
+                return
+            body = "\n".join(current_lines).strip()
+            ans, exp = _split_answer_and_explanation(body)
+            if ans:
                 entries.append(
                     AnswerEntry(
-                        chapter_hint=ch_here,
-                        chapter_key=normalize_chapter_key(ch_here or ""),
-                        question_no=normalize_question_no(num),
-                        answer=ans_val.strip(),
-                        explanation=None,
+                        chapter_hint=span_chapter,
+                        chapter_key=span_ch_key,
+                        question_no=current_no,
+                        answer=ans[:2000],
+                        explanation=exp[:5000] if exp else None,
+                        section_type=span_sec_type,
                     )
                 )
-            offset += len(line)
-            continue
+            current_no = None
+            current_lines = []
 
-        m = _QUESTION_NO_PREFIX_RE.match(stripped)
-        if m:
-            qno = ""
-            for g in m.groups()[:5]:
-                if g:
-                    qno = normalize_question_no(g)
-                    break
-            rest = (m.group(6) or "").strip()
-            if qno:
-                _flush()
-                current_no = qno
-                current_chapter = _chapter_at(offset)
-                if rest:
-                    current_lines.append(rest)
-                offset += len(line)
+        for line in span.text.splitlines():
+            stripped = line.strip()
+            if not stripped:
                 continue
 
-        if current_no is not None:
-            current_lines.append(stripped)
-        offset += len(line)
+            # 支持同行多题简短答案：如 "1. A  2. B  3. C  4. D"
+            inline_pairs = re.findall(
+                r"(?:^|\s)(\d{1,4})\s*[.、:：]\s*([A-Fa-f]{1,6}|对|错|√|×|True|False|T|F)(?=\s|$)",
+                stripped,
+            )
+            if len(inline_pairs) >= 2:
+                _flush()
+                for num, ans_val in inline_pairs:
+                    entries.append(
+                        AnswerEntry(
+                            chapter_hint=span_chapter,
+                            chapter_key=span_ch_key,
+                            question_no=normalize_question_no(num),
+                            answer=ans_val.strip(),
+                            explanation=None,
+                            section_type=span_sec_type,
+                        )
+                    )
+                continue
 
-    _flush()
+            m = _QUESTION_NO_PREFIX_RE.match(stripped)
+            if m:
+                qno = ""
+                for g in m.groups()[:5]:
+                    if g:
+                        qno = normalize_question_no(g)
+                        break
+                rest = (m.group(6) or "").strip()
+                if qno:
+                    _flush()
+                    current_no = qno
+                    if rest:
+                        current_lines.append(rest)
+                    continue
+
+            if current_no is not None:
+                current_lines.append(stripped)
+
+        _flush()
     return entries
 
 
@@ -207,9 +208,12 @@ def match_questions_with_answers(
     problems: list[dict[str, Any]],
     answers: list[AnswerEntry],
 ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
-    """将独立答案集确定性地匹配回候选题目。
+    """将独立答案集按四级确定性策略匹配回候选题目（适配每章按题型从 1 编号的习题册）。
 
-    返回 ``(updated_problems, report_dict, matched_pairs_for_verify)``。
+    1. (chapter_key, section_type, question_no) 精确匹配；
+    2. (模糊章节 >= 0.65, section_type, question_no) 模糊章节 + 同题型 + 同题号；
+    3. (chapter_key, question_no) 唯一匹配；
+    4. 全局唯一 question_no 匹配。
     """
     updated = [dict(p) for p in problems]
     if not updated or not answers:
@@ -220,6 +224,8 @@ def match_questions_with_answers(
                 "total_answers": len(answers),
                 "matched_count": 0,
                 "matched_by_chapter_and_no": 0,
+                "matched_by_chapter_type_no": 0,
+                "matched_by_fuzzy_chapter_type_no": 0,
                 "matched_by_unique_no": 0,
                 "unmatched_problems": len(updated),
                 "unmatched_answers": len(answers),
@@ -228,17 +234,34 @@ def match_questions_with_answers(
             [],
         )
 
-    # 索引答案：(chapter_key, qno) -> list[int]
+    ans_by_ch_type_no: dict[tuple[str, str, str], list[int]] = {}
     ans_by_ch_no: dict[tuple[str, str], list[int]] = {}
+    ans_by_type_no: dict[tuple[str, str], list[int]] = {}
     for idx, entry in enumerate(answers):
+        stype = normalize_section_type(entry.section_type)
+        if entry.chapter_key and stype and entry.question_no:
+            ans_by_ch_type_no.setdefault((entry.chapter_key, stype, entry.question_no), []).append(idx)
         if entry.chapter_key and entry.question_no:
             ans_by_ch_no.setdefault((entry.chapter_key, entry.question_no), []).append(idx)
+        if stype and entry.question_no:
+            ans_by_type_no.setdefault((stype, entry.question_no), []).append(idx)
 
     used_answer_indices: set[int] = set()
     matched_problem_indices: set[int] = set()
+    matched_by_ch_type_no = 0
+    matched_by_fuzzy_ch_type_no = 0
     matched_by_ch_no = 0
     matched_by_unique_no = 0
     matched_pairs: list[dict[str, Any]] = []
+
+    def _prob_keys(prob: dict[str, Any]) -> tuple[str, str, str, str]:
+        qno = normalize_question_no(prob.get("question_no")) or extract_question_no_from_text(
+            str(prob.get("question") or "")
+        )
+        ch_raw = str(prob.get("chapter_hint") or "")
+        ch_key = normalize_chapter_key(ch_raw)
+        stype = normalize_section_type(prob.get("section_type") or prob.get("question_type"))
+        return ch_raw, ch_key, stype, qno
 
     def _apply_match(p_idx: int, a_idx: int, strategy: str) -> None:
         prob = updated[p_idx]
@@ -263,27 +286,57 @@ def match_questions_with_answers(
             }
         )
 
-    # 第一级：(chapter_key, question_no) 精确匹配
+    # 第一级：(chapter_key, section_type, question_no) 精确匹配
     for p_idx, prob in enumerate(updated):
-        qno = normalize_question_no(prob.get("question_no")) or extract_question_no_from_text(
-            str(prob.get("question") or "")
-        )
-        ch_key = normalize_chapter_key(str(prob.get("chapter_hint") or ""))
-        if not qno or not ch_key:
+        _, ch_key, stype, qno = _prob_keys(prob)
+        if not (ch_key and stype and qno):
             continue
-        candidates = [i for i in ans_by_ch_no.get((ch_key, qno), []) if i not in used_answer_indices]
-        if len(candidates) == 1:
-            _apply_match(p_idx, candidates[0], "chapter_and_no")
+        cands = [i for i in ans_by_ch_type_no.get((ch_key, stype, qno), []) if i not in used_answer_indices]
+        if len(cands) == 1:
+            _apply_match(p_idx, cands[0], "chapter_type_no")
+            matched_by_ch_type_no += 1
+
+    # 第二级：(模糊章节 similarity >= 0.65, section_type, question_no) 匹配
+    for p_idx, prob in enumerate(updated):
+        if p_idx in matched_problem_indices:
+            continue
+        ch_raw, ch_key, stype, qno = _prob_keys(prob)
+        if not (ch_key and stype and qno):
+            continue
+        scored: list[tuple[float, int]] = []
+        for a_idx in ans_by_type_no.get((stype, qno), []):
+            if a_idx in used_answer_indices:
+                continue
+            ans_ch = answers[a_idx].chapter_hint or ""
+            if not ans_ch:
+                continue
+            sim = chapter_similarity(ch_raw, ans_ch)
+            if sim >= 0.65:
+                scored.append((sim, a_idx))
+        if scored:
+            scored.sort(key=lambda x: -x[0])
+            if len(scored) == 1 or (scored[0][0] - scored[1][0] >= 0.1):
+                _apply_match(p_idx, scored[0][1], "fuzzy_chapter_type_no")
+                matched_by_fuzzy_ch_type_no += 1
+
+    # 第三级：(chapter_key, question_no) 唯一匹配
+    for p_idx, prob in enumerate(updated):
+        if p_idx in matched_problem_indices:
+            continue
+        _, ch_key, _, qno = _prob_keys(prob)
+        if not (ch_key and qno):
+            continue
+        cands = [i for i in ans_by_ch_no.get((ch_key, qno), []) if i not in used_answer_indices]
+        if len(cands) == 1:
+            _apply_match(p_idx, cands[0], "chapter_and_no")
             matched_by_ch_no += 1
 
-    # 第二级：全局唯一题号匹配（仅当该题号在剩余题集和剩余答案集中均唯一出现，防止跨章错配）
+    # 第四级：全局唯一题号匹配（仅当该题号在剩余题集与剩余答案集中均唯一出现，防跨章错配）
     rem_prob_no: dict[int, str] = {}
     for p_idx, prob in enumerate(updated):
         if p_idx in matched_problem_indices:
             continue
-        qno = normalize_question_no(prob.get("question_no")) or extract_question_no_from_text(
-            str(prob.get("question") or "")
-        )
+        _, _, _, qno = _prob_keys(prob)
         if qno:
             rem_prob_no[p_idx] = qno
 
@@ -306,7 +359,9 @@ def match_questions_with_answers(
         "total_problems": len(updated),
         "total_answers": len(answers),
         "matched_count": len(matched_problem_indices),
-        "matched_by_chapter_and_no": matched_by_ch_no,
+        "matched_by_chapter_and_no": matched_by_ch_type_no + matched_by_fuzzy_ch_type_no + matched_by_ch_no,
+        "matched_by_chapter_type_no": matched_by_ch_type_no,
+        "matched_by_fuzzy_chapter_type_no": matched_by_fuzzy_ch_type_no,
         "matched_by_unique_no": matched_by_unique_no,
         "unmatched_problems": len(updated) - len(matched_problem_indices),
         "unmatched_answers": len(answers) - len(used_answer_indices),

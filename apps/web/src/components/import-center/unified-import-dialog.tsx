@@ -137,6 +137,13 @@ export function UnifiedImportDialog({
         setJob(snap);
         if (snap.status === "ready_for_review") {
           setReorderByFile(Boolean(snap.chapter_plan?.reorder_by_file ?? false));
+          if (
+            snap.chapter_plan &&
+            snap.chapter_plan.new_count > 15 &&
+            snap.chapter_plan.matched_count === 0
+          ) {
+            setCreateNewChapters(false);
+          }
           return;
         }
         if (snap.status === "failed") {

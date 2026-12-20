@@ -1,5 +1,6 @@
 export { RuntimeStatusSection } from "./RuntimeStatusSection";
 export { ProviderConnectionsSection } from "./ProviderConnectionsSection";
+export { MinerUSection } from "./MinerUSection";
 export { OllamaSection } from "./OllamaSection";
 export { AppearanceSection } from "./AppearanceSection";
 export { NotificationsSection } from "./NotificationsSection";
