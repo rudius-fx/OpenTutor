@@ -135,6 +135,26 @@ def _detect_auto_role(filename: str, text: str) -> Literal["questions", "answers
     return "questions"
 
 
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+
+
+def _is_noise_problem_item(item: dict[str, Any]) -> bool:
+    """过滤规则降级时误切出的封面纯图片、极短标题词等非题目杂项。"""
+    q_raw = str(item.get("question") or "").strip()
+    if not q_raw:
+        return True
+    has_options = bool(item.get("options"))
+    has_answer = bool(str(item.get("correct_answer") or "").strip())
+    text_no_img = _MD_IMAGE_RE.sub("", q_raw).strip()
+    # 纯图片行（如封面图 ![](images/xxx.jpg)）直接丢弃
+    if not text_no_img:
+        return True
+    # 无选项且无答案且有效文字极短（如“题库”“同步教材”），判定为封面/版面杂项
+    if not has_options and not has_answer and len(text_no_img) < 8:
+        return True
+    return False
+
+
 def _split_mixed_text(text: str) -> tuple[str, str]:
     """将混合文档拆分为（正文/题目部分，独立参考答案部分），带后半段 + 有效答案条数防误切保护。"""
     if not text:
@@ -563,7 +583,11 @@ async def _run_unified_import_job(
                                 is_cancelled=_is_cancelled,
                             )
                         warnings.extend(dry_res.warnings)
-                        span_items = [dict(it) for it in dry_res.preview_items]
+                        span_items = [
+                            dict(it)
+                            for it in dry_res.preview_items
+                            if not _is_noise_problem_item(it)
+                        ]
                         tagged_span = _tag_problems_with_chapter_and_no(
                             span_items,
                             span.text,

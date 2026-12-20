@@ -54,8 +54,14 @@ _SECTION_TYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _NON_CHAPTER_GROUP_RE = re.compile(
     r"^(?:[一二三四五六七八九十百0-9]+[、.\s]*)?"
     r"(?:(?:一刷基础|二刷|一刷拔高|刷拔高|基础篇|强化篇|提高篇|拔高篇|刷真题|真题演练|模拟题|专项训练|高等数学|线性代数|概率论)?[\s·\-—:：]*)?"
-    r"(?:单项选择题?|多项选择题?|单选题?|多选题?|选择题?|填空题?|判断题?|计算题?|解答题?|证明题?|简答题?|应用题?|综合题?|论述题?|题库|习题|练习|真题|一刷基础|一刷拔高|刷拔高|刷真题)$",
+    r"(?:单项选择题?|多项选择题?|单选题?|多选题?|选择题?|填空题?|判断题?|计算题?|解答题?|证明题?|简答题?|应用题?|综合题?|论述题?|题库|习题|练习|真题|一刷基础|一刷拔高|刷拔高|刷真题|特别说明|本书特色|编者按|使用说明|考情分析)$"
+    r"|^(?:难度|正确率|得分|用时|参考用时|满分|题量)(?:\s*[:：]|$)",
     re.IGNORECASE,
+)
+
+# 剥离目录页码尾巴，如 "…… (3)" / "...... 12" / "/(3)" / "/ (101)"
+_TOC_PAGE_NUM_STRIP_RE = re.compile(
+    r"(?:\s*[…\.·]{2,}\s*[（(]?\s*\d+\s*[)）]?|\s*/\s*[（(]?\s*\d+\s*[)）]?)\s*$"
 )
 
 # 剥离章节名末尾括号/破折号附带的题型副标题，如 "刷题一 函数、极限与连续（一刷基础·单项选择题）"
@@ -147,10 +153,11 @@ def is_question_type_group_heading(heading: str) -> bool:
 
 
 def clean_chapter_title(raw_title: str) -> str:
-    """清洗章节标题：去掉目录页码与末尾附带的题型/刷题副标题。"""
-    cleaned = re.sub(r"\s*\.{2,}\s*\d+\s*$", "", (raw_title or "").strip()).strip()
+    """清洗章节标题：去掉目录页码（含 …… (3) 与 /(3)）及末尾附带的题型/刷题副标题。"""
+    cleaned = _TOC_PAGE_NUM_STRIP_RE.sub("", (raw_title or "").strip()).strip()
     cleaned = _CHAPTER_SUBTITLE_STRIP_RE.sub("", cleaned).strip()
-    return cleaned.strip(" -—·:：")
+    cleaned = _TOC_PAGE_NUM_STRIP_RE.sub("", cleaned).strip()
+    return cleaned.strip(" -—·:：/")
 
 
 def normalize_chapter_key(title: str) -> str:
@@ -282,7 +289,7 @@ def extract_section_spans(text: str) -> list[SectionSpan]:
                         if qtype_in_h:
                             _flush(offset)
                             current_section_type = qtype_in_h
-                            is_heading_boundary = True
+                        is_heading_boundary = True
                         break
                     cleaned_ch = clean_chapter_title(raw_h)
                     norm_key = normalize_chapter_key(cleaned_ch)
@@ -299,7 +306,7 @@ def extract_section_spans(text: str) -> list[SectionSpan]:
                 if qtype_here:
                     _flush(offset)
                     current_section_type = qtype_here
-                    is_heading_boundary = True
+                is_heading_boundary = True
 
         if is_heading_boundary:
             block_start = offset + line_len
