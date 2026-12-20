@@ -11,8 +11,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from dataclasses import dataclass
+import json
+import logging
 import re
 from typing import Any
 import uuid
@@ -22,6 +25,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.content import CourseContentTree, INFO_CATEGORIES
 from services.ingestion.identity_match import new_identity_key
+
+logger = logging.getLogger(__name__)
 
 _CHAPTER_HEADING_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Markdown 标题（仅 1~2 级作为章节/分组候选）
@@ -73,11 +78,40 @@ _CHAPTER_SUBTITLE_STRIP_RE = re.compile(
 
 _PREFIX_STRIP_RE = re.compile(
     r"^(?:#{1,6}\s*|"
-    r"第\s*[0-9一二三四五六七八九十百零两]+\s*[章讲单元篇部节]\s*[:：、.\-\s]*|"
+    r"第\s*[0-9一二三四五六七八九十百零两]+\s*(?:部分|单元|[章讲篇部节])\s*[:：、.\-\s]*|"
+    r"(?:刷题|专题)\s*[0-9一二三四五六七八九十百零两]+\s*[:：、.\-\s]*|"
     r"(?:chapter|unit|module|part|section)\s*\d+\s*[:：.\-\s]*|"
     r"\d+(?:\.\d+)*\s*[.、:：\-]\s*)",
     re.IGNORECASE,
 )
+
+# 章节层级权重识别正则（tier 0: 部分/篇/Part < tier 1: 章/刷题/专题/单元/Chapter/Unit < tier 2: 节/Section/X.Y）
+_TIER0_PART_RE = re.compile(
+    r"^(?:第\s*[0-9一二三四五六七八九十百零两]+\s*(?:部分|篇|部)\b|part\s+\d+\b)",
+    re.IGNORECASE,
+)
+_TIER1_CHAPTER_RE = re.compile(
+    r"^(?:第\s*[0-9一二三四五六七八九十百零两]+\s*(?:章|单元|讲)\b|(?:刷题|专题)\s*[0-9一二三四五六七八九十百零两]+\b|(?:chapter|unit|module)\s+\d+\b)",
+    re.IGNORECASE,
+)
+_TIER2_SECTION_RE = re.compile(
+    r"^(?:第\s*[0-9一二三四五六七八九十百零两]+\s*节\b|section\s+\d+\b|\d+\.\d+\b)",
+    re.IGNORECASE,
+)
+
+_CHAPTER_TREE_LLM_PROMPT = """You are a precise textbook/workbook table-of-contents cleaner and tree builder.
+Given a JSON array of raw heading candidates extracted from a PDF/Markdown file, return a clean hierarchical chapter tree as a JSON array.
+
+Strict rules:
+1. REMOVE non-chapter noise: book cover titles (e.g. "福建省专升本 必刷2000题 高等数学"), publisher slogans, preface/instructions, page headers/footers, and pure question-type labels.
+2. MERGE broken/duplicated headings caused by line wraps or TOC vs body repetition (e.g. if both "刷题一 函数、极限与连续" and split fragments "刷题一" / "函数、极限与连续" appear, keep only the canonical title "刷题一 函数、极限与连续" and put the merged duplicates/fragments into its "aliases" array).
+3. Organize kept chapters into a clean 1-to-3 level hierarchy (e.g. Part -> Chapter -> Section, or Chapter -> Section):
+   - Every item MUST have:
+     - "title": string (canonical chapter/section title, preserved from input; NEVER invent chapters not present in the input)
+     - "parent_title": string or null (MUST be null for top-level items, or EXACTLY match the "title" of an EARLIER item in the output array)
+     - "aliases": array of strings (optional; any raw candidate titles from input that were merged into this item)
+4. Preserve the original pedagogical order. Different chapters MAY share the same section title (e.g. "第一节 基本概念" under Chapter 1 and Chapter 2) as long as they point to their respective "parent_title".
+5. Output ONLY a valid JSON array of objects. No markdown fences, no commentary."""
 
 _IGNORED_CHAPTER_TITLES = frozenset(
     {
@@ -350,29 +384,230 @@ def _pick_default_parent_and_level(
     return best_parent, sample_level
 
 
+def _detect_heading_tier(title: str) -> int | None:
+    """识别标题的语义层级权重：0=部分/篇，1=章/刷题/专题/单元，2=节/X.Y，None=未明确。"""
+    s = (title or "").strip()
+    if not s:
+        return None
+    if _TIER0_PART_RE.match(s):
+        return 0
+    if _TIER1_CHAPTER_RE.match(s):
+        return 1
+    if _TIER2_SECTION_RE.match(s):
+        return 2
+    return None
+
+
+def infer_chapter_hierarchy_by_rules(titles: list[str]) -> list[dict[str, Any]]:
+    """无 LLM 或 LLM 异常时的确定性章节层级推导：按部/章/节权重构建最多 3 级（0/1/2）树结构。"""
+    cleaned_titles: list[str] = []
+    for raw in titles:
+        t = clean_chapter_title(str(raw or ""))
+        if not t or is_question_type_group_heading(t):
+            continue
+        k = normalize_chapter_key(t)
+        if not k or k in _IGNORED_CHAPTER_TITLES:
+            continue
+        cleaned_titles.append(t)
+
+    if not cleaned_titles:
+        return []
+
+    # 按栈维护当前祖先链 [(tier, title, level)]
+    stack: list[tuple[int, str, int]] = []
+    nodes: list[dict[str, Any]] = []
+    seen_parent_key: set[tuple[str | None, str]] = set()
+
+    for t in cleaned_titles:
+        tier = _detect_heading_tier(t)
+        if tier is None:
+            # 未标明层级的普通标题：若当前已有栈，默认与最浅一层同级（作为顶层）
+            stack.clear()
+            parent_title = None
+            level = 0
+        else:
+            while stack and stack[-1][0] >= tier:
+                stack.pop()
+            if stack:
+                parent_title = stack[-1][1]
+                level = min(stack[-1][2] + 1, 2)
+            else:
+                parent_title = None
+                level = 0
+            stack.append((tier, t, level))
+
+        nk = normalize_chapter_key(t)
+        dedupe_sig = (parent_title, nk)
+        if dedupe_sig in seen_parent_key:
+            continue
+        seen_parent_key.add(dedupe_sig)
+        nodes.append(
+            {
+                "title": t,
+                "level": level,
+                "parent_title": parent_title,
+                "aliases": [],
+            }
+        )
+    return nodes
+
+
+async def clean_and_structure_chapters_with_llm(
+    titles: list[str],
+    *,
+    timeout_seconds: float = 30.0,
+) -> list[dict[str, Any]]:
+    """调用轻量 fast LLM 清洗候选章节（去书名/合并换行碎片）并构建 0..2 级树结构。
+
+    当未配置 LLM、mock client、超时、异常或返回非法/空 JSON 时，静默降级至规则层级推导。
+    """
+    candidates = [str(t).strip() for t in titles if str(t or "").strip()][:200]
+    if not candidates:
+        return []
+
+    try:
+        from services.llm.router import get_llm_client
+
+        client = get_llm_client("fast")
+        if (
+            getattr(client, "provider_name", None) == "mock"
+            or client.__class__.__name__.startswith("Mock")
+        ):
+            return infer_chapter_hierarchy_by_rules(candidates)
+    except Exception:
+        return infer_chapter_hierarchy_by_rules(candidates)
+
+    from libs.text_utils import parse_llm_json
+
+    try:
+        raw, _ = await asyncio.wait_for(
+            client.extract(
+                _CHAPTER_TREE_LLM_PROMPT,
+                json.dumps(candidates, ensure_ascii=False),
+            ),
+            timeout=timeout_seconds,
+        )
+        parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+        if isinstance(parsed, dict):
+            for key in ("chapters", "items", "nodes", "tree"):
+                if isinstance(parsed.get(key), list):
+                    parsed = parsed[key]
+                    break
+        if not isinstance(parsed, list):
+            return infer_chapter_hierarchy_by_rules(candidates)
+    except Exception as exc:
+        logger.warning("LLM chapter tree structuring failed (%s), falling back to rules", type(exc).__name__)
+        return infer_chapter_hierarchy_by_rules(candidates)
+
+    # 后置强校验：仅允许指向前序已接受节点（天然无环），按 (parent_title, norm_key) 去重，level 封顶 2
+    accepted: list[dict[str, Any]] = []
+    accepted_level_by_title: dict[str, int] = {}
+    seen_parent_key: set[tuple[str | None, str]] = set()
+
+    for entry in parsed:
+        if not isinstance(entry, dict):
+            continue
+        title = clean_chapter_title(str(entry.get("title") or ""))
+        if not title or is_question_type_group_heading(title):
+            continue
+        nk = normalize_chapter_key(title)
+        if not nk or nk in _IGNORED_CHAPTER_TITLES:
+            continue
+
+        raw_parent = entry.get("parent_title")
+        parent_title = clean_chapter_title(str(raw_parent)) if raw_parent else None
+        if parent_title and parent_title in accepted_level_by_title:
+            level = min(accepted_level_by_title[parent_title] + 1, 2)
+        else:
+            parent_title = None
+            level = 0
+
+        dedupe_sig = (parent_title, nk)
+        if dedupe_sig in seen_parent_key:
+            continue
+        seen_parent_key.add(dedupe_sig)
+
+        raw_aliases = entry.get("aliases")
+        aliases: list[str] = []
+        if isinstance(raw_aliases, list):
+            for a in raw_aliases:
+                a_str = str(a or "").strip()
+                if a_str and a_str != title and a_str not in aliases:
+                    aliases.append(a_str)
+
+        accepted.append(
+            {
+                "title": title,
+                "level": level,
+                "parent_title": parent_title,
+                "aliases": aliases,
+            }
+        )
+        # 若同名节点多次出现（不同父节点下），保留首次出现的层级映射供后续子节点引用
+        accepted_level_by_title.setdefault(title, level)
+
+    if not accepted:
+        return infer_chapter_hierarchy_by_rules(candidates)
+    return accepted
+
+
 def build_chapter_alignment_plan(
-    file_chapter_titles: list[str],
+    file_chapter_titles: list[str] | list[dict[str, Any]],
     existing_nodes: list[CourseContentTree],
     *,
     reorder_by_file: bool = False,
 ) -> dict[str, Any]:
     """生成文件章节与课程现有章节的对齐草案。
 
-    - 默认 ``reorder_by_file=False``：绝不打乱已有章节顺序，新章节按锚点插入。
+    - 向后兼容 ``list[str]``（平铺模式）与 ``list[dict]``（含 ``title/level/parent_title/aliases`` 的结构化树模式）。
+    - 默认 ``reorder_by_file=False``：绝不打乱已有章节顺序，新章节按锚点或父子层级插入。
     - ``reorder_by_file=True``：标记将在同 parent_id 兄弟内按文件顺序重排。
     """
+    is_structured = bool(file_chapter_titles and isinstance(file_chapter_titles[0], dict))
+    normalized_inputs: list[dict[str, Any]] = []
+    for raw_entry in file_chapter_titles:
+        if isinstance(raw_entry, dict):
+            title = str(raw_entry.get("title") or "").strip()
+            if not title:
+                continue
+            raw_parent = raw_entry.get("parent_title")
+            parent_title = str(raw_parent).strip() if raw_parent else None
+            raw_aliases = raw_entry.get("aliases")
+            aliases = [str(a).strip() for a in raw_aliases if str(a or "").strip()] if isinstance(raw_aliases, list) else []
+            normalized_inputs.append(
+                {
+                    "title": title,
+                    "level": int(raw_entry.get("level") or 0),
+                    "parent_title": parent_title,
+                    "aliases": aliases,
+                }
+            )
+        else:
+            title = str(raw_entry or "").strip()
+            if not title:
+                continue
+            normalized_inputs.append(
+                {
+                    "title": title,
+                    "level": 0,
+                    "parent_title": None,
+                    "aliases": [],
+                }
+            )
+
     active_nodes = [
         n
         for n in existing_nodes
         if n.retired_at is None and (n.content_category or "") not in INFO_CATEGORIES
     ]
-    # 优先匹配章节层节点（level <= 1），若无则退回全部知识节点
-    candidate_nodes = [n for n in active_nodes if n.level <= 1] or active_nodes
+    # 放宽至 level <= 2，确保二次导入时已有三级节节点也能正常 match 复用
+    candidate_nodes = [n for n in active_nodes if n.level <= 2] or active_nodes
     candidate_nodes.sort(key=lambda n: (n.level, n.order_index, n.created_at or 0))
 
     # 1. 高置信优先的一对一匹配（阈值 >= 0.55）
     scored_pairs: list[tuple[float, int, CourseContentTree]] = []
-    for f_idx, f_title in enumerate(file_chapter_titles):
+    for f_idx, entry in enumerate(normalized_inputs):
+        f_title = entry["title"]
         for node in candidate_nodes:
             sim = chapter_similarity(f_title, node.title)
             if sim >= 0.55:
@@ -387,11 +622,25 @@ def build_chapter_alignment_plan(
         matched_by_fidx[f_idx] = (node, sim)
         claimed_node_ids.add(node.id)
 
+    matched_node_by_title: dict[str, CourseContentTree] = {}
+    for f_idx, (node, _sim) in matched_by_fidx.items():
+        matched_node_by_title.setdefault(normalized_inputs[f_idx]["title"], node)
+
+    # 统计结构化树中哪些顶层节点拥有子节点（作为子树根，避免被倒挂到非 0 层级）
+    parent_titles_with_children = {
+        entry["parent_title"] for entry in normalized_inputs if entry.get("parent_title")
+    }
+
     default_parent_id, default_level = _pick_default_parent_and_level(active_nodes)
 
-    # 2. 为每个文件章节构建对齐项与锚点定位
+    # 2. 为每个文件章节构建对齐项与锚点/父子定位
     items: list[dict[str, Any]] = []
-    for f_idx, f_title in enumerate(file_chapter_titles):
+    for f_idx, entry in enumerate(normalized_inputs):
+        f_title = entry["title"]
+        f_parent_title: str | None = entry.get("parent_title")
+        f_level: int = int(entry.get("level") or 0)
+        f_aliases: list[str] = list(entry.get("aliases") or [])
+
         if f_idx in matched_by_fidx:
             node, sim = matched_by_fidx[f_idx]
             items.append(
@@ -403,30 +652,83 @@ def build_chapter_alignment_plan(
                     "matched_node_title": node.title,
                     "confidence": sim,
                     "parent_id": str(node.parent_id) if node.parent_id else None,
+                    "parent_title": None,
                     "level": node.level,
+                    "aliases": f_aliases,
                     "insert_after_node_id": None,
                     "insert_before_node_id": None,
                 }
             )
             continue
 
-        # 寻找文件内最近的已匹配前驱；若无前驱则找最近已匹配后继
+        # 结构化树模式下的子节点：跳过锚点继承，严格按父节点关系定位
+        if is_structured and f_parent_title:
+            matched_parent = matched_node_by_title.get(f_parent_title)
+            if matched_parent is not None:
+                items.append(
+                    {
+                        "file_title": f_title,
+                        "normalized_key": normalize_chapter_key(f_title),
+                        "action": "create",
+                        "matched_node_id": None,
+                        "matched_node_title": None,
+                        "confidence": 0.0,
+                        "parent_id": str(matched_parent.id),
+                        "parent_title": None,
+                        "level": min(matched_parent.level + 1, 2),
+                        "aliases": f_aliases,
+                        "insert_after_node_id": None,
+                        "insert_before_node_id": None,
+                    }
+                )
+            else:
+                items.append(
+                    {
+                        "file_title": f_title,
+                        "normalized_key": normalize_chapter_key(f_title),
+                        "action": "create",
+                        "matched_node_id": None,
+                        "matched_node_title": None,
+                        "confidence": 0.0,
+                        "parent_id": None,
+                        "parent_title": f_parent_title,
+                        "level": min(max(f_level, 1), 2),
+                        "aliases": f_aliases,
+                        "insert_after_node_id": None,
+                        "insert_before_node_id": None,
+                    }
+                )
+            continue
+
+        # 顶层节点（结构化树 parent_title=None）或平铺模式：
+        # 结构化树顶层仅允许同为顶层的已匹配节点作锚点，防止误继承 level=1/2 子节导致整棵树倒挂
         prev_anchor: CourseContentTree | None = None
         for back in range(f_idx - 1, -1, -1):
             if back in matched_by_fidx:
+                if is_structured and normalized_inputs[back].get("parent_title") is not None:
+                    continue
                 prev_anchor = matched_by_fidx[back][0]
                 break
 
         next_anchor: CourseContentTree | None = None
         if prev_anchor is None:
-            for fwd in range(f_idx + 1, len(file_chapter_titles)):
+            for fwd in range(f_idx + 1, len(normalized_inputs)):
                 if fwd in matched_by_fidx:
+                    if is_structured and normalized_inputs[fwd].get("parent_title") is not None:
+                        continue
                     next_anchor = matched_by_fidx[fwd][0]
                     break
 
         anchor = prev_anchor or next_anchor
-        target_parent = anchor.parent_id if anchor is not None else default_parent_id
-        target_level = anchor.level if anchor is not None else default_level
+        if anchor is not None:
+            target_parent = anchor.parent_id
+            target_level = anchor.level
+        elif is_structured and f_title in parent_titles_with_children:
+            target_parent = None
+            target_level = 0
+        else:
+            target_parent = default_parent_id
+            target_level = default_level
 
         items.append(
             {
@@ -437,7 +739,9 @@ def build_chapter_alignment_plan(
                 "matched_node_title": None,
                 "confidence": 0.0,
                 "parent_id": str(target_parent) if target_parent else None,
+                "parent_title": None,
                 "level": target_level,
+                "aliases": f_aliases,
                 "insert_after_node_id": str(prev_anchor.id) if prev_anchor else None,
                 "insert_before_node_id": str(next_anchor.id) if (prev_anchor is None and next_anchor) else None,
             }
@@ -494,11 +798,11 @@ async def apply_chapter_alignment_plan(
         )
     ).scalars().all()
     node_by_id: dict[uuid.UUID, CourseContentTree] = {n.id: n for n in existing_rows}
-    existing_by_key: dict[str, CourseContentTree] = {}
+    existing_by_parent_key: dict[tuple[uuid.UUID | None, str], CourseContentTree] = {}
     for n in existing_rows:
         k = normalize_chapter_key(n.title)
-        if k and k not in existing_by_key:
-            existing_by_key[k] = n
+        if k and (n.parent_id, k) not in existing_by_parent_key:
+            existing_by_parent_key[(n.parent_id, k)] = n
 
     # 按 parent_id 分组维护兄弟列表
     siblings_by_parent: dict[uuid.UUID | None, list[CourseContentTree]] = {}
@@ -514,6 +818,27 @@ async def apply_chapter_alignment_plan(
     # 记录同一个前驱锚点后面连续插入的新章节，保持它们在文件中的相对顺序
     last_inserted_after: dict[uuid.UUID, uuid.UUID] = {}
 
+    def _register_title_aliases(
+        node_id: uuid.UUID,
+        file_title: str,
+        norm_key: str,
+        aliases: Any,
+    ) -> None:
+        nid_str = str(node_id)
+        if file_title:
+            title_to_node_id[file_title] = nid_str
+        if norm_key:
+            title_to_node_id[norm_key] = nid_str
+        if isinstance(aliases, list):
+            for raw_alias in aliases:
+                alias = str(raw_alias or "").strip()
+                if not alias:
+                    continue
+                title_to_node_id.setdefault(alias, nid_str)
+                alias_key = normalize_chapter_key(alias)
+                if alias_key:
+                    title_to_node_id.setdefault(alias_key, nid_str)
+
     for item in items:
         if not isinstance(item, dict):
             continue
@@ -522,33 +847,56 @@ async def apply_chapter_alignment_plan(
             continue
         norm_key = str(item.get("normalized_key") or normalize_chapter_key(file_title))
         action = str(item.get("action") or "create")
+        aliases = item.get("aliases")
 
         matched_id = _parse_uuid_or_none(item.get("matched_node_id"))
         if action == "match" and matched_id and matched_id in node_by_id:
             node = node_by_id[matched_id]
-            title_to_node_id[file_title] = str(node.id)
-            if norm_key:
-                title_to_node_id[norm_key] = str(node.id)
+            _register_title_aliases(node.id, file_title, norm_key, aliases)
             file_order_ids_by_parent.setdefault(node.parent_id, []).append(node.id)
             matched_count += 1
             continue
 
-        # 幂等保护：若之前半途重试时已创建同名节点，则直接复用
-        if norm_key and norm_key in existing_by_key:
-            reused = existing_by_key[norm_key]
-            title_to_node_id[file_title] = str(reused.id)
-            title_to_node_id[norm_key] = str(reused.id)
+        # 在幂等复用检查之前先解析 target_parent / target_level，避免不同章下同名节串节点
+        raw_parent_id = _parse_uuid_or_none(item.get("parent_id"))
+        parent_title = str(item.get("parent_title") or "").strip() or None
+        target_parent: uuid.UUID | None = None
+        target_level: int = int(item.get("level") if item.get("level") is not None else 0)
+
+        if raw_parent_id is not None:
+            if raw_parent_id in node_by_id:
+                target_parent = raw_parent_id
+                target_level = min(node_by_id[raw_parent_id].level + 1, 2) if item.get("level") is None else min(max(target_level, 0), 2)
+            else:
+                # 失效 parent_id 回退为顶层，避免悬空高 level
+                target_parent = None
+                target_level = 0
+        elif parent_title is not None:
+            parent_id_str = title_to_node_id.get(parent_title) or title_to_node_id.get(normalize_chapter_key(parent_title))
+            resolved_parent = _parse_uuid_or_none(parent_id_str)
+            if resolved_parent is not None and resolved_parent in node_by_id:
+                target_parent = resolved_parent
+                target_level = min(node_by_id[resolved_parent].level + 1, 2)
+            elif not create_new_chapters:
+                # 父节点未创建且不允许新建章节时直接跳过，杜绝错复用顶层同名节点
+                continue
+            else:
+                target_parent = None
+                target_level = 0
+        else:
+            target_parent = None
+            target_level = min(max(target_level, 0), 2)
+
+        # 幂等保护：仅在同一 parent_id 下复用同名节点，允许不同章下存在同名节
+        if norm_key and (target_parent, norm_key) in existing_by_parent_key:
+            reused = existing_by_parent_key[(target_parent, norm_key)]
+            _register_title_aliases(reused.id, file_title, norm_key, aliases)
             file_order_ids_by_parent.setdefault(reused.parent_id, []).append(reused.id)
             matched_count += 1
             continue
 
         if not create_new_chapters:
             continue
-
-        target_parent = _parse_uuid_or_none(item.get("parent_id"))
-        if target_parent is not None and target_parent not in node_by_id:
-            target_parent = None
-        target_level = int(item.get("level") if item.get("level") is not None else (0 if target_parent is None else 1))
 
         new_node = CourseContentTree(
             id=uuid.uuid4(),
@@ -566,7 +914,7 @@ async def apply_chapter_alignment_plan(
         db.add(new_node)
         node_by_id[new_node.id] = new_node
         if norm_key:
-            existing_by_key[norm_key] = new_node
+            existing_by_parent_key[(target_parent, norm_key)] = new_node
 
         sibs = siblings_by_parent.setdefault(target_parent, [])
         after_id = _parse_uuid_or_none(item.get("insert_after_node_id"))
@@ -593,9 +941,7 @@ async def apply_chapter_alignment_plan(
 
         affected_parents.add(target_parent)
         file_order_ids_by_parent.setdefault(target_parent, []).append(new_node.id)
-        title_to_node_id[file_title] = str(new_node.id)
-        if norm_key:
-            title_to_node_id[norm_key] = str(new_node.id)
+        _register_title_aliases(new_node.id, file_title, norm_key, aliases)
         created_count += 1
 
     # 仅在显式勾选 reorder_by_file=True 时，对同一 parent_id 兄弟集合按文件顺序重排

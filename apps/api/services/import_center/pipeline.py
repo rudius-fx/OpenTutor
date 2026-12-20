@@ -31,9 +31,11 @@ from services.generated_assets import save_generated_asset
 from services.import_center.chapter_alignment import (
     apply_chapter_alignment_plan,
     build_chapter_alignment_plan,
+    clean_and_structure_chapters_with_llm,
     deduplicate_file_chapters,
     extract_chapters_from_text,
     extract_section_spans,
+    infer_chapter_hierarchy_by_rules,
     normalize_chapter_key,
 )
 from services.import_center.mineru_client import (
@@ -631,22 +633,28 @@ async def _run_unified_import_job(
 
         chapter_plan: dict[str, Any] | None = None
         if extract_outline and dedup_chapters:
-            async with session_factory() as read_db:
-                existing_nodes = list(
-                    (
-                        await read_db.execute(
-                            select(CourseContentTree).where(
-                                CourseContentTree.course_id == course_id,
-                                CourseContentTree.retired_at.is_(None),
+            # 先在 DB 会话外部整理章节层级树（LLM 清洗或规则推导），避免等待 LLM 期间持有数据库连接
+            if use_llm_parser:
+                structured_chapters = await clean_and_structure_chapters_with_llm(dedup_chapters)
+            else:
+                structured_chapters = infer_chapter_hierarchy_by_rules(dedup_chapters)
+            if structured_chapters:
+                async with session_factory() as read_db:
+                    existing_nodes = list(
+                        (
+                            await read_db.execute(
+                                select(CourseContentTree).where(
+                                    CourseContentTree.course_id == course_id,
+                                    CourseContentTree.retired_at.is_(None),
+                                )
                             )
-                        )
-                    ).scalars().all()
+                        ).scalars().all()
+                    )
+                chapter_plan = build_chapter_alignment_plan(
+                    structured_chapters,
+                    existing_nodes,
+                    reorder_by_file=reorder_by_file,
                 )
-            chapter_plan = build_chapter_alignment_plan(
-                dedup_chapters,
-                existing_nodes,
-                reorder_by_file=reorder_by_file,
-            )
 
         qa_match_report: dict[str, Any] | None = None
         qa_verification: dict[str, Any] | None = None
