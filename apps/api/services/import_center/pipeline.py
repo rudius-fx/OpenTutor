@@ -537,6 +537,8 @@ async def _run_unified_import_job(
             if all_raw_headings:
                 await _progress("正在识别文档章节与栏目结构", completed_steps)
                 heading_map = await classify_headings_with_llm(all_raw_headings)
+                if heading_map is None:
+                    warnings.append("llm_heading_classifier_fallback_to_rules")
         if _is_cancelled():
             raise ImportJobCancelledError("Cancelled")
 

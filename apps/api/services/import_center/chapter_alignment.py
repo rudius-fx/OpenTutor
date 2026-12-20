@@ -416,7 +416,8 @@ def collect_raw_headings(text: str) -> list[str]:
 async def classify_headings_with_llm(
     headings: list[str],
     *,
-    timeout_seconds: float = 30.0,
+    timeout_seconds: float = 90.0,
+    batch_size: int = 80,
 ) -> HeadingClassification | None:
     """调用轻量 fast LLM 统一分类跨文件候选标题，构建白名单分类表。
 
@@ -451,28 +452,44 @@ async def classify_headings_with_llm(
     cleaned_decisions: dict[str, HeadingDecision] = {}
     chapter_by_norm_key: dict[str, HeadingDecision] = {}
 
-    batch_size = 200
-    for start in range(0, len(unique_headings), batch_size):
-        batch = unique_headings[start : start + batch_size]
-        try:
-            raw, _ = await asyncio.wait_for(
-                client.extract(
-                    _HEADING_CLASSIFY_LLM_PROMPT,
-                    json.dumps(batch, ensure_ascii=False),
-                ),
-                timeout=timeout_seconds,
+    effective_batch = max(20, min(batch_size, 100))
+    for start in range(0, len(unique_headings), effective_batch):
+        batch = unique_headings[start : start + effective_batch]
+        parsed: Any = None
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                raw, _ = await asyncio.wait_for(
+                    client.extract(
+                        _HEADING_CLASSIFY_LLM_PROMPT,
+                        json.dumps(batch, ensure_ascii=False),
+                    ),
+                    timeout=timeout_seconds,
+                )
+                parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+                if isinstance(parsed, dict):
+                    for key in ("headings", "items", "results", "classifications"):
+                        if isinstance(parsed.get(key), list):
+                            parsed = parsed[key]
+                            break
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                if attempt == 0:
+                    logger.warning(
+                        "LLM heading classification batch %d attempt 1 failed (%s), retrying",
+                        start // effective_batch + 1,
+                        type(exc).__name__,
+                    )
+        if last_exc is not None:
+            logger.warning(
+                "LLM heading classification failed (%s), falling back to rules",
+                type(last_exc).__name__,
             )
-            parsed = parse_llm_json(raw) if isinstance(raw, str) else None
-            if isinstance(parsed, dict):
-                for key in ("headings", "items", "results", "classifications"):
-                    if isinstance(parsed.get(key), list):
-                        parsed = parsed[key]
-                        break
-            if not isinstance(parsed, list):
-                continue
-        except Exception as exc:
-            logger.warning("LLM heading classification failed (%s), falling back to rules", type(exc).__name__)
             return None
+        if not isinstance(parsed, list):
+            continue
 
         for entry in parsed:
             if not isinstance(entry, dict):
