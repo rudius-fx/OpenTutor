@@ -82,6 +82,7 @@ export interface QAMatchReport {
   matched_count: number;
   matched_by_chapter_and_no: number;
   matched_by_unique_no: number;
+  matched_by_llm_semantic?: number;
   unmatched_problems: number;
   unmatched_answers: number;
   already_had_answer: number;

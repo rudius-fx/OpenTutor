@@ -449,4 +449,92 @@ describe("UnifiedImportDialog", () => {
     const reopenedCheckbox = screen.getByLabelText(/应用章节对齐|Apply chapter/i) as HTMLInputElement;
     expect(reopenedCheckbox.checked).toBe(true);
   });
+
+  it("shows applying status banner during apply and reports skipped duplicates in success toast", async () => {
+    const { toast } = await import("sonner");
+    mockGetUnifiedImportJob.mockResolvedValue({
+      job_id: "job-apply-ux",
+      course_id: "c1",
+      center_task_id: "t-ux",
+      status: "ready_for_review",
+      phase: "分析完成，等待确认应用",
+      completed_steps: 2,
+      total_steps: 2,
+      error: null,
+      options: {},
+      sources_summary: [],
+      chapter_plan: null,
+      qa_match_report: null,
+      qa_verification: null,
+      problem_count: 10,
+      problem_previews: [],
+      flashcard_count: 0,
+      warnings: [],
+      apply_result: null,
+    });
+
+    let resolveApply!: (val: unknown) => void;
+    mockApplyUnifiedImportJob.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveApply = resolve;
+        }),
+    );
+
+    render(
+      <LocaleProvider>
+        <UnifiedImportDialog
+          open={true}
+          courseId="c1"
+          initialJobId="job-apply-ux"
+          onOpenChange={vi.fn()}
+          onApplied={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("unified-import-review-panel")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("unified-import-apply-btn"));
+
+    // 应用请求进行中必须显示同步入库横幅与加载按钮文案
+    await waitFor(() => {
+      expect(screen.getByTestId("unified-import-applying-banner")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("unified-import-apply-btn")).toBeDisabled();
+
+    resolveApply({
+      job_id: "job-apply-ux",
+      course_id: "c1",
+      center_task_id: "t-ux",
+      status: "applied",
+      phase: "已应用入库",
+      completed_steps: 2,
+      total_steps: 2,
+      error: null,
+      options: {},
+      sources_summary: [],
+      chapter_plan: null,
+      qa_match_report: null,
+      qa_verification: null,
+      problem_count: 10,
+      problem_previews: [],
+      flashcard_count: 0,
+      warnings: [],
+      apply_result: {
+        chapters_created: 2,
+        chapters_matched: 0,
+        chapters_reordered: false,
+        problems_created: 7,
+        problems_skipped_duplicates: 3,
+        flashcards_created: 0,
+      },
+    });
+
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/跳过重复 3 道|3 duplicates skipped/));
+    });
+  });
 });
