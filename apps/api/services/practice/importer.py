@@ -155,7 +155,7 @@ _LLM_SPLIT_PROMPT = """You are a precise, lossless question-bank parser that con
 
 Strict rules:
 1. Extract EVERY real question from the input WITHOUT inventing extra questions.
-2. SKIP section headings/dividers (such as "一、选择题（基础语法与程序阅读）", "二、填空题", "三、编程题", "Part 1"). NEVER output a section heading as a question.
+2. SKIP cover pages, promotional blurbs, tables of contents, preface/study-guide notes, and section headings/dividers (such as "一、选择题（基础语法与程序阅读）", "二、填空题", "三、编程题", "Part 1", "CONTENTS", "易考题型"). NEVER output non-question text as a question. If the input contains NO real questions, return an empty JSON array [].
 3. Split all numbering styles cleanly ("1.", "1、", "题型1：", "Q1:", "(1)", etc.). NEVER merge multiple questions into one item.
 4. Keep the original question stem wording faithful; format code snippets inside questions using fenced Markdown code blocks (e.g. ```c ... ```).
 5. SEPARATE answers, reference code, solution steps, and explanations OUT of "question":
@@ -760,7 +760,7 @@ async def _parse_text_with_llm_fallback(
                     if isinstance(parsed, list):
                         parsed_list = [item for item in parsed if isinstance(item, dict)]
                     else:
-                        parsed_list = []
+                        raise ValueError("LLM response is not a JSON array")
                     last_exc = None
                     break
                 except ImportJobCancelledError:
@@ -1104,12 +1104,9 @@ async def import_practice_problems(
                         on_progress=on_progress,
                         is_cancelled=is_cancelled,
                     )
-                    if raw_items:
-                        parser_used = "llm"
-                    else:
-                        warnings.append("llm_parser_returned_empty_fallback_to_rules")
-                        raw_items = _parse_plain_text_items(raw_text)
-                        parser_used = "rules_fallback"
+                    # LLM 正常返回合法空数组 [] 表示当前区块不含真实题目（如封面/目录/导学文案），
+                    # 直接信任 LLM 判断，不再降级到规则拆题器强行切碎。
+                    parser_used = "llm"
                 except LLMUnavailableError:
                     warnings.append("llm_parser_unavailable_fallback_to_rules")
                     raw_items = _parse_plain_text_items(raw_text)

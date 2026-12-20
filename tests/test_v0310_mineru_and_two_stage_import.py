@@ -416,3 +416,68 @@ def test_local_config_mineru_token_masking_and_single_user_guard(tmp_path, monke
     fake_settings.deployment_mode = "multi_user"
     with pytest.raises(PermissionDeniedError):
         local_config.get_llm_runtime_config()
+
+
+@pytest.mark.asyncio
+async def test_llm_empty_array_skips_non_question_text_without_rule_fallback(api, monkeypatch):
+    from services.practice import importer as practice_importer
+
+    _, course_id, _ = await _setup_owner_and_course(api)
+
+    cover_text = (
+        "聚焦真题解锁考情\n\n"
+        "真题考点全面夯实基础\n\n"
+        "分阶段刷题前期积累+后期提升分阶段合理规划\n\n"
+        "## CONTENTS\n\n"
+        "易考题型: 单项选择题、填空题、计算题."
+    )
+
+    class _FakeEmptyLLM:
+        provider_name = "deepseek"
+
+        async def chat(self, system_prompt: str, user_prompt: str):
+            return "[]", {}
+
+    monkeypatch.setattr(practice_importer, "get_llm_client", lambda *a, **kw: _FakeEmptyLLM())
+
+    async with api.factory() as db:
+        res = await practice_importer.import_practice_problems(
+            db,
+            course_id=course_id,
+            raw_text=cover_text,
+            input_format="auto",
+            dry_run=True,
+            check_coverage=False,
+            use_llm_parser=True,
+            auto_complete_solutions=False,
+        )
+    assert res.parser_used == "llm"
+    assert res.preview_items == []
+    assert "llm_parser_returned_empty_fallback_to_rules" not in res.warnings
+    assert "llm_parser_unavailable_fallback_to_rules" not in res.warnings
+
+    # 当 LLM 返回非 JSON 乱码时，仍应视为失败并走 rules_fallback
+    class _FakeGarbledLLM:
+        provider_name = "deepseek"
+
+        async def chat(self, system_prompt: str, user_prompt: str):
+            return "not valid json at all", {}
+
+    monkeypatch.setattr(practice_importer, "get_llm_client", lambda *a, **kw: _FakeGarbledLLM())
+    monkeypatch.setattr(practice_importer, "LLM_CHUNK_MAX_ATTEMPTS", 1)
+    monkeypatch.setattr(practice_importer, "LLM_CHUNK_RETRY_BASE_SECONDS", 0.0)
+
+    async with api.factory() as db:
+        res2 = await practice_importer.import_practice_problems(
+            db,
+            course_id=course_id,
+            raw_text="1. 1+1=？\nA. 1\nB. 2\n答案：B",
+            input_format="auto",
+            dry_run=True,
+            check_coverage=False,
+            use_llm_parser=True,
+            auto_complete_solutions=False,
+        )
+    assert res2.parser_used == "rules_fallback"
+    assert "llm_parser_unavailable_fallback_to_rules" in res2.warnings
+    assert len(res2.preview_items) == 1
