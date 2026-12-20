@@ -156,7 +156,7 @@ _LLM_SPLIT_PROMPT = """You are a precise, lossless question-bank parser that con
 Strict rules:
 1. Extract EVERY real question from the input WITHOUT inventing extra questions.
 2. SKIP cover pages, promotional blurbs, tables of contents, preface/study-guide notes, and section headings/dividers (such as "一、选择题（基础语法与程序阅读）", "二、填空题", "三、编程题", "Part 1", "CONTENTS", "易考题型"). NEVER output non-question text as a question. If the input contains NO real questions, return an empty JSON array [].
-3. Split all numbering styles cleanly ("1.", "1、", "题型1：", "Q1:", "(1)", etc.). NEVER merge multiple questions into one item.
+3. Split distinct top-level numbered questions cleanly ("1.", "1、", "题型1：", "Q1:", etc.) and NEVER merge two distinct top-level questions into one item. HOWEVER, multiple sub-questions under the SAME top-level question number (such as "(1)", "（1）", "①", "a)", e.g. "1. 计算下列极限：(1) ... (2) ...") MUST be kept MERGED together as ONE single complete problem carrying the top-level question_no (e.g. "1"); NEVER split sub-questions (1)(2) into separate problems.
 4. Keep the original question stem wording faithful; format code snippets inside questions using fenced Markdown code blocks (e.g. ```c ... ```).
 5. SEPARATE answers, reference code, solution steps, and explanations OUT of "question":
    - If the input writes "答案：C。C语言标识符不能以数字开头。", set "correct_answer": "C" and "explanation": "C语言标识符不能以数字开头。".

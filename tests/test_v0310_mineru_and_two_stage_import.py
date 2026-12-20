@@ -912,3 +912,116 @@ async def test_v0330_llm_answer_extraction_calculation_and_fallback(monkeypatch)
     monkeypatch.setattr(practice_importer, "get_llm_client", lambda *a, **kw: _CaptureTempImporterLLM())
     items = await practice_importer._parse_text_with_llm_fallback("1. 1+1=?")
     assert len(items) == 1 and imp_temps == [0.0]
+
+
+@pytest.mark.asyncio
+async def test_v0340_llm_semantic_remaining_qa_match_and_guard(monkeypatch):
+    from services.import_center import qa_matcher as qm
+
+    # 模拟第一节函数因艺术字被 OCR 成图片导致 sub_group=None，答案本同时存在 basic 与 advanced 同号候选
+    probs = [
+        {
+            "chapter_hint": "第一节 函数",
+            "sub_group": None,
+            "section_type": "mc",
+            "question_type": "mc",
+            "question_no": "1",
+            "question": "函数 $y = \\sqrt{x - 3}$ 的定义域为",
+            "options": {"A": "[-3,+∞)", "B": "[3,+∞)", "C": "(3,+∞)", "D": "(-3,+∞)"},
+            "correct_answer": None,
+            "explanation": None,
+        },
+        {
+            "chapter_hint": "第一节 函数",
+            "sub_group": None,
+            "section_type": "mc",
+            "question_type": "mc",
+            "question_no": "1",
+            "question": "函数 $y = \\frac{1}{x - 2}$ 的定义域为",
+            "options": {"A": "x!=0", "B": "x!=1", "C": "x!=-2", "D": "x!=2"},
+            "correct_answer": None,
+            "explanation": None,
+        },
+        {
+            "chapter_hint": "第一节 函数",
+            "sub_group": "basic",
+            "section_type": "calculation",
+            "question_type": "calculation",
+            "question_no": "5",
+            "question": "计算积分 $\\int x dx$",
+            "options": None,
+            "correct_answer": None,
+            "explanation": None,
+        },
+    ]
+    answers = [
+        qm.AnswerEntry(
+            chapter_hint="第一节 函数",
+            chapter_key="函数",
+            question_no="1",
+            answer="B",
+            explanation="由根号下 x - 3 >= 0 得 x >= 3。",
+            section_type=None,
+            sub_group="basic",
+        ),
+        qm.AnswerEntry(
+            chapter_hint="第一节 函数",
+            chapter_key="函数",
+            question_no="1",
+            answer="D",
+            explanation="分母 x - 2 != 0，故 x != 2。",
+            section_type=None,
+            sub_group="advanced",
+        ),
+    ]
+
+    # 先跑前 5 级确定性匹配：前两题因 basic/advanced 同号歧义被保守跳过
+    det_probs, det_report, det_pairs = qm.match_questions_with_answers(probs, answers, prefer_external_answers=True)
+    assert det_report["matched_count"] == 0
+    assert det_report["matched_by_llm_semantic"] == 0
+
+    class _FakeSemanticLLM:
+        provider_name = "deepseek"
+
+        async def chat(self, system_prompt: str, user_prompt: str, temperature=None, **_kwargs):
+            assert temperature == 0.0
+            # 返回 2 条合法配对 + 1 条非法跨题型配对（计算题配单选答案）+ 1 条重复消费 a_idx=0
+            return (
+                json.dumps(
+                    [
+                        {"p_idx": 0, "a_idx": 0},
+                        {"p_idx": 1, "a_idx": 1},
+                        {"p_idx": 2, "a_idx": 1},  # 重复且跨题型且跨 sub_group，必须拦截
+                    ]
+                ),
+                {},
+            )
+
+    monkeypatch.setattr(qm, "get_llm_client", lambda *a, **kw: _FakeSemanticLLM())
+    orig_snapshot = json.dumps(det_probs, ensure_ascii=False)
+    sem_probs, sem_report, sem_pairs = await qm.match_remaining_with_llm(
+        det_probs, answers, det_report, det_pairs, prefer_external_answers=True
+    )
+    # 确认不原地修改入参
+    assert json.dumps(det_probs, ensure_ascii=False) == orig_snapshot
+    assert sem_report["matched_by_llm_semantic"] == 2
+    assert sem_report["matched_count"] == 2
+    assert sem_report["unmatched_problems"] == 1
+    assert sem_report["unmatched_answers"] == 0
+    assert sem_probs[0]["correct_answer"] == "B" and sem_probs[0]["_qa_match_strategy"] == "llm_semantic_chapter"
+    assert sem_probs[1]["correct_answer"] == "D" and sem_probs[1]["_qa_match_strategy"] == "llm_semantic_chapter"
+    assert sem_probs[2]["correct_answer"] is None
+    assert len(sem_pairs) == 2
+
+    # LLM 不可用时静默保留原结果不报错
+    class _DownLLM:
+        provider_name = "deepseek"
+
+        async def chat(self, *a, **kw):
+            raise RuntimeError("offline")
+
+    monkeypatch.setattr(qm, "get_llm_client", lambda *a, **kw: _DownLLM())
+    fb_probs, fb_report, _ = await qm.match_remaining_with_llm(
+        det_probs, answers, det_report, det_pairs, prefer_external_answers=True
+    )
+    assert fb_report["matched_count"] == 0 and fb_probs[0]["correct_answer"] is None
