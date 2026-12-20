@@ -576,3 +576,119 @@ async def test_chapter_tree_llm_cleaning_hierarchy_and_same_name_sections_apply(
         plan2 = ca.build_chapter_alignment_plan(llm_tree, nodes, reorder_by_file=False)
         assert plan2["matched_count"] == 5
         assert plan2["new_count"] == 0
+
+
+def test_v0314_answer_headings_subgroups_type_guard_and_external_override():
+    from services.import_center import chapter_alignment as ca
+    from services.import_center import pipeline as pl
+    from services.import_center import qa_matcher as qm
+
+    # 1. 答案本 `## 1. [答案] A` + 多行 `【精析】` 不被当章节标题吞掉，且合法章节 `## 1.1 函数` / `# 1. 极限的定义` 保留
+    answer_md = (
+        "## 第一节 函数\n"
+        "## 刷真题\n"
+        "## 1. [答案] A\n"
+        "【精析】真题第1题精析。\n\n"
+        "2.[答案] e\n"
+        "【精析】自然常数 e。\n\n"
+        "## 刷基础\n"
+        "## 1. [答案] C\n"
+        "【精析】基础第1题精析。\n\n"
+        "## 2. [答案] D\n"
+        "【精析】基础第2题精析。\n\n"
+        "## 刷拔高\n"
+        "## 1. [答案] B\n"
+        "【精析】拔高第1题精析。\n\n"
+        "## 第二节 极限\n"
+        "## 1. [答案] A\n"
+        "【精析】极限第1题精析。\n"
+    )
+    ans_chapters = [c.title for c in ca.extract_chapters_from_text(answer_md)]
+    assert ans_chapters == ["第一节 函数", "第二节 极限"]
+    entries = qm.extract_answer_entries(answer_md)
+    assert len(entries) == 6
+    assert entries[0].answer == "A" and "真题第1题精析" in (entries[0].explanation or "")
+    assert entries[0].sub_group == "real_exam"
+    assert entries[2].answer == "C" and entries[2].sub_group == "basic"
+    assert entries[4].answer == "B" and entries[4].sub_group == "advanced"
+
+    # 合法数字章节不被误杀
+    legit_md = "# 1. 极限的定义\n内容\n## 1.1 函数\n内容\n"
+    assert [c.title for c in ca.extract_chapters_from_text(legit_md)] == ["1. 极限的定义", "1.1 函数"]
+
+    # 2. `## 刷真题\n![](images/x.jpg)\n难度: ★★☆☆` 不误清 real_exam；
+    #    但上一组已有实质正文后遇到 `## 难度: ★☆☆☆`（OCR 漏掉 `## 刷基础`）应重置 sub_group=None
+    q_md = (
+        "## 第一节 函数\n"
+        "## 刷真题\n"
+        "![](images/cover.jpg)\n"
+        "难度: ★★☆☆ 正确率: /2\n"
+        "1. 真题第1题题干？\nA. 1 B. 2 C. 3 D. 4\n"
+        "2. 真题第2题填空题 ______。\n"
+        "## 难度: ★☆☆☆\n"
+        "## 单项选择题\n"
+        "1. 基础第1题题干？\nA. 1 B. 2 C. 3 D. 4\n"
+        "2. 基础第2题题干？\nA. 1 B. 2 C. 3 D. 4\n"
+        "## 刷拔高\n"
+        "1. 拔高第1题题干？\nA. 1 B. 2 C. 3 D. 4\n"
+    )
+    spans = ca.extract_section_spans(q_md)
+    assert len(spans) == 3
+    assert spans[0].sub_group == "real_exam"
+    assert spans[1].sub_group is None and spans[1].section_type == "mc"
+    assert spans[2].sub_group == "advanced"
+
+    # 3. 构造题目列表测试：子分组 1:1 匹配 + 漏标题基础组匹配 + 数学小写 e 不误杀 + 覆盖 LLM 幻觉答案 + 不跨题型/不跨章错配
+    probs = [
+        {"chapter_hint": "第一节 函数", "sub_group": "real_exam", "section_type": "mc", "question_type": "mc", "question_no": "1", "question": "真题1", "options": {"A": "1", "B": "2", "C": "3", "D": "4"}, "correct_answer": "D", "explanation": None, "_source_role": "questions"},
+        {"chapter_hint": "第一节 函数", "sub_group": "real_exam", "section_type": "fill_blank", "question_type": "fill_blank", "question_no": "2", "question": "真题2 ______", "options": None, "correct_answer": None, "explanation": None, "_source_role": "questions"},
+        {"chapter_hint": "第一节 函数", "sub_group": None, "section_type": "mc", "question_type": "mc", "question_no": "1", "question": "基础1", "options": {"A": "1", "B": "2", "C": "3", "D": "4"}, "correct_answer": "A", "explanation": "LLM幻觉解析", "_source_role": "questions"},
+        {"chapter_hint": "第一节 函数", "sub_group": None, "section_type": "mc", "question_type": "mc", "question_no": "2", "question": "基础2", "options": {"A": "1", "B": "2", "C": "3", "D": "4"}, "correct_answer": None, "explanation": None, "_source_role": "questions"},
+        {"chapter_hint": "第一节 函数", "sub_group": "advanced", "section_type": "mc", "question_type": "mc", "question_no": "1", "question": "拔高1", "options": {"A": "1", "B": "2", "C": "3", "D": "4"}, "correct_answer": None, "explanation": None, "_source_role": "questions"},
+        # 故意放入第三章无选项计算题第1题：绝不能通过 unique_no 错配到第二节极限的单选题答案 A
+        {"chapter_hint": "第三节 连续", "sub_group": None, "section_type": "calculation", "question_type": "calculation", "question_no": "1", "question": "计算积分", "options": None, "correct_answer": None, "explanation": None, "_source_role": "questions"},
+    ]
+    merged, report, _ = qm.match_questions_with_answers(probs, entries, prefer_external_answers=True)
+    assert merged[0]["correct_answer"] == "A" and "真题第1题精析" in (merged[0]["explanation"] or "")
+    assert merged[1]["correct_answer"] == "e"  # 数学小写 e 填空答案不被误杀
+    assert merged[2]["correct_answer"] == "C" and "基础第1题精析" in (merged[2]["explanation"] or "")  # 覆盖幻觉答案与解析
+    assert merged[3]["correct_answer"] == "D"
+    assert merged[4]["correct_answer"] == "B"
+    assert merged[5]["correct_answer"] is None  # 严禁跨章/跨题型错配
+    assert report["matched_count"] == 5
+    assert report["overwritten_llm_answers"] == 2
+
+    # 4. _detect_auto_role：纯题本（有章节+有选项，无答案段）返回 "questions" 而非 "mixed"
+    assert pl._detect_auto_role("2026库克数学2000.pdf", q_md) == "questions"
+
+    # 5. prefer_external_answers=True 不误覆盖 _source_role="mixed" 自带答案+解析的题目
+    mixed_probs = [
+        {
+            "chapter_hint": "第一节 函数",
+            "sub_group": "real_exam",
+            "section_type": "mc",
+            "question_type": "mc",
+            "question_no": "1",
+            "question": "混合文件自带答案题",
+            "options": {"A": "1", "B": "2", "C": "3", "D": "4"},
+            "correct_answer": "D",
+            "explanation": "原混合文件自带解析",
+            "_source_role": "mixed",
+        }
+    ]
+    mixed_merged, mixed_report, _ = qm.match_questions_with_answers(
+        mixed_probs, entries, prefer_external_answers=True
+    )
+    assert mixed_merged[0]["correct_answer"] == "D"
+    assert mixed_merged[0]["explanation"] == "原混合文件自带解析"
+    assert mixed_report["overwritten_llm_answers"] == 0
+
+    # 6. importer.py 全链路透传 question_no
+    from services.practice import importer as imp
+
+    plain_parsed = imp._parse_plain_text_items("9. 求极限值\n答案：1")
+    assert len(plain_parsed) == 1 and plain_parsed[0]["question_no"] == "9"
+    norm_item, err = imp._normalize_single_item(plain_parsed[0], index=1, default_node_id=None, allow_missing_answer=True)
+    assert err is None and norm_item is not None and norm_item.question_no == "9"
+    previews = imp._build_preview_items([norm_item])
+    assert previews[0]["question_no"] == "9"
