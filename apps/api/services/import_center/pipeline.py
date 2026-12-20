@@ -51,6 +51,7 @@ from services.import_center.qa_matcher import (
     extract_answer_entries_with_llm,
     extract_question_no_from_text,
     match_questions_with_answers,
+    match_remaining_with_llm,
     normalize_section_type,
     verify_qa_matches_sampled,
 )
@@ -763,6 +764,20 @@ async def _run_unified_import_job(
                 all_answers,
                 prefer_external_answers=has_external_answer_file,
             )
+            if (
+                use_llm_parser
+                and qa_match_report.get("unmatched_problems", 0) > 0
+                and qa_match_report.get("unmatched_answers", 0) > 0
+            ):
+                await _progress("正在按章节语义匹配剩余题答", completed_steps)
+                all_problems, qa_match_report, matched_pairs = await match_remaining_with_llm(
+                    all_problems,
+                    all_answers,
+                    qa_match_report,
+                    matched_pairs,
+                    prefer_external_answers=has_external_answer_file,
+                    is_cancelled=_is_cancelled,
+                )
             qa_verification = await verify_qa_matches_sampled(matched_pairs, sample_size=5)
 
         if _is_cancelled():
