@@ -20,6 +20,7 @@ from typing import Any
 
 from libs.text_utils import parse_llm_json
 from services.import_center.chapter_alignment import (
+    HeadingClassification,
     chapter_similarity,
     extract_section_spans,
     normalize_chapter_key,
@@ -52,6 +53,10 @@ _EXPLANATION_SPLIT_RE = re.compile(
 
 _UPPER_CHOICE_ANSWER_RE = re.compile(r"^[A-F](?:\s*[,，、/]\s*[A-F])*$")
 _LEADING_UPPER_CHOICE_RE = re.compile(r"^[A-F](?:\b|\s|[,，、/\.])")
+_RANGE_QUICK_ANSWER_RE = re.compile(
+    r"^\s*(?:#{1,6}\s+)?[（(]?\d{1,4}\s*[-–—~～]+\s*\d{1,4}[)）]?\s*[:：.、\s]\s*"
+    r"(?:[A-F]{2,}|(?:[A-F][\s,，、/]+)+[A-F])(?=\s|$|\d|[,，、.])"
+)
 
 _VERIFY_PROMPT = """You are auditing whether each exam question was matched to the RIGHT answer from a separate answer-key file (detecting off-by-one shifts or cross-chapter mismatches).
 
@@ -115,16 +120,92 @@ def _split_answer_and_explanation(body: str) -> tuple[str, str | None]:
     return ans, exp
 
 
+def _norm_ans_body(ans: str) -> str:
+    """归一化答案主体用于速查表与逐题详答的等价去重判定。"""
+    s = re.sub(r"\s+", "", (ans or "").strip())
+    if re.fullmatch(r"[A-Fa-f](?:[,，、/][A-Fa-f])*", s):
+        return re.sub(r"[,，、/]", ",", s.upper())
+    return s.lower()
+
+
+def _pick_better_entry(a: AnswerEntry, b: AnswerEntry) -> AnswerEntry:
+    """两条等价答案合并时，优先保留带非空 section_type 与更长解析的条目。"""
+    a_exp = len((a.explanation or "").strip())
+    b_exp = len((b.explanation or "").strip())
+    best = a if a_exp >= b_exp else b
+    other = b if best is a else a
+    sec_type = best.section_type or other.section_type
+    exp = best.explanation if len((best.explanation or "").strip()) >= len((other.explanation or "").strip()) else other.explanation
+    if sec_type == best.section_type and exp == best.explanation:
+        return best
+    return AnswerEntry(
+        chapter_hint=best.chapter_hint or other.chapter_hint,
+        chapter_key=best.chapter_key or other.chapter_key,
+        question_no=best.question_no,
+        answer=best.answer,
+        explanation=exp,
+        section_type=sec_type,
+        sub_group=best.sub_group or other.sub_group,
+    )
+
+
+def _dedupe_quick_and_detailed_entries(entries: list[AnswerEntry]) -> list[AnswerEntry]:
+    """两阶段去重合并同键速查表与逐题详答，避免重复候选引发歧义漏配；矛盾答案保留原状不盲合并。"""
+    if len(entries) < 2:
+        return entries
+
+    # 第一阶段：按四元组 (chapter_key, sub_group, section_type, question_no) 合并同答案条目
+    stage1: list[AnswerEntry] = []
+    seen4: dict[tuple[str, str, str, str, str], int] = {}
+    for entry in entries:
+        qno = entry.question_no
+        norm_ans = _norm_ans_body(entry.answer)
+        if not (qno and norm_ans):
+            stage1.append(entry)
+            continue
+        key4 = (entry.chapter_key, entry.sub_group or "", normalize_section_type(entry.section_type), qno, norm_ans)
+        if key4 in seen4:
+            idx = seen4[key4]
+            stage1[idx] = _pick_better_entry(stage1[idx], entry)
+        else:
+            seen4[key4] = len(stage1)
+            stage1.append(entry)
+
+    # 第二阶段：按三元组 (chapter_key, sub_group, question_no) 合并“空 section_type 速查”与“唯一非空 section_type 详答”
+    by_triple_ans: dict[tuple[str, str, str, str], list[int]] = {}
+    for idx, entry in enumerate(stage1):
+        norm_ans = _norm_ans_body(entry.answer)
+        if entry.question_no and norm_ans:
+            by_triple_ans.setdefault((entry.chapter_key, entry.sub_group or "", entry.question_no, norm_ans), []).append(idx)
+
+    drop_indices: set[int] = set()
+    for idxs in by_triple_ans.values():
+        if len(idxs) < 2:
+            continue
+        empty_sec = [i for i in idxs if not normalize_section_type(stage1[i].section_type)]
+        typed_sec = [i for i in idxs if normalize_section_type(stage1[i].section_type)]
+        if empty_sec and len(typed_sec) == 1:
+            target = typed_sec[0]
+            for ei in empty_sec:
+                stage1[target] = _pick_better_entry(stage1[target], stage1[ei])
+                drop_indices.add(ei)
+
+    if not drop_indices:
+        return stage1
+    return [e for idx, e in enumerate(stage1) if idx not in drop_indices]
+
+
 def extract_answer_entries(
     text: str,
     *,
     default_chapter: str | None = None,
+    heading_map: HeadingClassification | None = None,
 ) -> list[AnswerEntry]:
-    """从独立答案文件或混合文档的答案段提取结构化答案列表（自动携带 chapter_hint 与 section_type）。"""
+    """从独立答案文件或混合文档的答案段提取结构化答案列表（自动携带 chapter_hint、sub_group 与 section_type）。"""
     if not text or not text.strip():
         return []
 
-    spans = extract_section_spans(text)
+    spans = extract_section_spans(text, heading_map=heading_map)
     if not spans:
         return []
 
@@ -167,6 +248,11 @@ def extract_answer_entries(
             if not stripped:
                 continue
 
+            # 跳过区间速查字母串（如 "1 - 5 DBDBD" / "1-5 AAACD 6-8 ACA"），避免误抽为单题污染逐题详答
+            if _RANGE_QUICK_ANSWER_RE.match(stripped):
+                _flush()
+                continue
+
             # 支持同行多题简短答案：如 "1. A  2. B  3. C  4. D"
             inline_pairs = re.findall(
                 r"(?:^|\s)(\d{1,4})\s*[.、:：]\s*([A-Fa-f]{1,6}|对|错|√|×|True|False|T|F)(?=\s|$)",
@@ -207,7 +293,7 @@ def extract_answer_entries(
                 current_lines.append(stripped)
 
         _flush()
-    return entries
+    return _dedupe_quick_and_detailed_entries(entries)
 
 
 def _sub_group_compatible(prob_sg: str | None, ans_sg: str | None) -> bool:

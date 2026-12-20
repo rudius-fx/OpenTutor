@@ -692,3 +692,118 @@ def test_v0314_answer_headings_subgroups_type_guard_and_external_override():
     assert err is None and norm_item is not None and norm_item.question_no == "9"
     previews = imp._build_preview_items([norm_item])
     assert previews[0]["question_no"] == "9"
+
+
+@pytest.mark.asyncio
+async def test_v0320_llm_heading_classifier_whitelist_and_quick_answer_dedupe(monkeypatch):
+    from services.import_center import chapter_alignment as ca
+    from services.import_center import qa_matcher as qm
+    import services.llm.router as llm_router
+
+    answer_md = (
+        "## 福建省专升本 必刷2000题\n"
+        "## 刷题一 函数、极限与连续（一刷基础·单项选择题）\n"
+        "## 第一节 函数\n"
+        "## 刷基础\n"
+        "## 答案速查\n"
+        "1 - 5 DBDBD\n"
+        "1-5: D B D B D\n"
+        "1. D  2. B\n"
+        "## 单项选择题\n"
+        "## 1. [答案] D\n"
+        "【精析】分母不为0，故 x != 2。\n"
+        "## 技巧点拨\n"
+        "求定义域先看分母与偶次根号。\n"
+        "## 2. [答案] B\n"
+        "【精析】根号下非负。\n"
+        "## 避坑指南\n"
+        "注意定义域端点开闭区间。\n"
+        "## 第二节 极限\n"
+        "## 1. [答案] A\n"
+        "【精析】重要极限。\n"
+    )
+
+    raw_headings = ca.collect_raw_headings(answer_md)
+    assert "第一节 函数" in raw_headings
+    assert "答案速查" in raw_headings
+    assert "技巧点拨" in raw_headings
+    assert "避坑指南" in raw_headings
+    assert all(not h.startswith("#") for h in raw_headings)
+
+    class _FakeHeadingLLM:
+        provider_name = "deepseek"
+
+        async def extract(self, system_prompt: str, user_prompt: str):
+            # 故意漏掉 "第二节 极限" 以验证 unknown 回退确定性规则不丢章
+            return (
+                json.dumps(
+                    [
+                        {"raw": "福建省专升本 必刷2000题", "kind": "ignore", "chapter": None, "sub_group": None, "section_type": None},
+                        {
+                            "raw": "刷题一 函数、极限与连续（一刷基础·单项选择题）",
+                            "kind": "chapter",
+                            "chapter": "刷题一 函数、极限与连续",
+                            "sub_group": "basic",
+                            "section_type": "mc",
+                        },
+                        {"raw": "第一节 函数", "kind": "chapter", "chapter": "第一节 函数", "sub_group": None, "section_type": None},
+                        {"raw": "刷基础", "kind": "sub_group", "chapter": None, "sub_group": "basic", "section_type": None},
+                        {"raw": "答案速查", "kind": "ignore", "chapter": None, "sub_group": None, "section_type": None},
+                        {"raw": "单项选择题", "kind": "section_type", "chapter": None, "sub_group": None, "section_type": "mc"},
+                        {"raw": "技巧点拨", "kind": "ignore", "chapter": None, "sub_group": None, "section_type": None},
+                        {"raw": "避坑指南", "kind": "ignore", "chapter": None, "sub_group": None, "section_type": None},
+                    ],
+                    ensure_ascii=False,
+                ),
+                {},
+            )
+
+    monkeypatch.setattr(llm_router, "get_llm_client", lambda *a, **kw: _FakeHeadingLLM())
+    hmap = await ca.classify_headings_with_llm(raw_headings)
+    assert hmap is not None
+
+    # 验证次级索引剥离了复合维度：纯章节标题 "刷题一 函数、极限与连续" 不会错误继承 basic/mc
+    pure_hit = hmap.lookup("刷题一 函数、极限与连续")
+    assert pure_hit is not None and pure_hit.kind == "chapter"
+    assert pure_hit.sub_group is None and pure_hit.section_type is None
+
+    # 验证白名单抽取章节：封面/答案速查/技巧点拨/避坑指南全部过滤，漏标的 "第二节 极限" 回退规则保留
+    chs = [c.title for c in ca.extract_chapters_from_text(answer_md, heading_map=hmap)]
+    assert chs == ["刷题一 函数、极限与连续", "第一节 函数", "第二节 极限"]
+
+    # 验证 extract_section_spans 不被装饰栏目劫持且 block_start <= end_offset
+    spans = ca.extract_section_spans(answer_md, heading_map=hmap)
+    assert all(sp.start_offset <= sp.end_offset for sp in spans)
+    assert all(sp.chapter_title in {"第一节 函数", "第二节 极限"} for sp in spans)
+
+    # 验证区间速查正则：精准命中范围速查串且不误杀 "1-2 Base definition of domain."
+    assert qm._RANGE_QUICK_ANSWER_RE.match("1 - 5 DBDBD")
+    assert qm._RANGE_QUICK_ANSWER_RE.match("1-5: D B D B D")
+    assert not qm._RANGE_QUICK_ANSWER_RE.match("1-2 Base definition of domain.")
+
+    # 验证答案抽取：区间速查 1-5 DBDBD 跳过，
+    # 且速查表 (section_type=None) 的 "1. D  2. B" 与详答 (section_type="mc") 成功两阶段去重合并保留解析
+    entries = qm.extract_answer_entries(answer_md, heading_map=hmap)
+    assert len(entries) == 3
+    assert entries[0].chapter_hint == "第一节 函数" and entries[0].sub_group == "basic" and entries[0].section_type == "mc"
+    assert entries[0].question_no == "1" and entries[0].answer == "D"
+    assert "分母不为0" in (entries[0].explanation or "")
+    assert entries[1].question_no == "2" and entries[1].answer == "B" and "根号下非负" in (entries[1].explanation or "")
+    assert entries[2].chapter_hint == "第二节 极限" and entries[2].question_no == "1" and entries[2].answer == "A"
+
+    # 验证答案实质矛盾时不盲合并
+    conflict_entries = [
+        qm.AnswerEntry(chapter_hint="第一节 函数", chapter_key="函数", question_no="1", answer="A", explanation="解析A", section_type="mc", sub_group="basic"),
+        qm.AnswerEntry(chapter_hint="第一节 函数", chapter_key="函数", question_no="1", answer="C", explanation="解析C", section_type="mc", sub_group="basic"),
+    ]
+    assert len(qm._dedupe_quick_and_detailed_entries(conflict_entries)) == 2
+
+    # 验证 LLM 不可用时返回 None 降级规则模式
+    class _BrokenLLM:
+        provider_name = "deepseek"
+
+        async def extract(self, *a, **kw):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(llm_router, "get_llm_client", lambda *a, **kw: _BrokenLLM())
+    assert await ca.classify_headings_with_llm(raw_headings) is None

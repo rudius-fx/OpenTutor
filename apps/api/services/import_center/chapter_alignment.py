@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, Literal
 import uuid
 
 from sqlalchemy import select
@@ -61,7 +61,33 @@ _SUB_GROUP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("basic", re.compile(r"(?:一刷基础|刷基础|基础篇|基础题|夯实基础)")),
     ("advanced", re.compile(r"(?:一刷拔高|二刷|刷拔高|拔高篇|提高篇|强化篇|冲刺篇|综合提升)")),
     ("mock", re.compile(r"(?:模拟题|模拟演练|全真模拟)")),
+    ("group_a", re.compile(r"(?:^|\s|[（(·\-])A\s*组(?=$|\s|[)）·\-])", re.IGNORECASE)),
+    ("group_b", re.compile(r"(?:^|\s|[（(·\-])B\s*组(?=$|\s|[)）·\-])", re.IGNORECASE)),
+    ("group_c", re.compile(r"(?:^|\s|[（(·\-])C\s*组(?=$|\s|[)）·\-])", re.IGNORECASE)),
+    ("group_d", re.compile(r"(?:^|\s|[（(·\-])D\s*组(?=$|\s|[)）·\-])", re.IGNORECASE)),
 )
+
+ALLOWED_SUB_GROUPS: frozenset[str] = frozenset(
+    {"real_exam", "basic", "advanced", "mock", "group_a", "group_b", "group_c", "group_d"}
+)
+ALLOWED_SECTION_TYPES: frozenset[str] = frozenset(
+    {"mc", "select_all", "tf", "fill_blank", "calculation", "short_answer"}
+)
+
+_HEADING_CLASSIFY_LLM_PROMPT = """You are a precise textbook/workbook/answer-key heading classifier.
+Given a JSON array of raw heading strings extracted from one or more PDF/Markdown files (questions and/or answer keys), classify EVERY heading into one of 5 kinds:
+
+- "chapter": Real course part/chapter/section/topic heading (e.g. "第一部分 一元函数微积分学", "刷题一 函数、极限与连续", "第一节 函数", "Chapter 2 Limits"). Set "chapter" to the clean canonical title (without TOC page numbers). If it also carries a sub-group or question-type subtitle, you may also fill "sub_group" / "section_type".
+- "sub_group": Practice/difficulty/set sub-group within a chapter (e.g. 刷真题/真题演练 -> "real_exam", 刷基础/一刷基础/基础篇 -> "basic", 刷拔高/强化篇/提高篇 -> "advanced", 模拟题 -> "mock", A组/B组/C组/D组 -> "group_a"/"group_b"/"group_c"/"group_d"). MUST use ONLY one of: real_exam, basic, advanced, mock, group_a, group_b, group_c, group_d.
+- "section_type": Question-type divider (e.g. 单项选择题/选择题 -> "mc", 多选题 -> "select_all", 判断题 -> "tf", 填空题 -> "fill_blank", 计算题/解答题/证明题 -> "calculation", 简答题 -> "short_answer"). MUST use ONLY one of: mc, select_all, tf, fill_blank, calculation, short_answer.
+- "card_meta": Practice card metadata headers (e.g. "难度: ★☆☆☆", "正确率: /36", "用时: 30分钟", "满分: 100").
+- "ignore": Non-chapter decorative/editorial headings that must NEVER hijack the current chapter: book cover titles, publisher slogans, table-of-contents labels ("目录", "CONTENTS"), quick-answer headers ("答案速查"), study-tip/commentary callouts ("技巧点拨", "易错提醒", "一题多解", "要点总结", "避坑指南", "名师点拨", "考情分析", "本书特色", "特别说明"), quick-answer letter strings ("1 - 5 BBCBB"), page headers/footers.
+
+Strict rules:
+1. Return ONLY a valid JSON array of objects, one per input heading, with keys:
+   {"raw": "<exact input string>", "kind": "chapter|sub_group|section_type|card_meta|ignore", "chapter": "<string or null>", "sub_group": "<enum or null>", "section_type": "<enum or null>"}
+2. NEVER invent headings not present in the input. Keep "raw" EXACTLY equal to the input string.
+3. No markdown fences, no commentary."""
 
 _CARD_META_HEADING_RE = re.compile(
     r"^(?:难度|正确率|得分|用时|参考用时|满分|题量)(?:\s*[:：]|$)"
@@ -307,8 +333,225 @@ def chapter_similarity(title_a: str, title_b: str) -> float:
     return round(inter / union, 3) if union else 0.0
 
 
-def extract_chapters_from_text(text: str) -> list[ExtractedChapter]:
-    """从纯文本/Markdown 中抽取真正的课程章节目录标题及其文本范围（自动剔除纯题型分组）。"""
+@dataclass(frozen=True)
+class HeadingDecision:
+    """单个候选标题的结构化分类结果（支持复合标题多维度信息）。"""
+
+    kind: Literal["chapter", "sub_group", "section_type", "card_meta", "ignore"]
+    chapter: str | None = None
+    sub_group: str | None = None
+    section_type: str | None = None
+
+
+@dataclass(frozen=True)
+class HeadingClassification:
+    """LLM 统一标题分类表（三级索引隔离复合标题与纯章节标题，防止跨标题污染）。"""
+
+    exact_decisions: dict[str, HeadingDecision]
+    cleaned_decisions: dict[str, HeadingDecision]
+    chapter_by_norm_key: dict[str, HeadingDecision]
+
+    def lookup(self, raw_h: str) -> HeadingDecision | None:
+        key = (raw_h or "").strip()
+        if not key:
+            return None
+        # 1. 精确原串命中（保留完整复合维度）
+        hit = self.exact_decisions.get(key)
+        if hit is not None:
+            return hit
+        # 2. 次级清洗串命中（仅存纯判定，按当前 raw_h 实时补齐次维度）
+        cleaned = clean_chapter_title(key)
+        if cleaned:
+            c_hit = self.cleaned_decisions.get(cleaned)
+            if c_hit is not None:
+                return _enrich_pure_decision(c_hit, key)
+            # 3. 归一化章节键兜底（仅 kind=="chapter"，绝不覆盖精确 ignore/sub_group）
+            nk = normalize_chapter_key(cleaned)
+            if nk:
+                n_hit = self.chapter_by_norm_key.get(nk)
+                if n_hit is not None:
+                    return _enrich_pure_decision(n_hit, key)
+        return None
+
+
+def _enrich_pure_decision(dec: HeadingDecision, current_raw_h: str) -> HeadingDecision:
+    """对次级/归一化兜底命中的纯判定，仅基于当前 raw_h 实时补齐 sub_group 与 section_type。"""
+    if dec.kind in {"ignore", "card_meta"}:
+        return dec
+    sg = dec.sub_group or detect_section_sub_group(current_raw_h)
+    st = dec.section_type or detect_section_question_type(current_raw_h)
+    if sg == dec.sub_group and st == dec.section_type:
+        return dec
+    return HeadingDecision(kind=dec.kind, chapter=dec.chapter, sub_group=sg, section_type=st)
+
+
+def collect_raw_headings(text: str) -> list[str]:
+    """收集文档中全部候选标题（剥离 Markdown `#`/`##` 前缀，口径与 `extract_section_spans` 一致）。"""
+    if not text or not text.strip():
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not (2 <= len(stripped) <= 100) or stripped.endswith(("?", "？")) or "A." in stripped or "A、" in stripped:
+            continue
+        candidate: str | None = None
+        for pat_idx, pat in enumerate(_CHAPTER_HEADING_PATTERNS):
+            m = pat.match(stripped)
+            if m:
+                raw_h = m.group(1).strip()
+                if pat_idx == 0 and _is_numbered_item_or_answer_heading(raw_h):
+                    candidate = None
+                    break
+                candidate = raw_h
+                break
+        if candidate is None and is_question_type_group_heading(stripped):
+            candidate = stripped
+        if candidate and candidate not in seen:
+            seen.add(candidate)
+            out.append(candidate)
+    return out
+
+
+async def classify_headings_with_llm(
+    headings: list[str],
+    *,
+    timeout_seconds: float = 30.0,
+) -> HeadingClassification | None:
+    """调用轻量 fast LLM 统一分类跨文件候选标题，构建白名单分类表。
+
+    未配置 LLM、mock client、超时、异常或返回无效 JSON 时返回 ``None``，调用方自动降级至规则模式。
+    """
+    unique_headings: list[str] = []
+    seen_in: set[str] = set()
+    for h in headings:
+        s = str(h or "").strip()
+        if s and s not in seen_in:
+            seen_in.add(s)
+            unique_headings.append(s)
+    unique_headings = unique_headings[:600]
+    if not unique_headings:
+        return None
+
+    try:
+        from services.llm.router import get_llm_client
+
+        client = get_llm_client("fast")
+        if (
+            getattr(client, "provider_name", None) == "mock"
+            or client.__class__.__name__.startswith("Mock")
+        ):
+            return None
+    except Exception:
+        return None
+
+    from libs.text_utils import parse_llm_json
+
+    exact_decisions: dict[str, HeadingDecision] = {}
+    cleaned_decisions: dict[str, HeadingDecision] = {}
+    chapter_by_norm_key: dict[str, HeadingDecision] = {}
+
+    batch_size = 200
+    for start in range(0, len(unique_headings), batch_size):
+        batch = unique_headings[start : start + batch_size]
+        try:
+            raw, _ = await asyncio.wait_for(
+                client.extract(
+                    _HEADING_CLASSIFY_LLM_PROMPT,
+                    json.dumps(batch, ensure_ascii=False),
+                ),
+                timeout=timeout_seconds,
+            )
+            parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+            if isinstance(parsed, dict):
+                for key in ("headings", "items", "results", "classifications"):
+                    if isinstance(parsed.get(key), list):
+                        parsed = parsed[key]
+                        break
+            if not isinstance(parsed, list):
+                continue
+        except Exception as exc:
+            logger.warning("LLM heading classification failed (%s), falling back to rules", type(exc).__name__)
+            return None
+
+        for entry in parsed:
+            if not isinstance(entry, dict):
+                continue
+            raw_h = str(entry.get("raw") or "").strip()
+            if not raw_h:
+                continue
+            kind = str(entry.get("kind") or "").strip().lower()
+            if kind not in {"chapter", "sub_group", "section_type", "card_meta", "ignore"}:
+                continue
+
+            raw_sg = str(entry.get("sub_group") or "").strip().lower() or None
+            sg = raw_sg if raw_sg in ALLOWED_SUB_GROUPS else detect_section_sub_group(raw_h)
+
+            raw_st = str(entry.get("section_type") or "").strip().lower() or None
+            if raw_st == "free_response":
+                raw_st = "calculation"
+            st = raw_st if raw_st in ALLOWED_SECTION_TYPES else detect_section_question_type(raw_h)
+
+            chapter_val: str | None = None
+            if kind == "chapter":
+                cand_ch = clean_chapter_title(str(entry.get("chapter") or raw_h))
+                nk = normalize_chapter_key(cand_ch)
+                if not cand_ch or not nk or nk in _IGNORED_CHAPTER_TITLES:
+                    kind = "ignore"
+                    sg = None
+                    st = None
+                else:
+                    chapter_val = cand_ch
+            elif kind == "sub_group":
+                if not sg:
+                    kind = "ignore"
+                    st = None
+            elif kind == "section_type":
+                if not st:
+                    kind = "ignore"
+                    sg = None
+            elif kind in {"card_meta", "ignore"}:
+                sg = None
+                st = None
+
+            dec = HeadingDecision(
+                kind=kind,  # type: ignore[arg-type]
+                chapter=chapter_val,
+                sub_group=sg,
+                section_type=st,
+            )
+            exact_decisions[raw_h] = dec
+
+            # 次级索引仅存剥离了复合维度的纯判定，防止复合标题污染纯章节标题
+            pure_dec = HeadingDecision(
+                kind=kind,  # type: ignore[arg-type]
+                chapter=chapter_val,
+                sub_group=None,
+                section_type=None,
+            )
+            cleaned = clean_chapter_title(raw_h)
+            if cleaned:
+                cleaned_decisions.setdefault(cleaned, pure_dec)
+            if kind == "chapter" and chapter_val:
+                nk = normalize_chapter_key(chapter_val)
+                if nk:
+                    chapter_by_norm_key.setdefault(nk, pure_dec)
+
+    if not exact_decisions:
+        return None
+    return HeadingClassification(
+        exact_decisions=exact_decisions,
+        cleaned_decisions=cleaned_decisions,
+        chapter_by_norm_key=chapter_by_norm_key,
+    )
+
+
+def extract_chapters_from_text(
+    text: str,
+    *,
+    heading_map: HeadingClassification | None = None,
+) -> list[ExtractedChapter]:
+    """从纯文本/Markdown 中抽取真正的课程章节目录标题及其文本范围（支持 LLM 白名单分类与规则兜底）。"""
     if not text or not text.strip():
         return []
 
@@ -324,6 +567,12 @@ def extract_chapters_from_text(text: str) -> list[ExtractedChapter]:
                     raw_h = m.group(1).strip()
                     if pat_idx == 0 and _is_numbered_item_or_answer_heading(raw_h):
                         break
+                    if heading_map is not None:
+                        dec = heading_map.lookup(raw_h)
+                        if dec is not None:
+                            if dec.kind == "chapter" and dec.chapter:
+                                matched_title = dec.chapter
+                            break
                     candidate = clean_chapter_title(raw_h)
                     if not candidate or candidate.endswith(("?", "？")) or "A." in candidate or "A、" in candidate:
                         break
@@ -354,11 +603,15 @@ def extract_chapters_from_text(text: str) -> list[ExtractedChapter]:
     return chapters
 
 
-def extract_section_spans(text: str) -> list[SectionSpan]:
-    """将整本连续 Markdown 按章节标题与题型分组标题切分为语义块列表。
+def extract_section_spans(
+    text: str,
+    *,
+    heading_map: HeadingClassification | None = None,
+) -> list[SectionSpan]:
+    """将整本连续 Markdown 按章节标题、子分组与题型分组切分为语义块列表。
 
-    每个块携带 ``(chapter_title, section_type, start_offset, end_offset, text)``，
-    且块内文本已剥离纯章节/题型标题行，方便后续直接送入题库/答案解析器。
+    当传入 ``heading_map`` 时按 LLM 白名单驱动，非章节装饰栏目（如答案速查、技巧点拨、避坑指南等）
+    绝不会劫持 ``current_chapter`` 或重置 ``current_sub_group``；``unknown`` 条目回退确定性规则。
     """
     if not text or not text.strip():
         return []
@@ -406,19 +659,59 @@ def extract_section_spans(text: str) -> list[SectionSpan]:
             current_sub_group = None
             current_section_type = None
 
+    def _apply_decision(dec: HeadingDecision, pos: int, *, is_md_heading: bool) -> bool:
+        """应用白名单分类决策，返回该行是否作为标题边界消费（不写入 buf_lines）。"""
+        nonlocal current_chapter, current_sub_group, current_section_type
+        if dec.kind == "chapter" and dec.chapter:
+            _flush(pos)
+            current_chapter = dec.chapter
+            current_sub_group = dec.sub_group
+            current_section_type = dec.section_type
+            return True
+        if dec.kind == "sub_group":
+            _flush(pos)
+            if dec.sub_group:
+                current_sub_group = dec.sub_group
+            current_section_type = dec.section_type
+            return True
+        if dec.kind == "section_type":
+            _flush(pos)
+            if dec.sub_group:
+                current_sub_group = dec.sub_group
+            if dec.section_type:
+                current_section_type = dec.section_type
+            return True
+        if dec.kind == "card_meta":
+            if _has_substantive_content(buf_lines):
+                _flush(pos)
+                current_sub_group = None
+                current_section_type = None
+            return True
+        # dec.kind == "ignore"：仅丢弃 Markdown # 装饰行，普通正文行保留不吞
+        return is_md_heading
+
     for line in text.splitlines(keepends=True):
         stripped = line.strip()
         line_len = len(line)
         is_heading_boundary = False
 
         if 2 <= len(stripped) <= 100 and not stripped.endswith(("?", "？")) and "A." not in stripped and "A、" not in stripped:
-            # 1) 检查是否为章节标题
+            matched_pattern = False
+            # 1) 检查是否为章节/Markdown 标题
             for pat_idx, pat in enumerate(_CHAPTER_HEADING_PATTERNS):
                 m = pat.match(stripped)
                 if m:
+                    matched_pattern = True
                     raw_h = m.group(1).strip()
-                    if pat_idx == 0 and _is_numbered_item_or_answer_heading(raw_h):
+                    is_md_heading = pat_idx == 0
+                    if is_md_heading and _is_numbered_item_or_answer_heading(raw_h):
                         break
+                    if heading_map is not None:
+                        dec = heading_map.lookup(raw_h)
+                        if dec is not None:
+                            is_heading_boundary = _apply_decision(dec, offset, is_md_heading=is_md_heading)
+                            break
+                    # heading_map 为 None 或 dec 为 None（unknown）时回退确定性规则
                     if is_question_type_group_heading(raw_h):
                         _handle_group_heading(raw_h, offset)
                         is_heading_boundary = True
@@ -435,13 +728,22 @@ def extract_section_spans(text: str) -> list[SectionSpan]:
                         is_heading_boundary = True
                     break
 
-            # 2) 非 Markdown/章节正则命中的独立题型/子分组/卡片元信息行（如 "二、填空题" / "刷基础" / "难度: ★☆☆☆"）
-            if not is_heading_boundary and is_question_type_group_heading(stripped):
-                _handle_group_heading(stripped, offset)
-                is_heading_boundary = True
+            # 2) 非 Markdown/章节正则命中的独立题型/子分组/卡片元信息行
+            if not matched_pattern and not is_heading_boundary:
+                if heading_map is not None:
+                    dec2 = heading_map.lookup(stripped)
+                    if dec2 is not None:
+                        is_heading_boundary = _apply_decision(dec2, offset, is_md_heading=False)
+                    elif is_question_type_group_heading(stripped):
+                        _handle_group_heading(stripped, offset)
+                        is_heading_boundary = True
+                elif is_question_type_group_heading(stripped):
+                    _handle_group_heading(stripped, offset)
+                    is_heading_boundary = True
 
         if is_heading_boundary:
-            block_start = offset + line_len
+            if not buf_lines:
+                block_start = offset + line_len
         else:
             buf_lines.append(line)
         offset += line_len
