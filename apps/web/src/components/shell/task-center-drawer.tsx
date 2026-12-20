@@ -18,6 +18,25 @@ import type { AgentTask } from "@/lib/api";
 import { useT } from "@/lib/i18n-context";
 
 export const TASK_CENTER_UPDATED_EVENT = "opentutor:tasks-updated";
+export const OPEN_IMPORT_JOB_EVENT = "opentutor:open-import-job";
+
+export interface OpenImportJobEventDetail {
+  courseId: string;
+  jobId: string;
+}
+
+export function parseImportJobFromActionUrl(url: string): OpenImportJobEventDetail | null {
+  try {
+    const parsed = new URL(url, "http://localhost");
+    const jobId = parsed.searchParams.get("importJob")?.trim();
+    if (!jobId) return null;
+    const match = parsed.pathname.match(/^\/course\/([^/]+)\/bank\/?$/);
+    if (!match?.[1]) return null;
+    return { courseId: decodeURIComponent(match[1]), jobId };
+  } catch {
+    return null;
+  }
+}
 
 export function notifyTaskCenterUpdated(): void {
   if (typeof window !== "undefined") {
@@ -222,7 +241,15 @@ export function TaskCenterDrawer({
             {actionUrl && (
               <Link
                 href={actionUrl}
-                onClick={onClose}
+                onClick={() => {
+                  const detail = parseImportJobFromActionUrl(actionUrl);
+                  if (detail && typeof window !== "undefined") {
+                    window.dispatchEvent(
+                      new CustomEvent<OpenImportJobEventDetail>(OPEN_IMPORT_JOB_EVENT, { detail }),
+                    );
+                  }
+                  onClose();
+                }}
                 className="inline-flex items-center gap-1 rounded-md bg-muted/80 px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-muted transition-colors"
               >
                 <ExternalLink className="size-2.5" />

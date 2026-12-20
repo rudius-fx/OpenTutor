@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import {
   CheckCircle2,
@@ -32,6 +32,11 @@ import {
   type SourcePriority,
 } from "@/lib/api";
 import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
+import {
+  OPEN_IMPORT_JOB_EVENT,
+  type OpenImportJobEventDetail,
+} from "@/components/shell/task-center-drawer";
 import { EMPTY_CONTENT_TREE, useCourseStore } from "@/store/course";
 import { useT } from "@/lib/i18n-context";
 import { getQuestionTypeLabel } from "@/lib/question-types";
@@ -82,6 +87,8 @@ function QuestionBankWorkspace({
   aiActionsEnabled?: boolean;
 }) {
   const t = useT();
+  const router = useRouter();
+  const pathname = usePathname();
   const contentTree = useCourseStore((s) => s.contentTrees[courseId] ?? EMPTY_CONTENT_TREE);
   const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
 
@@ -121,6 +128,28 @@ function QuestionBankWorkspace({
     setUnifiedImportJobId(jobId);
     setUnifiedImportOpen(true);
   }, []);
+
+  const clearImportJobQueryParam = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has("importJob")) return;
+    params.delete("importJob");
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }, [pathname, router]);
+
+  useEffect(() => {
+    if (isGuest) return;
+    const onOpenImportJob = (e: Event) => {
+      const detail = (e as CustomEvent<OpenImportJobEventDetail>).detail;
+      if (detail?.courseId === courseId && detail.jobId) {
+        setUnifiedImportJobId(detail.jobId);
+        setUnifiedImportOpen(true);
+      }
+    };
+    window.addEventListener(OPEN_IMPORT_JOB_EVENT, onOpenImportJob);
+    return () => window.removeEventListener(OPEN_IMPORT_JOB_EVENT, onOpenImportJob);
+  }, [courseId, isGuest]);
   const [practiceItems, setPracticeItems] = useState<QuestionBankItem[] | null>(null);
 
   useEffect(() => {
@@ -760,9 +789,11 @@ function QuestionBankWorkspace({
                     onClick={() => setDetailProblemId(item.id)}
                     className="min-w-0 flex-1 text-left space-y-1.5"
                   >
-                    <p className="text-sm font-medium text-foreground line-clamp-2">
-                      {item.question}
-                    </p>
+                    <MarkdownRenderer
+                      content={item.question}
+                      inline
+                      className="text-sm font-medium text-foreground line-clamp-2"
+                    />
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                       <span
                         className={`rounded-full px-2 py-0.5 font-medium ${PRIORITY_BADGE_STYLE[item.source_priority]}`}
@@ -868,7 +899,10 @@ function QuestionBankWorkspace({
             aiActionsEnabled={aiActionsEnabled}
             onOpenChange={(next) => {
               setUnifiedImportOpen(next);
-              if (!next) setUnifiedImportJobId(null);
+              if (!next) {
+                setUnifiedImportJobId(null);
+                clearImportJobQueryParam();
+              }
             }}
             onApplied={async () => {
               await fetchContentTree(courseId);

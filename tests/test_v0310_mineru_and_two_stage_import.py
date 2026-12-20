@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import uuid
@@ -481,3 +482,97 @@ async def test_llm_empty_array_skips_non_question_text_without_rule_fallback(api
     assert res2.parser_used == "rules_fallback"
     assert "llm_parser_unavailable_fallback_to_rules" in res2.warnings
     assert len(res2.preview_items) == 1
+
+
+@pytest.mark.asyncio
+async def test_chapter_tree_llm_cleaning_hierarchy_and_same_name_sections_apply(api, monkeypatch):
+    from models.content import CourseContentTree
+    from services.import_center import chapter_alignment as ca
+
+    _, course_id, _ = await _setup_owner_and_course(api)
+
+    # 1. _PREFIX_STRIP_RE 修复：不再把 第一部分 / 第1单元 截断出 "分" / "元"
+    assert ca.normalize_chapter_key("第一部分 一元函数微积分学") == "一元函数微积分学"
+    assert ca.normalize_chapter_key("第1单元 集合与映射") == "集合与映射"
+    assert ca.normalize_chapter_key("刷题一 函数、极限与连续") == "函数、极限与连续"
+
+    # 2. 规则层级推导：自动构建 0/1/2 三级树
+    raw_titles = [
+        "福建省专升本 必刷2000题 高等数学",
+        "第一部分 一元函数微积分学",
+        "刷题一 函数、极限与连续",
+        "第一节 基本概念",
+        "第二节 极限",
+        "刷题二 一元函数导数与微分",
+        "第一节 基本概念",
+        "函数、极限与连续",
+    ]
+    rule_tree = ca.infer_chapter_hierarchy_by_rules(raw_titles)
+    by_t = {(n["parent_title"], n["title"]): n["level"] for n in rule_tree}
+    assert by_t[(None, "第一部分 一元函数微积分学")] == 0
+    assert by_t[("第一部分 一元函数微积分学", "刷题一 函数、极限与连续")] == 1
+    assert by_t[("刷题一 函数、极限与连续", "第一节 基本概念")] == 2
+    assert by_t[("刷题二 一元函数导数与微分", "第一节 基本概念")] == 2
+
+    # 3. LLM 清洗（剔除封面书名、合并换行碎片为 aliases、保留两章同名节）
+    class _FakeFastLLM:
+        provider_name = "deepseek"
+
+        async def extract(self, system_prompt: str, user_prompt: str):
+            return (
+                json.dumps(
+                    [
+                        {"title": "第一部分 一元函数微积分学", "parent_title": None, "aliases": []},
+                        {
+                            "title": "刷题一 函数、极限与连续",
+                            "parent_title": "第一部分 一元函数微积分学",
+                            "aliases": ["刷题一", "函数、极限与连续"],
+                        },
+                        {"title": "第一节 基本概念", "parent_title": "刷题一 函数、极限与连续", "aliases": []},
+                        {"title": "刷题二 一元函数导数与微分", "parent_title": "第一部分 一元函数微积分学", "aliases": []},
+                        {"title": "第一节 基本概念", "parent_title": "刷题二 一元函数导数与微分", "aliases": []},
+                    ],
+                    ensure_ascii=False,
+                ),
+                {},
+            )
+
+    import services.llm.router as llm_router
+
+    monkeypatch.setattr(llm_router, "get_llm_client", lambda *a, **kw: _FakeFastLLM())
+    llm_tree = await ca.clean_and_structure_chapters_with_llm(raw_titles)
+    assert len(llm_tree) == 5
+    assert all("必刷2000题" not in n["title"] for n in llm_tree)
+
+    # 4. 首次落库：验证 parent_id / level / 同名节不串节点 / aliases 注册
+    plan1 = ca.build_chapter_alignment_plan(llm_tree, [], reorder_by_file=False)
+    assert plan1["new_count"] == 5
+    async with api.factory() as db:
+        res1 = await ca.apply_chapter_alignment_plan(
+            db,
+            course_id=course_id,
+            plan=plan1,
+            reorder_by_file=False,
+            create_new_chapters=True,
+        )
+        await db.commit()
+        assert res1["created_count"] == 5
+        # aliases 必须注册到 title_to_node_id 且无空串键
+        assert "" not in res1["title_to_node_id"]
+        assert res1["title_to_node_id"]["函数、极限与连续"] == res1["title_to_node_id"]["刷题一 函数、极限与连续"]
+
+        nodes = (
+            await db.execute(select(CourseContentTree).where(CourseContentTree.course_id == course_id))
+        ).scalars().all()
+        assert len(nodes) == 5
+        nodes_by_id = {n.id: n for n in nodes}
+        basic_nodes = [n for n in nodes if n.title == "第一节 基本概念"]
+        assert len(basic_nodes) == 2
+        parent_titles = {nodes_by_id[n.parent_id].title for n in basic_nodes if n.parent_id}
+        assert parent_titles == {"刷题一 函数、极限与连续", "刷题二 一元函数导数与微分"}
+        assert all(n.level == 2 for n in basic_nodes)
+
+        # 5. 二次导入：level=2 节点也能被正常 match 复用，不会重复创建
+        plan2 = ca.build_chapter_alignment_plan(llm_tree, nodes, reorder_by_file=False)
+        assert plan2["matched_count"] == 5
+        assert plan2["new_count"] == 0

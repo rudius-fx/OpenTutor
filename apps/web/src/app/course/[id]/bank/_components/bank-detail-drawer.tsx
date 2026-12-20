@@ -14,6 +14,7 @@ import {
   type SourcePriority,
 } from "@/lib/api";
 import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { useT } from "@/lib/i18n-context";
 
 interface FlatChapterOption {
@@ -215,9 +216,9 @@ export function BankDetailDrawer({
                 <span className="font-medium text-foreground block">{t("bank.detail.options")}</span>
                 <ul className="space-y-1 rounded-xl bg-muted/30 p-3">
                   {Object.entries(detail.options).map(([k, v]) => (
-                    <li key={k} className="text-xs text-foreground">
-                      <span className="font-semibold mr-1.5">{k}.</span>
-                      {v}
+                    <li key={k} className="flex items-baseline gap-1.5 text-xs text-foreground">
+                      <span className="font-semibold shrink-0">{k}.</span>
+                      <MarkdownRenderer content={v} inline className="min-w-0 flex-1" />
                     </li>
                   ))}
                 </ul>
