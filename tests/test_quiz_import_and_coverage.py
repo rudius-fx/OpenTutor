@@ -460,7 +460,7 @@ async def test_plain_text_import_defaults_to_llm_and_falls_back_cleanly_to_rules
     class _StubImportLLM:
         provider_name = "deepseek"
 
-        async def chat(self, _sys: str, _user: str, images=None):
+        async def chat(self, _sys: str, _user: str, images=None, **_kwargs):
             return json.dumps(
                 [
                     {
