@@ -163,13 +163,15 @@ Strict rules:
    - For fill-in-the-blank notes written as complete statements under a "填空题" section (e.g. "C语言中，字符串在内存中存储时，末尾会被系统自动加上字符 '\\0' 作为结束标志。"), convert the key answer into a blank "_____" in "question", set "question_type": "fill_blank", put the exact target term in "correct_answer" (e.g. "'\\0'"), and put any reasoning into "explanation".
    - For programming problems with reference code / solution outline, set "question_type": "coding", put only the problem statement in "question", put the reference code in "correct_answer", and put the solution outline/notes in "explanation".
    - For code-output reading problems with a concrete output value (e.g. "分析以下代码的输出结果" -> 1), set "question_type": "short_answer", put the exact output in "correct_answer", and put the full trace analysis in "explanation".
+   - If the input does NOT explicitly provide an answer for a question, you MUST set "correct_answer": null. NEVER solve the question yourself or guess/fabricate "correct_answer".
    - If a question truly has no explanation in the input, set "explanation": null.
 6. Allowed question_type: mc, select_all, tf, fill_blank, short_answer, matching, calculation, coding, free_response.
-   - For mc/select_all, provide "options" as {"A": "...", "B": "...", ...} and "correct_answer" as option key(s) like "C" or "A,C".
-   - For tf, set "correct_answer" to "True" or "False".
+   - For mc/select_all, provide "options" as {"A": "...", "B": "...", ...}. Only set "correct_answer" (e.g. "C" or "A,C") if the answer is explicitly present in the input; otherwise set "correct_answer": null.
+   - For tf, only set "correct_answer" to "True" or "False" if the answer is explicitly present in the input; otherwise set "correct_answer": null.
 7. For EACH question, provide 1-3 concise, clean canonical domain concepts in "knowledge_points" (e.g. ["标识符", "命名规则"], ["指针与数组"], ["字符串结束符"], ["while循环"], ["文件操作"]). NEVER put sentence fragments ("有定义", "的值为") or string literals ("%d\\n", "ex16_1.dat") in "knowledge_points".
-8. Preserve the language of the input. Output ONLY a valid JSON array of objects with keys:
-   question_type, question, options, correct_answer, explanation, knowledge_points, difficulty_layer (1|2|3)."""
+8. Preserve the original question number (if present in the input, e.g. "1", "9", "R2-9") in an optional "question_no" string field (otherwise null).
+9. Preserve the language of the input. Output ONLY a valid JSON array of objects with keys:
+   question_no, question_type, question, options, correct_answer, explanation, knowledge_points, difficulty_layer (1|2|3)."""
 
 
 @dataclass
@@ -189,6 +191,7 @@ class NormalizedImportItem:
     explanation_provided: bool = False
     difficulty_provided: bool = False
     source_priority: str = "exercise"
+    question_no: str | None = None
 
 
 @dataclass
@@ -452,8 +455,13 @@ def _split_inline_answer_and_explanation(
 def _parse_plain_text_items(raw_text: str) -> list[dict[str, Any]]:
     """确定性规则解析常见题库文本 / Markdown（作为无 LLM 时的离线兜底）。"""
     lines = raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    blocks: list[list[str]] = []
+    blocks: list[tuple[str | None, list[str]]] = []
+    current_qno: str | None = None
     current: list[str] = []
+
+    def _extract_prefix_qno(prefix_text: str) -> str | None:
+        m_num = re.search(r"([A-Za-z]\d+(?:-\d+)+|\d{1,4})", prefix_text)
+        return m_num.group(1) if m_num else None
 
     for raw_line in lines:
         stripped = raw_line.strip()
@@ -464,25 +472,29 @@ def _parse_plain_text_items(raw_text: str) -> list[dict[str, Any]]:
         # 跳过纯大题分节标题（如「一、选择题」「二、填空题」「三、编程题」），避免误当成题目或粘入上一题
         if _SECTION_HEADER_RE.match(stripped) and len(stripped) <= 60:
             if current:
-                blocks.append(current)
+                blocks.append((current_qno, current))
                 current = []
+                current_qno = None
             continue
-        if _BLOCK_START_RE.match(stripped):
+        m_start = _BLOCK_START_RE.match(stripped)
+        if m_start:
             if current:
-                blocks.append(current)
+                blocks.append((current_qno, current))
+            current_qno = _extract_prefix_qno(m_start.group(0))
             current = [_BLOCK_START_RE.sub("", stripped, count=1).strip()]
         else:
             if not current:
+                current_qno = None
                 current = [stripped]
             else:
                 current.append(stripped)
     if current:
-        blocks.append(current)
+        blocks.append((current_qno, current))
 
     # 若整个文档没有任何题号分隔，按双空行切块尝试
     if len(blocks) == 1:
-        para_blocks = [
-            [ln.strip() for ln in chunk.split("\n") if ln.strip()]
+        para_blocks: list[tuple[str | None, list[str]]] = [
+            (None, [ln.strip() for ln in chunk.split("\n") if ln.strip()])
             for chunk in re.split(r"\n\s*\n+", raw_text.strip())
             if chunk.strip() and not _SECTION_HEADER_RE.match(chunk.strip())
         ]
@@ -490,7 +502,7 @@ def _parse_plain_text_items(raw_text: str) -> list[dict[str, Any]]:
             blocks = para_blocks
 
     parsed: list[dict[str, Any]] = []
-    for block in blocks:
+    for block_qno, block in blocks:
         stem_lines: list[str] = []
         options: dict[str, str] = {}
         answer: str | None = None
@@ -587,6 +599,7 @@ def _parse_plain_text_items(raw_text: str) -> list[dict[str, Any]]:
             continue
         parsed.append(
             {
+                "question_no": block_qno,
                 "question": question_text,
                 "question_type": qtype,
                 "options": options or None,
@@ -923,6 +936,8 @@ def _normalize_single_item(
     from services.practice.source_policy import normalize_source_priority
 
     item_priority = normalize_source_priority(raw.get("source_priority"), source=SOURCE_IMPORTED)
+    raw_qno = raw.get("question_no")
+    cleaned_qno = str(raw_qno).strip() if raw_qno is not None and str(raw_qno).strip() else None
 
     return (
         NormalizedImportItem(
@@ -941,6 +956,7 @@ def _normalize_single_item(
             explanation_provided=bool(explanation),
             difficulty_provided=difficulty_provided,
             source_priority=item_priority,
+            question_no=cleaned_qno,
         ),
         None,
     )
@@ -950,6 +966,7 @@ def _build_preview_items(items: list[NormalizedImportItem]) -> list[dict[str, An
     return [
         {
             "index": item.index,
+            "question_no": item.question_no,
             "question_type": item.question_type,
             "question": item.question,
             "options": item.options,

@@ -28,9 +28,9 @@ from services.llm.router import get_llm_client
 
 logger = logging.getLogger(__name__)
 
-# 匹配题号：如 "1." / "1、" / "(1)" / "（1）" / "R2-9" / "Q12" / "第1题"
+# 匹配题号：如 "1." / "## 1." / "1、" / "(1)" / "（1）" / "R2-9" / "Q12" / "第1题"
 _QUESTION_NO_PREFIX_RE = re.compile(
-    r"^\s*(?:"
+    r"^\s*(?:#{1,6}\s+)?(?:"
     r"(?:第\s*(\d+)\s*题)"
     r"|(?:[（(]\s*(\d+)\s*[)）])"
     r"|([A-Za-z]\d+(?:-\d+)+)"
@@ -39,15 +39,19 @@ _QUESTION_NO_PREFIX_RE = re.compile(
     r")\s*[.、:：\-)\s]\s*(.*)$"
 )
 
-_ANSWER_LABEL_RE = re.compile(
-    r"^(?:【\s*(?:参考)?答案\s*】|(?:参考)?答案\s*[:：]|Answer\s*[:：])\s*(.*)$",
+_ANSWER_LABEL_PREFIX_RE = re.compile(
+    r"^(?:[【\[]\s*(?:参考)?答案\s*[】\]]|(?:参考)?答案\s*[:：]|Answer\s*[:：])\s*",
     re.IGNORECASE,
 )
 
 _EXPLANATION_SPLIT_RE = re.compile(
-    r"(?:【\s*(?:解析|详解|解答|分析)\s*】|(?:解析|详解|解答|分析|Explanation)\s*[:：])",
+    r"(?:[【\[]\s*(?:精析|解析|详解|解答|分析|点拨|思路|证明)\s*[】\]]"
+    r"|(?:精析|解析|详解|解答|分析|点拨|思路|证明|Explanation)\s*[:：])",
     re.IGNORECASE,
 )
+
+_UPPER_CHOICE_ANSWER_RE = re.compile(r"^[A-F](?:\s*[,，、/]\s*[A-F])*$")
+_LEADING_UPPER_CHOICE_RE = re.compile(r"^[A-F](?:\b|\s|[,，、/\.])")
 
 _VERIFY_PROMPT = """You are auditing whether each exam question was matched to the RIGHT answer from a separate answer-key file (detecting off-by-one shifts or cross-chapter mismatches).
 
@@ -67,6 +71,7 @@ class AnswerEntry:
     answer: str
     explanation: str | None = None
     section_type: str | None = None
+    sub_group: str | None = None
 
 
 def normalize_section_type(raw: str | None) -> str:
@@ -103,9 +108,7 @@ def extract_question_no_from_text(text: str) -> str:
 
 def _split_answer_and_explanation(body: str) -> tuple[str, str | None]:
     cleaned = body.strip()
-    m_lbl = _ANSWER_LABEL_RE.match(cleaned)
-    if m_lbl:
-        cleaned = m_lbl.group(1).strip()
+    cleaned = _ANSWER_LABEL_PREFIX_RE.sub("", cleaned, count=1).strip()
     parts = _EXPLANATION_SPLIT_RE.split(cleaned, maxsplit=1)
     ans = parts[0].strip()
     exp = parts[1].strip() if len(parts) > 1 and parts[1].strip() else None
@@ -131,6 +134,7 @@ def extract_answer_entries(
         span_chapter = span.chapter_title or default_chapter
         span_ch_key = normalize_chapter_key(span_chapter or "")
         span_sec_type = normalize_section_type(span.section_type) or None
+        span_sub_group = span.sub_group
 
         current_no: str | None = None
         current_lines: list[str] = []
@@ -152,6 +156,7 @@ def extract_answer_entries(
                         answer=ans[:2000],
                         explanation=exp[:5000] if exp else None,
                         section_type=span_sec_type,
+                        sub_group=span_sub_group,
                     )
                 )
             current_no = None
@@ -178,6 +183,7 @@ def extract_answer_entries(
                             answer=ans_val.strip(),
                             explanation=None,
                             section_type=span_sec_type,
+                            sub_group=span_sub_group,
                         )
                     )
                 continue
@@ -204,16 +210,63 @@ def extract_answer_entries(
     return entries
 
 
+def _sub_group_compatible(prob_sg: str | None, ans_sg: str | None) -> bool:
+    """两方同组或至少一方未标组时兼容；两方均标组且不同时严禁跨组匹配。"""
+    return (not prob_sg) or (not ans_sg) or (prob_sg == ans_sg)
+
+
+def _is_answer_type_compatible(prob: dict[str, Any], ans: AnswerEntry) -> bool:
+    """校验候选答案与题目的题型兼容性，杜绝单选题字母错配计算题等张冠李戴。"""
+    prob_stype = normalize_section_type(prob.get("section_type") or prob.get("question_type"))
+    ans_stype = normalize_section_type(ans.section_type)
+    raw_opts = prob.get("options")
+    has_options = isinstance(raw_opts, dict) and len(raw_opts) > 0
+    ans_text = (ans.answer or "").strip()
+
+    # 1. 显式题型优先校验
+    if ans_stype in {"mc", "select_all"}:
+        if not has_options and prob_stype not in {"mc", "select_all", ""}:
+            return False
+    elif ans_stype in {"fill_blank", "calculation"}:
+        if prob_stype in {"mc", "select_all"} and has_options:
+            return False
+        if prob_stype in {"fill_blank", "calculation", "short_answer"}:
+            # 显式标注为填空/计算答案时，不因单字母（如 e / C）误杀
+            return True
+
+    # 2. 缺失显式答案题型时的启发式守卫
+    if not ans_stype and _UPPER_CHOICE_ANSWER_RE.match(ans_text):
+        if not has_options and prob_stype in {"fill_blank", "calculation", "short_answer", "coding"}:
+            return False
+
+    if prob_stype in {"mc", "select_all"} and has_options:
+        opt_keys = {str(k).strip().upper() for k in raw_opts.keys()}
+        if _UPPER_CHOICE_ANSWER_RE.match(ans_text):
+            letters = re.findall(r"[A-F]", ans_text)
+            if letters and not all(ch in opt_keys for ch in letters):
+                return False
+        elif len(ans_text) > 40 and not _LEADING_UPPER_CHOICE_RE.match(ans_text):
+            return False
+
+    if prob_stype == "tf" and re.fullmatch(r"[C-F]", ans_text):
+        return False
+
+    return True
+
+
 def match_questions_with_answers(
     problems: list[dict[str, Any]],
     answers: list[AnswerEntry],
+    *,
+    prefer_external_answers: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
-    """将独立答案集按四级确定性策略匹配回候选题目（适配每章按题型从 1 编号的习题册）。
+    """将独立答案集按五级安全策略匹配回候选题目（支持同节子分组、防跨题型与跨章错配）。
 
-    1. (chapter_key, section_type, question_no) 精确匹配；
-    2. (模糊章节 >= 0.65, section_type, question_no) 模糊章节 + 同题型 + 同题号；
-    3. (chapter_key, question_no) 唯一匹配；
-    4. 全局唯一 question_no 匹配。
+    1. (chapter_key, sub_group, section_type, question_no) 精确匹配；
+    2. (chapter_key, sub_group, question_no) 同章同子分组匹配；
+    3. (chapter_key, section_type, question_no) 与 (模糊章节 >= 0.65, section_type, question_no) 匹配；
+    4. (chapter_key, question_no) 同章唯一匹配；
+    5. 无章节单卷唯一题号匹配（至少一方无 chapter_key，杜绝跨章盲配）。
     """
     updated = [dict(p) for p in problems]
     if not updated or not answers:
@@ -224,9 +277,11 @@ def match_questions_with_answers(
                 "total_answers": len(answers),
                 "matched_count": 0,
                 "matched_by_chapter_and_no": 0,
+                "matched_by_subgroup": 0,
                 "matched_by_chapter_type_no": 0,
                 "matched_by_fuzzy_chapter_type_no": 0,
                 "matched_by_unique_no": 0,
+                "overwritten_llm_answers": 0,
                 "unmatched_problems": len(updated),
                 "unmatched_answers": len(answers),
                 "already_had_answer": sum(1 for p in updated if str(p.get("correct_answer") or "").strip()),
@@ -234,11 +289,18 @@ def match_questions_with_answers(
             [],
         )
 
+    ans_by_ch_sg_type_no: dict[tuple[str, str, str, str], list[int]] = {}
+    ans_by_ch_sg_no: dict[tuple[str, str, str], list[int]] = {}
     ans_by_ch_type_no: dict[tuple[str, str, str], list[int]] = {}
     ans_by_ch_no: dict[tuple[str, str], list[int]] = {}
     ans_by_type_no: dict[tuple[str, str], list[int]] = {}
     for idx, entry in enumerate(answers):
         stype = normalize_section_type(entry.section_type)
+        sg = entry.sub_group or ""
+        if entry.chapter_key and sg and stype and entry.question_no:
+            ans_by_ch_sg_type_no.setdefault((entry.chapter_key, sg, stype, entry.question_no), []).append(idx)
+        if entry.chapter_key and sg and entry.question_no:
+            ans_by_ch_sg_no.setdefault((entry.chapter_key, sg, entry.question_no), []).append(idx)
         if entry.chapter_key and stype and entry.question_no:
             ans_by_ch_type_no.setdefault((entry.chapter_key, stype, entry.question_no), []).append(idx)
         if entry.chapter_key and entry.question_no:
@@ -248,29 +310,46 @@ def match_questions_with_answers(
 
     used_answer_indices: set[int] = set()
     matched_problem_indices: set[int] = set()
+    matched_by_subgroup = 0
     matched_by_ch_type_no = 0
     matched_by_fuzzy_ch_type_no = 0
     matched_by_ch_no = 0
     matched_by_unique_no = 0
+    overwritten_llm_answers = 0
     matched_pairs: list[dict[str, Any]] = []
 
-    def _prob_keys(prob: dict[str, Any]) -> tuple[str, str, str, str]:
+    def _prob_keys(prob: dict[str, Any]) -> tuple[str, str, str, str, str]:
         qno = normalize_question_no(prob.get("question_no")) or extract_question_no_from_text(
             str(prob.get("question") or "")
         )
         ch_raw = str(prob.get("chapter_hint") or "")
         ch_key = normalize_chapter_key(ch_raw)
         stype = normalize_section_type(prob.get("section_type") or prob.get("question_type"))
-        return ch_raw, ch_key, stype, qno
+        sg = str(prob.get("sub_group") or "").strip()
+        return ch_raw, ch_key, sg, stype, qno
 
     def _apply_match(p_idx: int, a_idx: int, strategy: str) -> None:
+        nonlocal overwritten_llm_answers
         prob = updated[p_idx]
         ans = answers[a_idx]
         had_ans = bool(str(prob.get("correct_answer") or "").strip())
+        had_exp = bool(str(prob.get("explanation") or "").strip())
+        can_overwrite = (
+            prefer_external_answers
+            and (str(prob.get("_source_role") or "") != "mixed" or not had_exp)
+        )
         if not had_ans:
             prob["correct_answer"] = ans.answer
-        if not str(prob.get("explanation") or "").strip() and ans.explanation:
-            prob["explanation"] = ans.explanation
+            if not had_exp and ans.explanation:
+                prob["explanation"] = ans.explanation
+        elif can_overwrite:
+            prob["correct_answer"] = ans.answer
+            overwritten_llm_answers += 1
+            if ans.explanation:
+                prob["explanation"] = ans.explanation
+        else:
+            if not had_exp and ans.explanation:
+                prob["explanation"] = ans.explanation
         prob["_qa_match_strategy"] = strategy
         used_answer_indices.add(a_idx)
         matched_problem_indices.add(p_idx)
@@ -286,26 +365,68 @@ def match_questions_with_answers(
             }
         )
 
-    # 第一级：(chapter_key, section_type, question_no) 精确匹配
+    # 第一级：(chapter_key, sub_group, section_type, question_no) 精确四元组匹配
     for p_idx, prob in enumerate(updated):
-        _, ch_key, stype, qno = _prob_keys(prob)
+        _, ch_key, sg, stype, qno = _prob_keys(prob)
+        if not (ch_key and sg and stype and qno):
+            continue
+        cands = [
+            i
+            for i in ans_by_ch_sg_type_no.get((ch_key, sg, stype, qno), [])
+            if i not in used_answer_indices and _is_answer_type_compatible(prob, answers[i])
+        ]
+        if len(cands) == 1:
+            _apply_match(p_idx, cands[0], "chapter_subgroup_type_no")
+            matched_by_subgroup += 1
+
+    # 第二级：(chapter_key, sub_group, question_no) 同章同子分组匹配（适配组内跨单选+填空连续编号）
+    for p_idx, prob in enumerate(updated):
+        if p_idx in matched_problem_indices:
+            continue
+        _, ch_key, sg, _, qno = _prob_keys(prob)
+        if not (ch_key and sg and qno):
+            continue
+        cands = [
+            i
+            for i in ans_by_ch_sg_no.get((ch_key, sg, qno), [])
+            if i not in used_answer_indices and _is_answer_type_compatible(prob, answers[i])
+        ]
+        if len(cands) == 1:
+            _apply_match(p_idx, cands[0], "chapter_subgroup_no")
+            matched_by_subgroup += 1
+
+    # 第三级 A：(chapter_key, section_type, question_no) 匹配（校验 sub_group 与题型兼容）
+    for p_idx, prob in enumerate(updated):
+        if p_idx in matched_problem_indices:
+            continue
+        _, ch_key, sg, stype, qno = _prob_keys(prob)
         if not (ch_key and stype and qno):
             continue
-        cands = [i for i in ans_by_ch_type_no.get((ch_key, stype, qno), []) if i not in used_answer_indices]
+        cands = [
+            i
+            for i in ans_by_ch_type_no.get((ch_key, stype, qno), [])
+            if i not in used_answer_indices
+            and _sub_group_compatible(sg, answers[i].sub_group)
+            and _is_answer_type_compatible(prob, answers[i])
+        ]
         if len(cands) == 1:
             _apply_match(p_idx, cands[0], "chapter_type_no")
             matched_by_ch_type_no += 1
 
-    # 第二级：(模糊章节 similarity >= 0.65, section_type, question_no) 匹配
+    # 第三级 B：(模糊章节 similarity >= 0.65, section_type, question_no) 匹配
     for p_idx, prob in enumerate(updated):
         if p_idx in matched_problem_indices:
             continue
-        ch_raw, ch_key, stype, qno = _prob_keys(prob)
+        ch_raw, ch_key, sg, stype, qno = _prob_keys(prob)
         if not (ch_key and stype and qno):
             continue
         scored: list[tuple[float, int]] = []
         for a_idx in ans_by_type_no.get((stype, qno), []):
             if a_idx in used_answer_indices:
+                continue
+            if not _sub_group_compatible(sg, answers[a_idx].sub_group):
+                continue
+            if not _is_answer_type_compatible(prob, answers[a_idx]):
                 continue
             ans_ch = answers[a_idx].chapter_hint or ""
             if not ans_ch:
@@ -319,39 +440,53 @@ def match_questions_with_answers(
                 _apply_match(p_idx, scored[0][1], "fuzzy_chapter_type_no")
                 matched_by_fuzzy_ch_type_no += 1
 
-    # 第三级：(chapter_key, question_no) 唯一匹配
+    # 第四级：(chapter_key, question_no) 同章唯一匹配（先过滤已用+子分组+题型兼容再判唯一）
     for p_idx, prob in enumerate(updated):
         if p_idx in matched_problem_indices:
             continue
-        _, ch_key, _, qno = _prob_keys(prob)
+        _, ch_key, sg, _, qno = _prob_keys(prob)
         if not (ch_key and qno):
             continue
-        cands = [i for i in ans_by_ch_no.get((ch_key, qno), []) if i not in used_answer_indices]
+        cands = [
+            i
+            for i in ans_by_ch_no.get((ch_key, qno), [])
+            if i not in used_answer_indices
+            and _sub_group_compatible(sg, answers[i].sub_group)
+            and _is_answer_type_compatible(prob, answers[i])
+        ]
         if len(cands) == 1:
             _apply_match(p_idx, cands[0], "chapter_and_no")
             matched_by_ch_no += 1
 
-    # 第四级：全局唯一题号匹配（仅当该题号在剩余题集与剩余答案集中均唯一出现，防跨章错配）
-    rem_prob_no: dict[int, str] = {}
+    # 第五级：无章节单卷唯一题号匹配（至少一方无 chapter_key，彻底杜绝跨章错配）
+    rem_prob_no: dict[int, tuple[str, str, str]] = {}
     for p_idx, prob in enumerate(updated):
         if p_idx in matched_problem_indices:
             continue
-        _, _, _, qno = _prob_keys(prob)
+        _, ch_key, sg, _, qno = _prob_keys(prob)
         if qno:
-            rem_prob_no[p_idx] = qno
+            rem_prob_no[p_idx] = (qno, ch_key, sg)
 
-    prob_no_counts = Counter(rem_prob_no.values())
+    prob_no_counts = Counter(val[0] for val in rem_prob_no.values())
     rem_ans_by_no: dict[str, list[int]] = {}
     for a_idx, entry in enumerate(answers):
         if a_idx in used_answer_indices or not entry.question_no:
             continue
         rem_ans_by_no.setdefault(entry.question_no, []).append(a_idx)
 
-    for p_idx, qno in rem_prob_no.items():
+    for p_idx, (qno, p_ch_key, p_sg) in rem_prob_no.items():
         if prob_no_counts[qno] != 1:
             continue
         cand = rem_ans_by_no.get(qno) or []
         if len(cand) == 1 and cand[0] not in used_answer_indices:
+            a_entry = answers[cand[0]]
+            # 若双方都有明确 chapter_key 且不同，绝不跨章盲配
+            if p_ch_key and a_entry.chapter_key and p_ch_key != a_entry.chapter_key:
+                continue
+            if not _sub_group_compatible(p_sg, a_entry.sub_group):
+                continue
+            if not _is_answer_type_compatible(updated[p_idx], a_entry):
+                continue
             _apply_match(p_idx, cand[0], "unique_no")
             matched_by_unique_no += 1
 
@@ -359,10 +494,14 @@ def match_questions_with_answers(
         "total_problems": len(updated),
         "total_answers": len(answers),
         "matched_count": len(matched_problem_indices),
-        "matched_by_chapter_and_no": matched_by_ch_type_no + matched_by_fuzzy_ch_type_no + matched_by_ch_no,
+        "matched_by_chapter_and_no": (
+            matched_by_subgroup + matched_by_ch_type_no + matched_by_fuzzy_ch_type_no + matched_by_ch_no
+        ),
+        "matched_by_subgroup": matched_by_subgroup,
         "matched_by_chapter_type_no": matched_by_ch_type_no,
         "matched_by_fuzzy_chapter_type_no": matched_by_fuzzy_ch_type_no,
         "matched_by_unique_no": matched_by_unique_no,
+        "overwritten_llm_answers": overwritten_llm_answers,
         "unmatched_problems": len(updated) - len(matched_problem_indices),
         "unmatched_answers": len(answers) - len(used_answer_indices),
         "already_had_answer": sum(1 for p in problems if str(p.get("correct_answer") or "").strip()),

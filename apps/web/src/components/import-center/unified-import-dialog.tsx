@@ -92,6 +92,8 @@ export function UnifiedImportDialog({
       setActiveJobId(null);
       setJob(null);
       setError(null);
+      setApplyChapters(true);
+      setCreateNewChapters(true);
       return;
     }
     if (initialJobId) {
@@ -144,6 +146,7 @@ export function UnifiedImportDialog({
         setJob(snap);
         if (snap.status === "ready_for_review") {
           setReorderByFile(Boolean(snap.chapter_plan?.reorder_by_file ?? false));
+          setApplyChapters(true);
           setCreateNewChapters(!isSuspiciousChapterExplosion(snap.chapter_plan));
           return;
         }
@@ -303,6 +306,8 @@ export function UnifiedImportDialog({
     setActiveJobId(null);
     setJob(null);
     setError(null);
+    setApplyChapters(true);
+    setCreateNewChapters(true);
   };
 
   const isRunning = Boolean(job && (job.status === "running" || job.status === "applying"));

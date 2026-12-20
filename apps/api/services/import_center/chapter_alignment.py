@@ -56,11 +56,34 @@ _SECTION_TYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("short_answer", re.compile(r"(?:简答题?|论述题?|问答题?|分析题?|short[\s_]*answer)", re.IGNORECASE)),
 )
 
+_SUB_GROUP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("real_exam", re.compile(r"(?:刷真题|真题演练|历年真题|真题篇|真题)")),
+    ("basic", re.compile(r"(?:一刷基础|刷基础|基础篇|基础题|夯实基础)")),
+    ("advanced", re.compile(r"(?:一刷拔高|二刷|刷拔高|拔高篇|提高篇|强化篇|冲刺篇|综合提升)")),
+    ("mock", re.compile(r"(?:模拟题|模拟演练|全真模拟)")),
+)
+
+_CARD_META_HEADING_RE = re.compile(
+    r"^(?:难度|正确率|得分|用时|参考用时|满分|题量)(?:\s*[:：]|$)"
+)
+
 _NON_CHAPTER_GROUP_RE = re.compile(
     r"^(?:[一二三四五六七八九十百0-9]+[、.\s]*)?"
-    r"(?:(?:一刷基础|二刷|一刷拔高|刷拔高|基础篇|强化篇|提高篇|拔高篇|刷真题|真题演练|模拟题|专项训练|高等数学|线性代数|概率论)?[\s·\-—:：]*)?"
-    r"(?:单项选择题?|多项选择题?|单选题?|多选题?|选择题?|填空题?|判断题?|计算题?|解答题?|证明题?|简答题?|应用题?|综合题?|论述题?|题库|习题|练习|真题|一刷基础|一刷拔高|刷拔高|刷真题|特别说明|本书特色|编者按|使用说明|考情分析)$"
+    r"(?:(?:一刷基础|刷基础|基础篇|基础题|夯实基础|二刷|一刷拔高|刷拔高|强化篇|提高篇|拔高篇|冲刺篇|综合提升|刷真题|真题演练|历年真题|真题篇|模拟题|模拟演练|全真模拟|专项训练|高等数学|线性代数|概率论)?[\s·\-—:：]*)?"
+    r"(?:单项选择题?|多项选择题?|单选题?|多选题?|选择题?|填空题?|判断题?|计算题?|解答题?|证明题?|简答题?|应用题?|综合题?|论述题?|题库|习题|练习|真题|一刷基础|刷基础|基础篇|基础题|夯实基础|一刷拔高|二刷|刷拔高|拔高篇|提高篇|强化篇|冲刺篇|综合提升|刷真题|真题演练|历年真题|真题篇|模拟题|模拟演练|全真模拟|特别说明|本书特色|编者按|使用说明|考情分析)$"
     r"|^(?:难度|正确率|得分|用时|参考用时|满分|题量)(?:\s*[:：]|$)",
+    re.IGNORECASE,
+)
+
+_MD_IMG_STRIP_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_ANSWER_TAG_IN_HEADING_RE = re.compile(
+    r"(?:[【\[]\s*(?:参考)?答案\s*[】\]]|(?:参考)?答案\s*[:：]|Answer\s*[:：])",
+    re.IGNORECASE,
+)
+_MULTI_LEVEL_NUM_RE = re.compile(r"^\d+\.\d+")
+_SINGLE_NUM_ITEM_RE = re.compile(r"^\d{1,4}\s*[.、:：\-)]\s*(.+)$")
+_PURE_CHOICE_OR_TF_RE = re.compile(
+    r"^(?:[A-Fa-f](?:\s*[,，、/]\s*[A-Fa-f])*|对|错|√|×|True|False|T|F)$",
     re.IGNORECASE,
 )
 
@@ -152,13 +175,66 @@ class ExtractedChapter:
 
 @dataclass(frozen=True)
 class SectionSpan:
-    """整本连续 Markdown 切分出的语义块（携带所属章节与当前题型分组）。"""
+    """整本连续 Markdown 切分出的语义块（携带所属章节、练习子分组与当前题型分组）。"""
 
     chapter_title: str | None
     section_type: str | None
     start_offset: int
     end_offset: int
     text: str
+    sub_group: str | None = None
+
+
+def detect_section_sub_group(heading: str) -> str | None:
+    """从标题文本中识别练习子分组（real_exam / basic / advanced / mock）。"""
+    cleaned = (heading or "").strip()
+    if not cleaned or len(cleaned) > 80:
+        return None
+    for sg, pat in _SUB_GROUP_PATTERNS:
+        if pat.search(cleaned):
+            return sg
+    return None
+
+
+def _is_numbered_item_or_answer_heading(raw_h: str) -> bool:
+    """判断 Markdown `#`/`##` 后的内容是否为被误标成标题的题目/答案行（如 `1. [答案] A`）。
+
+    显式放行多级章节编号（`1.1 函数`）与普通短章节标题（`1. 极限的定义`），避免误杀合法目录。
+    """
+    s = (raw_h or "").strip()
+    if not s:
+        return False
+    if _ANSWER_TAG_IN_HEADING_RE.search(s):
+        return True
+    if _MULTI_LEVEL_NUM_RE.match(s):
+        return False
+    m = _SINGLE_NUM_ITEM_RE.match(s)
+    if not m:
+        return False
+    rest = m.group(1).strip()
+    if not rest:
+        return True
+    if _PURE_CHOICE_OR_TF_RE.match(rest):
+        return True
+    if "$" in rest or "\\" in rest:
+        return True
+    if re.search(r"_{2,}|（[\s\u3000]*）|\([\s\u3000]*\)", rest):
+        return True
+    if len(rest) >= 18 and re.search(r"[?？。，,；;]", rest):
+        return True
+    return False
+
+
+def _has_substantive_content(buf_lines: list[str]) -> bool:
+    """判断缓冲区是否已包含实质题目正文（剥离空行与 Markdown 图片后判定）。"""
+    if not buf_lines:
+        return False
+    cleaned = _MD_IMG_STRIP_RE.sub("", "".join(buf_lines)).strip()
+    if not cleaned:
+        return False
+    if len(cleaned) >= 8:
+        return True
+    return bool(re.search(r"(?:^|\n)\s*\d{1,4}\s*[.、:：)]", cleaned))
 
 
 def detect_section_question_type(heading: str) -> str | None:
@@ -242,10 +318,13 @@ def extract_chapters_from_text(text: str) -> list[ExtractedChapter]:
         stripped = line.strip()
         if 2 <= len(stripped) <= 100:
             matched_title: str | None = None
-            for pat in _CHAPTER_HEADING_PATTERNS:
+            for pat_idx, pat in enumerate(_CHAPTER_HEADING_PATTERNS):
                 m = pat.match(stripped)
                 if m:
-                    candidate = clean_chapter_title(m.group(1))
+                    raw_h = m.group(1).strip()
+                    if pat_idx == 0 and _is_numbered_item_or_answer_heading(raw_h):
+                        break
+                    candidate = clean_chapter_title(raw_h)
                     if not candidate or candidate.endswith(("?", "？")) or "A." in candidate or "A、" in candidate:
                         break
                     if is_question_type_group_heading(candidate):
@@ -287,6 +366,7 @@ def extract_section_spans(text: str) -> list[SectionSpan]:
     spans: list[SectionSpan] = []
     current_chapter: str | None = None
     current_section_type: str | None = None
+    current_sub_group: str | None = None
     buf_lines: list[str] = []
     block_start = 0
     offset = 0
@@ -302,10 +382,29 @@ def extract_section_spans(text: str) -> list[SectionSpan]:
                     start_offset=block_start,
                     end_offset=end_pos,
                     text=body,
+                    sub_group=current_sub_group,
                 )
             )
         buf_lines = []
         block_start = end_pos
+
+    def _handle_group_heading(raw_h: str, pos: int) -> None:
+        nonlocal current_section_type, current_sub_group
+        sub_grp = detect_section_sub_group(raw_h)
+        qtype = detect_section_question_type(raw_h)
+        if sub_grp or qtype:
+            _flush(pos)
+            if sub_grp:
+                current_sub_group = sub_grp
+                if not qtype:
+                    current_section_type = None
+            if qtype:
+                current_section_type = qtype
+        elif _CARD_META_HEADING_RE.match(raw_h.strip()) and _has_substantive_content(buf_lines):
+            # 上一组已有实质正文后再次遇到“难度/正确率”卡片头，说明 OCR 漏掉了新一组标题，重置分组避免串组
+            _flush(pos)
+            current_sub_group = None
+            current_section_type = None
 
     for line in text.splitlines(keepends=True):
         stripped = line.strip()
@@ -314,32 +413,31 @@ def extract_section_spans(text: str) -> list[SectionSpan]:
 
         if 2 <= len(stripped) <= 100 and not stripped.endswith(("?", "？")) and "A." not in stripped and "A、" not in stripped:
             # 1) 检查是否为章节标题
-            for pat in _CHAPTER_HEADING_PATTERNS:
+            for pat_idx, pat in enumerate(_CHAPTER_HEADING_PATTERNS):
                 m = pat.match(stripped)
                 if m:
                     raw_h = m.group(1).strip()
-                    qtype_in_h = detect_section_question_type(raw_h)
+                    if pat_idx == 0 and _is_numbered_item_or_answer_heading(raw_h):
+                        break
                     if is_question_type_group_heading(raw_h):
-                        if qtype_in_h:
-                            _flush(offset)
-                            current_section_type = qtype_in_h
+                        _handle_group_heading(raw_h, offset)
                         is_heading_boundary = True
                         break
+                    qtype_in_h = detect_section_question_type(raw_h)
+                    sub_grp_in_h = detect_section_sub_group(raw_h)
                     cleaned_ch = clean_chapter_title(raw_h)
                     norm_key = normalize_chapter_key(cleaned_ch)
                     if cleaned_ch and norm_key and norm_key not in _IGNORED_CHAPTER_TITLES:
                         _flush(offset)
                         current_chapter = cleaned_ch
+                        current_sub_group = sub_grp_in_h
                         current_section_type = qtype_in_h  # 章节行若自带题型副标题则继承，否则重置
                         is_heading_boundary = True
                     break
 
-            # 2) 非 Markdown/章节正则命中的独立题型分组行（如 "二、填空题" / "三 计算题"）
+            # 2) 非 Markdown/章节正则命中的独立题型/子分组/卡片元信息行（如 "二、填空题" / "刷基础" / "难度: ★☆☆☆"）
             if not is_heading_boundary and is_question_type_group_heading(stripped):
-                qtype_here = detect_section_question_type(stripped)
-                if qtype_here:
-                    _flush(offset)
-                    current_section_type = qtype_here
+                _handle_group_heading(stripped, offset)
                 is_heading_boundary = True
 
         if is_heading_boundary:

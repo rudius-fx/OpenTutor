@@ -70,6 +70,9 @@ export function isSuspiciousChapterExplosion(
   if (!chapterPlan || chapterPlan.matched_count !== 0) return false;
   const hasHierarchy = (chapterPlan.items ?? []).some((it) => (it.level ?? 0) > 0);
   if (!hasHierarchy && chapterPlan.new_count > 30) return true;
+  if (chapterPlan.existing_count === 0 && hasHierarchy) {
+    return chapterPlan.new_count > 100;
+  }
   return chapterPlan.new_count > 60;
 }
 

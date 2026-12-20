@@ -132,8 +132,6 @@ def _detect_auto_role(filename: str, text: str) -> Literal["questions", "answers
         return "answers"
     if chapters and not has_options and not has_q_marks and len(answer_entries) == 0:
         return "outline"
-    if chapters and (has_options or has_q_marks):
-        return "mixed"
     return "questions"
 
 
@@ -187,6 +185,10 @@ def _strip_chapter_heading_lines(text: str, chapters: list[Any]) -> str:
     return "".join(out)
 
 
+def _norm_for_line_match(s: str) -> str:
+    return re.sub(r"[\s$`]+", "", s or "")
+
+
 def _tag_problems_with_chapter_and_no(
     problems: list[dict[str, Any]],
     source_text: str,
@@ -198,6 +200,9 @@ def _tag_problems_with_chapter_and_no(
     tagged: list[dict[str, Any]] = []
     search_cursor = 0
     chapter_local_counter: dict[str, int] = {}
+    source_lines = source_text.splitlines() if source_text else []
+    norm_source_lines = [_norm_for_line_match(ln) for ln in source_lines] if source_lines else []
+
     for idx, prob in enumerate(problems):
         item = dict(prob)
         q_text = str(item.get("question") or "").strip()
@@ -221,6 +226,16 @@ def _tag_problems_with_chapter_and_no(
                         if ch.start_offset <= pos < ch.end_offset:
                             ch_hint = ch.title
                             break
+            elif not qno and norm_source_lines:
+                # 当 LLM 微调公式空格或 $ 定界符导致精确子串定位失败时，按去空白/$ 归一化行找回原文题号
+                norm_q = _norm_for_line_match(q_text)[:18]
+                if len(norm_q) >= 6:
+                    for ln_idx, n_ln in enumerate(norm_source_lines):
+                        if norm_q in n_ln:
+                            found_qno = extract_question_no_from_text(source_lines[ln_idx])
+                            if found_qno:
+                                qno = found_qno
+                                break
 
         if not qno:
             ch_key = ch_hint or "__global__"
@@ -541,6 +556,8 @@ async def _run_unified_import_job(
                     warnings.extend(dry_res.warnings)
                     parsed_items = [dict(it) for it in dry_res.preview_items]
                     tagged = _tag_problems_with_chapter_and_no(parsed_items, prob_text, chapters_in_file)
+                    for t_item in tagged:
+                        t_item["_source_role"] = effective_role
                     all_problems.extend(tagged)
                     file_problem_count = len(tagged)
                 else:
@@ -598,6 +615,8 @@ async def _run_unified_import_job(
                         )
                         for t_item in tagged_span:
                             t_item["chapter_hint"] = span.chapter_title
+                            t_item["sub_group"] = span.sub_group
+                            t_item["_source_role"] = effective_role
                             t_item["section_type"] = span.section_type or normalize_section_type(
                                 t_item.get("question_type")
                             ) or None
@@ -658,10 +677,15 @@ async def _run_unified_import_job(
 
         qa_match_report: dict[str, Any] | None = None
         qa_verification: dict[str, Any] | None = None
+        has_external_answer_file = any(
+            s.get("role") == "answers" and int(s.get("answers_found") or 0) > 0
+            for s in sources_summary
+        )
         if extract_answers and all_answers and all_problems:
             all_problems, qa_match_report, matched_pairs = match_questions_with_answers(
                 all_problems,
                 all_answers,
+                prefer_external_answers=has_external_answer_file,
             )
             qa_verification = await verify_qa_matches_sampled(matched_pairs, sample_size=5)
 
