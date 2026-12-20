@@ -284,12 +284,16 @@ export function UnifiedImportDialog({
       setJob(done);
       notifyTaskCenterUpdated();
       const res = done.apply_result;
-      toast.success(
-        t("importCenter.applySuccess")
-          .replace("{chapters}", String(res?.chapters_created ?? 0))
-          .replace("{problems}", String(res?.problems_created ?? 0))
-          .replace("{flashcards}", String(res?.flashcards_created ?? 0)),
-      );
+      const baseMsg = t("importCenter.applySuccess")
+        .replace("{chapters}", String(res?.chapters_created ?? 0))
+        .replace("{problems}", String(res?.problems_created ?? 0))
+        .replace("{flashcards}", String(res?.flashcards_created ?? 0));
+      const skippedCount = res?.problems_skipped_duplicates ?? 0;
+      const skippedSuffix =
+        skippedCount > 0
+          ? t("importCenter.applySuccessSkippedSuffix").replace("{skipped}", String(skippedCount))
+          : "";
+      toast.success(`${baseMsg}${skippedSuffix}`);
       setActiveJobId(null);
       setJob(null);
       setSelectedItems([]);
@@ -635,6 +639,17 @@ export function UnifiedImportDialog({
           ) : null}
         </div>
 
+        {applying ? (
+          <div
+            role="status"
+            data-testid="unified-import-applying-banner"
+            className="shrink-0 flex items-center gap-2 rounded-lg border border-brand/40 bg-brand/10 px-3 py-2 text-xs text-foreground"
+          >
+            <Loader2 className="size-4 animate-spin text-brand shrink-0" />
+            <span>{t("importCenter.applyingBanner")}</span>
+          </div>
+        ) : null}
+
         <DialogFooter className="gap-2">
           <Button
             type="button"
@@ -653,7 +668,14 @@ export function UnifiedImportDialog({
               data-testid="unified-import-start-btn"
               onClick={() => void handleStartAnalysis()}
             >
-              {submitting ? "..." : t("importCenter.startAnalysisBtn")}
+              {submitting ? (
+                <>
+                  <Loader2 className="size-3.5 animate-spin mr-1" />
+                  {t("importCenter.startingAnalysisBtn")}
+                </>
+              ) : (
+                t("importCenter.startAnalysisBtn")
+              )}
             </Button>
           ) : isReview ? (
             <>
@@ -673,7 +695,14 @@ export function UnifiedImportDialog({
                 data-testid="unified-import-apply-btn"
                 onClick={() => void handleApply()}
               >
-                {applying ? "..." : t("importCenter.confirmApplyBtn")}
+                {applying ? (
+                  <>
+                    <Loader2 className="size-3.5 animate-spin mr-1" />
+                    {t("importCenter.applyingBtn")}
+                  </>
+                ) : (
+                  t("importCenter.confirmApplyBtn")
+                )}
               </Button>
             </>
           ) : null}
