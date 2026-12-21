@@ -419,6 +419,10 @@ _BLOCK_START_RE = re.compile(
     r"^(?:#{1,4}\s*)?(?:(?:(?:第\s*\d+\s*题)|(?:题型\s*\d+)|(?:Q\s*\d+)|(?:\d+))\s*[\.、\)）:：]\s*|(?:[A-Za-z]{1,4}\d+-\d+)(?:[\.、\)）:：]|\s|\u3000)+\s*)",
     flags=re.IGNORECASE,
 )
+# 只看「行首数字 + 分隔符」的题号，用于区分顶层题号与题内的 1. 2. 3. 子项。
+# (?!\d) 排除 "69.1 0.02" 这种以小数开头的样例输出行——它不是题号。
+_LEADING_SERIAL_RE = re.compile(r"^(?:#{1,4}\s*)?(\d+)\s*[\.、\)）:：]\s*(?!\d)")
+_DECIMAL_SAMPLE_RE = re.compile(r"^\d+\.\d")
 _OPTION_LINE_RE = re.compile(r"^(?:[\(\（]?([A-Ha-h])[\)\）\.、:：])\s*(.+)$")
 _INLINE_OPTION_SPLIT_RE = re.compile(r"(?:^|[\s\u3000]+)(?:[\(\（]?([A-Ha-h])[\)\）\.、:：])\s*")
 _META_FIELD_RE = re.compile(
@@ -649,10 +653,16 @@ def _group_lines_by_question_boundary(text: str) -> list[str]:
     """按题号（_BLOCK_START_RE）与大题标题（_SECTION_HEADER_RE）将文本聚合成完整题目块。
 
     防止切块把同一道题的题干与选项/答案腰斩到两个不同的 LLM chunk 中。
+
+    题内的编号子项（如编程题要求里的 ``1. 首先输入n`` … ``4. 最后一行…``）同样
+    匹配 ``_BLOCK_START_RE``，但它们不是新题：只有当行首数字**大于**上一道顶层
+    题号时才算新题，否则一律当作当前题的续行。曾因此把第 25 题从「3.」与「4.」
+    之间切成两个 chunk，第二个 chunk 被 LLM 当成新题（v0.38.4 修复）。
     """
     blocks: list[list[str]] = []
     current: list[str] = []
     question_block_count = 0
+    last_top_serial: int | None = None
 
     for raw_line in text.splitlines():
         stripped = raw_line.strip()
@@ -662,14 +672,31 @@ def _group_lines_by_question_boundary(text: str) -> list[str]:
             continue
         is_q_start = bool(_BLOCK_START_RE.match(stripped))
         is_sec_start = bool(_SECTION_HEADER_RE.match(stripped))
-        if is_q_start or is_sec_start:
+        if is_sec_start:
             if current:
                 blocks.append(current)
             current = [stripped]
-            if is_q_start:
-                question_block_count += 1
-        else:
-            current.append(stripped)
+            last_top_serial = None
+            continue
+        if is_q_start:
+            serial_match = _LEADING_SERIAL_RE.match(stripped)
+            serial = int(serial_match.group(1)) if serial_match else None
+            if serial is None and _DECIMAL_SAMPLE_RE.match(stripped):
+                # "69.1 0.02" 这类样例输出被 _BLOCK_START_RE 误命中 —— 是续行
+                current.append(stripped)
+                continue
+            if serial is not None and last_top_serial is not None and serial <= last_top_serial:
+                # 题内的编号子项（1. 2. 3. …）——是上一题的续行，不能开新块
+                current.append(stripped)
+                continue
+            if current:
+                blocks.append(current)
+            current = [stripped]
+            question_block_count += 1
+            if serial is not None:
+                last_top_serial = serial
+            continue
+        current.append(stripped)
 
     if current:
         blocks.append(current)
@@ -910,6 +937,29 @@ def _build_safe_dedupe_key(question: str) -> str:
     return re.sub(r"\s+", " ", question.strip().lower())
 
 
+_FENCED_BLOCK_START_RE = re.compile(r"^\s*```")
+
+
+def ensure_fenced_code_answer(answer: str) -> str:
+    """把编码题的参考答案统一包进 Markdown 代码围栏（幂等）。
+
+    LLM 按 chunk 切题时，有的 chunk 返回 ```java 围栏、有的返回裸代码（v0.38.3 的
+    Java 题库：24 条带围栏、10 条裸代码）。裸代码会被前端当 Markdown 解析成
+    「段落 + 4 空格缩进代码块 + 段落」，长行还会在代码块中间冒出横向滚动条。
+    这里在入库前补齐围栏；已经带围栏的原样返回。
+    """
+    text = (answer or "").strip()
+    if not text or _FENCED_BLOCK_START_RE.match(text):
+        return text
+    if re.search(r"\b(?:import\s+java\.|public\s+class\b|System\.out\b|implements\s+\w+)", text):
+        language = "java"
+    elif re.search(r"^\s*(?:def\s+\w+\(|import\s+\w+|print\()", text, flags=re.M):
+        language = "python"
+    else:
+        language = ""
+    return f"```{language}\n{text}\n```"
+
+
 _OBJECTIVE_REQUIRED_ANSWER_TYPES: frozenset[str] = frozenset(
     {"mc", "select_all", "tf", "fill_blank"}
 )
@@ -985,6 +1035,8 @@ def _normalize_single_item(
         if answer is None and not allow_missing_answer:
             return None, ImportParseFailure(index=index, reason=f"{qtype} question requires correct_answer.", snippet=snippet)
     # short_answer（解答题）/ coding 允许 correct_answer 为空，入库后支持自评或后续补录
+    if qtype == "coding" and answer:
+        answer = ensure_fenced_code_answer(answer)
 
     item_node_id = default_node_id
     explicit_node = default_node_id is not None
