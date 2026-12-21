@@ -12,7 +12,7 @@ import random
 import uuid
 from typing import Any
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from libs.exceptions import ConflictError, NotFoundError, ValidationError
@@ -27,6 +27,8 @@ from services.loom_mastery import extract_problem_concept_names
 from services.parser.quiz import generate_concept_questions
 from services.practice.annotation import normalize_question_options
 from services.practice.question_types import (
+    expand_question_type_aliases,
+    expand_question_types_aliases,
     get_default_type_order,
     get_question_type_spec,
     is_auto_gradable_problem,
@@ -70,6 +72,7 @@ async def _load_user_problem_stats(
             .where(
                 PracticeResult.user_id == user_id,
                 PracticeResult.problem_id.in_(problem_ids),
+                or_(PracticeResult.judge_mode.is_(None), PracticeResult.judge_mode != "manual"),
             )
             .group_by(PracticeResult.problem_id)
         )
@@ -133,7 +136,7 @@ def _serialize_bank_item(
         "course_id": str(problem.course_id),
         "content_node_id": str(problem.content_node_id) if problem.content_node_id else None,
         "chapter_title": chapter_titles.get(problem.content_node_id) if problem.content_node_id else None,
-        "question_type": problem.question_type,
+        "question_type": normalize_question_type(problem.question_type),
         "question": problem.question,
         "options": normalize_question_options(problem.options),
         "difficulty_layer": problem.difficulty_layer or 2,
@@ -198,7 +201,9 @@ async def list_question_bank(
     )
 
     if question_type and question_type != "all":
-        stmt = stmt.where(PracticeProblem.question_type == question_type)
+        expanded_types = sorted(expand_question_type_aliases(question_type))
+        if expanded_types:
+            stmt = stmt.where(PracticeProblem.question_type.in_(expanded_types))
     if difficulty_layer is not None:
         stmt = stmt.where(PracticeProblem.difficulty_layer == difficulty_layer)
 
@@ -343,7 +348,8 @@ async def get_question_bank_summary(
             continue
 
         in_bank_count += 1
-        by_type[p.question_type] = by_type.get(p.question_type, 0) + 1
+        canon_qtype = normalize_question_type(p.question_type)
+        by_type[canon_qtype] = by_type.get(canon_qtype, 0) + 1
         lvl_key = str(p.difficulty_layer if p.difficulty_layer in (1, 2, 3) else 2)
         by_difficulty[lvl_key] = by_difficulty.get(lvl_key, 0) + 1
         prio = problem_source_priority(p.source, meta)
@@ -668,7 +674,7 @@ async def build_question_bank_practice_set(
 
     qtype_set = {qt.strip() for qt in (question_types or []) if qt and qt.strip() and qt.strip() != "all"}
     if qtype_set:
-        stmt = stmt.where(PracticeProblem.question_type.in_(list(qtype_set)))
+        stmt = stmt.where(PracticeProblem.question_type.in_(expand_question_types_aliases(qtype_set)))
 
     allowed_node_ids = await resolve_allowed_node_ids_multi(
         db,

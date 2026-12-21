@@ -68,14 +68,14 @@ def test_est_seconds_and_order_baseline():
     assert get_est_seconds("mc") == 45
     assert get_est_seconds("select_all") == 60
     assert get_est_seconds("fill_blank") == 60
-    assert get_est_seconds("matching") == 90
-    assert get_est_seconds("ordering") == 90
-    assert get_est_seconds("short_answer") == 120
-    assert get_est_seconds("calculation") == 180
-    assert get_est_seconds("calc") == 180
+    assert get_est_seconds("matching") == 60
+    assert get_est_seconds("ordering") == 60
+    assert get_est_seconds("short_answer") == 150
+    assert get_est_seconds("calculation") == 150
+    assert get_est_seconds("calc") == 150
     assert get_est_seconds("coding") == 300
     assert get_est_seconds("code_external") == 300
-    assert get_est_seconds("free_response") == 180
+    assert get_est_seconds("free_response") == 150
     assert get_est_seconds("nonexistent") == 60
 
     order = get_default_type_order()
@@ -84,21 +84,19 @@ def test_est_seconds_and_order_baseline():
         "mc",
         "select_all",
         "fill_blank",
-        "matching",
-        "ordering",
         "short_answer",
-        "calculation",
         "coding",
-        "free_response",
     )
-    assert len(list_question_type_specs()) == 10
+    assert len(list_question_type_specs()) == 6
 
 
 def test_is_auto_gradable_problem_matrix():
     assert is_auto_gradable_problem(_fake_problem("mc", correct_answer="A")) is True
     assert is_auto_gradable_problem(_fake_problem("mc", correct_answer="")) is False
     assert is_auto_gradable_problem(_fake_problem("mc", is_archived=True)) is False
-    assert is_auto_gradable_problem(_fake_problem("free_response", correct_answer="rubric")) is False
+    # v0.38.0：free_response / calculation 已归并至 short_answer（「解答题」），允许进入分级判分/自评
+    assert is_auto_gradable_problem(_fake_problem("free_response", correct_answer="rubric")) is True
+    assert is_auto_gradable_problem(_fake_problem("short_answer", correct_answer="")) is True
 
     # coding / code_external：允许 LLM 时可无参考答案；零 LLM（访客）时禁止
     assert is_auto_gradable_problem(_fake_problem("coding", correct_answer=""), allow_llm=True) is True

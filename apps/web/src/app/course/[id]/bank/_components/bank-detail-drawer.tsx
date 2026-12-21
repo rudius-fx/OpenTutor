@@ -16,6 +16,7 @@ import {
 import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { useT } from "@/lib/i18n-context";
+import { normalizeQuestionType } from "@/lib/question-types";
 
 interface FlatChapterOption {
   id: string;
@@ -123,7 +124,7 @@ export function BankDetailDrawer({
   const flatChapters = flattenChapters(chapters);
   const supportsOptions =
     optionEntries.length > 0 ||
-    Boolean(detail && ["mc", "select_all", "matching"].includes(detail.question_type));
+    Boolean(detail && ["mc", "select_all"].includes(normalizeQuestionType(detail.question_type)));
 
   const handleAddOption = () => {
     const used = new Set(optionEntries.map((o) => o.key.toUpperCase()));

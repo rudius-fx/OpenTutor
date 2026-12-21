@@ -137,16 +137,33 @@ async def grade_text_with_optional_semantic(
     )
 
 
-async def grade_calculation(
+async def grade_written_response(
     problem: PracticeProblem,
     user_answer: str,
     *,
     reference_answer: str,
     allow_llm: bool,
 ) -> GradeOutcome:
-    """计算题判分：先走数值/精确快速路径，未命中时走 temperature=0 结构化逐条打勾判分。"""
+    """解答题统一 4 档分级判分器（合并原简答/计算/free_response）。
+
+    1. 无参考答案 -> manual 自评（不误判错、不空跑 LLM）；
+    2. 空作答 -> deterministic 0 分；
+    3. 数值或精确文本快速命中 -> deterministic 满分（零 LLM 消耗）；
+    4. allow_llm=False 或 LLM 不可用 -> manual 降级对照参考答案；
+       allow_llm=True -> temperature=0 结构化采分点打勾判分（rubric_llm）。
+    """
     warnings: list[str] = []
-    if not reference_answer:
+    if not (reference_answer or "").strip():
+        warnings.append("no_reference_answer")
+        return GradeOutcome(
+            is_correct=False,
+            warnings=warnings,
+            result_score=0.0,
+            quality_score=0.0,
+            judge_mode="manual",
+        )
+
+    if not (user_answer or "").strip():
         return GradeOutcome(
             is_correct=False,
             warnings=warnings,
@@ -155,18 +172,22 @@ async def grade_calculation(
             judge_mode="deterministic",
         )
 
-    if not user_answer.strip():
+    is_numeric_text = (
+        isinstance(problem.problem_metadata, dict)
+        and problem.problem_metadata.get("answer_type") == "number"
+    )
+    if is_numeric_text:
+        is_num_ok = grade_text_answer(user_answer, reference_answer, numeric=True)
+        score = 1.0 if is_num_ok else 0.0
         return GradeOutcome(
-            is_correct=False,
+            is_correct=is_num_ok,
             warnings=warnings,
-            result_score=0.0,
-            quality_score=0.0,
+            result_score=score,
+            quality_score=score,
             judge_mode="deterministic",
         )
 
-    if grade_text_answer(user_answer, reference_answer, numeric=True) or grade_text_answer(
-        user_answer, reference_answer, numeric=False
-    ):
+    if grade_text_answer(user_answer, reference_answer, numeric=False):
         return GradeOutcome(
             is_correct=True,
             warnings=warnings,
@@ -182,7 +203,7 @@ async def grade_calculation(
             warnings=warnings,
             result_score=0.0,
             quality_score=0.0,
-            judge_mode="deterministic",
+            judge_mode="manual",
         )
 
     try:
@@ -192,7 +213,7 @@ async def grade_calculation(
             question=problem.question,
             reference_answer=reference_answer,
             user_answer=user_answer,
-            question_type="calculation",
+            question_type="short_answer",
         )
         verdict_ok = bool(verdict["is_correct"])
         res_score = float(verdict.get("result_score", 1.0 if verdict_ok else 0.0))
@@ -209,7 +230,7 @@ async def grade_calculation(
     except LLMUnavailableError:
         warnings.append("structured_grading_unavailable")
     except Exception:
-        logger.warning("Structured calculation grading failed", exc_info=True)
+        logger.warning("Structured written-response grading failed (fallback to manual)", exc_info=True)
         warnings.append("structured_grading_unavailable")
 
     return GradeOutcome(
@@ -217,7 +238,23 @@ async def grade_calculation(
         warnings=warnings,
         result_score=0.0,
         quality_score=0.0,
-        judge_mode="deterministic",
+        judge_mode="manual",
+    )
+
+
+async def grade_calculation(
+    problem: PracticeProblem,
+    user_answer: str,
+    *,
+    reference_answer: str,
+    allow_llm: bool,
+) -> GradeOutcome:
+    """历史兼容别名：转发至统一解答题分级判分器。"""
+    return await grade_written_response(
+        problem,
+        user_answer,
+        reference_answer=reference_answer,
+        allow_llm=allow_llm,
     )
 
 

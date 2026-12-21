@@ -12,6 +12,7 @@ from libs.datetime_utils import as_utc
 from libs.exceptions import NotFoundError, ValidationError
 from models.generated_asset import GeneratedAsset
 from schemas.exam_paper import ExamTemplateSectionSpec
+from services.practice.question_types import normalize_question_type
 
 ASSET_TYPE_EXAM_TEMPLATE = "exam_template"
 
@@ -24,7 +25,7 @@ def _normalize_sections(sections: list[ExamTemplateSectionSpec]) -> list[dict[st
             {
                 "id": sec_id,
                 "title": sec.title.strip(),
-                "question_type": sec.question_type,
+                "question_type": normalize_question_type(sec.question_type),
                 "count": int(sec.count),
                 "points_per_question": round(float(sec.points_per_question), 2),
                 "source_priorities": list(sec.source_priorities) if sec.source_priorities else None,
@@ -45,12 +46,18 @@ def serialize_exam_template(asset: GeneratedAsset) -> dict[str, Any]:
     """将 GeneratedAsset(exam_template) 序列化为 ExamTemplateResponse 字典。"""
     content = asset.content if isinstance(asset.content, dict) else {}
     raw_sections = content.get("sections") if isinstance(content.get("sections"), list) else []
-    total_q = sum(int(s.get("count", 0) or 0) for s in raw_sections if isinstance(s, dict))
+    normalized_sections: list[dict[str, Any]] = []
+    for s in raw_sections:
+        if isinstance(s, dict):
+            item = dict(s)
+            if item.get("question_type"):
+                item["question_type"] = normalize_question_type(str(item["question_type"]))
+            normalized_sections.append(item)
+    total_q = sum(int(s.get("count", 0) or 0) for s in normalized_sections)
     total_pts = round(
         sum(
             int(s.get("count", 0) or 0) * float(s.get("points_per_question", 0.0) or 0.0)
-            for s in raw_sections
-            if isinstance(s, dict)
+            for s in normalized_sections
         ),
         2,
     )
@@ -62,7 +69,7 @@ def serialize_exam_template(asset: GeneratedAsset) -> dict[str, Any]:
         "duration_minutes": content.get("duration_minutes"),
         "total_questions": total_q,
         "total_points": total_pts,
-        "sections": raw_sections,
+        "sections": normalized_sections,
         "created_at": as_utc(asset.created_at),
         "updated_at": as_utc(asset.updated_at),
     }

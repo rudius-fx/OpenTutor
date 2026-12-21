@@ -23,19 +23,13 @@ VALID_QUESTION_TYPES = {
     "tf",
     "short_answer",
     "fill_blank",
-    "matching",
     "select_all",
-    "free_response",
-    "calculation",
     "coding",
 }
 
-# Types that can be stored but still cannot be graded. ``quiz_submission``
-# rejects a free-response answer because text equality is not a verdict and no
-# rubric grader exists yet, so a generated question of this type is one the
-# learner can never submit. Generation drops them at intake instead of saving a
-# dead question; the type stays valid for rows that already exist.
-UNGRADABLE_QUESTION_TYPES = frozenset({"free_response"})
+# v0.38.0：原 free_response 已归并至 short_answer（「解答题」），无参考答案时进入 manual 自评，
+# 不再存在完全无法提交的死题型。
+UNGRADABLE_QUESTION_TYPES: frozenset[str] = frozenset()
 
 VALID_BLOOM_LEVELS = {
     "remember",
@@ -399,7 +393,10 @@ def normalize_problem_annotation(
     extra_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Normalize question payload and metadata into a single contract."""
-    question_type = _clean_string(question.get("question_type") or "mc").lower() or "mc"
+    from services.practice.question_types.registry import normalize_question_type
+
+    raw_qtype = _clean_string(question.get("question_type") or "mc").lower() or "mc"
+    question_type = normalize_question_type(raw_qtype)
     if question_type not in VALID_QUESTION_TYPES:
         question_type = "mc"
 

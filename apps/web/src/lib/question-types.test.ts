@@ -14,8 +14,12 @@ describe("question-types registry", () => {
     expect(normalizeQuestionType("true_false")).toBe("tf");
     expect(normalizeQuestionType("TRUE_FALSE")).toBe("tf");
     expect(normalizeQuestionType("code_external")).toBe("coding");
-    expect(normalizeQuestionType("calc")).toBe("calculation");
-    expect(normalizeQuestionType("CALC")).toBe("calculation");
+    expect(normalizeQuestionType("calc")).toBe("short_answer");
+    expect(normalizeQuestionType("CALC")).toBe("short_answer");
+    expect(normalizeQuestionType("calculation")).toBe("short_answer");
+    expect(normalizeQuestionType("free_response")).toBe("short_answer");
+    expect(normalizeQuestionType("matching")).toBe("fill_blank");
+    expect(normalizeQuestionType("ordering")).toBe("fill_blank");
     expect(normalizeQuestionType("mc")).toBe("mc");
     expect(normalizeQuestionType("")).toBe("unknown");
     expect(normalizeQuestionType("custom_type")).toBe("custom_type");
@@ -23,17 +27,27 @@ describe("question-types registry", () => {
 
   it("returns localized labels and guest practice eligibility", () => {
     expect(getQuestionTypeLabel("code_external", t)).toBe("questionType.coding");
-    expect(getQuestionTypeLabel("calc", t)).toBe("questionType.calculation");
+    expect(getQuestionTypeLabel("calc", t)).toBe("questionType.short_answer");
+    expect(getQuestionTypeLabel("free_response", t)).toBe("questionType.short_answer");
+    expect(getQuestionTypeLabel("matching", t)).toBe("questionType.fill_blank");
     expect(getQuestionTypeLabel("true_false", t)).toBe("questionType.tf");
     expect(getQuestionTypeLabel(null, t)).toBe("questionType.unknown");
 
     expect(getQuestionTypeConfig("mc").guestPracticeAllowed).toBe(true);
-    expect(getQuestionTypeConfig("calculation").guestPracticeAllowed).toBe(false);
+    expect(getQuestionTypeConfig("calculation").guestPracticeAllowed).toBe(true);
     expect(getQuestionTypeConfig("calculation").inputKind).toBe("multiline");
+    expect(getQuestionTypeConfig("free_response").guestPracticeAllowed).toBe(true);
+    expect(getQuestionTypeConfig("free_response").inputKind).toBe("multiline");
     expect(getQuestionTypeConfig("coding").guestPracticeAllowed).toBe(false);
     expect(getQuestionTypeConfig("code_external").guestPracticeAllowed).toBe(false);
-    expect(getQuestionTypeConfig("free_response").guestPracticeAllowed).toBe(false);
-    expect(PRACTICE_QUESTION_TYPE_ORDER).not.toContain("free_response");
+    expect(PRACTICE_QUESTION_TYPE_ORDER).toEqual([
+      "mc",
+      "select_all",
+      "tf",
+      "fill_blank",
+      "short_answer",
+      "coding",
+    ]);
   });
 
   it("resolves tf fallback options with True before False and sorts standard options", () => {

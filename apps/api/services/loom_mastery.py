@@ -62,11 +62,13 @@ _PLACEHOLDER_CONCEPTS = frozenset(
 BKT_PARAMS: dict[str, tuple[float, float]] = {
     "mc": (0.25, 0.10),            # MCQ: 25% chance of guessing correctly (1/4 options)
     "tf": (0.50, 0.10),            # True/False: 50% chance of guessing
-    "short_answer": (0.05, 0.10),  # Short answer: very low guess probability
-    "free_response": (0.05, 0.10), # Free response: very low guess probability
+    "short_answer": (0.05, 0.10),  # Written response (short answer / calculation / free response)
+    "free_response": (0.05, 0.10), # Legacy alias
+    "calculation": (0.05, 0.10),   # Legacy alias
     "fill_blank": (0.10, 0.10),    # Fill-in-blank: low guess probability
-    "matching": (0.15, 0.10),      # Matching: moderate guess probability
+    "matching": (0.15, 0.10),      # Legacy alias
     "select_all": (0.10, 0.10),    # Select all: low guess probability
+    "coding": (0.05, 0.10),        # Coding: very low guess probability
 }
 BKT_DEFAULT_PARAMS = (0.15, 0.10)  # Default: moderate guess
 BKT_P_LEARN = 0.10                 # Learning transition probability per practice
@@ -203,7 +205,7 @@ async def _get_or_create_mastery(
 
 
 def _is_problem_eligible_for_concept(problem: PracticeProblem) -> bool:
-    if problem.is_archived or problem.question_type == "free_response":
+    if problem.is_archived:
         return False
     meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
     if not is_daily_eligible_priority(problem.source, meta):

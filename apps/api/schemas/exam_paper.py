@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from services.practice.question_types import get_default_type_order
+from services.practice.question_types import get_default_type_order, normalize_question_type
 from services.practice.source_policy import SourcePriority
 
 ConceptMode = Literal["any", "pool", "quotas"]
@@ -44,9 +44,9 @@ class ExamTemplateSectionSpec(BaseModel):
     @field_validator("question_type")
     @classmethod
     def validate_question_type(cls, value: str) -> str:
-        cleaned = value.strip()
+        cleaned = normalize_question_type(value)
         if cleaned not in ALLOWED_EXAM_QUESTION_TYPES:
-            raise ValueError(f"Unsupported question_type '{cleaned}'.")
+            raise ValueError(f"Unsupported question_type '{value.strip()}'.")
         return cleaned
 
     @field_validator("difficulty_layers")
@@ -135,9 +135,9 @@ class ExamPaperSectionInput(BaseModel):
     @field_validator("question_type")
     @classmethod
     def validate_qtype(cls, value: str) -> str:
-        cleaned = value.strip()
+        cleaned = normalize_question_type(value)
         if cleaned not in ALLOWED_EXAM_QUESTION_TYPES:
-            raise ValueError(f"Unsupported question_type '{cleaned}'.")
+            raise ValueError(f"Unsupported question_type '{value.strip()}'.")
         return cleaned
 
 

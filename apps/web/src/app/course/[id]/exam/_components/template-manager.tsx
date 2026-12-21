@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUp, CopyPlus, Pencil, Plus, Trash2, Wand2 } from "lucid
 import { Button } from "@/components/ui/button";
 import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
 import { useT, useTF } from "@/lib/i18n-context";
-import { getQuestionTypeLabel } from "@/lib/question-types";
+import { getQuestionTypeLabel, PRACTICE_QUESTION_TYPE_ORDER } from "@/lib/question-types";
 import {
   createExamTemplate,
   deleteExamTemplate,
@@ -20,15 +20,7 @@ import {
   type SourcePriority,
 } from "@/lib/api";
 
-const QUESTION_TYPES = [
-  "mc",
-  "select_all",
-  "tf",
-  "fill_blank",
-  "short_answer",
-  "coding",
-  "free_response",
-] as const;
+const QUESTION_TYPES = PRACTICE_QUESTION_TYPE_ORDER;
 
 const ALL_PRIORITIES: SourcePriority[] = [
   "past_exam",
