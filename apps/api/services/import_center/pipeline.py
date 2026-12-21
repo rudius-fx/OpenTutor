@@ -30,8 +30,8 @@ from services.course_access import get_course_or_404
 from services.generated_assets import save_generated_asset
 from services.import_center.chapter_alignment import (
     HeadingClassification,
+    align_chapters_with_llm_fallback,
     apply_chapter_alignment_plan,
-    build_chapter_alignment_plan,
     classify_headings_with_llm,
     clean_and_structure_chapters_with_llm,
     collect_raw_headings,
@@ -100,6 +100,29 @@ _ANSWER_SECTION_RE = re.compile(
     r"(?:^|\n)\s*(?:#{1,3}\s*)?(?:参考答案|答案与解析|习题答案|答案解析|Answer\s*Key|Answers)\s*(?:\n|$)",
     re.IGNORECASE,
 )
+
+# 结构化表格/JSON 格式不参与文本章节标题收集与正则分块，直接整文件送入统一解析器
+_STRUCTURED_FORMATS = frozenset({"json", "csv", "xlsx"})
+
+_MIXED_ANCHOR_KW_RE = re.compile(
+    r"(?:答案|解析|解答|参考|answer|solution|key)",
+    re.IGNORECASE,
+)
+
+_LLM_MIXED_SPLIT_PROMPT = """You are inspecting candidate boundary lines of a study/exam document to decide whether it has a standalone appended answer-key section at the end or inline answers interleaved under each question.
+
+Each candidate entry is formatted as:
+[L<1-based line number>] <heading or anchor line>
+  next: <brief preview of up to 2 following non-empty lines>
+
+Rules:
+1. If the document has full questions in the earlier part and a SEPARATE standalone answer/solution section appended later, return:
+   {"mode": "split", "split_line": <exact 1-based line number where the standalone answer section begins>}
+2. If answers/explanations appear inline right after each question (or there is NO standalone appended answer section), return:
+   {"mode": "inline", "split_line": null}
+3. Never pick a line inside the table of contents, an individual question's inline "答案：...", or a mid-document chapter title that still introduces new questions.
+
+Output ONLY a valid JSON object."""
 
 
 def _get_apply_lock(job_id: uuid.UUID) -> asyncio.Lock:
@@ -262,18 +285,146 @@ def _is_noise_problem_item(item: dict[str, Any]) -> bool:
     return False
 
 
-def _split_mixed_text(text: str) -> tuple[str, str]:
-    """将混合文档拆分为（正文/题目部分，独立参考答案部分），带后半段 + 有效答案条数防误切保护。"""
+def _slice_text_by_split_line(text: str, split_line: int | None) -> tuple[str, str]:
+    """按 1-based 切分行号精确拆分文本，保证首次切分与断点续跑结果逐字符一致。"""
     if not text:
         return "", ""
+    lines = text.splitlines()
+    if split_line is not None and 1 < split_line <= len(lines):
+        return "\n".join(lines[: split_line - 1]).strip(), "\n".join(lines[split_line - 1 :]).strip()
+    return text, ""
+
+
+def _split_mixed_text_with_line(text: str) -> tuple[str, str, int | None]:
+    """规则回退：将混合文档拆分为（题目部分，独立答案部分，1-based 切分行号）。"""
+    if not text:
+        return "", "", None
     min_pos = int(len(text) * 0.4)
     for m in _ANSWER_SECTION_RE.finditer(text):
         if m.start() < min_pos:
             continue
-        tail = text[m.start() :].strip()
-        if len(extract_answer_entries(tail)) >= 2:
-            return text[: m.start()].strip(), tail
-    return text, ""
+        # 跳过正则匹配到的前导换行符，确保行号精确指向答案区首行
+        line_start = m.start() + (1 if text[m.start() : m.start() + 1] == "\n" else 0)
+        split_line = text[:line_start].count("\n") + 1
+        prob_part, tail = _slice_text_by_split_line(text, split_line)
+        if prob_part and tail and len(extract_answer_entries(tail)) >= 2:
+            return prob_part, tail, split_line
+    return text, "", None
+
+
+def _split_mixed_text(text: str) -> tuple[str, str]:
+    """将混合文档拆分为（正文/题目部分，独立参考答案部分），带后半段 + 有效答案条数防误切保护。"""
+    prob_part, ans_part, _ = _split_mixed_text_with_line(text)
+    return prob_part, ans_part
+
+
+def _collect_mixed_split_anchors(lines: list[str], *, max_anchors: int = 120) -> list[tuple[int, str, list[str]]]:
+    """收集文档 15% 之后的候选切分锚点行（优先保留标题与关键词行），附后续 2 行预览。"""
+    total = len(lines)
+    if total < 2:
+        return []
+    start_idx = max(1, int(total * 0.15))
+    priority_indices: list[int] = []
+    secondary_indices: list[int] = []
+    for idx in range(start_idx, total):
+        stripped = lines[idx].strip()
+        if not stripped:
+            continue
+        if stripped.startswith("#") or _MIXED_ANCHOR_KW_RE.search(stripped):
+            priority_indices.append(idx)
+        elif 1 <= len(stripped) <= 60:
+            secondary_indices.append(idx)
+
+    selected = priority_indices[:max_anchors]
+    remaining = max_anchors - len(selected)
+    if remaining > 0 and secondary_indices:
+        selected.extend(secondary_indices[:remaining])
+    selected.sort()
+
+    anchors: list[tuple[int, str, list[str]]] = []
+    for idx in selected:
+        previews: list[str] = []
+        for look_idx in range(idx + 1, min(total, idx + 6)):
+            nxt = lines[look_idx].strip()
+            if nxt:
+                previews.append(nxt[:120])
+                if len(previews) >= 2:
+                    break
+        anchors.append((idx + 1, lines[idx].strip()[:120], previews))
+    return anchors
+
+
+async def _split_mixed_text_with_llm(
+    text: str,
+    *,
+    use_llm_parser: bool = True,
+    raise_on_llm_unavailable: bool = False,
+) -> tuple[str, str, int | None]:
+    """优先由 LLM 定位混排文档的独立答案区起始行，识别 inline 穿插答案防止误切。"""
+    if not use_llm_parser or not (text or "").strip():
+        return _split_mixed_text_with_line(text)
+
+    from libs.text_utils import parse_llm_json
+    from services.llm.router import get_llm_client
+
+    try:
+        client = get_llm_client()
+    except Exception as exc:
+        if raise_on_llm_unavailable:
+            raise LLMUnavailableError("LLM client unavailable for mixed document split.") from exc
+        return _split_mixed_text_with_line(text)
+
+    if (
+        getattr(client, "provider_name", None) == "mock"
+        or client.__class__.__name__.startswith("Mock")
+    ):
+        return _split_mixed_text_with_line(text)
+
+    lines = text.splitlines()
+    anchors = _collect_mixed_split_anchors(lines, max_anchors=120)
+    if not anchors:
+        return _split_mixed_text_with_line(text)
+
+    anchor_blocks: list[str] = []
+    for line_no, heading_text, previews in anchors:
+        block = f"[L{line_no}] {heading_text}"
+        if previews:
+            block += "\n  next: " + " | ".join(previews)
+        anchor_blocks.append(block)
+
+    user_prompt = (
+        f"Total lines: {len(lines)}\n\n"
+        f"Candidate anchor lines:\n" + "\n".join(anchor_blocks)
+    )
+    try:
+        raw, _ = await asyncio.wait_for(
+            client.chat(_LLM_MIXED_SPLIT_PROMPT, user_prompt, temperature=0.0),
+            timeout=25.0,
+        )
+        parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+        if isinstance(parsed, dict):
+            mode = str(parsed.get("mode") or "").strip().lower()
+            if mode == "inline":
+                return text, "", None
+            if mode == "split":
+                raw_line = parsed.get("split_line")
+                split_line: int | None = None
+                if isinstance(raw_line, int) and not isinstance(raw_line, bool):
+                    split_line = raw_line
+                elif isinstance(raw_line, str) and raw_line.strip().isdigit():
+                    split_line = int(raw_line.strip())
+                if split_line is not None and 1 < split_line <= len(lines):
+                    prob_part, ans_part = _slice_text_by_split_line(text, split_line)
+                    if prob_part and ans_part:
+                        return prob_part, ans_part, split_line
+    except LLMUnavailableError:
+        if raise_on_llm_unavailable:
+            raise
+        logger.warning("LLM mixed-document split unavailable, falling back to rules")
+    except Exception:
+        logger.warning("LLM mixed-document split failed, falling back to rules", exc_info=True)
+
+    return _split_mixed_text_with_line(text)
 
 
 def _strip_chapter_heading_lines(text: str, chapters: list[Any]) -> str:
@@ -537,6 +688,19 @@ async def _run_unified_import_job(
     cur_file_chapters_done: bool = bool(cp.get("current_file_chapters_done") or False)
     cur_file_problem_count: int = int(cp.get("current_file_problem_count") or 0)
     cur_file_answer_count: int = int(cp.get("current_file_answer_count") or 0)
+    raw_eff_role = cp.get("current_file_effective_role")
+    cur_file_effective_role: str | None = (
+        raw_eff_role
+        if isinstance(raw_eff_role, str) and raw_eff_role in {"questions", "answers", "mixed", "outline"}
+        else None
+    )
+    cur_file_mixed_split_done: bool = bool(cp.get("current_file_mixed_split_done") or False)
+    raw_split_line = cp.get("current_file_mixed_split_line")
+    cur_file_mixed_split_line: int | None = (
+        int(raw_split_line)
+        if isinstance(raw_split_line, int) and not isinstance(raw_split_line, bool)
+        else None
+    )
 
     heading_map: HeadingClassification | None = (
         HeadingClassification.from_dict(cp["heading_map"])
@@ -595,9 +759,11 @@ async def _run_unified_import_job(
                 direct_items: list[dict[str, Any]] | None = None
                 image_payload: dict[str, str] | None = None
                 apkg_flashcards: list[dict[str, Any]] = []
+                format_hint: str = "auto"
                 parser_engine: Literal["mineru", "vlm_markdown", "text"] = "text"
 
                 if ext == ".pdf":
+                    format_hint = "pdf"
                     if src["use_vision_ocr"]:
                         if is_mineru_configured():
                             parser_engine = "mineru"
@@ -639,6 +805,7 @@ async def _run_unified_import_job(
                             max_pages=src["max_pages"],
                         )
                 elif ext == ".apkg":
+                    format_hint = "apkg"
                     data = await asyncio.to_thread(file_path.read_bytes)
                     cards, apkg_warns = parse_apkg_bytes(data)
                     warnings.extend(apkg_warns)
@@ -654,6 +821,7 @@ async def _run_unified_import_job(
                     direct_items = extracted.items
                     raw_text = extracted.raw_text or ""
                     image_payload = extracted.image_payload
+                    format_hint = extracted.format_hint or "auto"
 
                 if _is_cancelled():
                     raise ImportJobCancelledError("Cancelled")
@@ -664,6 +832,7 @@ async def _run_unified_import_job(
                         "src": src,
                         "filename": filename,
                         "req_role": req_role,
+                        "format_hint": format_hint,
                         "parser_engine": parser_engine,
                         "raw_text": raw_text,
                         "direct_items": direct_items,
@@ -686,6 +855,8 @@ async def _run_unified_import_job(
             all_raw_headings: list[str] = []
             seen_h: set[str] = set()
             for p_src in prepared_sources:
+                if p_src.get("format_hint") in _STRUCTURED_FORMATS:
+                    continue
                 if p_src["raw_text"]:
                     for h in collect_raw_headings(p_src["raw_text"]):
                         if h not in seen_h:
@@ -718,10 +889,15 @@ async def _run_unified_import_job(
                     cur_file_chapters_done = False
                     cur_file_problem_count = 0
                     cur_file_answer_count = 0
+                    cur_file_effective_role = None
+                    cur_file_mixed_split_done = False
+                    cur_file_mixed_split_line = None
 
                 src = p_src["src"]
                 filename = p_src["filename"]
                 req_role = p_src["req_role"]
+                format_hint = str(p_src.get("format_hint") or "auto")
+                is_structured_format = format_hint in _STRUCTURED_FORMATS
                 parser_engine = p_src["parser_engine"]
                 raw_text = p_src["raw_text"]
                 direct_items = p_src["direct_items"]
@@ -729,22 +905,30 @@ async def _run_unified_import_job(
                 apkg_flashcards = p_src.get("apkg_flashcards") or []
                 await _progress(f"正在解析：{filename}", completed_steps)
 
-                effective_role = (
-                    req_role
-                    if req_role != "auto"
-                    else (
-                        "questions"
-                        if (direct_items is not None or image_payload is not None)
-                        else await _detect_auto_role_with_llm(
-                            filename,
-                            raw_text,
-                            use_llm_parser=use_llm_parser,
-                            raise_on_llm_unavailable=use_llm_parser,
+                if is_resuming_this_file and cur_file_effective_role:
+                    effective_role = cur_file_effective_role
+                else:
+                    effective_role = (
+                        req_role
+                        if req_role != "auto"
+                        else (
+                            "questions"
+                            if (is_structured_format or direct_items is not None or image_payload is not None)
+                            else await _detect_auto_role_with_llm(
+                                filename,
+                                raw_text,
+                                use_llm_parser=use_llm_parser,
+                                raise_on_llm_unavailable=use_llm_parser,
+                            )
                         )
                     )
-                )
+                    cur_file_effective_role = effective_role
 
-                chapters_in_file = extract_chapters_from_text(raw_text, heading_map=heading_map) if raw_text else []
+                chapters_in_file = (
+                    []
+                    if is_structured_format or not raw_text
+                    else extract_chapters_from_text(raw_text, heading_map=heading_map)
+                )
                 if not cur_file_chapters_done:
                     if extract_outline and chapters_in_file:
                         all_chapter_titles.extend(deduplicate_file_chapters(chapters_in_file))
@@ -757,11 +941,22 @@ async def _run_unified_import_job(
                 if effective_role == "answers":
                     prob_text = ""
                     ans_text = raw_text
+                    direct_items = None
                 elif effective_role == "outline":
                     prob_text = ""
                     ans_text = ""
+                    direct_items = None
                 elif effective_role == "mixed" and raw_text:
-                    prob_text, ans_text = _split_mixed_text(raw_text)
+                    if is_resuming_this_file and cur_file_mixed_split_done:
+                        prob_text, ans_text = _slice_text_by_split_line(raw_text, cur_file_mixed_split_line)
+                    else:
+                        prob_text, ans_text, split_line = await _split_mixed_text_with_llm(
+                            raw_text,
+                            use_llm_parser=use_llm_parser,
+                            raise_on_llm_unavailable=use_llm_parser,
+                        )
+                        cur_file_mixed_split_done = True
+                        cur_file_mixed_split_line = split_line
 
                 if extract_answers and ans_text and not cur_answer_done:
                     if use_llm_parser:
@@ -791,7 +986,52 @@ async def _run_unified_import_job(
                     cur_answer_done = True
 
                 if extract_problems and (direct_items or prob_text.strip() or image_payload):
-                    if direct_items or image_payload:
+                    if is_structured_format:
+                        # 结构化文件（JSON / CSV / XLSX）跳过正文分块与标题切分，直接整文件送统一解析器
+                        async def _on_structured_progress(
+                            done_c: int,
+                            tot_c: int,
+                            parsed_c: int,
+                            _failed_c: int,
+                            _fname: str = filename,
+                        ) -> None:
+                            await _progress(
+                                f"结构化拆题：{_fname}（分块 {done_c}/{tot_c}，已解析 {parsed_c} 题）",
+                                completed_steps,
+                            )
+
+                        async with session_factory() as parse_db:
+                            dry_res = await import_practice_problems(
+                                parse_db,
+                                course_id=course_id,
+                                items=direct_items,
+                                raw_text=prob_text or None,
+                                input_format=format_hint,
+                                skip_duplicates=bool(options.get("skip_duplicates", True)),
+                                dry_run=True,
+                                check_coverage=False,
+                                use_llm_parser=use_llm_parser,
+                                auto_complete_solutions=True,
+                                source_priority=str(options.get("source_priority") or "exercise"),
+                                source_label=options.get("source_label"),
+                                filename=filename,
+                                on_progress=_on_structured_progress,
+                                is_cancelled=_is_cancelled,
+                                raise_on_llm_unavailable=use_llm_parser,
+                            )
+                        warnings.extend(dry_res.warnings)
+                        parsed_items = [dict(it) for it in dry_res.preview_items]
+                        tagged = _tag_problems_with_chapter_and_no(parsed_items, "", [])
+                        for t_item in tagged:
+                            t_item["_source_role"] = effective_role
+                            t_item["section_type"] = normalize_section_type(
+                                t_item.get("question_type")
+                            ) or None
+                            if is_rule_fallback_mode or dry_res.parser_used == "rules_fallback":
+                                t_item["_parsed_by_rule_fallback"] = True
+                        all_problems.extend(tagged)
+                        cur_file_problem_count += len(tagged)
+                    elif direct_items or image_payload:
                         async with session_factory() as parse_db:
                             dry_res = await import_practice_problems(
                                 parse_db,
@@ -911,6 +1151,9 @@ async def _run_unified_import_job(
                 cur_file_chapters_done = False
                 cur_file_problem_count = 0
                 cur_file_answer_count = 0
+                cur_file_effective_role = None
+                cur_file_mixed_split_done = False
+                cur_file_mixed_split_line = None
                 completed_steps += 1
 
         if _is_cancelled():
@@ -950,10 +1193,12 @@ async def _run_unified_import_job(
                             )
                         ).scalars().all()
                     )
-                chapter_plan = build_chapter_alignment_plan(
+                chapter_plan = await align_chapters_with_llm_fallback(
                     structured_chapters,
                     existing_nodes,
                     reorder_by_file=reorder_by_file,
+                    use_llm_parser=use_llm_parser,
+                    raise_on_llm_unavailable=use_llm_parser,
                 )
 
         current_stage = "semantic_matching"
@@ -984,7 +1229,7 @@ async def _run_unified_import_job(
                     is_cancelled=_is_cancelled,
                     raise_on_llm_unavailable=use_llm_parser,
                 )
-            qa_verification = await verify_qa_matches_sampled(matched_pairs, sample_size=5)
+            qa_verification = await verify_qa_matches_sampled(matched_pairs, sample_size=8)
 
         if _is_cancelled():
             raise ImportJobCancelledError("Cancelled")
@@ -1104,6 +1349,9 @@ async def _run_unified_import_job(
             "current_file_chapters_done": cur_file_chapters_done,
             "current_file_problem_count": cur_file_problem_count,
             "current_file_answer_count": cur_file_answer_count,
+            "current_file_effective_role": cur_file_effective_role,
+            "current_file_mixed_split_done": cur_file_mixed_split_done,
+            "current_file_mixed_split_line": cur_file_mixed_split_line,
             "all_chapter_titles": all_chapter_titles,
             "all_problems": all_problems,
             "all_answers": [a.to_dict() for a in all_answers],
