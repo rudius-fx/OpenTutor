@@ -40,9 +40,9 @@ _CHAPTER_HEADING_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"^\s*((?:Chapter|Unit|Module|Part)\s+\d+\b.*)$",
         re.IGNORECASE,
     ),
-    # 中文一级序号短标题（如 "一、物理层计算题" / "二、数据链路层"；排除句末标点、逗号与冒号，避免误伤正文）
+    # 中文一级序号短标题（如 "一、物理层计算题" / "三、编程题（共34题，含提交代码）"；允许末尾括号备注，排除正文逗号/句末标点）
     re.compile(
-        r"^\s*([一二三四五六七八九十百]+[、.．]\s*[^。！？；;：:，,]{2,36})\s*$"
+        r"^\s*([一二三四五六七八九十百]+[、.．]\s*[^。！？；;：:，,（(]{2,36}(?:[（(][^）)]{1,30}[)）])?)\s*$"
     ),
 )
 
@@ -58,6 +58,7 @@ _SECTION_TYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("fill_blank", re.compile(r"(?:填空题?|fill[\s_]*blank)", re.IGNORECASE)),
     ("calculation", re.compile(r"(?:计算题?|解答题?|证明题?|应用题?|综合题?|求解题?|calculation)", re.IGNORECASE)),
     ("short_answer", re.compile(r"(?:简答题?|论述题?|问答题?|分析题?|short[\s_]*answer)", re.IGNORECASE)),
+    ("coding", re.compile(r"(?:编程题?|程序设计题?|代码题?|算法题?|coding|programming)", re.IGNORECASE)),
 )
 
 _SUB_GROUP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -75,7 +76,7 @@ ALLOWED_SUB_GROUPS: frozenset[str] = frozenset(
     {"real_exam", "basic", "advanced", "mock", "group_a", "group_b", "group_c", "group_d"}
 )
 ALLOWED_SECTION_TYPES: frozenset[str] = frozenset(
-    {"mc", "select_all", "tf", "fill_blank", "calculation", "short_answer"}
+    {"mc", "select_all", "tf", "fill_blank", "calculation", "short_answer", "coding"}
 )
 
 _HEADING_CLASSIFY_LLM_PROMPT = """You are a precise textbook/workbook/answer-key heading classifier.
@@ -83,7 +84,7 @@ Given a JSON array of raw heading strings extracted from one or more PDF/Markdow
 
 - "chapter": Real course part/chapter/section/topic heading (e.g. "第一部分 一元函数微积分学", "刷题一 函数、极限与连续", "第一节 函数", "Chapter 2 Limits"). Set "chapter" to the clean canonical title (without TOC page numbers). If it also carries a sub-group or question-type subtitle, you may also fill "sub_group" / "section_type".
 - "sub_group": Practice/difficulty/set sub-group within a chapter (e.g. 刷真题/真题演练 -> "real_exam", 刷基础/一刷基础/基础篇 -> "basic", 刷拔高/强化篇/提高篇 -> "advanced", 模拟题 -> "mock", A组/B组/C组/D组 -> "group_a"/"group_b"/"group_c"/"group_d"). MUST use ONLY one of: real_exam, basic, advanced, mock, group_a, group_b, group_c, group_d.
-- "section_type": Question-type divider (e.g. 单项选择题/选择题 -> "mc", 多选题 -> "select_all", 判断题 -> "tf", 填空题 -> "fill_blank", 计算题/解答题/证明题 -> "calculation", 简答题 -> "short_answer"). MUST use ONLY one of: mc, select_all, tf, fill_blank, calculation, short_answer.
+- "section_type": Question-type divider (e.g. 单项选择题/选择题 -> "mc", 多选题 -> "select_all", 判断题 -> "tf", 填空题 -> "fill_blank", 计算题/解答题/证明题 -> "calculation", 简答题 -> "short_answer", 编程题/程序设计题 -> "coding"). MUST use ONLY one of: mc, select_all, tf, fill_blank, calculation, short_answer, coding.
 - "card_meta": Practice card metadata headers (e.g. "难度: ★☆☆☆", "正确率: /36", "用时: 30分钟", "满分: 100").
 - "ignore": Non-chapter decorative/editorial headings that must NEVER hijack the current chapter: book cover titles, publisher slogans, table-of-contents labels ("目录", "CONTENTS"), quick-answer headers ("答案速查"), study-tip/commentary callouts ("技巧点拨", "易错提醒", "一题多解", "要点总结", "避坑指南", "名师点拨", "考情分析", "本书特色", "特别说明"), quick-answer letter strings ("1 - 5 BBCBB"), page headers/footers.
 
@@ -97,10 +98,19 @@ _CARD_META_HEADING_RE = re.compile(
     r"^(?:难度|正确率|得分|用时|参考用时|满分|题量)(?:\s*[:：]|$)"
 )
 
+# 明确属于书籍装饰/栏目/速查串/分隔符的 ignore 标题（仅此类 Markdown # 行在正文中丢弃；
+# 题面内嵌分步小标题如 "## 1.定义一个Person类" / "## 2.main方法" 必须保留给拆题 LLM）
+_DECORATIVE_IGNORE_HEADING_RE = re.compile(
+    r"^(?:目录|contents|table\s+of\s+contents|前言|序言|本书特色|特别说明|使用说明|编者按|考情分析|"
+    r"答案速查|技巧点拨|易错提醒|一题多解|要点总结|避坑指南|名师点拨|特别提醒|题库|答案|必刷\d+题|"
+    r"\d+\s*[-~～—]\s*\d+\s*[:：]?\s*[A-Fa-f\s]+|[*=\-_—·\s]{3,})$",
+    re.IGNORECASE,
+)
+
 _NON_CHAPTER_GROUP_RE = re.compile(
     r"^(?:[一二三四五六七八九十百0-9]+[、.\s]*)?"
     r"(?:(?:一刷基础|刷基础|基础篇|基础题|夯实基础|二刷|一刷拔高|刷拔高|强化篇|提高篇|拔高篇|冲刺篇|综合提升|刷真题|真题演练|历年真题|真题篇|模拟题|模拟演练|全真模拟|专项训练|高等数学|线性代数|概率论)?[\s·\-—:：]*)?"
-    r"(?:单项选择题?|多项选择题?|单选题?|多选题?|选择题?|填空题?|判断题?|计算题?|解答题?|证明题?|简答题?|应用题?|综合题?|论述题?|题库|习题|练习|真题|一刷基础|刷基础|基础篇|基础题|夯实基础|一刷拔高|二刷|刷拔高|拔高篇|提高篇|强化篇|冲刺篇|综合提升|刷真题|真题演练|历年真题|真题篇|模拟题|模拟演练|全真模拟|特别说明|本书特色|编者按|使用说明|考情分析)$"
+    r"(?:单项选择题?|多项选择题?|单选题?|多选题?|选择题?|填空题?|判断题?|计算题?|解答题?|证明题?|简答题?|应用题?|综合题?|论述题?|编程题?|程序设计题?|代码题?|题库|习题|练习|真题|一刷基础|刷基础|基础篇|基础题|夯实基础|一刷拔高|二刷|刷拔高|拔高篇|提高篇|强化篇|冲刺篇|综合提升|刷真题|真题演练|历年真题|真题篇|模拟题|模拟演练|全真模拟|特别说明|本书特色|编者按|使用说明|考情分析)$"
     r"|^(?:难度|正确率|得分|用时|参考用时|满分|题量)(?:\s*[:：]|$)",
     re.IGNORECASE,
 )
@@ -284,10 +294,12 @@ def is_question_type_group_heading(heading: str) -> bool:
     cleaned = re.sub(r"^[#*\s]+", "", (heading or "").strip())
     if not cleaned:
         return True
-    if _NON_CHAPTER_GROUP_RE.match(cleaned):
+    # 剥离末尾括号里的题量/备注（如 "一、单选题（共154题）" / "三、编程题（共34题，含提交代码）"）
+    cleaned_no_note = re.sub(r"\s*[（(][^）)]{1,30}[)）]\s*$", "", cleaned).strip()
+    if _NON_CHAPTER_GROUP_RE.match(cleaned) or (cleaned_no_note and _NON_CHAPTER_GROUP_RE.match(cleaned_no_note)):
         return True
     # 去掉前缀编号后若仅为题型关键词则视为题型分组
-    stripped = _PREFIX_STRIP_RE.sub("", cleaned).strip()
+    stripped = _PREFIX_STRIP_RE.sub("", cleaned_no_note or cleaned).strip()
     if stripped and _NON_CHAPTER_GROUP_RE.match(stripped):
         return True
     return False
@@ -739,7 +751,7 @@ def extract_section_spans(
             current_sub_group = None
             current_section_type = None
 
-    def _apply_decision(dec: HeadingDecision, pos: int, *, is_md_heading: bool) -> bool:
+    def _apply_decision(dec: HeadingDecision, pos: int, *, is_md_heading: bool, raw_h: str = "") -> bool:
         """应用白名单分类决策，返回该行是否作为标题边界消费（不写入 buf_lines）。"""
         nonlocal current_chapter, current_sub_group, current_section_type
         if dec.kind == "chapter" and dec.chapter:
@@ -767,8 +779,18 @@ def extract_section_spans(
                 current_sub_group = None
                 current_section_type = None
             return True
-        # dec.kind == "ignore"：仅丢弃 Markdown # 装饰行，普通正文行保留不吞
-        return is_md_heading
+        # dec.kind == "ignore"：仅丢弃文档开头尚未进入正文的封面标题，以及明确的装饰/栏目/速查串；
+        # 题面内嵌分步小标题（如 "## 1.定义一个Person类" / "## 2.main方法"）必须保留在正文中不被误吞。
+        if not is_md_heading:
+            return False
+        at_doc_preamble = (
+            current_chapter is None
+            and current_section_type is None
+            and not _has_substantive_content(buf_lines)
+        )
+        if at_doc_preamble or _DECORATIVE_IGNORE_HEADING_RE.match((raw_h or "").strip()):
+            return True
+        return False
 
     for line in text.splitlines(keepends=True):
         stripped = line.strip()
@@ -789,7 +811,12 @@ def extract_section_spans(
                     if heading_map is not None:
                         dec = heading_map.lookup(raw_h)
                         if dec is not None:
-                            is_heading_boundary = _apply_decision(dec, offset, is_md_heading=is_md_heading)
+                            is_heading_boundary = _apply_decision(
+                                dec,
+                                offset,
+                                is_md_heading=is_md_heading,
+                                raw_h=raw_h,
+                            )
                             break
                     # heading_map 为 None 或 dec 为 None（unknown）时回退确定性规则
                     if is_question_type_group_heading(raw_h):
@@ -813,7 +840,12 @@ def extract_section_spans(
                 if heading_map is not None:
                     dec2 = heading_map.lookup(stripped)
                     if dec2 is not None:
-                        is_heading_boundary = _apply_decision(dec2, offset, is_md_heading=False)
+                        is_heading_boundary = _apply_decision(
+                            dec2,
+                            offset,
+                            is_md_heading=False,
+                            raw_h=stripped,
+                        )
                     elif is_question_type_group_heading(stripped):
                         _handle_group_heading(stripped, offset)
                         is_heading_boundary = True
