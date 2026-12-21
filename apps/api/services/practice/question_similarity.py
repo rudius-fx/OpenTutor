@@ -50,6 +50,13 @@ SIMILARITY_THRESHOLD = 0.97
 ANSWER_SIMILARITY_THRESHOLD = 0.90
 LENGTH_RATIO_FLOOR = 0.60
 
+# When similarity falls below the threshold the pair is still *unmatched* — but
+# an import-center re-parse can paraphrase a question so much that the ratio
+# drops far below 0.97 (observed 0.84 / 0.82 / 0.57 for three duplicates).
+# Those near-misses are handed to the LLM to decide (target + top candidates).
+LLM_ADJUDICATION_FLOOR = 0.50
+LLM_ADJUDICATION_TOP_K = 3
+
 _BOILERPLATE_PATTERNS = (
     re.compile(r"在这里给出一组输入.{0,3}?例如[:：]?"),
     re.compile(r"在这里给出相应的输出.{0,3}?例如[:：]?"),
@@ -170,3 +177,32 @@ def find_similar_index(
         if is_probable_duplicate(item, other, threshold=threshold):
             return index
     return None
+
+
+def top_similar_candidates(
+    item: DedupeCandidate,
+    pool: list[DedupeCandidate],
+    *,
+    limit: int = LLM_ADJUDICATION_TOP_K,
+    floor: float = LLM_ADJUDICATION_FLOOR,
+) -> list[tuple[int, float]]:
+    """Best ``(index, ratio)`` pairs that similarity could NOT confirm as duplicate.
+
+    Used to build the comparison set for the LLM tie-breaker: only same-type
+    entries whose normalised question similarity is at least ``floor``, best
+    first, at most ``limit`` of them.
+    """
+    scored: list[tuple[int, float]] = []
+    for index, other in enumerate(pool):
+        if other.question_type != item.question_type:
+            continue
+        if not item.question or not other.question:
+            continue
+        matcher = difflib.SequenceMatcher(None, item.question, other.question)
+        if matcher.quick_ratio() < floor:
+            continue
+        ratio = matcher.ratio()
+        if ratio >= floor:
+            scored.append((index, ratio))
+    scored.sort(key=lambda pair: (-pair[1], pair[0]))
+    return scored[:limit]

@@ -960,6 +960,122 @@ def ensure_fenced_code_answer(answer: str) -> str:
     return f"```{language}\n{text}\n```"
 
 
+_LLM_DEDUPE_PROMPT = """你是题库去重判定器。下面给你一条【待导入题目】和若干条【已有题目】——它们与待导入题目最相似，但字面相似度没到自动合并的阈值。请判断待导入题目是否其实与其中某一条是同一道题。
+
+判为同一道题：
+- 考查同一个知识点、题干主体相同；差异只是措辞、标点、排版、题号、分值标注、样例提示语（例如“输入格式：4” ↔ “输入格式：输入金字塔层数（例如 4）”）这类改写；
+- 选择题：选项实质相同且答案一致；编程/解答题：题意、输入输出要求与样例实质相同。
+
+判为不同题：
+- 数字、变量、关键字、条件不同（如 10BASE-2 与 10BASE-5、一台计算机与两台计算机）；
+- 选项或答案不同，或只是同一考点下的另一道题。
+
+只输出一段 JSON，不要 markdown 围栏：
+{"duplicate": true, "match_index": 1, "reason": "一句话理由"}
+或
+{"duplicate": false, "match_index": null, "reason": "一句话理由"}
+match_index 是【已有题目】的编号（从 1 开始）；duplicate 为 false 时 match_index 写 null。"""
+
+_LLM_DEDUPE_TIMEOUT_SECONDS = 30.0
+
+
+def _format_dedupe_block(
+    label: str,
+    *,
+    question_type: str | None,
+    question: str | None,
+    options: Any,
+    correct_answer: str | None,
+) -> str:
+    lines = [label, f"题型: {question_type or ''}", "题干:", (question or "")[:2000]]
+    if isinstance(options, dict) and options:
+        lines.append("选项:")
+        for key in sorted(options, key=str):
+            lines.append(f"{key}. {str(options[key])[:500]}")
+    elif options:
+        lines.append(f"选项: {str(options)[:800]}")
+    else:
+        lines.append("选项: 无")
+    answer = (correct_answer or "").strip()
+    lines.append("参考答案:")
+    lines.append(answer[:1500] if answer else "(空)")
+    return "\n".join(lines)
+
+
+async def _llm_adjudicate_duplicate(
+    *,
+    item_question_type: str | None,
+    item_question: str | None,
+    item_options: Any,
+    item_correct_answer: str | None,
+    candidates: list[dict[str, Any]],
+) -> int | None:
+    """Let an LLM decide whether an unmatched item is one of the near candidates.
+
+    ``candidates`` is a short list (already the most-similar ones) of dicts with
+    ``question_type`` / ``question`` / ``options`` / ``correct_answer``.
+    Returns the 0-based index of the candidate judged to be the same question,
+    or None when the LLM says "different", cannot be reached, or answers
+    anything unexpected (fail open towards importing the item as new).
+    """
+    if not candidates:
+        return None
+    try:
+        client = get_llm_client("fast")
+    except Exception:
+        logger.warning("LLM dedupe adjudication unavailable (no client)")
+        return None
+    if getattr(client, "provider_name", None) == "mock":
+        return None
+
+    from libs.text_utils import parse_llm_json
+
+    parts = [
+        _format_dedupe_block(
+            "【待导入题目】",
+            question_type=item_question_type,
+            question=item_question,
+            options=item_options,
+            correct_answer=item_correct_answer,
+        )
+    ]
+    for i, cand in enumerate(candidates, start=1):
+        parts.append(
+            _format_dedupe_block(
+                f"【已有题目 {i}】",
+                question_type=cand.get("question_type"),
+                question=cand.get("question"),
+                options=cand.get("options"),
+                correct_answer=cand.get("correct_answer"),
+            )
+        )
+    parts.append("请判断，并只输出 JSON。")
+    user_message = "\n\n".join(parts)
+
+    try:
+        raw, _ = await asyncio.wait_for(
+            client.chat(_LLM_DEDUPE_PROMPT, user_message, temperature=0.0),
+            timeout=_LLM_DEDUPE_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:  # noqa: BLE001 - any failure means "cannot adjudicate"
+        logger.warning("LLM dedupe adjudication call failed: %s", type(exc).__name__)
+        return None
+
+    parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("duplicate"), bool):
+        return None
+    if not parsed["duplicate"]:
+        return None
+    raw_index = parsed.get("match_index")
+    try:
+        match_index = int(raw_index)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(raw_index, bool) or not (1 <= match_index <= len(candidates)):
+        return None
+    return match_index - 1
+
+
 _OBJECTIVE_REQUIRED_ANSWER_TYPES: frozenset[str] = frozenset(
     {"mc", "select_all", "tf", "fill_blank"}
 )
@@ -1281,6 +1397,7 @@ async def import_practice_problems(
     existing_by_key: dict[str, uuid.UUID] = {}
     existing_similarity_ids: list[uuid.UUID] = []
     existing_similarity_candidates: list[Any] = []
+    existing_similarity_raw: list[dict[str, Any]] = []
     if skip_duplicates:
         from services.practice.question_similarity import DedupeCandidate
 
@@ -1314,6 +1431,14 @@ async def import_practice_problems(
                     options=q_options,
                     correct_answer=q_answer,
                 )
+            )
+            existing_similarity_raw.append(
+                {
+                    "question_type": q_type,
+                    "question": q_text,
+                    "options": q_options,
+                    "correct_answer": q_answer,
+                }
             )
 
     # 校验单条自定义 content_node_id 归属本课程
@@ -1409,6 +1534,54 @@ async def import_practice_problems(
                 skipped_duplicates += 1
                 ordered_slots.append(("new", accepted[similar_batch].dedupe_key))
                 continue
+
+            # 相似度没命中的「未匹配」项：若存在相似度较高的候选（含本批新题），
+            # 把目标题目和这几个对比项一起交给 LLM 裁决是否同一道题。
+            from services.practice.question_similarity import (
+                LLM_ADJUDICATION_FLOOR,
+                LLM_ADJUDICATION_TOP_K,
+                top_similar_candidates,
+            )
+
+            n_existing = len(existing_similarity_candidates)
+            combined_pool = existing_similarity_candidates + accepted_similarity_candidates
+            near = top_similar_candidates(
+                candidate,
+                combined_pool,
+                limit=LLM_ADJUDICATION_TOP_K,
+                floor=LLM_ADJUDICATION_FLOOR,
+            )
+            if near:
+                candidate_views: list[dict[str, Any]] = []
+                for pool_index, _score in near:
+                    if pool_index < n_existing:
+                        candidate_views.append(existing_similarity_raw[pool_index])
+                    else:
+                        accepted_item = accepted[pool_index - n_existing]
+                        candidate_views.append(
+                            {
+                                "question_type": accepted_item.question_type,
+                                "question": accepted_item.question,
+                                "options": accepted_item.options,
+                                "correct_answer": accepted_item.correct_answer,
+                            }
+                        )
+                picked = await _llm_adjudicate_duplicate(
+                    item_question_type=norm.question_type,
+                    item_question=norm.question,
+                    item_options=norm.options,
+                    item_correct_answer=norm.correct_answer,
+                    candidates=candidate_views,
+                )
+                if picked is not None:
+                    pool_index = near[picked][0]
+                    skipped_duplicates += 1
+                    if pool_index < n_existing:
+                        ordered_slots.append(("existing", existing_similarity_ids[pool_index]))
+                    else:
+                        ordered_slots.append(("new", accepted[pool_index - n_existing].dedupe_key))
+                    continue
+
             accepted_similarity_candidates.append(candidate)
         seen_batch_keys.add(norm.dedupe_key)
         accepted.append(norm)
