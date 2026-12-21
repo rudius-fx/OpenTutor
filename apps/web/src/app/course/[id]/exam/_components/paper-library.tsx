@@ -13,6 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
 import { useT, useTF } from "@/lib/i18n-context";
+import { getGuestActiveExam, saveGuestActiveExam } from "@/lib/guest-local-store";
 import { getQuestionTypeLabel } from "@/lib/question-types";
 import {
   createManualExamPaper,
@@ -166,7 +167,17 @@ export function PaperLibrary({
     setBusyPaperId(paperId);
     setError(null);
     try {
+      if (readOnly) {
+        const existing = getGuestActiveExam(courseId);
+        if (existing) {
+          setError(t("exam.guestActiveExamExists"));
+          return;
+        }
+      }
       const round = await startExamFromPaper(paperId, { replace_active_exam: false });
+      if (readOnly) {
+        saveGuestActiveExam(courseId, round);
+      }
       onExamStarted(round);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("exam.startFailed"));
@@ -193,6 +204,13 @@ export function PaperLibrary({
     setBusyPaperId(paperId);
     setError(null);
     try {
+      if (readOnly && includeAnswers) {
+        const active = getGuestActiveExam(courseId);
+        if (active && (!active.paper_id || active.paper_id === paperId)) {
+          setError(t("exam.guestExportBlockedInExam"));
+          return;
+        }
+      }
       const res = await exportExamPaperMarkdown(paperId, includeAnswers);
       downloadMarkdown(res.filename, res.markdown);
     } catch (err) {

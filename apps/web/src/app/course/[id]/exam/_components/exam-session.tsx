@@ -9,13 +9,20 @@ import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { QuestionInputRenderer } from "@/components/sections/practice/question-input-renderer";
 import {
   abandonExam,
+  gradeGuestExamPaper,
   submitExam,
   type ExamReport,
   type ExamRoundActive,
 } from "@/lib/api";
+import {
+  abandonGuestActiveExam,
+  clearGuestActiveExam,
+  saveGuestExamReport,
+} from "@/lib/guest-local-store";
 
 interface ExamSessionProps {
   exam: ExamRoundActive;
+  isGuest?: boolean;
   onSubmitted: (report: ExamReport) => void;
   onAbandoned: () => void;
 }
@@ -31,7 +38,7 @@ function formatTimer(seconds: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-export function ExamSession({ exam, onSubmitted, onAbandoned }: ExamSessionProps) {
+export function ExamSession({ exam, isGuest = false, onSubmitted, onAbandoned }: ExamSessionProps) {
   const t = useT();
   const tf = useTF();
   const storageKey = `opentutor:exam-draft:${exam.id}`;
@@ -76,7 +83,22 @@ export function ExamSession({ exam, onSubmitted, onAbandoned }: ExamSessionProps
         problem_id: item.problem_id,
         user_answer: answersRef.current[item.problem_id] ?? "",
       }));
-      const report = await submitExam(exam.id, payload);
+      let report: ExamReport;
+      if (isGuest) {
+        if (!exam.paper_id) {
+          throw new Error(t("exam.guestMissingPaperId"));
+        }
+        report = await gradeGuestExamPaper(exam.paper_id, {
+          round_id: exam.id,
+          started_at: exam.created_at,
+          duration_minutes: exam.time_limit_minutes,
+          answers: payload,
+        });
+        saveGuestExamReport(exam.course_id, report);
+        clearGuestActiveExam(exam.course_id);
+      } else {
+        report = await submitExam(exam.id, payload);
+      }
       try {
         window.sessionStorage.removeItem(storageKey);
       } catch {
@@ -88,7 +110,18 @@ export function ExamSession({ exam, onSubmitted, onAbandoned }: ExamSessionProps
       setSubmitting(false);
       setError(err instanceof Error ? err.message : t("exam.submitFailed"));
     }
-  }, [exam.id, exam.items, onSubmitted, storageKey, t]);
+  }, [
+    exam.course_id,
+    exam.created_at,
+    exam.id,
+    exam.items,
+    exam.paper_id,
+    exam.time_limit_minutes,
+    isGuest,
+    onSubmitted,
+    storageKey,
+    t,
+  ]);
 
   // 限时倒计时与归零自动交卷
   useEffect(() => {
@@ -110,7 +143,11 @@ export function ExamSession({ exam, onSubmitted, onAbandoned }: ExamSessionProps
     setAbandoning(true);
     setError(null);
     try {
-      await abandonExam(exam.id);
+      if (isGuest) {
+        abandonGuestActiveExam(exam.course_id);
+      } else {
+        await abandonExam(exam.id);
+      }
       try {
         window.sessionStorage.removeItem(storageKey);
       } catch {

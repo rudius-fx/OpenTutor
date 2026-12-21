@@ -445,85 +445,105 @@ async def test_guest_zero_llm_exam_isolation_anti_leak_and_revocation(api, monke
     monkeypatch.setattr("services.diagnosis.coding_grader.grade_coding_answer", _forbid_llm)
     monkeypatch.setattr("services.diagnosis.text_grader.grade_text_answer_semantic", _forbid_llm)
 
-    # 1. 开考
+    # 1. 无状态开考（支持两位访客并发开考，服务端零 QuizRound 写入）
     start = await api.client.post(
         f"/api/exams/papers/{pub.paper.id}/start",
         json={},
         headers=guest_headers,
     )
     assert start.status_code == 200, start.text
-    round_id = start.json()["id"]
-    assert start.json()["total_count"] == 4
+    start_body = start.json()
+    round_id = start_body["id"]
+    assert start_body["total_count"] == 4
+    assert start_body["paper_id"] == str(pub.paper.id)
 
-    # 2. 考中防泄题：导出含答案必须 409；题库单题详情必须隐藏答案与解析
+    start_2 = await api.client.post(
+        f"/api/exams/papers/{pub.paper.id}/start",
+        json={},
+        headers=guest_headers,
+    )
+    assert start_2.status_code == 200, start_2.text
+    assert start_2.json()["id"] != round_id
+
+    # 服务端 /active 与 /history 对访客固定返回 None / []（不串号、不写库）
+    act_resp = await api.client.get(f"/api/exams/{pub.course.id}/active", headers=guest_headers)
+    assert act_resp.status_code == 200
+    assert act_resp.json() is None
+    hist_resp = await api.client.get(f"/api/exams/{pub.course.id}/history", headers=guest_headers)
+    assert hist_resp.status_code == 200
+    assert hist_resp.json() == []
+
+    # 2. 服务端不保存访客 QuizRound，导出含答案与单题详情均不受旧库 QuizRound 误拦
     exp_ans = await api.client.get(
         f"/api/exams/papers/{pub.paper.id}/export?include_answers=true",
         headers=guest_headers,
     )
-    assert exp_ans.status_code == 409
+    assert exp_ans.status_code == 200, exp_ans.text
 
     prob_during = await api.client.get(
         f"/api/quiz/problems/{pub.p_mc.id}",
         headers=guest_headers,
     )
     assert prob_during.status_code == 200
-    assert prob_during.json()["correct_answer"] is None
-    assert prob_during.json()["explanation"] is None
+    assert prob_during.json()["correct_answer"] == "A"
 
-    # 3. 交卷（包含未精确匹配的填空、编程题、解答题 -> 必须零 LLM 调用）
+    # 3. 访客旧写接口 /rounds/* 已被移出白名单，一律返回 403
+    for method, path, payload in [
+        ("GET", f"/api/exams/rounds/{round_id}", None),
+        ("POST", f"/api/exams/rounds/{round_id}/submit", {"answers": []}),
+        ("POST", f"/api/exams/rounds/{round_id}/abandon", None),
+        ("PATCH", f"/api/exams/rounds/{round_id}/scores", {"overrides": []}),
+    ]:
+        r_forbid = await api.client.request(method, path, json=payload, headers=guest_headers)
+        assert r_forbid.status_code == 403, f"Expected 403 for {method} {path}, got {r_forbid.status_code}"
+
+    # 4. 无状态交卷判分（包含未精确匹配的填空、编程题、解答题 -> 必须零 LLM 调用、零落库）
     submit = await api.client.post(
-        f"/api/exams/rounds/{round_id}/submit",
+        f"/api/exams/papers/{pub.paper.id}/grade-guest",
         json={
+            "round_id": round_id,
+            "started_at": start_body["created_at"],
+            "duration_minutes": start_body["time_limit_minutes"],
             "answers": [
                 {"problem_id": str(pub.p_mc.id), "user_answer": "A"},
                 {"problem_id": str(pub.p_fill.id), "user_answer": "wrong_text"},
                 {"problem_id": str(pub.p_code.id), "user_answer": "int main() {}"},
                 {"problem_id": str(pub.p_free.id), "user_answer": "Struct copies values"},
-            ]
+            ],
         },
         headers=guest_headers,
     )
     assert submit.status_code == 200, submit.text
     report = submit.json()
+    assert report["id"] == round_id
     assert report["status"] == "completed"
     assert report["correct_count"] == 1  # 仅 mc 正确
+    assert all(item.get("section_id") for item in report["items"])
+    code_item = next(it for it in report["items"] if it["problem_id"] == str(pub.p_code.id))
+    free_item = next(it for it in report["items"] if it["problem_id"] == str(pub.p_free.id))
+    assert code_item["needs_manual_grading"] is True
+    assert free_item["needs_manual_grading"] is True
 
-    # 4. 访客手动给编程题与解答题自评分
-    override = await api.client.patch(
-        f"/api/exams/rounds/{round_id}/scores",
-        json={
-            "overrides": [
-                {"problem_id": str(pub.p_code.id), "earned_points": 8.0},
-                {"problem_id": str(pub.p_free.id), "earned_points": 9.0},
-            ]
-        },
-        headers=guest_headers,
-    )
-    assert override.status_code == 200, override.text
-    assert override.json()["earned_points"] == 27.0  # 10 + 8 + 9
+    # 5. 数据绝对零写入验证：WrongAnswer / LearningProgress / ConceptMastery / PracticeResult / QuizRound 均为 0
+    from models.quiz_round import QuizRound, QuizRoundItem
 
-    # 5. 交卷后单题详情恢复可见答案
-    prob_after = await api.client.get(
-        f"/api/quiz/problems/{pub.p_mc.id}",
-        headers=guest_headers,
-    )
-    assert prob_after.status_code == 200
-    assert prob_after.json()["correct_answer"] == "A"
-
-    # 6. 数据零污染验证：WrongAnswer / LearningProgress / ConceptMastery 均为 0，且 staging 题未被提升
     async with api.factory() as session:
         wa_cnt = (await session.execute(select(func.count()).select_from(WrongAnswer))).scalar_one()
         lp_cnt = (await session.execute(select(func.count()).select_from(LearningProgress))).scalar_one()
         cm_cnt = (await session.execute(select(func.count()).select_from(ConceptMastery))).scalar_one()
         pr_cnt = (await session.execute(select(func.count()).select_from(PracticeResult))).scalar_one()
+        qr_cnt = (await session.execute(select(func.count()).select_from(QuizRound))).scalar_one()
+        qri_cnt = (await session.execute(select(func.count()).select_from(QuizRoundItem))).scalar_one()
         mc_row = (await session.execute(select(PracticeProblem).where(PracticeProblem.id == pub.p_mc.id))).scalar_one()
         assert wa_cnt == 0
         assert lp_cnt == 0
         assert cm_cnt == 0
-        assert pr_cnt == 4
+        assert pr_cnt == 0
+        assert qr_cnt == 0
+        assert qri_cnt == 0
         assert mc_row.problem_metadata.get("bank_status") == "staging"
 
-    # 7. 实时吊销课程开放权限 -> 已有 round_id 立即 404
+    # 6. 实时吊销课程开放权限 -> 开考与无状态交卷立即 404
     close_course = await api.client.patch(
         f"/api/courses/{pub.course.id}",
         json={"metadata": {"guest_accessible": False}},
@@ -531,11 +551,15 @@ async def test_guest_zero_llm_exam_isolation_anti_leak_and_revocation(api, monke
     )
     assert close_course.status_code == 200
 
-    rep_revoked = await api.client.get(f"/api/exams/rounds/{round_id}", headers=guest_headers)
-    assert rep_revoked.status_code == 404
-    ov_revoked = await api.client.patch(
-        f"/api/exams/rounds/{round_id}/scores",
-        json={"overrides": [{"problem_id": str(pub.p_code.id), "earned_points": 5.0}]},
+    start_revoked = await api.client.post(
+        f"/api/exams/papers/{pub.paper.id}/start",
+        json={},
         headers=guest_headers,
     )
-    assert ov_revoked.status_code == 404
+    assert start_revoked.status_code == 404
+    grade_revoked = await api.client.post(
+        f"/api/exams/papers/{pub.paper.id}/grade-guest",
+        json={"answers": []},
+        headers=guest_headers,
+    )
+    assert grade_revoked.status_code == 404

@@ -10,9 +10,11 @@ import {
   type ExamReport,
   type ExamReportBreakdownItem,
 } from "@/lib/api";
+import { overrideGuestExamScores } from "@/lib/guest-local-store";
 
 interface ExamReportViewProps {
   report: ExamReport;
+  isGuest?: boolean;
   onBack: () => void;
   onReportUpdated?: (next: ExamReport) => void;
 }
@@ -54,7 +56,7 @@ function BreakdownCard({
   );
 }
 
-export function ExamReportView({ report, onBack, onReportUpdated }: ExamReportViewProps) {
+export function ExamReportView({ report, isGuest = false, onBack, onReportUpdated }: ExamReportViewProps) {
   const t = useT();
   const tf = useTF();
   const [currentReport, setCurrentReport] = useState<ExamReport>(report);
@@ -77,9 +79,16 @@ export function ExamReportView({ report, onBack, onReportUpdated }: ExamReportVi
     setSavingPid(problemId);
     setScoreError(null);
     try {
-      const updated = await overrideExamScores(currentReport.id, [
-        { problem_id: problemId, earned_points: parsed },
-      ]);
+      const updated = isGuest
+        ? overrideGuestExamScores(currentReport.course_id, currentReport.id, [
+            { problem_id: problemId, earned_points: parsed },
+          ])
+        : await overrideExamScores(currentReport.id, [
+            { problem_id: problemId, earned_points: parsed },
+          ]);
+      if (!updated) {
+        throw new Error(t("exam.scoreSaveFailed"));
+      }
       setCurrentReport(updated);
       onReportUpdated?.(updated);
     } catch (err) {
