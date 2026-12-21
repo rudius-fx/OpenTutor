@@ -29,7 +29,13 @@ describe("looksLikeBareCodeOption", () => {
     expect(looksLikeBareCodeOption("标识符不能以数字开头")).toBe(false);
     expect(looksLikeBareCodeOption("使用 `struct Book` 声明变量")).toBe(false);
     expect(looksLikeBareCodeOption("$x^2 + y^2 = r^2$")).toBe(false);
+    expect(looksLikeBareCodeOption("\\(x <= 0\\)")).toBe(false);
+    expect(looksLikeBareCodeOption("\\[a*b + c*d\\]")).toBe(false);
     expect(looksLikeBareCodeOption("42")).toBe(false);
+  });
+
+  it("still detects code with unpaired backslash-paren", () => {
+    expect(looksLikeBareCodeOption("x <= \\(1")).toBe(true);
   });
 });
 
@@ -48,6 +54,8 @@ describe("hasAmbiguousMarkdownStart", () => {
     expect(hasAmbiguousMarkdownStart("强调 *核心概念* 即可")).toBe(false);
     expect(hasAmbiguousMarkdownStart("`> 0`")).toBe(false);
     expect(hasAmbiguousMarkdownStart("$a*b + c*d$")).toBe(false);
+    expect(hasAmbiguousMarkdownStart("\\(a*b + c*d\\)")).toBe(false);
+    expect(hasAmbiguousMarkdownStart("\\[a*b + c*d\\]")).toBe(false);
     expect(hasAmbiguousMarkdownStart("普通选项文本")).toBe(false);
   });
 });
