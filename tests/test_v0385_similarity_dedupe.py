@@ -4,7 +4,7 @@
 - 21 条「同一份文件重解析时 LLM 措辞漂移」的副本，归一化后相似度 0.979–1.0
 - 全库 2,440 道在用题里最像的「不同题」（选项、答案都相同）是 0.9583
   （"一台计算机…" vs "两台计算机…"）
-- 阈值取两者之间：0.96
+- 阈值取空档中点：0.97（0.9583 与 0.979 的中点）
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ def _cand(question, *, qtype="mc", options=None, answer="B"):
 
 
 def test_threshold_is_the_measured_midpoint():
-    assert qs.SIMILARITY_THRESHOLD == 0.96
+    assert qs.SIMILARITY_THRESHOLD == 0.97
     assert qs.ANSWER_SIMILARITY_THRESHOLD == 0.90
 
 
