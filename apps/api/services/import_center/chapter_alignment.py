@@ -40,6 +40,10 @@ _CHAPTER_HEADING_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"^\s*((?:Chapter|Unit|Module|Part)\s+\d+\b.*)$",
         re.IGNORECASE,
     ),
+    # 中文一级序号短标题（如 "一、物理层计算题" / "二、数据链路层"；排除句末标点、逗号与冒号，避免误伤正文）
+    re.compile(
+        r"^\s*([一二三四五六七八九十百]+[、.．]\s*[^。！？；;：:，,]{2,36})\s*$"
+    ),
 )
 
 # 纯题型/刷题分组行（如 "一、单项选择题" / "二 填空题" / "三、计算题" / "一刷基础·单项选择题"）
@@ -129,18 +133,19 @@ _PREFIX_STRIP_RE = re.compile(
     r"^(?:#{1,6}\s*|"
     r"第\s*[0-9一二三四五六七八九十百零两]+\s*(?:部分|单元|[章讲篇部节])\s*[:：、.\-\s]*|"
     r"(?:刷题|专题)\s*[0-9一二三四五六七八九十百零两]+\s*[:：、.\-\s]*|"
+    r"[一二三四五六七八九十百]+\s*[、.．]\s*|"
     r"(?:chapter|unit|module|part|section)\s*\d+\s*[:：.\-\s]*|"
     r"\d+(?:\.\d+)*\s*[.、:：\-]\s*)",
     re.IGNORECASE,
 )
 
-# 章节层级权重识别正则（tier 0: 部分/篇/Part < tier 1: 章/刷题/专题/单元/Chapter/Unit < tier 2: 节/Section/X.Y）
+# 章节层级权重识别正则（tier 0: 部分/篇/Part < tier 1: 章/刷题/专题/单元/Chapter/Unit/中文一级序号 < tier 2: 节/Section/X.Y）
 _TIER0_PART_RE = re.compile(
     r"^(?:第\s*[0-9一二三四五六七八九十百零两]+\s*(?:部分|篇|部)\b|part\s+\d+\b)",
     re.IGNORECASE,
 )
 _TIER1_CHAPTER_RE = re.compile(
-    r"^(?:第\s*[0-9一二三四五六七八九十百零两]+\s*(?:章|单元|讲)\b|(?:刷题|专题)\s*[0-9一二三四五六七八九十百零两]+\b|(?:chapter|unit|module)\s+\d+\b)",
+    r"^(?:第\s*[0-9一二三四五六七八九十百零两]+\s*(?:章|单元|讲)\b|(?:刷题|专题)\s*[0-9一二三四五六七八九十百零两]+\b|[一二三四五六七八九十百]+\s*[、.．]|(?:chapter|unit|module)\s+\d+\b)",
     re.IGNORECASE,
 )
 _TIER2_SECTION_RE = re.compile(

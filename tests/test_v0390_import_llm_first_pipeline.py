@@ -769,3 +769,28 @@ async def test_pipeline_structured_bypass_and_mixed_checkpoint_resume(tmp_path, 
     assert st_m["problem_count"] == 2
 
     await engine.dispose()
+
+
+def test_chinese_numeral_top_level_headings_collected_without_false_positives():
+    doc = "\n".join(
+        [
+            "一、物理层计算题",
+            "1.1 链路上可传输的最大数据量",
+            "二、数据链路层计算题",
+            "一、单项选择题",
+            "一、这是一段带逗号的正文说明，不应被当成章节标题。",
+            "二、解：设传播时延为 t",
+        ]
+    )
+    headings = ca_mod.collect_raw_headings(doc)
+    assert "一、物理层计算题" in headings
+    assert "二、数据链路层计算题" in headings
+    assert "一、单项选择题" in headings
+    assert not any("正文说明" in h for h in headings)
+    assert not any("设传播时延" in h for h in headings)
+
+    # 规则模式下应将「一、物理层计算题」提取为章节，且过滤掉纯题型栏「一、单项选择题」
+    chapters = ca_mod.extract_chapters_from_text(doc)
+    titles = [c.title for c in chapters]
+    assert titles == ["一、物理层计算题", "二、数据链路层计算题"]
+    assert ca_mod.normalize_chapter_key("一、物理层计算题") == "物理层计算题"
