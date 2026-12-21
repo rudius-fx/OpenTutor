@@ -11,6 +11,7 @@ import {
 } from "@/lib/api";
 import { useT } from "@/lib/i18n-context";
 import { createRequestSequencer } from "@/lib/latest-request";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { TodaySessionRunner } from "./today-session-runner";
 
 /** How many items to show before the "show all" toggle in single-course mode. */
@@ -80,9 +81,11 @@ function QueueItemRow({
         </span>
 
         <span className="min-w-0 flex-1">
-          <span className="line-clamp-2 block text-sm font-medium text-foreground">
-            {item.question}
-          </span>
+          <MarkdownRenderer
+            content={item.question}
+            inline
+            className="line-clamp-2 text-sm font-medium text-foreground"
+          />
           <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             {isCard && (
               <span className="rounded-full bg-info-muted px-1.5 py-0.5 text-[10px] font-medium text-info">

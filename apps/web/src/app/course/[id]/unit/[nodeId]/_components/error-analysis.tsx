@@ -1,4 +1,5 @@
 import type { WrongAnswer } from "@/lib/api";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import type { ErrorPatternSummary } from "./unit-utils";
 
 type TranslateFn = (key: string) => string;
@@ -11,10 +12,28 @@ export function ErrorAnalysis({ items, t }: { items: WrongAnswer[]; t: Translate
     <div className="space-y-3">
       {items.slice(0, 6).map((item) => (
         <div key={item.id} className="rounded-xl bg-muted/30 p-3.5">
-          <p className="text-sm text-foreground">{item.question ?? t("unit.questionFallback")}</p>
+          <MarkdownRenderer
+            content={item.question ?? t("unit.questionFallback")}
+            compact
+            className="text-sm text-foreground"
+          />
           <div className="flex gap-4 mt-2 text-xs flex-wrap">
-            <span className="text-destructive">{t("unit.error.yourAnswer")}: {item.user_answer || "\u2014"}</span>
-            <span className="text-success">{t("unit.error.correctAnswer")}: {item.correct_answer ?? "\u2014"}</span>
+            <span className="inline-flex flex-wrap items-baseline gap-1 text-destructive">
+              <span className="shrink-0">{t("unit.error.yourAnswer")}:</span>
+              {item.user_answer ? (
+                <MarkdownRenderer content={item.user_answer} inline />
+              ) : (
+                <span>{"\u2014"}</span>
+              )}
+            </span>
+            <span className="inline-flex flex-wrap items-baseline gap-1 text-success">
+              <span className="shrink-0">{t("unit.error.correctAnswer")}:</span>
+              {item.correct_answer ? (
+                <MarkdownRenderer content={item.correct_answer} inline />
+              ) : (
+                <span>{"\u2014"}</span>
+              )}
+            </span>
           </div>
           {item.diagnosis ? (
             <p className="text-xs text-muted-foreground mt-1">{t("unit.error.diagnosis")}: {item.diagnosis}</p>

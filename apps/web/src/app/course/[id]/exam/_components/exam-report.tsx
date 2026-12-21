@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ArrowLeft, CheckCircle2, ChevronDown, ChevronUp, Clock, Save, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { useT, useTF } from "@/lib/i18n-context";
 import { getQuestionTypeLabel } from "@/lib/question-types";
 import {
@@ -248,14 +249,27 @@ export function ExamReportView({ report, isGuest = false, onBack, onReportUpdate
                         </span>
                       )}
                     </div>
-                    <div className="text-sm font-medium whitespace-pre-wrap">
-                      {idx + 1}. {item.question}
+                    <div className="flex items-start gap-1 text-sm font-medium">
+                      <span className="shrink-0">{idx + 1}.</span>
+                      <MarkdownRenderer
+                        content={item.question}
+                        compact
+                        className="min-w-0 flex-1"
+                      />
                     </div>
-                    <div className="text-xs text-muted-foreground">
-                      {t("exam.yourAnswerLabel")}:{" "}
-                      <span className="font-medium text-foreground">
-                        {item.user_answer?.trim() || t("exam.unansweredPlaceholder")}
-                      </span>
+                    <div className="flex flex-wrap items-baseline gap-1 text-xs text-muted-foreground">
+                      <span className="shrink-0">{t("exam.yourAnswerLabel")}:</span>
+                      {item.user_answer?.trim() ? (
+                        <MarkdownRenderer
+                          content={item.user_answer}
+                          inline
+                          className="font-medium text-foreground"
+                        />
+                      ) : (
+                        <span className="font-medium text-foreground">
+                          {t("exam.unansweredPlaceholder")}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -301,17 +315,21 @@ export function ExamReportView({ report, isGuest = false, onBack, onReportUpdate
               )}
 
               {isExpanded && (
-                <div className="rounded-lg border border-border/50 bg-muted/30 p-3 space-y-1.5 text-xs">
-                  <div>
-                    <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                      {t("bank.detail.correctAnswer")}:{" "}
-                    </span>
-                    <span className="whitespace-pre-wrap">{item.correct_answer || "—"}</span>
+                <div className="rounded-lg border border-border/50 bg-muted/30 p-3 space-y-2 text-xs">
+                  <div className="space-y-1">
+                    <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                      {t("bank.detail.correctAnswer")}:
+                    </div>
+                    {item.correct_answer?.trim() ? (
+                      <MarkdownRenderer content={item.correct_answer} compact />
+                    ) : (
+                      <span>—</span>
+                    )}
                   </div>
                   {item.explanation && (
-                    <div className="text-muted-foreground whitespace-pre-wrap">
-                      <span className="font-semibold text-foreground">{t("bank.detail.explanation")}: </span>
-                      {item.explanation}
+                    <div className="space-y-1 text-muted-foreground">
+                      <div className="font-semibold text-foreground">{t("bank.detail.explanation")}:</div>
+                      <MarkdownRenderer content={item.explanation} compact />
                     </div>
                   )}
                 </div>

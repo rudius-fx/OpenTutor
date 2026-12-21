@@ -4,6 +4,7 @@ import { useT } from "@/lib/i18n-context";
 import { getQuestionTypeLabel } from "@/lib/question-types";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import type { WrongAnswer } from "@/lib/api";
 
 interface DiagnosticDraft {
@@ -44,10 +45,15 @@ export function WrongAnswerCard({
   return (
     <div className="rounded-2xl card-shadow bg-card p-4 space-y-2" data-testid={`wrong-answer-${item.id}`}>
       <div className="flex items-start justify-between gap-2">
-        <div>
-          <p className="text-sm font-medium">
-            {index + 1}. {item.question ?? t("wrongAnswers.untitled")}
-          </p>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-start gap-1 text-sm font-medium">
+            <span className="shrink-0">{index + 1}.</span>
+            <MarkdownRenderer
+              content={item.question ?? t("wrongAnswers.untitled")}
+              compact
+              className="min-w-0 flex-1"
+            />
+          </div>
           <div className="mt-2 flex flex-wrap gap-2">
             <Badge variant="outline">{getQuestionTypeLabel(item.question_type, t)}</Badge>
             {item.error_category ? <Badge variant="secondary">{item.error_category}</Badge> : null}
@@ -81,18 +87,26 @@ export function WrongAnswerCard({
 
       {draft ? (
         <div className="rounded-xl bg-muted/30 p-3.5 space-y-2" data-testid={`diagnostic-${item.id}`}>
-          <p className="text-sm font-medium">{draft.question}</p>
+          <MarkdownRenderer
+            content={draft.question}
+            compact
+            className="text-sm font-medium"
+          />
           {optionKeys.map((key) => (
             <button
               key={key}
               type="button"
               data-testid={`diagnostic-${item.id}-${key}`}
-              className="w-full rounded-xl border px-3.5 py-2.5 text-left text-sm hover:border-primary/50"
+              className="flex w-full items-start gap-2 rounded-xl border px-3.5 py-2.5 text-left text-sm hover:border-primary/50"
               onClick={() => void onDiagnosticAnswer(item.id, key)}
               disabled={!aiActionsEnabled || draft.pending}
             >
-              <span className="mr-2 font-medium">{key}.</span>
-              {draft.options?.[key]}
+              <span className="shrink-0 font-medium">{key}.</span>
+              <MarkdownRenderer
+                content={draft.options?.[key] ?? ""}
+                inline
+                className="min-w-0 flex-1"
+              />
             </button>
           ))}
           {draft.diagnosis ? (
