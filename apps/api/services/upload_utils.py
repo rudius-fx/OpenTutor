@@ -86,22 +86,146 @@ def extract_docx_text_from_bytes(
     return "\n".join(_docx_block_lines(doc.element.body, doc))
 
 
+_OMML_LATEX_SYMBOLS = {
+    "−": "-",
+    "×": r"\times ",
+    "÷": r"\div ",
+    "⋅": r"\cdot ",
+    "·": r"\cdot ",
+    "±": r"\pm ",
+    "≤": r"\le ",
+    "≥": r"\ge ",
+    "≠": r"\ne ",
+    "≈": r"\approx ",
+    "∞": r"\infty ",
+    "∑": r"\sum ",
+    "∏": r"\prod ",
+    "∫": r"\int ",
+    "→": r"\to ",
+    "∈": r"\in ",
+}
+
+
+def _omml_local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _omml_children(el) -> list:
+    return [c for c in el if isinstance(c.tag, str)]
+
+
+def _omml_child(children: list, name: str):
+    return next((c for c in children if _omml_local_name(c.tag) == name), None)
+
+
+def _omml_run_text(run_elm) -> str:
+    text = "".join(t.text or "" for t in run_elm.iter() if _omml_local_name(t.tag) == "t")
+    return "".join(_OMML_LATEX_SYMBOLS.get(ch, ch) for ch in text)
+
+
+def _omml_to_latex(el) -> str:
+    """Best-effort OMML (Office Math) → LaTeX.
+
+    Handles the constructs that show up in question-bank docs: runs, sub/sup,
+    fractions, radicals, delimiters, bars, and simple n-ary operators. Anything
+    else falls back to concatenating its children so text is never lost.
+    """
+    name = _omml_local_name(el.tag)
+    if name == "t":
+        return el.text or ""
+    if name == "r":
+        return _omml_run_text(el)
+
+    children = _omml_children(el)
+
+    def _part(child_name: str) -> str:
+        child = _omml_child(children, child_name)
+        return _omml_to_latex(child) if child is not None else ""
+
+    if name == "sSub":
+        return f"{{{_part('e')}}}_{{{_part('sub')}}}"
+    if name == "sSup":
+        return f"{{{_part('e')}}}^{{{_part('sup')}}}"
+    if name == "sSubSup":
+        return f"{{{_part('e')}}}_{{{_part('sub')}}}^{{{_part('sup')}}}"
+    if name == "f":
+        return rf"\frac{{{_part('num')}}}{{{_part('den')}}}"
+    if name == "rad":
+        degree = _part("deg")
+        body = _part("e")
+        return rf"\sqrt[{degree}]{{{body}}}" if degree.strip() else rf"\sqrt{{{body}}}"
+    if name == "bar":
+        return rf"\overline{{{_part('e')}}}"
+    if name == "d":
+        beg, end = "(", ")"
+        dpr = _omml_child(children, "dPr")
+        if dpr is not None:
+            for c in dpr.iter():
+                local = _omml_local_name(c.tag)
+                if local == "begChr":
+                    beg = c.get(_omml_val_attr(c)) or beg
+                elif local == "endChr":
+                    end = c.get(_omml_val_attr(c)) or end
+        inner = "".join(_omml_to_latex(c) for c in children if _omml_local_name(c.tag) == "e")
+        return rf"\left{beg} {inner} \right{end}"
+    if name == "nary":
+        symbol = "\\sum"
+        nary_pr = _omml_child(children, "naryPr")
+        if nary_pr is not None:
+            for c in nary_pr.iter():
+                if _omml_local_name(c.tag) == "chr":
+                    ch = c.get(_omml_val_attr(c)) or ""
+                    symbol = _OMML_LATEX_SYMBOLS.get(ch, "\\sum").strip() or "\\sum"
+        sub = _part("sub")
+        sup = _part("sup")
+        body = _part("e")
+        return f"{symbol}_{{{sub}}}^{{{sup}}}{{{body}}}"
+    if name == "func":
+        return f"{_part('fName')}{{{_part('e')}}}"
+
+    return "".join(_omml_to_latex(c) for c in children)
+
+
+def _omml_val_attr(el) -> str:
+    """The ``m:val`` attribute name on an OMML property element."""
+    return next((a for a in el.attrib if _omml_local_name(a) == "val"), "val")
+
+
+def _docx_paragraph_text_with_math(p_elm) -> str:
+    """Paragraph text in document order, with ``m:oMath`` inlined as ``$…$``."""
+    from docx.oxml.ns import qn  # type: ignore[import-untyped]
+
+    parts: list[str] = []
+    for child in p_elm.iterchildren():
+        tag = child.tag
+        if tag == qn("w:r") or tag == qn("w:hyperlink"):
+            parts.append(child.text or "")
+        elif tag in (qn("m:oMath"), qn("m:oMathPara")):
+            latex = _omml_to_latex(child).strip()
+            if latex:
+                parts.append(f"${latex}$")
+    return "".join(parts)
+
+
 def _docx_block_lines(parent_elm, parent_obj) -> list[str]:
     """按文档原始顺序提取段落与表格文本（表格不再被甩到文末）。
 
     - 题库类 Word 常把选项代码、输入输出样例、提交代码放在表格单元格内，
       必须与前后段落按原顺序交错，否则题干/选项/答案会彻底脱节；
     - 合并单元格按底层 ``w:tc`` 去重；单元格内嵌套表格递归展开；
-    - 单行多列的数据表仍以 `` | `` 连接，含多行内容的单元格逐行输出。
+    - 单行多列的数据表仍以 `` | `` 连接，含多行内容的单元格逐行输出；
+    - 段落里的 OMML 公式（``m:oMath``）转成 ``$...$`` LaTeX 内联文本——
+      python-docx 的 ``Paragraph.text`` 会静默丢掉它们（2026-12-21 计网计算题：
+      「公式：设 Hub 再生时延 、两站距离 、传播速度 」→ 解答变成「，。」，
+      LLM 没了公式只能瞎算，答案 358.5m 被算成 205m）。
     """
     from docx.oxml.ns import qn  # type: ignore[import-untyped]
     from docx.table import Table  # type: ignore[import-untyped]
-    from docx.text.paragraph import Paragraph  # type: ignore[import-untyped]
 
     lines: list[str] = []
     for child in parent_elm.iterchildren():
         if child.tag == qn("w:p"):
-            text = Paragraph(child, parent_obj).text.strip()
+            text = _docx_paragraph_text_with_math(child).strip()
             if text:
                 lines.append(text)
         elif child.tag == qn("w:tbl"):
