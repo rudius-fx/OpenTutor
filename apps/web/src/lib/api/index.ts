@@ -417,6 +417,7 @@ export {
   getExamReport,
   abandonExam,
   overrideExamScores,
+  gradeGuestExamPaper,
 } from "./exams";
 
 export type {
@@ -432,6 +433,7 @@ export type {
   ExamReportItem,
   ExamReport,
   ExamHistoryItem,
+  GuestExamGradePayload,
 } from "./exams";
 
 export {
