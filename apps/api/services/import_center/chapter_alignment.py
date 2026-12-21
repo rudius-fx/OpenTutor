@@ -1037,18 +1037,23 @@ async def clean_and_structure_chapters_with_llm(
     return accepted
 
 
-def build_chapter_alignment_plan(
-    file_chapter_titles: list[str] | list[dict[str, Any]],
-    existing_nodes: list[CourseContentTree],
-    *,
-    reorder_by_file: bool = False,
-) -> dict[str, Any]:
-    """生成文件章节与课程现有章节的对齐草案。
+_LLM_CHAPTER_ALIGN_PROMPT = """You are aligning extracted chapter/section headings from an uploaded study file to an existing course outline tree.
 
-    - 向后兼容 ``list[str]``（平铺模式）与 ``list[dict]``（含 ``title/level/parent_title/aliases`` 的结构化树模式）。
-    - 默认 ``reorder_by_file=False``：绝不打乱已有章节顺序，新章节按锚点或父子层级插入。
-    - ``reorder_by_file=True``：标记将在同 parent_id 兄弟内按文件顺序重排。
-    """
+Rules:
+1. Match a file chapter to an existing course node ONLY when they genuinely refer to the same teaching topic/chapter (e.g. "第5章 运输层" <-> "TCP/UDP与传输层", "Chapter 3 Relational Algebra" <-> "关系代数与SQL").
+2. Be conservative: NEVER force-match unrelated topics. Leave genuinely new chapters unmatched.
+3. Respect tree hierarchy:
+   - Top-level chapters (level 0) should match top-level or parent chapters, NOT deep leaf nodes (level 2) if the file chapter has sub-sections.
+   - Sub-sections under a matched parent should match child nodes under that SAME parent.
+4. One-to-one matching only: each file_index and each node_id can appear at most once.
+5. Output ONLY a valid JSON object:
+   {"matches": [{"file_index": 0, "node_id": "<uuid>", "confidence": 0.92}]}"""
+
+
+def _normalize_alignment_inputs(
+    file_chapter_titles: list[str] | list[dict[str, Any]],
+) -> tuple[bool, list[dict[str, Any]]]:
+    """同源规范化文件章节输入，保证 align_chapters_with_llm_fallback 与 build_chapter_alignment_plan 索引一致。"""
     is_structured = bool(file_chapter_titles and isinstance(file_chapter_titles[0], dict))
     normalized_inputs: list[dict[str, Any]] = []
     for raw_entry in file_chapter_titles:
@@ -1059,7 +1064,11 @@ def build_chapter_alignment_plan(
             raw_parent = raw_entry.get("parent_title")
             parent_title = str(raw_parent).strip() if raw_parent else None
             raw_aliases = raw_entry.get("aliases")
-            aliases = [str(a).strip() for a in raw_aliases if str(a or "").strip()] if isinstance(raw_aliases, list) else []
+            aliases = (
+                [str(a).strip() for a in raw_aliases if str(a or "").strip()]
+                if isinstance(raw_aliases, list)
+                else []
+            )
             normalized_inputs.append(
                 {
                     "title": title,
@@ -1080,42 +1089,178 @@ def build_chapter_alignment_plan(
                     "aliases": [],
                 }
             )
+    return is_structured, normalized_inputs
 
+
+def _select_alignment_candidate_nodes(
+    existing_nodes: list[CourseContentTree],
+) -> tuple[list[CourseContentTree], list[CourseContentTree]]:
+    """筛选活跃课程目录节点与参与对齐的候选节点（放宽至 level <= 2）。"""
     active_nodes = [
         n
         for n in existing_nodes
         if n.retired_at is None and (n.content_category or "") not in INFO_CATEGORIES
     ]
-    # 放宽至 level <= 2，确保二次导入时已有三级节节点也能正常 match 复用
     candidate_nodes = [n for n in active_nodes if n.level <= 2] or active_nodes
     candidate_nodes.sort(key=lambda n: (n.level, n.order_index, n.created_at or 0))
+    return active_nodes, candidate_nodes
 
-    # 1. 高置信优先的一对一匹配（阈值 >= 0.55）
-    scored_pairs: list[tuple[float, int, CourseContentTree]] = []
+
+def _try_claim_chapter_match(
+    f_idx: int,
+    node: CourseContentTree,
+    score: float,
+    *,
+    normalized_inputs: list[dict[str, Any]],
+    parent_titles_with_children: set[str],
+    matched_by_fidx: dict[int, tuple[CourseContentTree, float]],
+    claimed_node_ids: set[uuid.UUID],
+    matched_node_by_title: dict[str, CourseContentTree],
+) -> bool:
+    """统一校验一对一唯一性与严格父子层级约束，通过则立即落盘并更新父节点映射。"""
+    if f_idx < 0 or f_idx >= len(normalized_inputs):
+        return False
+    if f_idx in matched_by_fidx or node.id in claimed_node_ids:
+        return False
+
+    entry = normalized_inputs[f_idx]
+    f_title = entry["title"]
+    f_parent_title: str | None = entry.get("parent_title")
+
+    # 有子节点的文件章禁止匹配到最底层叶子节点（level >= 2），防止子树倒挂/拍平
+    if f_title in parent_titles_with_children and int(node.level or 0) >= 2:
+        return False
+
+    # 若文件节点的父节点已匹配到课程节点 P，则严格要求候选节点也是 P 的直接子节点
+    if f_parent_title:
+        matched_parent = matched_node_by_title.get(f_parent_title)
+        if matched_parent is not None and node.parent_id != matched_parent.id:
+            return False
+
+    matched_by_fidx[f_idx] = (node, score)
+    claimed_node_ids.add(node.id)
+    matched_node_by_title.setdefault(f_title, node)
+    return True
+
+
+def _run_rule_match_tier(
+    normalized_inputs: list[dict[str, Any]],
+    candidate_nodes: list[CourseContentTree],
+    *,
+    min_sim: float,
+    max_sim_exclusive: float | None,
+    parent_titles_with_children: set[str],
+    matched_by_fidx: dict[int, tuple[CourseContentTree, float]],
+    claimed_node_ids: set[uuid.UUID],
+    matched_node_by_title: dict[str, CourseContentTree],
+) -> None:
+    """按树层级优先（level 升序 -> 相似度降序 -> f_idx 升序）执行规则匹配层级。"""
+    scored_pairs: list[tuple[int, float, int, CourseContentTree]] = []
     for f_idx, entry in enumerate(normalized_inputs):
-        f_title = entry["title"]
-        for node in candidate_nodes:
-            sim = chapter_similarity(f_title, node.title)
-            if sim >= 0.55:
-                scored_pairs.append((sim, f_idx, node))
-    scored_pairs.sort(key=lambda item: (-item[0], item[1]))
-
-    matched_by_fidx: dict[int, tuple[CourseContentTree, float]] = {}
-    claimed_node_ids: set[uuid.UUID] = set()
-    for sim, f_idx, node in scored_pairs:
-        if f_idx in matched_by_fidx or node.id in claimed_node_ids:
+        if f_idx in matched_by_fidx:
             continue
-        matched_by_fidx[f_idx] = (node, sim)
-        claimed_node_ids.add(node.id)
+        f_title = entry["title"]
+        f_level = int(entry.get("level") or 0)
+        for node in candidate_nodes:
+            if node.id in claimed_node_ids:
+                continue
+            sim = chapter_similarity(f_title, node.title)
+            if sim < min_sim:
+                continue
+            if max_sim_exclusive is not None and sim >= max_sim_exclusive:
+                continue
+            scored_pairs.append((f_level, -sim, f_idx, node))
 
-    matched_node_by_title: dict[str, CourseContentTree] = {}
-    for f_idx, (node, _sim) in matched_by_fidx.items():
-        matched_node_by_title.setdefault(normalized_inputs[f_idx]["title"], node)
+    scored_pairs.sort(key=lambda item: (item[0], item[1], item[2]))
+    for _lvl, neg_sim, f_idx, node in scored_pairs:
+        _try_claim_chapter_match(
+            f_idx,
+            node,
+            -neg_sim,
+            normalized_inputs=normalized_inputs,
+            parent_titles_with_children=parent_titles_with_children,
+            matched_by_fidx=matched_by_fidx,
+            claimed_node_ids=claimed_node_ids,
+            matched_node_by_title=matched_node_by_title,
+        )
 
-    # 统计结构化树中哪些顶层节点拥有子节点（作为子树根，避免被倒挂到非 0 层级）
+
+def build_chapter_alignment_plan(
+    file_chapter_titles: list[str] | list[dict[str, Any]],
+    existing_nodes: list[CourseContentTree],
+    *,
+    reorder_by_file: bool = False,
+    extra_matches: dict[int, tuple[CourseContentTree, float]] | None = None,
+) -> dict[str, Any]:
+    """生成文件章节与课程现有章节的对齐草案。
+
+    - 向后兼容 ``list[str]``（平铺模式）与 ``list[dict]``（含 ``title/level/parent_title/aliases`` 的结构化树模式）。
+    - 三层优先级（每层均按树层级优先 + 严格父子层级校验）：
+      1) 高置信规则（sim >= 0.85）；
+      2) 外部 LLM 语义对齐（extra_matches）；
+      3) 中置信规则兜底（0.55 <= sim < 0.85）。
+    - 默认 ``reorder_by_file=False``：绝不打乱已有章节顺序，新章节按锚点或父子层级插入。
+    - ``reorder_by_file=True``：标记将在同 parent_id 兄弟内按文件顺序重排。
+    """
+    is_structured, normalized_inputs = _normalize_alignment_inputs(file_chapter_titles)
+    active_nodes, candidate_nodes = _select_alignment_candidate_nodes(existing_nodes)
+
+    # 统计结构化树中哪些节点拥有子节点（作为子树根，避免被倒挂或匹配到叶子层）
     parent_titles_with_children = {
         entry["parent_title"] for entry in normalized_inputs if entry.get("parent_title")
     }
+
+    matched_by_fidx: dict[int, tuple[CourseContentTree, float]] = {}
+    claimed_node_ids: set[uuid.UUID] = set()
+    matched_node_by_title: dict[str, CourseContentTree] = {}
+
+    # 1. 第 1 层：高置信确定性规则（>= 0.85）
+    _run_rule_match_tier(
+        normalized_inputs,
+        candidate_nodes,
+        min_sim=0.85,
+        max_sim_exclusive=None,
+        parent_titles_with_children=parent_titles_with_children,
+        matched_by_fidx=matched_by_fidx,
+        claimed_node_ids=claimed_node_ids,
+        matched_node_by_title=matched_node_by_title,
+    )
+
+    # 2. 第 2 层：合并外部 LLM 语义对齐（树层级优先，同层按置信度降序）
+    if extra_matches:
+        candidate_id_set = {n.id for n in candidate_nodes}
+        ordered_extra: list[tuple[int, float, int, CourseContentTree]] = []
+        for f_idx, (node, conf) in extra_matches.items():
+            if not (0 <= f_idx < len(normalized_inputs)):
+                continue
+            if node.id not in candidate_id_set:
+                continue
+            f_level = int(normalized_inputs[f_idx].get("level") or 0)
+            ordered_extra.append((f_level, -float(conf), f_idx, node))
+        ordered_extra.sort(key=lambda item: (item[0], item[1], item[2]))
+        for _lvl, neg_conf, f_idx, node in ordered_extra:
+            _try_claim_chapter_match(
+                f_idx,
+                node,
+                round(-neg_conf, 4),
+                normalized_inputs=normalized_inputs,
+                parent_titles_with_children=parent_titles_with_children,
+                matched_by_fidx=matched_by_fidx,
+                claimed_node_ids=claimed_node_ids,
+                matched_node_by_title=matched_node_by_title,
+            )
+
+    # 3. 第 3 层：中置信规则兜底（0.55 <= sim < 0.85）
+    _run_rule_match_tier(
+        normalized_inputs,
+        candidate_nodes,
+        min_sim=0.55,
+        max_sim_exclusive=0.85,
+        parent_titles_with_children=parent_titles_with_children,
+        matched_by_fidx=matched_by_fidx,
+        claimed_node_ids=claimed_node_ids,
+        matched_node_by_title=matched_node_by_title,
+    )
 
     default_parent_id, default_level = _pick_default_parent_and_level(active_nodes)
 
@@ -1240,6 +1385,165 @@ def build_chapter_alignment_plan(
         "existing_count": len(candidate_nodes),
         "items": items,
     }
+
+
+async def align_chapters_with_llm_fallback(
+    file_chapter_titles: list[str] | list[dict[str, Any]],
+    existing_nodes: list[CourseContentTree],
+    *,
+    reorder_by_file: bool = False,
+    use_llm_parser: bool = True,
+    raise_on_llm_unavailable: bool = False,
+    timeout_seconds: float = 30.0,
+) -> dict[str, Any]:
+    """文件章节 ↔ 已有课程章节语义对齐（高置信规则 >= 0.85 -> LLM 语义匹配 -> 规则 >= 0.55 兜底）。"""
+    if not use_llm_parser or not file_chapter_titles or not existing_nodes:
+        return build_chapter_alignment_plan(
+            file_chapter_titles,
+            existing_nodes,
+            reorder_by_file=reorder_by_file,
+        )
+
+    _is_structured, normalized_inputs = _normalize_alignment_inputs(file_chapter_titles)
+    _active_nodes, candidate_nodes = _select_alignment_candidate_nodes(existing_nodes)
+    if not normalized_inputs or not candidate_nodes:
+        return build_chapter_alignment_plan(
+            file_chapter_titles,
+            existing_nodes,
+            reorder_by_file=reorder_by_file,
+        )
+
+    parent_titles_with_children = {
+        entry["parent_title"] for entry in normalized_inputs if entry.get("parent_title")
+    }
+    matched_by_fidx: dict[int, tuple[CourseContentTree, float]] = {}
+    claimed_node_ids: set[uuid.UUID] = set()
+    matched_node_by_title: dict[str, CourseContentTree] = {}
+
+    # 预跑第 1 层高置信确定性规则（与 build_chapter_alignment_plan 完全同源）
+    _run_rule_match_tier(
+        normalized_inputs,
+        candidate_nodes,
+        min_sim=0.85,
+        max_sim_exclusive=None,
+        parent_titles_with_children=parent_titles_with_children,
+        matched_by_fidx=matched_by_fidx,
+        claimed_node_ids=claimed_node_ids,
+        matched_node_by_title=matched_node_by_title,
+    )
+
+    unmatched_indices = [i for i in range(len(normalized_inputs)) if i not in matched_by_fidx]
+    unclaimed_nodes = [n for n in candidate_nodes if n.id not in claimed_node_ids]
+    if not unmatched_indices or not unclaimed_nodes:
+        return build_chapter_alignment_plan(
+            file_chapter_titles,
+            existing_nodes,
+            reorder_by_file=reorder_by_file,
+        )
+
+    from libs.exceptions import LLMUnavailableError
+    from libs.text_utils import parse_llm_json
+    from services.llm.router import get_llm_client
+
+    try:
+        client = get_llm_client()
+    except Exception as exc:
+        if raise_on_llm_unavailable:
+            raise LLMUnavailableError("LLM client unavailable for chapter alignment.") from exc
+        return build_chapter_alignment_plan(
+            file_chapter_titles,
+            existing_nodes,
+            reorder_by_file=reorder_by_file,
+        )
+
+    if (
+        getattr(client, "provider_name", None) == "mock"
+        or client.__class__.__name__.startswith("Mock")
+    ):
+        return build_chapter_alignment_plan(
+            file_chapter_titles,
+            existing_nodes,
+            reorder_by_file=reorder_by_file,
+        )
+
+    all_nodes_by_id: dict[uuid.UUID, CourseContentTree] = {n.id: n for n in existing_nodes}
+    unclaimed_by_str_id: dict[str, CourseContentTree] = {str(n.id): n for n in unclaimed_nodes}
+    unmatched_set = set(unmatched_indices)
+
+    file_payload = [
+        {
+            "file_index": idx,
+            "title": normalized_inputs[idx]["title"],
+            "parent_title": normalized_inputs[idx].get("parent_title"),
+            "level": int(normalized_inputs[idx].get("level") or 0),
+        }
+        for idx in unmatched_indices
+    ]
+    course_payload = [
+        {
+            "node_id": str(n.id),
+            "title": n.title,
+            "parent_title": all_nodes_by_id[n.parent_id].title
+            if n.parent_id and n.parent_id in all_nodes_by_id
+            else None,
+            "level": int(n.level or 0),
+        }
+        for n in unclaimed_nodes
+    ]
+    user_msg = json.dumps(
+        {"file_chapters": file_payload, "existing_course_nodes": course_payload},
+        ensure_ascii=False,
+    )
+
+    extra_matches: dict[int, tuple[CourseContentTree, float]] = {}
+    try:
+        raw, _ = await asyncio.wait_for(
+            client.chat(_LLM_CHAPTER_ALIGN_PROMPT, user_msg, temperature=0.0),
+            timeout=timeout_seconds,
+        )
+        parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+        raw_matches = parsed.get("matches") if isinstance(parsed, dict) else parsed
+        if isinstance(raw_matches, list):
+            for row in raw_matches:
+                if not isinstance(row, dict):
+                    continue
+                f_idx = row.get("file_index")
+                nid = str(row.get("node_id") or "").strip()
+                if not (isinstance(f_idx, int) and not isinstance(f_idx, bool)):
+                    continue
+                if f_idx not in unmatched_set or f_idx in extra_matches:
+                    continue
+                if nid not in unclaimed_by_str_id:
+                    continue
+                try:
+                    conf = float(row.get("confidence", 0.85))
+                except (TypeError, ValueError):
+                    conf = 0.85
+                if conf < 0.70:
+                    continue
+                conf = min(1.0, max(0.70, conf))
+                # 节点冲突与严格父子约束统一交由 build_chapter_alignment_plan 的 _try_claim_chapter_match 仲裁，
+                # 避免被父子校验拦截的非法建议提前占坑阻塞后续合法建议。
+                extra_matches[f_idx] = (unclaimed_by_str_id[nid], round(conf, 4))
+    except LLMUnavailableError:
+        if raise_on_llm_unavailable:
+            raise
+        logger.warning("LLM chapter alignment unavailable, falling back to rule alignment")
+    except Exception as exc:
+        if raise_on_llm_unavailable:
+            last_cat = getattr(client, "last_error_category", None)
+            if getattr(client, "_circuit_open", False) or last_cat in {"quota_exhausted", "auth", "model_not_found"}:
+                raise LLMUnavailableError(
+                    f"LLM chapter alignment interrupted ({last_cat or 'circuit_open'})."
+                ) from exc
+        logger.warning("LLM chapter alignment failed (%s), falling back to rule alignment", type(exc).__name__)
+
+    return build_chapter_alignment_plan(
+        file_chapter_titles,
+        existing_nodes,
+        reorder_by_file=reorder_by_file,
+        extra_matches=extra_matches or None,
+    )
 
 
 def _parse_uuid_or_none(raw: Any) -> uuid.UUID | None:
