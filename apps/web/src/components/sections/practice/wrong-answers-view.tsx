@@ -83,9 +83,11 @@ function WrongAnswerRow({
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 space-y-2">
-          <p className="text-sm font-medium text-foreground">
-            {item.question ?? t("wrongAnswers.untitled")}
-          </p>
+          <MarkdownRenderer
+            content={item.question ?? t("wrongAnswers.untitled")}
+            compact
+            className="text-sm font-medium text-foreground"
+          />
           <div className="flex flex-wrap gap-2">
             {item.question_type ? (
               <Badge variant="outline">{getQuestionTypeLabel(item.question_type, t)}</Badge>
@@ -109,9 +111,14 @@ function WrongAnswerRow({
       </div>
 
       <div className="rounded-xl bg-muted/30 p-3 text-sm space-y-1">
-        <p className="text-muted-foreground">
-          {t("wrongAnswers.yourLastAnswer")}: <span className="text-foreground">{item.user_answer || "—"}</span>
-        </p>
+        <div className="flex flex-wrap items-baseline gap-1 text-muted-foreground">
+          <span className="shrink-0">{t("wrongAnswers.yourLastAnswer")}:</span>
+          {item.user_answer ? (
+            <MarkdownRenderer content={item.user_answer} inline className="text-foreground" />
+          ) : (
+            <span className="text-foreground">—</span>
+          )}
+        </div>
         {item.knowledge_points?.length ? (
           <div className="flex flex-wrap gap-1.5 pt-1">
             {item.knowledge_points.slice(0, 4).map((point) => (
@@ -135,7 +142,7 @@ function WrongAnswerRow({
               onClick={() => onRetrySubmit(item, key)}
             >
               <span className="mr-2 shrink-0 font-semibold">{key}.</span>
-              <span>{label}</span>
+              <MarkdownRenderer content={label} inline className="min-w-0 flex-1 text-left" />
             </Button>
           ))}
         </div>
@@ -180,9 +187,14 @@ function WrongAnswerRow({
             <span>{feedback.is_correct ? t("wrongAnswers.correctOnRetry") : t("wrongAnswers.stillNeedsWork")}</span>
           </div>
           {feedback.correct_answer ? (
-            <p className="text-sm text-muted-foreground">
-              {t("wrongAnswers.correctAnswerLabel")}: <span className="text-foreground">{feedback.correct_answer}</span>
-            </p>
+            <div className="flex flex-wrap items-baseline gap-1 text-sm text-muted-foreground">
+              <span className="shrink-0">{t("wrongAnswers.correctAnswerLabel")}:</span>
+              <MarkdownRenderer
+                content={feedback.correct_answer}
+                inline
+                className="text-foreground"
+              />
+            </div>
           ) : null}
           {feedback.explanation ? (
             <MarkdownRenderer

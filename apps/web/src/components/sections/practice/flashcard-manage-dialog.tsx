@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { toast } from "sonner";
 
 interface FlashcardManageDialogProps {
@@ -131,8 +132,16 @@ export function FlashcardManageDialog({
                       </Badge>
                     ) : null}
                   </div>
-                  <p className="text-xs font-medium text-foreground line-clamp-2">{card.front}</p>
-                  <p className="text-xs text-muted-foreground line-clamp-1">{card.back}</p>
+                  <MarkdownRenderer
+                    content={card.front}
+                    inline
+                    className="text-xs font-medium text-foreground line-clamp-2"
+                  />
+                  <MarkdownRenderer
+                    content={card.back}
+                    inline
+                    className="text-xs text-muted-foreground line-clamp-1"
+                  />
                 </div>
               </label>
             );

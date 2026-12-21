@@ -205,12 +205,19 @@ export function UnifiedImportReviewPanel({
                           key={`${sample.question_no ?? idx}-${idx}`}
                           className="rounded-md border border-amber-500/30 bg-background/80 p-2 text-[11px]"
                         >
-                          <p className="font-medium text-foreground line-clamp-1">
-                            #{sample.question_no || idx + 1}: {sample.question}
-                          </p>
-                          <p className="text-muted-foreground">
-                            {t("importCenter.qaSampleAnswer")}: {sample.matched_answer} — {sample.reason}
-                          </p>
+                          <div className="flex items-baseline gap-1 font-medium text-foreground">
+                            <span className="shrink-0">#{sample.question_no || idx + 1}:</span>
+                            <MarkdownRenderer
+                              content={sample.question ?? ""}
+                              inline
+                              className="min-w-0 flex-1 line-clamp-1"
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-baseline gap-1 text-muted-foreground">
+                            <span className="shrink-0">{t("importCenter.qaSampleAnswer")}:</span>
+                            <MarkdownRenderer content={sample.matched_answer ?? ""} inline />
+                            <span>— {sample.reason}</span>
+                          </div>
                         </div>
                       ))}
                     </div>

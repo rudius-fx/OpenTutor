@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { MarkdownRenderer } from "./markdown-renderer";
+import { MarkdownRenderer, normalizeMathDelimiters } from "./markdown-renderer";
 
 vi.mock("mermaid", () => ({
   default: {
@@ -76,5 +76,54 @@ describe("MarkdownRenderer dependency compatibility", () => {
     expect(container.querySelector("pre pre")).toBeNull();
     expect(container.querySelector("a")).toBeNull();
     expect(container.querySelector("p")?.className).toContain("whitespace-pre-line");
+  });
+
+  it("normalizes \\(...\\) and \\[...\\] while protecting code blocks, inline code, and existing $$...$$ with \\\\[6pt]", () => {
+    const src = [
+      "Inline \\(x^2 + 1\\) and block \\[\\frac{1}{2}\\]",
+      "",
+      "$$",
+      "\\begin{aligned}",
+      "a &= 1 \\\\[6pt]",
+      "b &= 2",
+      "\\end{aligned}",
+      "$$",
+      "后续推导 \\[ c = 3 \\]",
+      "",
+      "Price is $5 and \\(y = 2\\)",
+      "",
+      "Inline code ``\\(not_math\\)`` and ```\\(also_not\\)```",
+      "",
+      "````txt",
+      "\\[code_block_math\\]",
+      "````",
+    ].join("\n");
+
+    const normalized = normalizeMathDelimiters(src, false);
+    expect(normalized).toContain("$x^2 + 1$");
+    expect(normalized).toContain("$$\n\\frac{1}{2}\n$$");
+    expect(normalized).toContain("a &= 1 \\\\[6pt]");
+    expect(normalized).toContain("$$\nc = 3\n$$");
+    expect(normalized).toContain("Price is $5 and $y = 2$");
+    expect(normalized).toContain("``\\(not_math\\)``");
+    expect(normalized).toContain("````txt\n\\[code_block_math\\]\n````");
+
+    const { container } = render(<MarkdownRenderer content={src} />);
+    expect(container.querySelector(".katex-error")).toBeNull();
+    expect(container.querySelectorAll(".katex").length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("inline mode safely converts align/gather/equation and constrains uninlinable \\tag{1} without emitting div or katex-error", () => {
+    const content = [
+      "\\[\\begin{align} a &= 1 \\\\ b &= 2 \\end{align}\\]",
+      "$$\\begin{gather*} x + y \\\\ z \\end{gather*}$$",
+      "$$\\begin{equation} E = mc^2 \\end{equation}$$",
+      "\\[ x^2 = 1 \\tag{1} \\]",
+    ].join(" ");
+
+    const { container } = render(<MarkdownRenderer content={content} inline />);
+    expect(container.querySelector(".katex-error")).toBeNull();
+    expect(container.querySelector("div")).toBeNull();
+    expect(container.querySelectorAll(".katex").length).toBeGreaterThanOrEqual(4);
   });
 });

@@ -4,6 +4,7 @@ import { useT } from "@/lib/i18n-context";
 import { useEffect, useState } from "react";
 import { getMisconceptionDashboard, type MisconceptionDashboard, type MisconceptionItem } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 
 interface MisconceptionViewProps {
   courseId: string;
@@ -102,13 +103,27 @@ function MisconceptionCard({ item, rank }: { item: MisconceptionItem; rank: numb
           </span>
           {item.sample_questions.map((q, i) => (
             <div key={i} className="text-xs space-y-0.5 pl-2 border-l-2 border-muted">
-              <p className="text-foreground line-clamp-2">{q.question}</p>
-              <p className="text-red-600 dark:text-red-400">
-                {t("misconception.yourAnswer")}: {q.user_answer || "—"}
-              </p>
-              <p className="text-green-600 dark:text-green-400">
-                {t("misconception.correctAnswer")}: {q.correct_answer || "—"}
-              </p>
+              <MarkdownRenderer
+                content={q.question}
+                inline
+                className="text-foreground line-clamp-2"
+              />
+              <div className="flex flex-wrap items-baseline gap-1 text-red-600 dark:text-red-400">
+                <span className="shrink-0">{t("misconception.yourAnswer")}:</span>
+                {q.user_answer ? (
+                  <MarkdownRenderer content={q.user_answer} inline />
+                ) : (
+                  <span>—</span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-baseline gap-1 text-green-600 dark:text-green-400">
+                <span className="shrink-0">{t("misconception.correctAnswer")}:</span>
+                {q.correct_answer ? (
+                  <MarkdownRenderer content={q.correct_answer} inline />
+                ) : (
+                  <span>—</span>
+                )}
+              </div>
             </div>
           ))}
         </div>
