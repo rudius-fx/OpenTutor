@@ -26,18 +26,21 @@ DEFAULT_STRUCTURED_GRADING_TIMEOUT_SECONDS = 12.0
 _STRUCTURED_GRADING_PROMPT = """You are a strict yet fair teacher grading a student's response using rubric checkpoints.
 
 Rules:
-1. Break the reference answer into 2-5 concise, atomic scoring points (for calculation problems: formula/method, key intermediate steps, final value & unit; for short answers: key concepts/distinctions).
+1. Break the reference into 2-5 concise, atomic scoring points.
+   - If a "Reference solution" is provided (a full worked solution), the student is expected to show their work: the points MUST include (a) the formula / theorem / relationship used, (b) the key intermediate step(s) (substitution, intermediate results), and (c) the final value with unit when applicable. Build the rubric from that Reference solution, not from the final answer alone.
+   - Otherwise (short answers): key concepts / distinctions.
 2. Check each point against the student's answer and mark "hit": true or false with a brief note (under 15 words).
 3. Accept semantically equivalent wording, standard synonyms, equivalent mathematical forms, or ANY valid alternative listed inside parentheses/slashes in the reference answer (e.g. "假（或 0）" accepts "0" or "假"; "'\\0'" accepts "\\0" or "'\\0'").
 4. REJECT wrong values, opposite logic, missing essential points, or distinct technical symbols (e.g. for C null terminator "'\\0'", do NOT accept digit "'0'").
-5. Respond with ONLY a valid JSON object matching this exact schema:
+5. COMPLETENESS (when a Reference solution is provided): a response that only gives the final answer — even the correct one — without the formula/method and intermediate steps is INCOMPLETE. Mark the missing formula/step points "hit": false; the final answer must not compensate for missing working. Every point is mandatory.
+6. Respond with ONLY a valid JSON object matching this exact schema:
 {
   "points": [{"id": "p1", "label": "checkpoint", "hit": true, "note": "brief reason"}],
   "result_score": 1.0,
   "quality_score": 0.9,
   "feedback": "brief summary under 25 words"
 }
-6. Match the language of the question for labels, notes, and feedback."""
+7. Match the language of the question for labels, notes, and feedback."""
 
 
 async def _call_chat_deterministic(
@@ -103,6 +106,7 @@ async def grade_structured_answer(
     reference_answer: str,
     user_answer: str,
     question_type: str = "short_answer",
+    reference_explanation: str | None = None,
     timeout_seconds: float = DEFAULT_STRUCTURED_GRADING_TIMEOUT_SECONDS,
     client: Any = None,
 ) -> dict[str, Any]:
@@ -127,12 +131,15 @@ async def grade_structured_answer(
     if getattr(active_client, "provider_name", None) == "mock":
         raise LLMUnavailableError("Structured grading requires a real LLM provider.")
 
+    reference_solution = (reference_explanation or "").strip()
     user_msg = (
         f"Question type: {question_type}\n"
         f"Question: {question}\n\n"
         f"Reference answer: {reference_answer}\n\n"
-        f"Student's answer: {user_answer}"
     )
+    if reference_solution:
+        user_msg += f"Reference solution (full worked solution; rubric source):\n{reference_solution}\n\n"
+    user_msg += f"Student's answer: {user_answer}"
 
     try:
         raw, _ = await asyncio.wait_for(
@@ -160,7 +167,12 @@ async def grade_structured_answer(
         hit_count = sum(1 for p in points if p["hit"])
         result_score = round(hit_count / len(points), 4)
         quality_score = _clamp_score(parsed.get("quality_score"), result_score)
-        is_correct = result_score >= STRUCTURED_PASS_THRESHOLD
+        if reference_solution:
+            # 解答题看中完整性：有解析（公式/步骤）时，每个采分点都必须命中——
+            # 只报最终答案（哪怕数值对）也算不完整，由缺的采分点体现。
+            is_correct = hit_count == len(points)
+        else:
+            is_correct = result_score >= STRUCTURED_PASS_THRESHOLD
         return {
             "is_correct": is_correct,
             "result_score": result_score,

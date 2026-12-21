@@ -149,8 +149,11 @@ async def grade_written_response(
     1. 无参考答案 -> manual 自评（不误判错、不空跑 LLM）；
     2. 空作答 -> deterministic 0 分；
     3. 数值或精确文本快速命中 -> deterministic 满分（零 LLM 消耗）；
+       **例外**：题目有解析（公式 + 步骤）时，「完整性」优先——只报最终数值不算完，
+       跳过 exact 快路径，改由解析当 Reference solution 的 rubric 判分；
     4. allow_llm=False 或 LLM 不可用 -> manual 降级对照参考答案；
-       allow_llm=True -> temperature=0 结构化采分点打勾判分（rubric_llm）。
+       allow_llm=True -> temperature=0 结构化采分点打勾判分（rubric_llm），
+       有解析时要求每个采分点都命中（公式/步骤缺一不可）。
     """
     warnings: list[str] = []
     if not (reference_answer or "").strip():
@@ -187,7 +190,12 @@ async def grade_written_response(
             judge_mode="deterministic",
         )
 
-    if grade_text_answer(user_answer, reference_answer, numeric=False):
+    # 解答题看中「完整性」：有解析（公式 + 步骤）时，不能只因为学生报出的最终
+    # 数值与 correct_answer 字面相等就给满分——那等于把解答题当填空题判。
+    # 这类题跳过 exact 快路径，统一交给 rubric 判分（解析作为 Reference solution）。
+    explanation_text = (getattr(problem, "explanation", None) or "").strip()
+
+    if not explanation_text and grade_text_answer(user_answer, reference_answer, numeric=False):
         return GradeOutcome(
             is_correct=True,
             warnings=warnings,
@@ -213,7 +221,8 @@ async def grade_written_response(
             question=problem.question,
             reference_answer=reference_answer,
             user_answer=user_answer,
-            question_type="short_answer",
+            question_type=str(getattr(problem, "question_type", None) or "short_answer"),
+            reference_explanation=explanation_text or None,
         )
         verdict_ok = bool(verdict["is_correct"])
         res_score = float(verdict.get("result_score", 1.0 if verdict_ok else 0.0))
