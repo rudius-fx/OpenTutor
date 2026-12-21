@@ -31,16 +31,13 @@ from services.practice.explanation_service import SolutionTarget, batch_complete
 
 logger = logging.getLogger(__name__)
 
-# 9 question types
+# 6 canonical question types
 QUESTION_TYPES = {
     "mc": "Multiple Choice — one correct answer from 4 options",
-    "tf": "True/False — statement is true or false",
-    "short_answer": "Short Answer — brief text response",
-    "fill_blank": "Fill in the Blank — complete the sentence",
-    "matching": "Matching — match items from two columns",
     "select_all": "Select All That Apply — multiple correct answers",
-    "calculation": "Calculation — numerical or step-by-step derivation problem",
-    "free_response": "Free Response — extended written answer",
+    "tf": "True/False — statement is true or false",
+    "fill_blank": "Fill in the Blank — complete the sentence",
+    "short_answer": "Written Response — short answer, calculation, derivation, or proof",
     "coding": "Coding — write code to solve a problem (LLM-graded, no execution)",
 }
 
@@ -48,7 +45,7 @@ EXTRACTION_PROMPT = """You are an expert educator creating practice questions fr
 
 Given the content below, design original, transfer-oriented practice questions grounded in its concepts. Follow these HARD constraints strictly:
 
-1. Generate a balanced mix of gradable question types ONLY from: `mc` (multiple choice), `tf` (true/false), `short_answer`, `fill_blank`, `calculation` (for quantitative/math/formula derivation content), and `coding` (for programming/technical content). NEVER output `free_response`. Keep any single `question_type` to at most 60% of the batch.
+1. Generate a balanced mix of gradable question types ONLY from: `mc` (multiple choice), `select_all` (multiple answers), `tf` (true/false), `fill_blank`, `short_answer` (written response, including quantitative/math/formula derivation and conceptual explanation), and `coding` (for programming/technical content). Keep any single `question_type` to at most 60% of the batch.
 2. Strict in-scope constraint (NO out-of-syllabus drift): EVERY question's tested concept MUST be directly grounded in the provided source material. NEVER jump to unmentioned chapters, unrelated libraries, or prerequisite/advanced topics absent from the source.
 3. Coverage self-check: Distribute questions across the distinct core concepts and sub-sections present in the provided source material rather than clustering multiple redundant questions on a single sentence. Before outputting JSON, verify every item maps cleanly to a concrete concept in the source.
 4. Anti-parroting & transfer: Treat concrete examples, identifiers, and numbers in the source notes (such as a single struct/variable name like `date`/`today`) ONLY as teaching vehicles, NOT as the quiz stem itself. NEVER copy the source's concrete example names repeatedly across questions. For every scenario or code question, invent a FRESH equivalent domain/identifier (e.g. `Student`, `Point`, `Book`, `Rectangle`, `Node`) to test understanding, code-output tracing, syntax bug-spotting, and boundary traps.

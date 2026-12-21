@@ -156,8 +156,9 @@ describe("TodaySessionRunner", () => {
       });
     });
 
-    // 3. free_response 展示提示且可跳过进入完成页
-    expect(await screen.findByText("today.runner.unsupportedType")).toBeInTheDocument();
+    // 3. 历史 free_response 已归并为解答题（multiline 输入），可跳过进入完成页
+    expect(await screen.findByText("Prove the mean value theorem.")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("today.runner.answerPlaceholder")).toBeInTheDocument();
     fireEvent.click(screen.getByText("today.runner.skip"));
     expect(await screen.findByTestId("today-runner-complete")).toBeInTheDocument();
 

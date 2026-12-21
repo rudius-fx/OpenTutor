@@ -46,38 +46,17 @@ export const QUESTION_TYPE_REGISTRY: readonly QuestionTypeConfig[] = [
   },
   {
     canonical: "fill_blank",
-    aliases: [],
+    aliases: ["matching", "ordering"],
     labelKey: "questionType.fill_blank",
     inputKind: "single_line",
     guestPracticeAllowed: true,
   },
   {
     canonical: "short_answer",
-    aliases: [],
+    aliases: ["calculation", "calc", "free_response"],
     labelKey: "questionType.short_answer",
     inputKind: "multiline",
     guestPracticeAllowed: true,
-  },
-  {
-    canonical: "matching",
-    aliases: [],
-    labelKey: "questionType.matching",
-    inputKind: "matching_text",
-    guestPracticeAllowed: true,
-  },
-  {
-    canonical: "ordering",
-    aliases: [],
-    labelKey: "questionType.ordering",
-    inputKind: "matching_text",
-    guestPracticeAllowed: true,
-  },
-  {
-    canonical: "calculation",
-    aliases: ["calc"],
-    labelKey: "questionType.calculation",
-    inputKind: "multiline",
-    guestPracticeAllowed: false,
   },
   {
     canonical: "coding",
@@ -86,18 +65,11 @@ export const QUESTION_TYPE_REGISTRY: readonly QuestionTypeConfig[] = [
     inputKind: "code",
     guestPracticeAllowed: false,
   },
-  {
-    canonical: "free_response",
-    aliases: [],
-    labelKey: "questionType.free_response",
-    inputKind: "free_response",
-    guestPracticeAllowed: false,
-  },
 ] as const;
 
-export const PRACTICE_QUESTION_TYPE_ORDER: readonly string[] = QUESTION_TYPE_REGISTRY.filter(
-  (cfg) => cfg.canonical !== "free_response",
-).map((cfg) => cfg.canonical);
+export const PRACTICE_QUESTION_TYPE_ORDER: readonly string[] = QUESTION_TYPE_REGISTRY.map(
+  (cfg) => cfg.canonical,
+);
 
 const UNKNOWN_CONFIG: QuestionTypeConfig = {
   canonical: "unknown",

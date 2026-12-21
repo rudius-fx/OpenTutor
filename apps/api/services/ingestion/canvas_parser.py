@@ -43,8 +43,8 @@ def _parse_canvas_quiz_question(question: dict, quiz_title: str) -> dict | None:
         "short_answer_question": "short_answer",
         "multiple_answers_question": "select_all",
         "fill_in_multiple_blanks_question": "fill_blank",
-        "essay_question": "free_response",
-        "matching_question": "matching",
+        "essay_question": "short_answer",
+        "matching_question": "fill_blank",
     }
     question_type = TYPE_MAP.get(canvas_type, "mc")
 

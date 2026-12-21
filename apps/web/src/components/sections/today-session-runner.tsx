@@ -469,7 +469,6 @@ function ProblemStep({
   t: (key: string) => string;
 }) {
   const cfg = getQuestionTypeConfig(item.question_type);
-  const isFreeResponse = cfg.canonical === "free_response";
   const isCoding = cfg.canonical === "coding";
 
   return (
@@ -554,8 +553,7 @@ function ProblemStep({
         />
       )}
 
-      {!isFreeResponse && (
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           {!result ? (
             <div className="flex flex-wrap items-center gap-1.5">
               <Button variant="ghost" size="sm" onClick={onSkip} disabled={submitting || srsActionLoading}>
@@ -597,7 +595,6 @@ function ProblemStep({
             </Button>
           )}
         </div>
-      )}
     </div>
   );
 }

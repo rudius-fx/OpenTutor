@@ -115,7 +115,7 @@ async def test_grading_is_case_and_whitespace_insensitive(db, user, course):
 
 @pytest.mark.asyncio
 async def test_incorrect_answer_triggers_error_classification(db, user, course):
-    problem = await _make_problem(db, course)
+    problem = await _make_problem(db, course, question_type="fill_blank")
     classify = AsyncMock(return_value={"category": "conceptual", "detail": "confused with Lyon"})
     with patch("services.diagnosis.classifier.classify_error", classify):
         resp = await _submit(db, user, problem.id, "Lyon")
@@ -132,7 +132,7 @@ async def test_incorrect_answer_triggers_error_classification(db, user, course):
 
 @pytest.mark.asyncio
 async def test_classifier_failure_degrades_with_warning(db, user, course):
-    problem = await _make_problem(db, course)
+    problem = await _make_problem(db, course, question_type="fill_blank")
     with patch(
         "services.diagnosis.classifier.classify_error",
         AsyncMock(side_effect=ValueError("LLM unavailable")),
@@ -147,7 +147,7 @@ async def test_classifier_failure_degrades_with_warning(db, user, course):
 
 @pytest.mark.asyncio
 async def test_wrong_answer_schedules_background_diagnostics(db, user, course):
-    problem = await _make_problem(db, course)
+    problem = await _make_problem(db, course, question_type="fill_blank")
     tasks = BackgroundTasks()
     with patch(
         "services.diagnosis.classifier.classify_error",
@@ -193,7 +193,7 @@ async def test_other_users_problem_is_not_found(db, user, course, reference, que
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("question_type", ["short_answer", "fill_blank", "mc", "tf", "select_all", "free_response"])
+@pytest.mark.parametrize("question_type", ["fill_blank", "mc", "tf", "select_all"])
 @pytest.mark.parametrize("reference", [None, "", " \t\n "])
 async def test_missing_reference_is_not_a_wrong_answer(db, user, course, question_type, reference):
     node = KnowledgeNode(id=uuid.uuid4(), course_id=course.id, name="French Geography")
@@ -233,8 +233,8 @@ async def test_coding_without_reference_still_uses_its_grader(db, user, course):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("question_type,reference,message", [
-    ("short_answer", None, "reference answer"),
-    ("free_response", "Paris", "rubric"),
+    ("fill_blank", None, "reference answer"),
+    ("mc", None, "reference answer"),
 ])
 async def test_ungradable_question_returns_http_error_without_grading(db, user, course, question_type, reference, message):
     from database import get_db
@@ -472,32 +472,29 @@ async def test_coding_cancellation_is_not_converted_to_a_grade(db, user, course)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer", [
-    "Plants use light energy to turn carbon dioxide and water into glucose.",
     "Using sunlight, plants make glucose from water and carbon dioxide.",
-    "Plants make glucose from rocks.", "",
+    "Plants make glucose from rocks.",
 ])
-@pytest.mark.parametrize("metadata", [None, {"answer_type": "text"}, {"answer_type": "number"}])
-async def test_free_response_requires_rubric_without_recording_a_grade(db, user, course, answer, metadata):
+async def test_free_response_manual_mode_does_not_pollute_wrong_answers(db, user, course, answer):
+    """v0.38.0：原 free_response 归并至 short_answer；无参考答案时进入 manual 模式，不污染错题本与掌握度。"""
     node = KnowledgeNode(id=uuid.uuid4(), course_id=course.id, name="Photosynthesis")
     db.add(node)
     problem = await _make_problem(
         db, course, question_type="free_response", knowledge_points=[node.name],
-        correct_answer="Plants use light energy to turn carbon dioxide and water into glucose.",
+        correct_answer=None,
     )
-    problem.problem_metadata = metadata
     await db.commit()
     tasks = BackgroundTasks()
     with (
         patch("services.diagnosis.classifier.classify_error", AsyncMock(return_value={"category": "conceptual"})) as classify,
         patch("services.analytics.events.emit_quiz_answered", AsyncMock()) as emit,
-        patch("services.llm.router.get_llm_client") as client,
-        pytest.raises(ValidationError, match="rubric") as exc,
     ):
-        await _submit(db, user, problem.id, answer, tasks=tasks)
-    assert exc.value.status == 422
+        resp = await _submit(db, user, problem.id, answer, tasks=tasks)
+    assert resp.judge_mode == "manual"
+    assert resp.is_correct is False
     classify.assert_not_awaited()
     emit.assert_not_awaited()
-    client.assert_not_called()
     assert tasks.tasks == []
-    for model in (PracticeResult, WrongAnswer, LearningProgress, ConceptMastery):
+    assert len((await db.execute(select(PracticeResult))).scalars().all()) == 1
+    for model in (WrongAnswer, LearningProgress, ConceptMastery):
         assert (await db.execute(select(model))).scalars().all() == []

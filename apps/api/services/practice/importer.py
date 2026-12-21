@@ -117,28 +117,30 @@ _QUESTION_TYPE_ALIASES: dict[str, str] = {
     "short_answer": "short_answer",
     "简答": "short_answer",
     "简答题": "short_answer",
-    "matching": "matching",
-    "配对": "matching",
-    "连线": "matching",
+    "matching": "fill_blank",
+    "ordering": "fill_blank",
+    "配对": "fill_blank",
+    "连线": "fill_blank",
     "coding": "coding",
     "code": "coding",
+    "code_external": "coding",
     "编程": "coding",
     "编程题": "coding",
     "代码": "coding",
-    "free_response": "free_response",
-    "open": "free_response",
-    "essay": "free_response",
-    "calculation": "calculation",
-    "calc": "calculation",
-    "proof": "free_response",
-    "解答": "free_response",
-    "解答题": "free_response",
-    "计算": "calculation",
-    "计算题": "calculation",
-    "证明": "free_response",
-    "证明题": "free_response",
-    "主观题": "free_response",
-    "大题": "free_response",
+    "free_response": "short_answer",
+    "open": "short_answer",
+    "essay": "short_answer",
+    "calculation": "short_answer",
+    "calc": "short_answer",
+    "proof": "short_answer",
+    "解答": "short_answer",
+    "解答题": "short_answer",
+    "计算": "short_answer",
+    "计算题": "short_answer",
+    "证明": "short_answer",
+    "证明题": "short_answer",
+    "主观题": "short_answer",
+    "大题": "short_answer",
 }
 
 _CSV_HEADER_ALIASES: dict[str, tuple[str, ...]] = {
@@ -165,7 +167,8 @@ Strict rules:
    - For code-output reading problems with a concrete output value (e.g. "分析以下代码的输出结果" -> 1), set "question_type": "short_answer", put the exact output in "correct_answer", and put the full trace analysis in "explanation".
    - If the input does NOT explicitly provide an answer for a question, you MUST set "correct_answer": null. NEVER solve the question yourself or guess/fabricate "correct_answer".
    - If a question truly has no explanation in the input, set "explanation": null.
-6. Allowed question_type: mc, select_all, tf, fill_blank, short_answer, matching, calculation, coding, free_response.
+6. Allowed question_type (ONLY these 6 canonical values): mc, select_all, tf, fill_blank, short_answer, coding.
+   - Use `short_answer` for ALL written/open-ended responses including short-answer, calculation, derivation, proof, and essay problems.
    - For mc/select_all, provide "options" as {"A": "...", "B": "...", ...}. Only set "correct_answer" (e.g. "C" or "A,C") if the answer is explicitly present in the input; otherwise set "correct_answer": null.
    - For tf, only set "correct_answer" to "True" or "False" if the answer is explicitly present in the input; otherwise set "correct_answer": null.
 7. For EACH question, provide 1-3 concise, clean canonical domain concepts in "knowledge_points" (e.g. ["标识符", "命名规则"], ["指针与数组"], ["字符串结束符"], ["while循环"], ["文件操作"]). NEVER put sentence fragments ("有定义", "的值为") or string literals ("%d\\n", "ex16_1.dat") in "knowledge_points".
@@ -347,8 +350,6 @@ def _canonical_question_type(raw: Any, *, options: dict[str, str] | None, answer
         return "tf"
     if re.search(r"_{3,}|（\s*）|\(\s*\)", question) and (not ans or len(ans) <= 80):
         return "fill_blank"
-    if len(ans) > 80 or re.search(r"(证明|计算|求解|推导|试述|论述|编写|设计)", question):
-        return "free_response"
     return "short_answer"
 
 
@@ -863,7 +864,7 @@ def _build_safe_dedupe_key(question: str) -> str:
 
 
 _OBJECTIVE_REQUIRED_ANSWER_TYPES: frozenset[str] = frozenset(
-    {"mc", "select_all", "tf", "short_answer", "fill_blank", "matching"}
+    {"mc", "select_all", "tf", "fill_blank"}
 )
 
 
@@ -933,12 +934,10 @@ def _normalize_single_item(
             if normalized_tf not in {"True", "False"}:
                 return None, ImportParseFailure(index=index, reason="True/false question requires True or False answer.", snippet=snippet)
             answer = normalized_tf
-    elif qtype in {"short_answer", "fill_blank", "matching", "calculation"}:
-        if qtype == "matching" and (not options or len(options) < 2):
-            return None, ImportParseFailure(index=index, reason="Matching question requires at least 2 options.", snippet=snippet)
+    elif qtype == "fill_blank":
         if answer is None and not allow_missing_answer:
             return None, ImportParseFailure(index=index, reason=f"{qtype} question requires correct_answer.", snippet=snippet)
-    # free_response / coding 允许 correct_answer 为空，待自动补全或用户后补
+    # short_answer（解答题）/ coding 允许 correct_answer 为空，入库后支持自评或后续补录
 
     item_node_id = default_node_id
     explicit_node = default_node_id is not None

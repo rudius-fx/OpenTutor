@@ -142,7 +142,7 @@ export function BankPracticeRunner({
           : await submitAnswer(submittedProblemId, cleaned, elapsed);
         setAnswersById((prev) => ({ ...prev, [submittedProblemId]: cleaned }));
         setResultsById((prev) => ({ ...prev, [submittedProblemId]: res }));
-        if (isGuest) {
+        if (isGuest && res.judge_mode !== "manual") {
           const effectiveCourseId = courseId || currentItem.course_id;
           if (effectiveCourseId) {
             recordGuestPracticeAttempt(

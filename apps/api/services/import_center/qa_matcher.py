@@ -674,11 +674,11 @@ def _is_answer_type_compatible(prob: dict[str, Any], ans: AnswerEntry) -> bool:
     if ans_stype in {"mc", "select_all"}:
         if not has_options and prob_stype not in {"mc", "select_all", ""}:
             return False
-    elif ans_stype in {"fill_blank", "calculation"}:
+    elif ans_stype in {"fill_blank", "calculation", "short_answer"}:
         if prob_stype in {"mc", "select_all"} and has_options:
             return False
         if prob_stype in {"fill_blank", "calculation", "short_answer"}:
-            # 显式标注为填空/计算答案时，不因单字母（如 e / C）误杀
+            # 显式标注为填空/计算/简答答案时，不因单字母（如 e / C）误杀
             return True
 
     # 2. 缺失显式答案题型时的启发式守卫
@@ -828,6 +828,24 @@ def match_questions_with_answers(
             _apply_match(p_idx, cands[0], "chapter_subgroup_type_no")
             matched_by_subgroup += 1
 
+    # 第一级兜底：calculation ↔ short_answer 跨桶唯一匹配（无碰撞时兼容解答题收敛后的类型差异）
+    _WRITTEN_CROSS_TYPE = {"calculation": "short_answer", "short_answer": "calculation"}
+    for p_idx, prob in enumerate(updated):
+        if p_idx in matched_problem_indices:
+            continue
+        _, ch_key, sg, stype, qno = _prob_keys(prob)
+        alt_stype = _WRITTEN_CROSS_TYPE.get(stype)
+        if not (ch_key and sg and alt_stype and qno):
+            continue
+        cands = [
+            i
+            for i in ans_by_ch_sg_type_no.get((ch_key, sg, alt_stype, qno), [])
+            if i not in used_answer_indices and _is_answer_type_compatible(prob, answers[i])
+        ]
+        if len(cands) == 1:
+            _apply_match(p_idx, cands[0], "chapter_subgroup_type_no")
+            matched_by_subgroup += 1
+
     # 第二级：(chapter_key, sub_group, question_no) 同章同子分组匹配（适配组内跨单选+填空连续编号）
     for p_idx, prob in enumerate(updated):
         if p_idx in matched_problem_indices:
@@ -854,6 +872,25 @@ def match_questions_with_answers(
         cands = [
             i
             for i in ans_by_ch_type_no.get((ch_key, stype, qno), [])
+            if i not in used_answer_indices
+            and _sub_group_compatible(sg, answers[i].sub_group)
+            and _is_answer_type_compatible(prob, answers[i])
+        ]
+        if len(cands) == 1:
+            _apply_match(p_idx, cands[0], "chapter_type_no")
+            matched_by_ch_type_no += 1
+
+    # 第三级 A 兜底：calculation ↔ short_answer 跨桶唯一匹配
+    for p_idx, prob in enumerate(updated):
+        if p_idx in matched_problem_indices:
+            continue
+        _, ch_key, sg, stype, qno = _prob_keys(prob)
+        alt_stype = _WRITTEN_CROSS_TYPE.get(stype)
+        if not (ch_key and alt_stype and qno):
+            continue
+        cands = [
+            i
+            for i in ans_by_ch_type_no.get((ch_key, alt_stype, qno), [])
             if i not in used_answer_indices
             and _sub_group_compatible(sg, answers[i].sub_group)
             and _is_answer_type_compatible(prob, answers[i])

@@ -164,9 +164,9 @@ async def test_round_lifecycle_duplicate_submit_409_and_auto_complete(round_env)
 async def test_round_filters_ungradable_and_reconciles_on_archive_without_deadlock(round_env):
     client, factory, _user, course = round_env
     async with factory() as db:
-        p_free = PracticeProblem(
-            id=uuid.uuid4(), course_id=course.id, question_type="free_response",
-            question="简答题", correct_answer="参考答案", order_index=1,
+        p_ungradable = PracticeProblem(
+            id=uuid.uuid4(), course_id=course.id, question_type="tf",
+            question="缺答案判断题", correct_answer=None, order_index=1,
         )
         p_no_ans = PracticeProblem(
             id=uuid.uuid4(), course_id=course.id, question_type="mc",
@@ -180,7 +180,7 @@ async def test_round_filters_ungradable_and_reconciles_on_archive_without_deadlo
             id=uuid.uuid4(), course_id=course.id, question_type="tf",
             question="可判题 2", correct_answer="False", explanation="解析", order_index=4,
         )
-        db.add_all([p_free, p_no_ans, p1, p2])
+        db.add_all([p_ungradable, p_no_ans, p1, p2])
         await db.commit()
         p1_id, p2_id = p1.id, p2.id
 

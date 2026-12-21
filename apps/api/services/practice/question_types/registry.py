@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from models.practice import PracticeProblem
 from services.practice.question_types.base import QuestionTypeSpec
 from services.practice.question_types.graders import (
-    grade_calculation,
     grade_coding,
     grade_deterministic_text,
     grade_select_all,
     grade_text_with_optional_semantic,
-    grade_ungradable,
+    grade_written_response,
 )
 
 DEFAULT_EST_SECONDS = 60
@@ -57,7 +58,7 @@ _SPECS: tuple[QuestionTypeSpec, ...] = (
     ),
     QuestionTypeSpec(
         canonical="fill_blank",
-        aliases=(),
+        aliases=("matching", "ordering"),
         supports_auto_grading=True,
         requires_reference_answer=True,
         requires_llm_grading=False,
@@ -69,56 +70,17 @@ _SPECS: tuple[QuestionTypeSpec, ...] = (
         grader=grade_text_with_optional_semantic,
     ),
     QuestionTypeSpec(
-        canonical="matching",
-        aliases=(),
+        canonical="short_answer",
+        aliases=("calculation", "calc", "free_response"),
         supports_auto_grading=True,
-        requires_reference_answer=True,
+        requires_reference_answer=False,
         requires_llm_grading=False,
         exam_paper_eligible=True,
         default_order_rank=4,
-        default_points=4.0,
-        default_section_title="配对题",
-        est_seconds=90,
-        grader=grade_deterministic_text,
-    ),
-    QuestionTypeSpec(
-        canonical="ordering",
-        aliases=(),
-        supports_auto_grading=True,
-        requires_reference_answer=True,
-        requires_llm_grading=False,
-        exam_paper_eligible=True,
-        default_order_rank=5,
-        default_points=4.0,
-        default_section_title="排序题",
-        est_seconds=90,
-        grader=grade_deterministic_text,
-    ),
-    QuestionTypeSpec(
-        canonical="short_answer",
-        aliases=(),
-        supports_auto_grading=True,
-        requires_reference_answer=True,
-        requires_llm_grading=False,
-        exam_paper_eligible=True,
-        default_order_rank=6,
-        default_points=6.0,
-        default_section_title="简答题",
-        est_seconds=120,
-        grader=grade_text_with_optional_semantic,
-    ),
-    QuestionTypeSpec(
-        canonical="calculation",
-        aliases=("calc",),
-        supports_auto_grading=True,
-        requires_reference_answer=True,
-        requires_llm_grading=True,
-        exam_paper_eligible=True,
-        default_order_rank=7,
         default_points=8.0,
-        default_section_title="计算题",
-        est_seconds=180,
-        grader=grade_calculation,
+        default_section_title="解答题",
+        est_seconds=150,
+        grader=grade_written_response,
     ),
     QuestionTypeSpec(
         canonical="coding",
@@ -127,24 +89,11 @@ _SPECS: tuple[QuestionTypeSpec, ...] = (
         requires_reference_answer=False,
         requires_llm_grading=True,
         exam_paper_eligible=True,
-        default_order_rank=8,
+        default_order_rank=5,
         default_points=10.0,
         default_section_title="编程题",
         est_seconds=300,
         grader=grade_coding,
-    ),
-    QuestionTypeSpec(
-        canonical="free_response",
-        aliases=(),
-        supports_auto_grading=False,
-        requires_reference_answer=False,
-        requires_llm_grading=False,
-        exam_paper_eligible=True,
-        default_order_rank=9,
-        default_points=10.0,
-        default_section_title="解答/计算题",
-        est_seconds=180,
-        grader=grade_ungradable,
     ),
 )
 
@@ -176,6 +125,30 @@ def normalize_question_type(raw: str | None) -> str:
     if not key:
         return "unknown"
     return _ALIAS_TO_CANONICAL.get(key, key)
+
+
+def expand_question_type_aliases(raw: str | None) -> set[str]:
+    """将单个题型或历史别名展开为 canonical + 全部历史别名集合，用于兼容查询历史 DB 记录。"""
+    key = (raw or "").strip().lower()
+    if not key:
+        return set()
+    canonical = _ALIAS_TO_CANONICAL.get(key)
+    if canonical is None:
+        return {key}
+    spec = _BY_CANONICAL[canonical]
+    return {spec.canonical, *spec.aliases}
+
+
+def expand_question_types_aliases(qtypes: Iterable[str]) -> list[str]:
+    """批量展开题型列表并去重（保持确定顺序），用于 SQL IN (...) 筛选。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    for qt in qtypes:
+        for alias in sorted(expand_question_type_aliases(qt)):
+            if alias not in seen:
+                seen.add(alias)
+                out.append(alias)
+    return out
 
 
 def get_question_type_spec(raw: str | None) -> QuestionTypeSpec:

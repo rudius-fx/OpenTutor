@@ -69,8 +69,8 @@ Strict rules:
    - Preserve code blocks cleanly with fenced markdown.
 3. Separate options, correct_answer, and explanation out of "question" if visible in the image.
    - If the image has no answer or explanation for a question, set "correct_answer": null and/or "explanation": null.
-4. Allowed question_type: mc, select_all, tf, fill_blank, short_answer, matching, calculation, coding, free_response.
-   - For math/physics/engineering computation problems (finding limits, derivatives, integrals, solving equations/matrices, numerical derivation) WITHOUT multiple-choice options, you MUST use `calculation` (not `short_answer` or `free_response`).
+4. Allowed question_type (ONLY these 6 canonical values): mc, select_all, tf, fill_blank, short_answer, coding.
+   - For math/physics/engineering computation, proof, derivation, and open-ended written problems WITHOUT multiple-choice options, use `short_answer`.
    - For mc/select_all, provide "options" as {"A": "...", "B": "...", ...}.
    - For tf, set "correct_answer" to "True" or "False" (or null if not shown).
 5. Extract "question_no" (e.g. "1", "2", "1.1") and "chapter_hint" (the visible chapter/section title on the page, or null) for cross-file answer matching.

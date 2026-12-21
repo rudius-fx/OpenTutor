@@ -80,7 +80,7 @@ Layer 2 (Standard): Applied knowledge, moderate complexity. Bloom's: apply, anal
 Layer 3 (Advanced): Traps, distractors, edge cases. Bloom's: evaluate, create
 
 For EACH question, generate ALL fields in one shot (never omit answer or explanation):
-- question_type (use ONLY `mc`, `tf`, `short_answer`, `fill_blank`, or `coding`; NEVER `free_response`), question, options, correct_answer, explanation (self-contained, explaining why the answer is right and key pitfalls), knowledge_points (1-3 concise concept tags with the source note's core concept FIRST)
+- question_type (use ONLY `mc`, `select_all`, `tf`, `fill_blank`, `short_answer`, or `coding`; NEVER `free_response`), question, options, correct_answer, explanation (self-contained, explaining why the answer is right and key pitfalls), knowledge_points (1-3 concise concept tags with the source note's core concept FIRST)
 - difficulty_layer, core_concept (anchored to the source topic), bloom_level, potential_traps
 - Anti-parroting & transfer: NEVER blindly copy concrete example identifiers/numbers from the user's notes; use fresh equivalent scenarios to test transfer, debugging, and traps. Correct any rough-note typos gently instead of treating them as right. Keep extensions to immediately adjacent nuances of the SAME topic (tag with `[延伸]` / `[Extension]`) and never jump to unrelated chapters.
 

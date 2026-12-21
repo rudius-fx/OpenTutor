@@ -11,6 +11,21 @@ from typing import Any
 
 from services.import_center.chapter_alignment import normalize_chapter_key
 from services.import_center.qa_matcher import AnswerEntry, normalize_section_type
+from services.practice.question_types import normalize_question_type
+
+
+def _diag_type_bucket(raw: Any) -> str:
+    """诊断分组统计键：将 calculation 与 short_answer 合并至同一解答题统计桶，保证分子分母口径一致。"""
+    norm_st = normalize_section_type(raw)
+    if norm_st in {"calculation", "short_answer"}:
+        return "short_answer"
+    return norm_st
+
+
+def _has_valid_options(raw_opts: Any) -> bool:
+    if not isinstance(raw_opts, dict) or not raw_opts:
+        return False
+    return any(str(v or "").strip() for v in raw_opts.values())
 
 
 def build_import_diagnostic_log(
@@ -43,7 +58,7 @@ def build_import_diagnostic_log(
             continue
         if entry.sub_group:
             ans_subgroups_by_ch[ck].add(entry.sub_group)
-        norm_st = normalize_section_type(entry.section_type)
+        norm_st = _diag_type_bucket(entry.section_type)
         if entry.sub_group:
             ans_count_by_ch_sg_type[(ck, entry.sub_group, norm_st)] += 1
         qno = str(entry.question_no or "").strip()
@@ -55,7 +70,7 @@ def build_import_diagnostic_log(
     for prob in problems:
         ck = normalize_chapter_key(str(prob.get("chapter_hint") or ""))
         sg = str(prob.get("sub_group") or "").strip()
-        norm_st = normalize_section_type(prob.get("section_type") or prob.get("question_type"))
+        norm_st = _diag_type_bucket(prob.get("section_type") or prob.get("question_type"))
         if ck and sg:
             prob_count_by_ch_sg_type[(ck, sg, norm_st)] += 1
 
@@ -85,8 +100,8 @@ def build_import_diagnostic_log(
         chapter_hint = prob.get("chapter_hint")
         ck = normalize_chapter_key(str(chapter_hint or ""))
         sg = str(prob.get("sub_group") or "").strip() or None
-        qtype = str(prob.get("question_type") or "short_answer")
-        norm_st = normalize_section_type(prob.get("section_type") or qtype)
+        qtype = normalize_question_type(str(prob.get("question_type") or "short_answer"))
+        norm_st = _diag_type_bucket(prob.get("section_type") or qtype)
         has_answer = bool(str(prob.get("correct_answer") or "").strip())
         qno_inferred = bool(prob.get("_question_no_inferred"))
         rule_fallback = bool(prob.get("_parsed_by_rule_fallback"))
@@ -101,39 +116,46 @@ def build_import_diagnostic_log(
             reason_code = "qa_verify_flagged"
             severity = "warning"
             detail = flag_reason
+        # 2. 选择题缺少有效选项（无论有无答案）
+        elif qtype in {"mc", "select_all"} and not _has_valid_options(prob.get("options")):
+            reason_code = "missing_options"
+            severity = "warning"
+            detail = "选择题未识别到有效选项"
         elif not has_answer:
-            # 2. 缺失原题号
-            if not qno or qno_inferred:
-                reason_code = "missing_question_no"
-                severity = "warning"
-                detail = "原题干未识别到明确题号（使用了顺序兜底编号）"
-            elif has_answer_pool:
-                ch_sgs = ans_subgroups_by_ch.get(ck, set()) if ck else set()
-                # 3. 题册无分组，但同章答案池有分组
-                if not sg and ch_sgs:
-                    reason_code = "missing_sub_group"
+            if has_answer_pool:
+                # 3. 存在独立答案池时的跨文件匹配失败归因
+                if not qno or qno_inferred:
+                    reason_code = "missing_question_no"
                     severity = "warning"
-                    detail = f"同章答案池存在分组（{'/'.join(sorted(ch_sgs))}），但本题无分组标记"
-                # 4. 题目带分组，但同章答案池该分组题型答案数为 0 或显著不足
-                elif sg and ck:
-                    ans_cnt = ans_count_by_ch_sg_type.get((ck, sg, norm_st), 0)
-                    prob_cnt = prob_count_by_ch_sg_type.get((ck, sg, norm_st), 0)
-                    if ans_cnt == 0 or (prob_cnt >= 3 and ans_cnt < prob_cnt * 0.5):
-                        reason_code = "answer_subgroup_missing"
+                    detail = "原题干未识别到明确题号（使用了顺序兜底编号）"
+                else:
+                    ch_sgs = ans_subgroups_by_ch.get(ck, set()) if ck else set()
+                    # 4. 题册无分组，但同章答案池有分组
+                    if not sg and ch_sgs:
+                        reason_code = "missing_sub_group"
                         severity = "warning"
-                        detail = f"同章答案池分组 {sg}（{norm_st or qtype}）仅提取到 {ans_cnt} 条答案，对应 {prob_cnt} 道题"
+                        detail = f"同章答案池存在分组（{'/'.join(sorted(ch_sgs))}），但本题无分组标记"
+                    # 5. 题目带分组，但同章答案池该分组题型答案数为 0 或显著不足
+                    elif sg and ck:
+                        ans_cnt = ans_count_by_ch_sg_type.get((ck, sg, norm_st), 0)
+                        prob_cnt = prob_count_by_ch_sg_type.get((ck, sg, norm_st), 0)
+                        if ans_cnt == 0 or (prob_cnt >= 3 and ans_cnt < prob_cnt * 0.5):
+                            reason_code = "answer_subgroup_missing"
+                            severity = "warning"
+                            detail = f"同章答案池分组 {sg}（{norm_st or qtype}）仅提取到 {ans_cnt} 条答案，对应 {prob_cnt} 道题"
+                        else:
+                            reason_code = "missing_answer_entry"
+                            severity = "warning"
+                            detail = f"答案池同章未匹配到题号 #{qno}"
                     else:
                         reason_code = "missing_answer_entry"
                         severity = "warning"
-                        detail = f"答案池同章未匹配到题号 #{qno}"
-                else:
-                    reason_code = "missing_answer_entry"
-                    severity = "warning"
-                    detail = f"答案池同章未匹配到题号 #{qno}" if qno else "答案池未匹配到对应答案"
-            elif rule_fallback:
-                reason_code = "llm_degraded_to_rules"
+                        detail = f"答案池同章未匹配到题号 #{qno}" if qno else "答案池未匹配到对应答案"
+            else:
+                # 6. 无独立答案文件但原题未提取到参考答案
+                reason_code = "no_answer_extracted"
                 severity = "info"
-                detail = "该题来自 LLM 暂停后的规则降级分块"
+                detail = "原文件未提取到参考答案，可入库后手动补充或上传答案文件"
         elif rule_fallback:
             reason_code = "llm_degraded_to_rules"
             severity = "info"

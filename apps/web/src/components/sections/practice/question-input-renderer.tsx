@@ -159,6 +159,10 @@ export function QuestionInputRenderer({
   }
 
   if (cfg.inputKind === "single_line" || cfg.inputKind === "multiline" || cfg.inputKind === "code") {
+    // 兼容历史 matching / ordering 题归并到 fill_blank 后仍保留参考配对项与多行输入
+    if (resolved && resolved.optionKeys.length > 0) {
+      return renderTextAreaBlock(false, resolved);
+    }
     return renderTextAreaBlock(isSingleLine);
   }
 

@@ -67,9 +67,9 @@ def estimate_params(
             p_g = 0.50
         elif qt in ("mc", "multiple_choice", "select_all"):
             p_g = 0.25
-        elif qt in ("short_answer", "fill_blank", "free_response"):
+        elif qt in ("short_answer", "fill_blank", "free_response", "calculation", "calc", "coding", "code_external"):
             p_g = 0.05
-        elif qt == "matching":
+        elif qt in ("matching", "ordering"):
             p_g = 0.10
 
     # P(L0) — if first attempt is correct, higher prior
