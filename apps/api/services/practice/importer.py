@@ -70,7 +70,7 @@ MAX_DOCX_ENTRIES = DEFAULT_MAX_DOCX_ENTRIES
 MAX_DOCX_UNCOMPRESSED_BYTES = DEFAULT_MAX_DOCX_UNCOMPRESSED_BYTES
 
 # LLM 分块解析参数（小块并发 + 退避重试，降低超时与截断风险）
-LLM_CHUNK_MAX_CHARS = 4500
+LLM_CHUNK_MAX_CHARS = 5200
 LLM_CHUNK_TIMEOUT_SECONDS = 120.0
 LLM_CHUNK_MAX_ATTEMPTS = 3
 LLM_CHUNK_RETRY_BASE_SECONDS = 1.5
@@ -153,7 +153,7 @@ _CSV_HEADER_ALIASES: dict[str, tuple[str, ...]] = {
     "difficulty_layer": ("difficulty_layer", "difficulty", "level", "难度", "难度层级"),
 }
 
-_LLM_SPLIT_PROMPT = """You are a precise, lossless question-bank parser that converts raw exam/exercise text or third-party JSON into structured JSON.
+_LLM_SPLIT_PROMPT = """You are a precise, lossless question-bank parser that converts raw exam/exercise text, CSV/Excel tabular rows, or third-party JSON into structured JSON.
 
 Strict rules:
 1. Extract EVERY real question from the input WITHOUT inventing extra questions.
@@ -161,10 +161,11 @@ Strict rules:
 3. Split distinct top-level numbered questions cleanly ("1.", "1、", "题型1：", "Q1:", etc.) and NEVER merge two distinct top-level questions into one item. HOWEVER, multiple sub-questions under the SAME top-level question number (such as "(1)", "（1）", "①", "a)", e.g. "1. 计算下列极限：(1) ... (2) ...") MUST be kept MERGED together as ONE single complete problem carrying the top-level question_no (e.g. "1"); NEVER split sub-questions (1)(2) into separate problems.
 4. Keep the original question stem wording faithful; format code snippets inside questions using fenced Markdown code blocks (e.g. ```c ... ```).
 5. SEPARATE answers, reference code, solution steps, and explanations OUT of "question":
-   - If the input writes "答案：C。C语言标识符不能以数字开头。", set "correct_answer": "C" and "explanation": "C语言标识符不能以数字开头。".
+   - For objective questions (`mc`, `select_all`, `tf`): if the input writes "答案：C。C语言标识符不能以数字开头。", set "correct_answer": "C" and "explanation": "C语言标识符不能以数字开头。".
    - For fill-in-the-blank notes written as complete statements under a "填空题" section (e.g. "C语言中，字符串在内存中存储时，末尾会被系统自动加上字符 '\\0' 作为结束标志。"), convert the key answer into a blank "_____" in "question", set "question_type": "fill_blank", put the exact target term in "correct_answer" (e.g. "'\\0'"), and put any reasoning into "explanation".
+   - For written/calculation/derivation/proof/essay problems (`short_answer`): "correct_answer" MUST contain the COMPLETE reference solution (formula + key calculation/derivation steps + final value & unit). Even when the source splits them into separate lines such as "公式：...", "解答：...", "答案：...", you MUST merge the formula, derivation steps, and final result together into "correct_answer" (NEVER keep only the bare final number in "correct_answer"). Put ONLY extra concept takeaways, key points, or pitfall notes into "explanation" (or null if the source has no extra commentary beyond the solution steps).
    - For programming problems with reference code / solution outline, set "question_type": "coding", put only the problem statement in "question", put the reference code in "correct_answer", and put the solution outline/notes in "explanation".
-   - For code-output reading problems with a concrete output value (e.g. "分析以下代码的输出结果" -> 1), set "question_type": "short_answer", put the exact output in "correct_answer", and put the full trace analysis in "explanation".
+   - For code-output reading problems with a concrete output value (e.g. "分析以下代码的输出结果" -> 1), set "question_type": "short_answer", put the exact output (plus brief trace if given as the reference solution) in "correct_answer", and put extra analysis in "explanation".
    - If the input does NOT explicitly provide an answer for a question, you MUST set "correct_answer": null. NEVER solve the question yourself or guess/fabricate "correct_answer".
    - If a question truly has no explanation in the input, set "explanation": null.
 6. Allowed question_type (ONLY these 6 canonical values): mc, select_all, tf, fill_blank, short_answer, coding.
@@ -304,14 +305,18 @@ async def extract_upload_payload(
 
     from services.practice.input_parsers import (
         apkg_cards_to_problem_items,
+        extract_xlsx_payload_sync,
         parse_apkg_bytes,
-        parse_xlsx_bytes,
         prepare_image_for_vlm,
     )
 
     if ext == ".xlsx":
-        items = await asyncio.to_thread(parse_xlsx_bytes, data)
-        return ExtractedUploadPayload(items=items, format_hint="xlsx")
+        raw_rows_json, rule_items = await asyncio.to_thread(extract_xlsx_payload_sync, data)
+        return ExtractedUploadPayload(
+            raw_text=raw_rows_json,
+            items=rule_items,
+            format_hint="xlsx",
+        )
 
     if ext == ".apkg":
         cards, apkg_warnings = await asyncio.to_thread(parse_apkg_bytes, data)
@@ -403,12 +408,38 @@ def _parse_json_items(raw_text: str) -> list[dict[str, Any]]:
 def _parse_csv_items(raw_text: str) -> list[dict[str, Any]]:
     from services.practice.input_parsers import normalize_tabular_rows
 
-    reader = csv.DictReader(io.StringIO(raw_text))
+    clean_text = (raw_text or "").lstrip("\ufeff")
+    reader = csv.DictReader(io.StringIO(clean_text, newline=""))
     if not reader.fieldnames:
         raise ValidationError("CSV file is missing a header row.")
-    headers = [h for h in reader.fieldnames if h]
+    headers = [h.lstrip("\ufeff") for h in reader.fieldnames if h]
     rows = [dict(row) for row in reader]
     return normalize_tabular_rows(headers, rows)
+
+
+def _parse_xlsx_json_chunk_fallback(chunk_json: str) -> list[dict[str, Any]]:
+    """当 .xlsx LLM 分块局部失败时，将原始行 JSON 块回退为规则列映射并过滤空题干项。"""
+    from services.practice.input_parsers import normalize_tabular_rows
+
+    try:
+        rows = json.loads(chunk_json)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(rows, list):
+        return []
+    dict_rows = [r for r in rows if isinstance(r, dict)]
+    if not dict_rows:
+        return []
+    headers: list[str] = []
+    seen_h: set[str] = set()
+    for row in dict_rows:
+        for k in row.keys():
+            ks = str(k)
+            if ks not in seen_h:
+                seen_h.add(ks)
+                headers.append(ks)
+    normalized = normalize_tabular_rows(headers, dict_rows)
+    return [it for it in normalized if str(it.get("question") or "").strip()]
 
 
 _SECTION_HEADER_RE = re.compile(
@@ -706,15 +737,20 @@ def _group_lines_by_question_boundary(text: str) -> list[str]:
     return ["\n".join(lines).strip() for lines in blocks if any(ln.strip() for ln in lines)]
 
 
-def _split_text_for_llm_chunks(raw_text: str, max_chars: int = LLM_CHUNK_MAX_CHARS) -> list[str]:
-    """将长文本切分为适合单次 LLM 调用的小块：优先按完整题目边界切分，避免腰斩题干与选项。"""
+def _split_text_for_llm_chunks_with_meta(
+    raw_text: str,
+    max_chars: int = LLM_CHUNK_MAX_CHARS,
+) -> tuple[list[str], bool]:
+    """将长文本切分为纯净原始块，并返回是否触发了无题号段落回退（used_paragraph_fallback）。"""
     text = raw_text.strip()
     if len(text) <= max_chars:
-        return [text]
+        return [text], False
 
     # 优先按题号边界聚合完整题目（题干 + 选项 + 答案 + 解析不拆分）
     primary_units = _group_lines_by_question_boundary(text)
+    used_paragraph_fallback = False
     if not primary_units:
+        used_paragraph_fallback = True
         primary_units = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
 
     atomic_units: list[str] = []
@@ -737,7 +773,94 @@ def _split_text_for_llm_chunks(raw_text: str, max_chars: int = LLM_CHUNK_MAX_CHA
             buf_len += len(unit) + (2 if buf_len > 0 else 0)
     if buf:
         chunks.append("\n\n".join(buf))
-    return chunks or [text[:max_chars]]
+    return (chunks or [text[:max_chars]]), used_paragraph_fallback
+
+
+def _split_text_for_llm_chunks(raw_text: str, max_chars: int = LLM_CHUNK_MAX_CHARS) -> list[str]:
+    """将长文本切分为适合单次 LLM 调用的纯净小块：严格不超过 max_chars，不注入额外标记。"""
+    chunks, _ = _split_text_for_llm_chunks_with_meta(raw_text, max_chars=max_chars)
+    return chunks
+
+
+def _build_chunk_llm_message(
+    raw_chunks: list[str],
+    idx: int,
+    *,
+    used_paragraph_fallback: bool,
+    max_chars: int = LLM_CHUNK_MAX_CHARS,
+) -> str:
+    """仅在发送给 LLM 时对无题号回退分块按需注入上一块末尾重叠上下文，防止块边界腰斩题目。"""
+    current = raw_chunks[idx]
+    if not used_paragraph_fallback or idx <= 0:
+        return current
+    prev = raw_chunks[idx - 1]
+    overlap_limit = min(600, max(120, max_chars // 3))
+    if len(prev) <= overlap_limit:
+        tail = prev
+    else:
+        tail_lines: list[str] = []
+        acc = 0
+        for ln in reversed(prev.splitlines()):
+            add = len(ln) + (1 if tail_lines else 0)
+            if tail_lines and acc + add > overlap_limit:
+                break
+            tail_lines.append(ln)
+            acc += add
+        tail = "\n".join(reversed(tail_lines))
+        if len(tail) > overlap_limit:
+            tail = prev[-overlap_limit:]
+    if not tail.strip():
+        return current
+    return (
+        "[PREVIOUS_CHUNK_TAIL_CONTEXT — Do NOT repeat complete questions already finished here; "
+        "ONLY use this if a question starts here and its options/answer continue below]\n"
+        f"{tail}\n\n"
+        "[CURRENT_CHUNK]\n"
+        f"{current}"
+    )
+
+
+def _split_csv_for_llm_chunks(raw_text: str, *, max_chars: int = LLM_CHUNK_MAX_CHARS) -> list[str]:
+    """按完整 CSV 行分批切块，每块自带原始表头行，既供 LLM 解析也原生兼容 _parse_csv_items 回退。"""
+    clean_text = (raw_text or "").lstrip("\ufeff")
+    if not clean_text.strip():
+        return [clean_text]
+
+    rows: list[list[str]] = []
+    for row in csv.reader(io.StringIO(clean_text, newline="")):
+        if any(str(cell or "").strip() for cell in row):
+            rows.append(row)
+
+    if len(rows) <= 1:
+        return [clean_text[:max_chars]]
+
+    header = rows[0]
+    data_rows = rows[1:]
+
+    def _serialize_csv_rows(target_rows: list[list[str]]) -> str:
+        buf = io.StringIO(newline="")
+        writer = csv.writer(buf, lineterminator="\n")
+        for r in target_rows:
+            writer.writerow(r)
+        return buf.getvalue()
+
+    header_line = _serialize_csv_rows([header])
+    chunks: list[str] = []
+    batch: list[list[str]] = []
+    batch_len = len(header_line)
+
+    for row in data_rows:
+        row_text = _serialize_csv_rows([row])
+        if batch and batch_len + len(row_text) > max_chars:
+            chunks.append(_serialize_csv_rows([header, *batch]))
+            batch = [row]
+            batch_len = len(header_line) + len(row_text)
+        else:
+            batch.append(row)
+            batch_len += len(row_text)
+    if batch:
+        chunks.append(_serialize_csv_rows([header, *batch]))
+    return chunks or [clean_text[:max_chars]]
 
 
 def _split_json_for_llm_chunks(raw_text: str, *, max_chars: int = LLM_CHUNK_MAX_CHARS) -> list[str]:
@@ -813,7 +936,14 @@ async def _parse_text_with_llm_fallback(
 
     from libs.text_utils import parse_llm_json
 
-    chunks = chunks_override if chunks_override is not None else _split_text_for_llm_chunks(raw_text, max_chars=LLM_CHUNK_MAX_CHARS)
+    if chunks_override is not None:
+        chunks = chunks_override
+        used_paragraph_fallback = False
+    else:
+        chunks, used_paragraph_fallback = _split_text_for_llm_chunks_with_meta(
+            raw_text,
+            max_chars=LLM_CHUNK_MAX_CHARS,
+        )
     total_chunks = len(chunks)
     if on_progress is not None:
         await on_progress(0, total_chunks, 0, 0)
@@ -838,11 +968,18 @@ async def _parse_text_with_llm_fallback(
             last_exc: Exception | None = None
             parsed_list: list[dict[str, Any]] | None = None
 
+            user_msg = _build_chunk_llm_message(
+                chunks,
+                idx,
+                used_paragraph_fallback=used_paragraph_fallback,
+                max_chars=LLM_CHUNK_MAX_CHARS,
+            )
+
             for attempt in range(max(1, LLM_CHUNK_MAX_ATTEMPTS)):
                 _check_cancel()
                 try:
                     raw, _ = await asyncio.wait_for(
-                        client.chat(_LLM_SPLIT_PROMPT, chunk, temperature=0.0),
+                        client.chat(_LLM_SPLIT_PROMPT, user_msg, temperature=0.0),
                         timeout=LLM_CHUNK_TIMEOUT_SECONDS,
                     )
                     parsed = parse_llm_json(raw) if isinstance(raw, str) else None
@@ -1329,6 +1466,34 @@ async def import_practice_problems(
             await on_progress(1, 1, len(raw_items), 0)
         detected_format = "image"
         parser_used = "vlm"
+    elif input_format == "xlsx":
+        detected_format = "xlsx"
+        if use_llm_parser and raw_text and raw_text.strip():
+            try:
+                raw_items = await _parse_text_with_llm_fallback(
+                    raw_text,
+                    warnings=warnings,
+                    on_progress=on_progress,
+                    is_cancelled=is_cancelled,
+                    raise_on_llm_unavailable=raise_on_llm_unavailable,
+                    chunks_override=_split_json_for_llm_chunks(raw_text, max_chars=LLM_CHUNK_MAX_CHARS),
+                    chunk_fallback_fn=_parse_xlsx_json_chunk_fallback,
+                )
+                parser_used = "llm"
+            except LLMUnavailableError as exc:
+                if raise_on_llm_unavailable and not getattr(exc, "is_mock_client", False):
+                    raise
+                warnings.append("llm_parser_unavailable_fallback_to_rules")
+                if items is not None and len(items) > 0:
+                    raw_items = list(items)
+                    parser_used = "xlsx"
+                else:
+                    raise ValidationError("Excel workbook contains no recognizable question rows.") from exc
+        elif items is not None and len(items) > 0:
+            raw_items = list(items)
+            parser_used = "xlsx"
+        else:
+            raise ValidationError("Excel workbook contains no recognizable question rows.")
     elif items is not None and len(items) > 0:
         raw_items = list(items)
         if input_format in {"xlsx", "apkg"}:
@@ -1362,8 +1527,27 @@ async def import_practice_problems(
                 raw_items = _parse_json_items(raw_text)
                 parser_used = "json"
         elif detected_format == "csv":
-            raw_items = _parse_csv_items(raw_text)
-            parser_used = "csv"
+            if use_llm_parser:
+                try:
+                    raw_items = await _parse_text_with_llm_fallback(
+                        raw_text,
+                        warnings=warnings,
+                        on_progress=on_progress,
+                        is_cancelled=is_cancelled,
+                        raise_on_llm_unavailable=raise_on_llm_unavailable,
+                        chunks_override=_split_csv_for_llm_chunks(raw_text, max_chars=LLM_CHUNK_MAX_CHARS),
+                        chunk_fallback_fn=_parse_csv_items,
+                    )
+                    parser_used = "llm"
+                except LLMUnavailableError as exc:
+                    if raise_on_llm_unavailable and not getattr(exc, "is_mock_client", False):
+                        raise
+                    warnings.append("llm_parser_unavailable_fallback_to_rules")
+                    raw_items = _parse_csv_items(raw_text)
+                    parser_used = "csv"
+            else:
+                raw_items = _parse_csv_items(raw_text)
+                parser_used = "csv"
         else:
             if use_llm_parser:
                 try:
