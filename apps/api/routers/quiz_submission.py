@@ -128,25 +128,8 @@ async def get_problem_detail(
     if problem is None:
         raise NotFoundError(resource="problem", resource_id=str(problem_id))
     await get_course_for_read_or_404(db, problem.course_id, user=user)
-
-    # 防泄题：若访客当前有进行中的模拟考且包含该题，隐藏答案与解析
-    in_active_exam = (
-        await db.execute(
-            select(QuizRoundItem.id)
-            .join(QuizRound, QuizRoundItem.round_id == QuizRound.id)
-            .where(
-                QuizRound.user_id == user.id,
-                QuizRound.kind == "exam",
-                QuizRound.status == "in_progress",
-                QuizRoundItem.problem_id == problem.id,
-            )
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    detail = ProblemDetailResponse.model_validate(problem)
-    if in_active_exam is not None:
-        return detail.model_copy(update={"correct_answer": None, "explanation": None})
-    return detail
+    # 访客模式考中防泄题由前端本地活跃考试状态控制，服务端不读取共享 QuizRound 表
+    return ProblemDetailResponse.model_validate(problem)
 
 
 @router.patch(
@@ -446,52 +429,9 @@ async def submit_answer(
         if spec.requires_reference_answer and not (problem.correct_answer or "").strip():
             raise ValidationError("This question has no reference answer and cannot be graded.")
 
-        # 考中防泄题：先收敛过期模拟考，再检查访客是否正在考包含此题的模拟考
-        from services.practice.exam_service import EXAM_GRACE_SECONDS
-
-        await expire_stale_rounds(
-            db,
-            user_id=user.id,
-            course_id=problem.course_id,
-            kind="exam",
-            grace_seconds=EXAM_GRACE_SECONDS,
-        )
-        in_active_exam = (
-            await db.execute(
-                select(QuizRoundItem.id)
-                .join(QuizRound, QuizRoundItem.round_id == QuizRound.id)
-                .where(
-                    QuizRound.user_id == user.id,
-                    QuizRound.kind == "exam",
-                    QuizRound.status == "in_progress",
-                    QuizRoundItem.problem_id == problem.id,
-                )
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        if in_active_exam is not None:
-            raise ConflictError(
-                "Cannot submit this problem in practice mode while an exam containing it is in progress."
-            )
-
+        # 访客无状态零写入判分：不查/不写服务端 QuizRound 与 PracticeResult，记录由浏览器本地持久化
         grade_outcome = await grade_problem_answer(problem, body.user_answer, allow_llm=False)
         final_explanation = (problem.explanation or "").strip() or None
-        db.add(
-            PracticeResult(
-                problem_id=problem.id,
-                user_id=user.id,
-                user_answer=body.user_answer,
-                is_correct=grade_outcome.is_correct,
-                result_score=grade_outcome.result_score,
-                quality_score=grade_outcome.quality_score,
-                judge_points=grade_outcome.judge_points,
-                judge_mode=grade_outcome.judge_mode,
-                ai_explanation=final_explanation,
-                difficulty_layer=problem.difficulty_layer,
-                answer_time_ms=body.answer_time_ms,
-            )
-        )
-        await db.commit()
         return AnswerResponse(
             is_correct=grade_outcome.is_correct,
             correct_answer=problem.correct_answer,

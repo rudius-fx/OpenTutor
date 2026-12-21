@@ -1019,11 +1019,13 @@ async def export_exam_paper_markdown(
     paper_id: uuid.UUID,
     include_answers: bool = False,
     paper: GeneratedAsset | None = None,
+    is_guest: bool = False,
 ) -> dict[str, Any]:
     """将试卷导出为 Markdown（纯试题版 / 含参考答案与解析版），考中禁止导出答案。
 
     ``user_id`` 始终代表当前操作者（用于防泄题查询当前操作者是否有进行中考试）；
     若外部已通过 ``get_exam_paper_for_read_or_404`` 校验并传入 ``paper``，则直接使用之。
+    访客模式（``is_guest=True``）跳过服务端 ``QuizRound`` 查询，由前端本地活跃考试状态控制防泄题。
     """
     asset = (
         paper
@@ -1031,7 +1033,7 @@ async def export_exam_paper_markdown(
         else await get_exam_paper_asset_or_404(db, user_id=user_id, paper_id=paper_id)
     )
 
-    if include_answers:
+    if include_answers and not is_guest:
         # D23 防泄题：检查当前用户是否存在基于该 paper_id 且进行中的模拟考
         active_round_ids = (
             await db.execute(
