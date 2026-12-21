@@ -31,7 +31,11 @@ from services.loom_mastery import extract_problem_concept_names
 from services.parser.quiz import generate_concept_questions
 from services.practice.exam_templates import get_exam_template_asset_or_404
 from services.practice.importer import import_practice_problems
-from services.practice.question_types import get_question_type_spec, list_question_type_specs
+from services.practice.question_types import (
+    get_question_type_spec,
+    list_question_type_specs,
+    normalize_question_type,
+)
 from services.practice.quiz_rounds import is_gradable_problem
 from services.practice.source_policy import (
     SOURCE_PRIORITY_ORDER,
@@ -157,7 +161,7 @@ async def serialize_exam_paper_detail(
                 previews.append(
                     {
                         "problem_id": p.id,
-                        "question_type": p.question_type,
+                        "question_type": normalize_question_type(p.question_type),
                         "question": p.question,
                         "difficulty_layer": p.difficulty_layer,
                         "source_priority": problem_source_priority(p.source, p.problem_metadata),
@@ -177,7 +181,7 @@ async def serialize_exam_paper_detail(
             {
                 "id": str(sec.get("id") or f"sec-{idx}"),
                 "title": str(sec.get("title") or f"Section {idx}"),
-                "question_type": str(sec.get("question_type") or "mc"),
+                "question_type": normalize_question_type(str(sec.get("question_type") or "mc")),
                 "points_per_question": pts,
                 "target_count": int(sec.get("target_count") or len(pids) or 1),
                 "gap_count": int(sec.get("gap_count") or 0),
@@ -446,9 +450,10 @@ def _match_section_candidates(
     if c_mode == "quotas" and not pool_canons:
         pool_canons = {concept_canon_by_id[cid] for cid in quota_ids if cid in concept_canon_by_id}
 
+    target_canon = normalize_question_type(qtype) if qtype else None
     matched: list[PracticeProblem] = []
     for p in all_problems:
-        if qtype and p.question_type != qtype:
+        if target_canon and normalize_question_type(p.question_type) != target_canon:
             continue
         prio = problem_source_priority(p.source, p.problem_metadata)
         if prio_filter is not None and prio not in prio_filter:
@@ -748,7 +753,7 @@ async def generate_papers_from_template(
                 {
                     "id": str(sec.get("id") or f"sec-{sec_idx + 1}"),
                     "title": str(sec.get("title") or f"Section {sec_idx + 1}"),
-                    "question_type": str(sec.get("question_type") or "mc"),
+                    "question_type": normalize_question_type(str(sec.get("question_type") or "mc")),
                     "points_per_question": pts,
                     "target_count": target_cnt,
                     "gap_count": max(0, target_cnt - len(picked)),
@@ -954,15 +959,19 @@ async def import_exam_paper(
         p = prob_by_id.get(pid)
         if p is None or not is_exam_paper_eligible_problem(p):
             continue
-        if p.question_type not in grouped:
-            grouped[p.question_type] = []
-            type_order.append(p.question_type)
-        grouped[p.question_type].append(p.id)
+        canon_qtype = normalize_question_type(p.question_type)
+        if canon_qtype not in grouped:
+            grouped[canon_qtype] = []
+            type_order.append(canon_qtype)
+        grouped[canon_qtype].append(p.id)
 
     if not type_order:
         raise ValidationError("No exam-eligible questions were found in the imported paper.")
 
-    custom_pts = section_points_by_type or {}
+    custom_pts: dict[str, float] = {}
+    for raw_k, raw_v in (section_points_by_type or {}).items():
+        custom_pts[raw_k] = raw_v
+        custom_pts.setdefault(normalize_question_type(raw_k), raw_v)
     sections: list[dict[str, Any]] = []
     for idx, qtype in enumerate(type_order, start=1):
         pids = grouped[qtype]

@@ -497,9 +497,10 @@ async def submit_answer(
         answer_time_ms=body.answer_time_ms,
     )
 
+    is_manual_grade = grade_outcome.judge_mode == "manual"
     error_category = None
     classification = None
-    if not is_correct and problem.correct_answer:
+    if not is_correct and not is_manual_grade and problem.correct_answer:
         try:
             from services.diagnosis.classifier import classify_error
             classification = await classify_error(
@@ -515,23 +516,28 @@ async def submit_answer(
             warnings.append("error_classification_failed")
 
     # v0.28.0 P2-1: 统一答题后副作用流水线（内部保证先只读判定 evidence_mode 再 db.add(pr)）
+    # v0.38.0: manual 模式仅保存作答历史，绝不写入错题本、扣减掌握度或触发错题派生
     from services.loom_mastery import extract_problem_concept_names
     from services.practice.attempt_effects import apply_problem_attempt_effects
 
     kp_list = extract_problem_concept_names(problem.knowledge_points)
-    wa, effect_warnings = await apply_problem_attempt_effects(
-        db,
-        user_id=user.id,
-        problem=problem,
-        user_answer=body.user_answer,
-        is_correct=is_correct,
-        practice_result=pr,
-        error_category=error_category,
-        error_detail=classification,
-        agent_name="quiz_router",
-        emit_analytics=True,
-    )
-    warnings.extend(effect_warnings)
+    wa = None
+    if is_manual_grade:
+        db.add(pr)
+    else:
+        wa, effect_warnings = await apply_problem_attempt_effects(
+            db,
+            user_id=user.id,
+            problem=problem,
+            user_answer=body.user_answer,
+            is_correct=is_correct,
+            practice_result=pr,
+            error_category=error_category,
+            error_detail=classification,
+            agent_name="quiz_router",
+            emit_analytics=True,
+        )
+        warnings.extend(effect_warnings)
 
     round_progress: QuizRoundProgressResponse | None = None
     if round_pair is not None:
@@ -579,7 +585,7 @@ async def submit_answer(
             logger.exception("Unexpected error during auto explanation generation for problem %s", problem.id)
             warnings.append("explanation_generation_failed")
 
-    if not is_correct and wa:
+    if not is_correct and not is_manual_grade and wa:
         background_tasks.add_task(_auto_derive_diagnostic, wa.id, user.id)
         # Auto-detect confusion pairs from accumulated wrong answers
         background_tasks.add_task(_auto_detect_confusion, problem.course_id, user.id)
@@ -592,7 +598,7 @@ async def submit_answer(
 
     # Check prerequisite gaps on wrong answers
     prerequisite_gaps = None
-    if not is_correct and kp_list:
+    if not is_correct and not is_manual_grade and kp_list:
         try:
             from services.loom_graph import check_prerequisite_gaps
             gaps = await check_prerequisite_gaps(

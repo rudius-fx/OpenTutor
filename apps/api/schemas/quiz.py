@@ -135,7 +135,11 @@ class ProblemResponse(BaseModel):
     @classmethod
     def populate_derived_fields(cls, value: Any) -> Any:
         if isinstance(value, dict):
+            from services.practice.question_types import normalize_question_type
+
             data = dict(value)
+            if data.get("question_type"):
+                data["question_type"] = normalize_question_type(str(data["question_type"]))
             source = data.get("source")
             metadata = data.get("problem_metadata")
             data.setdefault("source_category", problem_source_category(source))
@@ -155,13 +159,15 @@ class ProblemResponse(BaseModel):
 
         # ORM PracticeProblem 对象：只显式映射允许暴露的字段，绝不泄漏 explanation/correct_answer
         if hasattr(value, "id") and hasattr(value, "question"):
+            from services.practice.question_types import normalize_question_type
+
             source = getattr(value, "source", None)
             metadata = getattr(value, "problem_metadata", None)
             explanation = getattr(value, "explanation", None)
             base: dict[str, Any] = {
                 "id": value.id,
                 "content_node_id": getattr(value, "content_node_id", None),
-                "question_type": value.question_type,
+                "question_type": normalize_question_type(value.question_type),
                 "question": value.question,
                 "options": getattr(value, "options", None),
                 "order_index": getattr(value, "order_index", 0),

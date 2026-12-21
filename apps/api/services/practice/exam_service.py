@@ -44,7 +44,11 @@ from services.practice.exam_papers import (
     is_exam_paper_eligible_problem,
 )
 from services.practice.grading import grade_problem_answer
-from services.practice.question_types import get_question_type_spec
+from services.practice.question_types import (
+    expand_question_types_aliases,
+    get_question_type_spec,
+    normalize_question_type,
+)
 from services.practice.quiz_rounds import (
     DEFAULT_ROUND_TTL_DAYS,
     abandon_quiz_round,
@@ -179,7 +183,9 @@ async def _load_candidate_exam_problems(
     if question_types:
         qtypes = [qt.strip() for qt in question_types if qt and qt.strip()]
         if qtypes:
-            stmt = stmt.where(PracticeProblem.question_type.in_(qtypes))
+            expanded_qtypes = expand_question_types_aliases(qtypes)
+            if expanded_qtypes:
+                stmt = stmt.where(PracticeProblem.question_type.in_(expanded_qtypes))
 
     if difficulty_layers:
         stmt = stmt.where(PracticeProblem.difficulty_layer.in_(difficulty_layers))
@@ -356,7 +362,7 @@ async def _serialize_active_exam(
                 continue
             sid = str(sec.get("id") or f"sec-{s_idx}")
             stitle = str(sec.get("title") or f"Section {s_idx}")
-            sqtype = str(sec.get("question_type") or "mc")
+            sqtype = normalize_question_type(str(sec.get("question_type") or "mc"))
             spts = round(float(sec.get("points_per_question", 1.0) or 1.0), 2)
             kept_pids: list[uuid.UUID] = []
             for raw_pid in sec.get("problem_ids") or []:
@@ -393,7 +399,7 @@ async def _serialize_active_exam(
         {
             "problem_id": prob.id,
             "order_index": item.order_index,
-            "question_type": prob.question_type,
+            "question_type": normalize_question_type(prob.question_type),
             "question": prob.question,
             "options": prob.options if isinstance(prob.options, dict) else None,
             "difficulty_layer": prob.difficulty_layer,
@@ -460,6 +466,9 @@ async def _serialize_exam_report(
     raw_sections = meta_content.get("sections") if isinstance(meta_content.get("sections"), list) else []
     item_points_raw = meta_content.get("item_points") if isinstance(meta_content.get("item_points"), dict) else {}
     overrides_raw = meta_content.get("score_overrides") if isinstance(meta_content.get("score_overrides"), dict) else {}
+    manual_problem_ids = {
+        str(x) for x in (meta_content.get("manual_problem_ids") or []) if x
+    }
 
     sec_info_by_pid: dict[str, tuple[str, str, str, float]] = {}
     for s_idx, sec in enumerate(raw_sections, start=1):
@@ -467,7 +476,7 @@ async def _serialize_exam_report(
             continue
         sid = str(sec.get("id") or f"sec-{s_idx}")
         stitle = str(sec.get("title") or f"Section {s_idx}")
-        sqtype = str(sec.get("question_type") or "mc")
+        sqtype = normalize_question_type(str(sec.get("question_type") or "mc"))
         spts = round(float(sec.get("points_per_question", 1.0) or 1.0), 2)
         for raw_pid in sec.get("problem_ids") or []:
             sec_info_by_pid[str(raw_pid)] = (sid, stitle, sqtype, spts)
@@ -505,8 +514,15 @@ async def _serialize_exam_report(
             else (max_pts if is_ok else 0.0)
         )
         needs_manual = (
-            not get_question_type_spec(prob.question_type).supports_auto_grading
-            and not is_overridden
+            not is_overridden
+            and (
+                not get_question_type_spec(prob.question_type).supports_auto_grading
+                or pid_str in manual_problem_ids
+                or (
+                    normalize_question_type(prob.question_type) == "short_answer"
+                    and not (prob.correct_answer or "").strip()
+                )
+            )
         )
 
         total_points_acc += max_pts
@@ -533,11 +549,12 @@ async def _serialize_exam_report(
         kps = extract_problem_concept_names(prob.knowledge_points)
         diff_key = str(prob.difficulty_layer or 1)
 
-        by_type[prob.question_type][0] += 1
+        canon_qtype = normalize_question_type(prob.question_type)
+        by_type[canon_qtype][0] += 1
         by_diff[diff_key][0] += 1
         by_prio[prio][0] += 1
         if is_ok:
-            by_type[prob.question_type][1] += 1
+            by_type[canon_qtype][1] += 1
             by_diff[diff_key][1] += 1
             by_prio[prio][1] += 1
 
@@ -550,7 +567,7 @@ async def _serialize_exam_report(
             {
                 "problem_id": prob.id,
                 "order_index": item.order_index,
-                "question_type": prob.question_type,
+                "question_type": canon_qtype,
                 "question": prob.question,
                 "options": prob.options if isinstance(prob.options, dict) else None,
                 "difficulty_layer": prob.difficulty_layer,
@@ -650,7 +667,8 @@ async def preview_exam_pool(
         by_prio[prio] = by_prio.get(prio, 0) + 1
         dkey = str(prob.difficulty_layer or 1)
         by_diff[dkey] = by_diff.get(dkey, 0) + 1
-        by_type[prob.question_type] = by_type.get(prob.question_type, 0) + 1
+        canon_qtype = normalize_question_type(prob.question_type)
+        by_type[canon_qtype] = by_type.get(canon_qtype, 0) + 1
 
     return {
         "course_id": course_id,
@@ -927,8 +945,12 @@ async def submit_exam_round(
 
     from services.practice.attempt_effects import apply_problem_attempt_effects
 
+    manual_problem_ids: list[str] = []
     for item, prob in live_rows:
         user_ans, is_correct, _, outcome = graded_by_pid.get(prob.id, ("", False, [], None))
+        is_manual_grade = outcome is not None and outcome.judge_mode == "manual"
+        if is_manual_grade:
+            manual_problem_ids.append(str(prob.id))
         item.user_answer = user_ans
         item.is_correct = is_correct
         item.answered_at = now_utc
@@ -946,8 +968,8 @@ async def submit_exam_round(
             difficulty_layer=prob.difficulty_layer,
         )
 
-        # 访客模式隔离：仅写入自身 QuizRound/PracticeResult，绝不修改共享题库或错题/FSRS/概念掌握度
-        if is_guest:
+        # 访客模式隔离 & manual 模式防污染：仅写入作答记录，绝不修改共享题库或错题/FSRS/概念掌握度
+        if is_guest or is_manual_grade:
             db.add(pr)
             continue
 
@@ -966,6 +988,37 @@ async def submit_exam_round(
         for warning in effect_warnings:
             if warning not in all_warnings:
                 all_warnings.append(warning)
+
+    if manual_problem_ids:
+        meta_asset = await _load_single_round_meta(db, user_id=round_obj.user_id, round_id=round_obj.id)
+        if meta_asset is None:
+            item_pts = {str(it.problem_id): 1.0 for it, _ in live_rows}
+            meta_asset = GeneratedAsset(
+                id=uuid.uuid4(),
+                user_id=round_obj.user_id,
+                course_id=round_obj.course_id,
+                asset_type=ASSET_TYPE_EXAM_ROUND_META,
+                title="Mock Exam",
+                content={
+                    "paper_id": None,
+                    "paper_title": None,
+                    "total_points": float(len(live_rows)),
+                    "sections": [],
+                    "item_points": item_pts,
+                    "score_overrides": {},
+                    "manual_problem_ids": manual_problem_ids,
+                },
+                metadata_={},
+                batch_id=round_obj.id,
+                version=1,
+                is_archived=False,
+            )
+            db.add(meta_asset)
+        else:
+            existing_content = dict(meta_asset.content) if isinstance(meta_asset.content, dict) else {}
+            existing_content["manual_problem_ids"] = manual_problem_ids
+            meta_asset.content = existing_content
+            meta_asset.version = int(meta_asset.version or 1) + 1
 
     await db.flush()
     return await _serialize_exam_report(db, round_obj, warnings=all_warnings)
@@ -1417,7 +1470,7 @@ async def grade_guest_exam_from_paper(
     for sec in snapshot_sections:
         sid = str(sec["id"])
         stitle = str(sec["title"])
-        sqtype = str(sec["question_type"])
+        sqtype = normalize_question_type(str(sec["question_type"]))
         spts = round(float(sec["points_per_question"]), 2)
         for pid_str in sec["problem_ids"]:
             sec_info_by_pid[pid_str] = (sid, stitle, sqtype, spts)
@@ -1459,6 +1512,8 @@ async def grade_guest_exam_from_paper(
         else:
             outcome = await grade_problem_answer(prob, raw_ans, allow_llm=False)
             is_ok = outcome.is_correct
+            if outcome.judge_mode == "manual":
+                needs_manual = True
             for w in outcome.warnings:
                 if w not in all_warnings:
                     all_warnings.append(w)
@@ -1495,11 +1550,12 @@ async def grade_guest_exam_from_paper(
         kps = extract_problem_concept_names(prob.knowledge_points)
         diff_key = str(prob.difficulty_layer or 1)
 
-        by_type[prob.question_type][0] += 1
+        canon_qtype = normalize_question_type(prob.question_type)
+        by_type[canon_qtype][0] += 1
         by_diff[diff_key][0] += 1
         by_prio[prio][0] += 1
         if is_ok:
-            by_type[prob.question_type][1] += 1
+            by_type[canon_qtype][1] += 1
             by_diff[diff_key][1] += 1
             by_prio[prio][1] += 1
 
@@ -1512,7 +1568,7 @@ async def grade_guest_exam_from_paper(
             {
                 "problem_id": prob.id,
                 "order_index": idx,
-                "question_type": prob.question_type,
+                "question_type": canon_qtype,
                 "question": prob.question,
                 "options": prob.options if isinstance(prob.options, dict) else None,
                 "difficulty_layer": prob.difficulty_layer,
