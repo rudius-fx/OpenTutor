@@ -83,17 +83,46 @@ def extract_docx_text_from_bytes(
         raise ValidationError("python-docx is not installed on the server.") from exc
 
     doc = Document(io.BytesIO(data))
+    return "\n".join(_docx_block_lines(doc.element.body, doc))
+
+
+def _docx_block_lines(parent_elm, parent_obj) -> list[str]:
+    """按文档原始顺序提取段落与表格文本（表格不再被甩到文末）。
+
+    - 题库类 Word 常把选项代码、输入输出样例、提交代码放在表格单元格内，
+      必须与前后段落按原顺序交错，否则题干/选项/答案会彻底脱节；
+    - 合并单元格按底层 ``w:tc`` 去重；单元格内嵌套表格递归展开；
+    - 单行多列的数据表仍以 `` | `` 连接，含多行内容的单元格逐行输出。
+    """
+    from docx.oxml.ns import qn  # type: ignore[import-untyped]
+    from docx.table import Table  # type: ignore[import-untyped]
+    from docx.text.paragraph import Paragraph  # type: ignore[import-untyped]
+
     lines: list[str] = []
-    for para in doc.paragraphs:
-        text = para.text.strip()
-        if text:
-            lines.append(text)
-    for table in doc.tables:
-        for row in table.rows:
-            cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
-            if cells:
-                lines.append(" | ".join(cells))
-    return "\n".join(lines)
+    for child in parent_elm.iterchildren():
+        if child.tag == qn("w:p"):
+            text = Paragraph(child, parent_obj).text.strip()
+            if text:
+                lines.append(text)
+        elif child.tag == qn("w:tbl"):
+            table = Table(child, parent_obj)
+            for row in table.rows:
+                seen_cells: list[object] = []
+                cell_texts: list[str] = []
+                for cell in row.cells:
+                    if any(cell._tc is s for s in seen_cells):
+                        continue
+                    seen_cells.append(cell._tc)
+                    cell_lines = _docx_block_lines(cell._tc, cell)
+                    if cell_lines:
+                        cell_texts.append("\n".join(cell_lines))
+                if not cell_texts:
+                    continue
+                if len(cell_texts) > 1 and all("\n" not in c for c in cell_texts):
+                    lines.append(" | ".join(cell_texts))
+                else:
+                    lines.extend(cell_texts)
+    return lines
 
 
 def extract_pdf_text_from_bytes(
