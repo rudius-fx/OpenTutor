@@ -1279,23 +1279,42 @@ async def import_practice_problems(
     # 读取同课程未归档题目去重键集合及既有 ID 映射（用于整卷导入找回重复题并保持原卷题序）
     existing_keys: set[str] = set()
     existing_by_key: dict[str, uuid.UUID] = {}
+    existing_similarity_ids: list[uuid.UUID] = []
+    existing_similarity_candidates: list[Any] = []
     if skip_duplicates:
+        from services.practice.question_similarity import DedupeCandidate
+
         existing_rows = (
             await db.execute(
-                select(PracticeProblem.id, PracticeProblem.question).where(
+                select(
+                    PracticeProblem.id,
+                    PracticeProblem.question_type,
+                    PracticeProblem.question,
+                    PracticeProblem.options,
+                    PracticeProblem.correct_answer,
+                ).where(
                     PracticeProblem.course_id == course_id,
                     PracticeProblem.is_archived.is_(False),
                     PracticeProblem.is_diagnostic.is_(False),
                 )
             )
         ).all()
-        for pid, q_text in existing_rows:
+        for pid, q_type, q_text, q_options, q_answer in existing_rows:
             if not q_text:
                 continue
             k = _build_safe_dedupe_key(q_text)
             if k:
                 existing_keys.add(k)
                 existing_by_key.setdefault(k, pid)
+            existing_similarity_ids.append(pid)
+            existing_similarity_candidates.append(
+                DedupeCandidate.build(
+                    question_type=q_type,
+                    question=q_text,
+                    options=q_options,
+                    correct_answer=q_answer,
+                )
+            )
 
     # 校验单条自定义 content_node_id 归属本课程
     valid_node_ids: set[uuid.UUID] | None = None
@@ -1319,6 +1338,7 @@ async def import_practice_problems(
     failures: list[ImportParseFailure] = []
     skipped_duplicates = 0
     seen_batch_keys: set[str] = set()
+    accepted_similarity_candidates: list[Any] = []
 
     effective_default_node_id = content_node_id if assignment_mode == "fixed" else None
     allow_missing_answer = bool(auto_complete_solutions or allow_missing_answer_override)
@@ -1365,6 +1385,31 @@ async def import_practice_problems(
             elif norm.dedupe_key in seen_batch_keys:
                 ordered_slots.append(("new", norm.dedupe_key))
             continue
+        if skip_duplicates:
+            # 相似度兜底：LLM 重解析同一文件时会把题干改出一两个字（“2分”、全角空格、
+            # 模板句…），精确去重键对不上。见 services/practice/question_similarity.py。
+            from services.practice.question_similarity import (
+                DedupeCandidate,
+                find_similar_index,
+            )
+
+            candidate = DedupeCandidate.build(
+                question_type=norm.question_type,
+                question=norm.question,
+                options=norm.options,
+                correct_answer=norm.correct_answer,
+            )
+            similar_existing = find_similar_index(candidate, existing_similarity_candidates)
+            if similar_existing is not None:
+                skipped_duplicates += 1
+                ordered_slots.append(("existing", existing_similarity_ids[similar_existing]))
+                continue
+            similar_batch = find_similar_index(candidate, accepted_similarity_candidates)
+            if similar_batch is not None:
+                skipped_duplicates += 1
+                ordered_slots.append(("new", accepted[similar_batch].dedupe_key))
+                continue
+            accepted_similarity_candidates.append(candidate)
         seen_batch_keys.add(norm.dedupe_key)
         accepted.append(norm)
         ordered_slots.append(("new", norm.dedupe_key))
