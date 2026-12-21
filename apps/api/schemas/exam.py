@@ -132,6 +132,15 @@ class ExamSubmitRequest(BaseModel):
     answers: list[ExamAnswerItem] = Field(default_factory=list)
 
 
+class GuestExamGradeRequest(BaseModel):
+    """访客无状态整卷判分请求（服务端零写入）。"""
+
+    round_id: uuid.UUID | None = None
+    started_at: datetime | None = None
+    duration_minutes: int | None = Field(default=None, ge=1, le=600)
+    answers: list[ExamAnswerItem] = Field(default_factory=list)
+
+
 class ExamReportBreakdownItem(BaseModel):
     """成绩单分项统计。"""
 
@@ -164,6 +173,7 @@ class ExamReportItem(BaseModel):
     source_priority: SourcePriority
     source_label: str | None = None
     knowledge_points: list[str] = Field(default_factory=list)
+    section_id: str | None = None
     section_title: str | None = None
     max_points: float = 1.0
     earned_points: float = 0.0

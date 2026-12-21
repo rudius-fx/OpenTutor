@@ -15,6 +15,7 @@ import {
   type SourcePriority,
 } from "@/lib/api";
 import { useT } from "@/lib/i18n-context";
+import { filterAndOrderGuestPracticeItems } from "@/lib/guest-local-store";
 import {
   getQuestionTypeConfig,
   getQuestionTypeLabel,
@@ -185,6 +186,8 @@ export function BankPracticeSetupDialog({
   ]);
 
   const payloadKey = useMemo(() => JSON.stringify(requestPayload), [requestPayload]);
+  const needsGuestLocalFiltering =
+    isGuest && (attemptStatus !== "all" || order === "lowest_accuracy");
 
   // 防抖 250ms 实时预览命中题数，并用递增 requestIdRef 防止旧响应覆盖新状态
   useEffect(() => {
@@ -193,14 +196,38 @@ export function BankPracticeSetupDialog({
     const timer = setTimeout(() => {
       setPreviewLoading(true);
       const parsed = JSON.parse(payloadKey) as BankPracticeSetRequest;
-      buildQuestionBankPracticeSet(courseId, { ...parsed, preview_only: true })
+      const previewReq: BankPracticeSetRequest = needsGuestLocalFiltering
+        ? {
+            ...parsed,
+            attempt_status: "all",
+            order: "default",
+            limit: 200,
+            preview_only: false,
+          }
+        : { ...parsed, preview_only: true };
+
+      buildQuestionBankPracticeSet(courseId, previewReq)
         .then((res) => {
           if (reqId !== requestIdRef.current) return;
-          setPreview({
-            totalMatched: res.total_matched,
-            selectedCount: res.selected_count,
-            excludedUngradable: res.excluded_ungradable_count,
-          });
+          if (needsGuestLocalFiltering) {
+            const localRes = filterAndOrderGuestPracticeItems(courseId, res.items, {
+              attemptStatus: parsed.attempt_status ?? "all",
+              accuracyThreshold: parsed.accuracy_threshold ?? 0.6,
+              order: parsed.order ?? "default",
+              limit: parsed.limit ?? 20,
+            });
+            setPreview({
+              totalMatched: localRes.totalMatched,
+              selectedCount: localRes.items.length,
+              excludedUngradable: res.excluded_ungradable_count,
+            });
+          } else {
+            setPreview({
+              totalMatched: res.total_matched,
+              selectedCount: res.selected_count,
+              excludedUngradable: res.excluded_ungradable_count,
+            });
+          }
         })
         .catch(() => {
           if (reqId !== requestIdRef.current) return;
@@ -214,7 +241,7 @@ export function BankPracticeSetupDialog({
     return () => {
       clearTimeout(timer);
     };
-  }, [open, courseId, payloadKey]);
+  }, [open, courseId, payloadKey, needsGuestLocalFiltering]);
 
   if (!open) return null;
 
@@ -237,15 +264,33 @@ export function BankPracticeSetupDialog({
     if (starting) return;
     setStarting(true);
     try {
-      const res = await buildQuestionBankPracticeSet(courseId, {
-        ...requestPayload,
-        preview_only: false,
-      });
-      if (res.items.length === 0) {
+      const startReq: BankPracticeSetRequest = needsGuestLocalFiltering
+        ? {
+            ...requestPayload,
+            attempt_status: "all",
+            order: "default",
+            limit: 200,
+            preview_only: false,
+          }
+        : {
+            ...requestPayload,
+            preview_only: false,
+          };
+      const res = await buildQuestionBankPracticeSet(courseId, startReq);
+      const pickedItems = needsGuestLocalFiltering
+        ? filterAndOrderGuestPracticeItems(courseId, res.items, {
+            attemptStatus: requestPayload.attempt_status ?? "all",
+            accuracyThreshold: requestPayload.accuracy_threshold ?? 0.6,
+            order: requestPayload.order ?? "default",
+            limit: requestPayload.limit ?? 20,
+          }).items
+        : res.items;
+
+      if (pickedItems.length === 0) {
         toast.info(t("bank.practice.emptyMatched"));
         return;
       }
-      onStartPractice(res.items);
+      onStartPractice(pickedItems);
       onClose();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("bank.practice.startFailed"));

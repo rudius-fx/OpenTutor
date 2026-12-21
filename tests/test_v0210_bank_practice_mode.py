@@ -433,7 +433,7 @@ async def test_guest_bank_practice_zero_llm_isolation_and_anti_leak(api, monkeyp
     )
     assert r_sub_staging.status_code == 200
 
-    # 验证零污染：WrongAnswer/LearningProgress/ConceptMastery 全为 0，p5 仍为 staging，PracticeResult 归属 guest
+    # 验证服务端零写入与零污染：WrongAnswer/LearningProgress/ConceptMastery/PracticeResult 全为 0，p5 仍为 staging
     async with api.factory() as session:
         assert (await session.execute(select(func.count()).select_from(WrongAnswer))).scalar_one() == 0
         assert (await session.execute(select(func.count()).select_from(LearningProgress))).scalar_one() == 0
@@ -443,7 +443,7 @@ async def test_guest_bank_practice_zero_llm_isolation_and_anti_leak(api, monkeyp
                 select(func.count()).select_from(PracticeResult).where(PracticeResult.user_id == guest_id)
             )
         ).scalar_one()
-        assert guest_pr == 3
+        assert guest_pr == 0
         p5_row = (await session.execute(select(PracticeProblem).where(PracticeProblem.id == s.p5.id))).scalar_one()
         assert p5_row.problem_metadata.get("bank_status") == "staging"
 
@@ -477,7 +477,7 @@ async def test_guest_bank_practice_zero_llm_isolation_and_anti_leak(api, monkeyp
         )
     ).status_code == 422
 
-    # 5. 考中防泄题：访客存在进行中模拟考包含 p2 时，submit 返回 409
+    # 5. 历史遗留脏数据隔离：即使旧库残留 guest 的 QuizRound 与 PracticeResult，无状态提交与题库列表/概览也不受污染
     async with api.factory() as session:
         now = datetime.now(timezone.utc)
         exam_round = QuizRound(
@@ -499,11 +499,27 @@ async def test_guest_bank_practice_zero_llm_isolation_and_anti_leak(api, monkeyp
                 order_index=0,
             )
         )
+        session.add(
+            PracticeResult(
+                problem_id=s.p1.id,
+                user_id=guest_id,
+                user_answer="A",
+                is_correct=True,
+            )
+        )
         await session.commit()
 
-    r_leak = await api.client.post(
+    r_stateless = await api.client.post(
         "/api/quiz/submit",
         json={"problem_id": str(s.p2.id), "user_answer": "True"},
         headers=guest_headers,
     )
-    assert r_leak.status_code == 409
+    assert r_stateless.status_code == 200
+    assert r_stateless.json()["is_correct"] is True
+
+    # 题库列表对访客必须忽略旧库 PracticeResult，返回 total_attempts == 0
+    r_bank = await api.client.get(f"/api/question-bank/{s.course.id}", headers=guest_headers)
+    assert r_bank.status_code == 200
+    p1_item = next(it for it in r_bank.json()["items"] if it["id"] == str(s.p1.id))
+    assert p1_item["total_attempts"] == 0
+    assert p1_item["accuracy"] is None

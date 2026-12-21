@@ -8,6 +8,11 @@ import { Button } from "@/components/ui/button";
 import { useAuthRole } from "@/hooks/use-auth-role";
 import { useT, useTF } from "@/lib/i18n-context";
 import {
+  getGuestActiveExam,
+  getGuestExamReport,
+  listGuestExamHistory,
+} from "@/lib/guest-local-store";
+import {
   getActiveExam,
   getExamReport,
   listCourseConcepts,
@@ -59,8 +64,8 @@ export default function CourseExamPage() {
       try {
         const [courses, act, hist, tpls, pprs, cRes, lRes] = await Promise.all([
           listCourseOverview(),
-          getActiveExam(cid),
-          listExamHistory(cid, 20),
+          isGuest ? Promise.resolve(getGuestActiveExam(cid)) : getActiveExam(cid),
+          isGuest ? Promise.resolve(listGuestExamHistory(cid)) : listExamHistory(cid, 20),
           isGuest ? Promise.resolve([] as ExamTemplate[]) : listExamTemplates(cid).catch(() => [] as ExamTemplate[]),
           listExamPapers(cid).catch(() => [] as ExamPaperSummary[]),
           listCourseConcepts(cid).catch(() => ({ concepts: [] as CourseConceptItem[] })),
@@ -88,8 +93,8 @@ export default function CourseExamPage() {
     let active = true;
     void Promise.all([
       listCourseOverview(),
-      getActiveExam(courseId),
-      listExamHistory(courseId, 20),
+      isGuest ? Promise.resolve(getGuestActiveExam(courseId)) : getActiveExam(courseId),
+      isGuest ? Promise.resolve(listGuestExamHistory(courseId)) : listExamHistory(courseId, 20),
       isGuest ? Promise.resolve([] as ExamTemplate[]) : listExamTemplates(courseId).catch(() => [] as ExamTemplate[]),
       listExamPapers(courseId).catch(() => [] as ExamPaperSummary[]),
       listCourseConcepts(courseId).catch(() => ({ concepts: [] as CourseConceptItem[] })),
@@ -119,6 +124,15 @@ export default function CourseExamPage() {
 
   const handleOpenHistoryReport = async (roundId: string) => {
     try {
+      if (isGuest) {
+        const rep = getGuestExamReport(courseId, roundId);
+        if (!rep) {
+          setError(t("exam.loadFailed"));
+          return;
+        }
+        setSelectedReport(rep);
+        return;
+      }
       const rep = await getExamReport(roundId);
       setSelectedReport(rep);
     } catch (err) {
@@ -145,7 +159,13 @@ export default function CourseExamPage() {
         ) : selectedReport ? (
           <ExamReportView
             report={selectedReport}
-            onReportUpdated={setSelectedReport}
+            isGuest={isGuest}
+            onReportUpdated={(next) => {
+              setSelectedReport(next);
+              if (isGuest) {
+                setHistory(listGuestExamHistory(courseId));
+              }
+            }}
             onBack={() => {
               setSelectedReport(null);
               void refreshAll(courseId);
@@ -154,18 +174,32 @@ export default function CourseExamPage() {
         ) : activeExam ? (
           <ExamSession
             exam={activeExam}
+            isGuest={isGuest}
             onSubmitted={(rep) => {
               setActiveExam(null);
               setSelectedReport(rep);
-              void listExamHistory(courseId, 20).then(setHistory).catch(() => {});
+              if (isGuest) {
+                setHistory(listGuestExamHistory(courseId));
+              } else {
+                void listExamHistory(courseId, 20).then(setHistory).catch(() => {});
+              }
             }}
             onAbandoned={() => {
               setActiveExam(null);
-              void listExamHistory(courseId, 20).then(setHistory).catch(() => {});
+              if (isGuest) {
+                setHistory(listGuestExamHistory(courseId));
+              } else {
+                void listExamHistory(courseId, 20).then(setHistory).catch(() => {});
+              }
             }}
           />
         ) : (
           <>
+            {isGuest && (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-3.5 py-2 text-xs text-muted-foreground">
+                {t("exam.guestLocalNotice")}
+              </div>
+            )}
             {/* 四标签切换栏：访客模式仅保留试卷库与往次记录 */}
             <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-border/60 bg-muted/30 p-1.5">
               {(

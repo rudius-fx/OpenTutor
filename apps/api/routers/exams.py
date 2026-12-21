@@ -25,6 +25,7 @@ from schemas.exam import (
     ExamRoundActiveResponse,
     ExamStartRequest,
     ExamSubmitRequest,
+    GuestExamGradeRequest,
 )
 from schemas.exam_paper import (
     ExamPaperCreateRequest,
@@ -61,6 +62,7 @@ from services.practice.exam_service import (
     abandon_exam_round,
     get_active_exam_round,
     get_exam_report,
+    grade_guest_exam_from_paper,
     list_exam_history,
     override_exam_round_scores,
     preview_exam_pool,
@@ -211,6 +213,7 @@ async def start_from_paper(
     db: AsyncSession = Depends(get_db),
 ):
     req = body or ExamStartFromPaperRequest()
+    guest = is_guest_user(user)
     paper, _ = await get_exam_paper_for_read_or_404(db, paper_id=paper_id, user=user)
     detail = await start_exam_from_paper(
         db,
@@ -219,9 +222,34 @@ async def start_from_paper(
         replace_active_exam=req.replace_active_exam,
         duration_minutes=req.duration_minutes,
         paper=paper,
+        is_guest=guest,
     )
-    await db.commit()
+    if not guest:
+        await db.commit()
     return ExamRoundActiveResponse(**detail)
+
+
+@router.post(
+    "/papers/{paper_id}/grade-guest",
+    response_model=ExamReportResponse,
+    summary="Statelessly grade a guest mock exam without writing to the database",
+)
+async def grade_guest_paper(
+    paper_id: uuid.UUID,
+    body: GuestExamGradeRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    paper, _ = await get_exam_paper_for_read_or_404(db, paper_id=paper_id, user=user)
+    report = await grade_guest_exam_from_paper(
+        db,
+        paper=paper,
+        answers=[item.model_dump() for item in body.answers],
+        round_id=body.round_id,
+        started_at=body.started_at,
+        duration_minutes=body.duration_minutes,
+    )
+    return ExamReportResponse(**report)
 
 
 @router.get(
@@ -242,6 +270,7 @@ async def export_paper_markdown(
         paper_id=paper_id,
         include_answers=include_answers,
         paper=paper,
+        is_guest=is_guest_user(user),
     )
     return ExamPaperExportResponse(**out)
 
@@ -586,6 +615,8 @@ async def fetch_active_exam(
     db: AsyncSession = Depends(get_db),
 ):
     await get_course_for_read_or_404(db, course_id, user=user)
+    if is_guest_user(user):
+        return None
     detail, mutated = await get_active_exam_round(db, user_id=user.id, course_id=course_id)
     if mutated:
         await db.commit()
@@ -604,5 +635,7 @@ async def fetch_exam_history(
     db: AsyncSession = Depends(get_db),
 ):
     await get_course_for_read_or_404(db, course_id, user=user)
+    if is_guest_user(user):
+        return []
     items = await list_exam_history(db, user_id=user.id, course_id=course_id, limit=limit)
     return [ExamHistoryItem(**item) for item in items]

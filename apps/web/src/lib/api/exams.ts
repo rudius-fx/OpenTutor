@@ -100,6 +100,7 @@ export interface ExamReportItem {
   source_priority: SourcePriority;
   source_label?: string | null;
   knowledge_points: string[];
+  section_id?: string | null;
   section_title?: string | null;
   max_points?: number;
   earned_points?: number;
@@ -206,6 +207,23 @@ export async function abandonExam(
 ): Promise<{ id: string; status: string }> {
   return request(`/exams/rounds/${roundId}/abandon`, {
     method: "POST",
+  });
+}
+
+export interface GuestExamGradePayload {
+  round_id?: string | null;
+  started_at?: string | null;
+  duration_minutes?: number | null;
+  answers: ExamAnswerInput[];
+}
+
+export async function gradeGuestExamPaper(
+  paperId: string,
+  payload: GuestExamGradePayload,
+): Promise<ExamReport> {
+  return request(`/exams/papers/${paperId}/grade-guest`, {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }
 

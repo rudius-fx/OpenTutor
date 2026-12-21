@@ -188,6 +188,7 @@ async def list_question_bank(
     sort_by: str = "question_type",
     limit: int = 50,
     offset: int = 0,
+    is_guest: bool = False,
 ) -> dict[str, Any]:
     """查询课程独立题库（含组合筛选、单条 GROUP BY 作答统计、D23 零泄露）。"""
     stmt = select(PracticeProblem).where(
@@ -210,7 +211,11 @@ async def list_question_bank(
     problems = list((await db.execute(stmt)).scalars().all())
     problem_ids = [p.id for p in problems]
 
-    stats_by_pid = await _load_user_problem_stats(db, user_id=user_id, problem_ids=problem_ids)
+    stats_by_pid = (
+        {}
+        if is_guest
+        else await _load_user_problem_stats(db, user_id=user_id, problem_ids=problem_ids)
+    )
     known_canonicals = await _load_course_concept_canonicals(db, course_id)
 
     chapter_rows = (
@@ -298,6 +303,7 @@ async def get_question_bank_summary(
     *,
     user_id: uuid.UUID,
     course: Course,
+    is_guest: bool = False,
 ) -> dict[str, Any]:
     """返回课程题库概览统计与当前课程 D16 难度结构配置。"""
     problems = list(
@@ -311,8 +317,12 @@ async def get_question_bank_summary(
             )
         ).scalars().all()
     )
-    stats_by_pid = await _load_user_problem_stats(
-        db, user_id=user_id, problem_ids=[p.id for p in problems]
+    stats_by_pid = (
+        {}
+        if is_guest
+        else await _load_user_problem_stats(
+            db, user_id=user_id, problem_ids=[p.id for p in problems]
+        )
     )
     known_canonicals = await _load_course_concept_canonicals(db, course.id)
 
@@ -672,7 +682,11 @@ async def build_question_bank_practice_set(
     problems = list((await db.execute(stmt)).scalars().all())
     all_pids = [p.id for p in problems]
 
-    stats_by_pid = await _load_user_problem_stats(db, user_id=user_id, problem_ids=all_pids)
+    stats_by_pid = (
+        {}
+        if is_guest
+        else await _load_user_problem_stats(db, user_id=user_id, problem_ids=all_pids)
+    )
     known_canonicals = await _load_course_concept_canonicals(db, course_id)
 
     chapter_rows = (

@@ -21,6 +21,7 @@ import {
   type QuestionBankItem,
 } from "@/lib/api";
 import { useT } from "@/lib/i18n-context";
+import { recordGuestPracticeAttempt } from "@/lib/guest-local-store";
 import { getQuestionTypeConfig, getQuestionTypeLabel } from "@/lib/question-types";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { LocalCodingToolbar } from "@/components/sections/practice/local-coding-toolbar";
@@ -29,6 +30,7 @@ import { QuizResult } from "@/components/sections/practice/quiz-result";
 import { useProblemActions } from "@/components/sections/practice/use-problem-actions";
 
 interface BankPracticeRunnerProps {
+  courseId?: string;
   items: QuestionBankItem[];
   isGuest?: boolean;
   aiActionsEnabled?: boolean;
@@ -37,6 +39,7 @@ interface BankPracticeRunnerProps {
 }
 
 export function BankPracticeRunner({
+  courseId,
   items: initialItems,
   isGuest = false,
   aiActionsEnabled = true,
@@ -139,6 +142,17 @@ export function BankPracticeRunner({
           : await submitAnswer(submittedProblemId, cleaned, elapsed);
         setAnswersById((prev) => ({ ...prev, [submittedProblemId]: cleaned }));
         setResultsById((prev) => ({ ...prev, [submittedProblemId]: res }));
+        if (isGuest) {
+          const effectiveCourseId = courseId || currentItem.course_id;
+          if (effectiveCourseId) {
+            recordGuestPracticeAttempt(
+              effectiveCourseId,
+              submittedProblemId,
+              cleaned,
+              res.is_correct,
+            );
+          }
+        }
         return true;
       } catch (err) {
         setSubmitError(err instanceof Error ? err.message : t("quiz.submitFailed"));
@@ -147,7 +161,7 @@ export function BankPracticeRunner({
         setSubmitting(false);
       }
     },
-    [currentItem, isGuest, resultsById, submitting, t],
+    [courseId, currentItem, isGuest, resultsById, submitting, t],
   );
 
   const handleSrsAction = useCallback(

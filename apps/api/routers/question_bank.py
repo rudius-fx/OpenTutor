@@ -100,7 +100,9 @@ async def question_bank_summary(
     db: AsyncSession = Depends(get_db),
 ):
     course = await get_course_for_read_or_404(db, course_id, user=user)
-    return await get_question_bank_summary(db, user_id=user.id, course=course)
+    return await get_question_bank_summary(
+        db, user_id=user.id, course=course, is_guest=is_guest_user(user)
+    )
 
 
 @router.get(
@@ -149,6 +151,7 @@ async def question_bank_list(
         sort_by=sort_by,
         limit=limit,
         offset=offset,
+        is_guest=is_guest_user(user),
     )
 
 
