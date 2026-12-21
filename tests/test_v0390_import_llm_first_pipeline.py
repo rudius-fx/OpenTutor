@@ -794,3 +794,46 @@ def test_chinese_numeral_top_level_headings_collected_without_false_positives():
     titles = [c.title for c in chapters]
     assert titles == ["一、物理层计算题", "二、数据链路层计算题"]
     assert ca_mod.normalize_chapter_key("一、物理层计算题") == "物理层计算题"
+
+
+def test_coding_section_divider_and_preserve_inline_problem_md_headings():
+    doc = "\n".join(
+        [
+            "# 封面大标题",
+            "二、多选题（共40题）",
+            "1. 多选题干\nA. 1\nB. 2",
+            "三、编程题（共34题，含提交代码）",
+            "15. 构造方法与初始化块",
+            "## 1.定义一个Person类",
+            "属性：String name",
+            "## 2.main方法",
+            "创建对象并打印。",
+            "## 技巧点拨",
+        ]
+    )
+    headings = ca_mod.collect_raw_headings(doc)
+    assert "三、编程题（共34题，含提交代码）" in headings
+    assert ca_mod.is_question_type_group_heading("三、编程题（共34题，含提交代码）") is True
+    assert ca_mod.detect_section_question_type("三、编程题（共34题，含提交代码）") == "coding"
+
+    hmap = ca_mod.HeadingClassification(
+        exact_decisions={
+            "封面大标题": ca_mod.HeadingDecision(kind="ignore"),
+            "二、多选题（共40题）": ca_mod.HeadingDecision(kind="section_type", section_type="select_all"),
+            "三、编程题（共34题，含提交代码）": ca_mod.HeadingDecision(kind="section_type", section_type="coding"),
+            "1.定义一个Person类": ca_mod.HeadingDecision(kind="ignore"),
+            "2.main方法": ca_mod.HeadingDecision(kind="ignore"),
+            "技巧点拨": ca_mod.HeadingDecision(kind="ignore"),
+        },
+        cleaned_decisions={},
+        chapter_by_norm_key={},
+    )
+    spans = ca_mod.extract_section_spans(doc, heading_map=hmap)
+    assert [sp.section_type for sp in spans] == ["select_all", "coding"]
+    coding_span = spans[1].text
+    # 题面内嵌分步小标题必须完整保留
+    assert "## 1.定义一个Person类" in coding_span
+    assert "## 2.main方法" in coding_span
+    # 装饰栏与卷首封面标题仍被丢弃
+    assert "技巧点拨" not in coding_span
+    assert "封面大标题" not in spans[0].text
