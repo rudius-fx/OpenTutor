@@ -2,7 +2,7 @@
 
 import { Eye, FolderSync, ListChecks, Pencil, RefreshCw, Sparkles, Trash2, Upload } from "lucide-react";
 import { useT } from "@/lib/i18n-context";
-import { getQuestionTypeConfig } from "@/lib/question-types";
+import { getQuestionTypeConfig, normalizeQuestionType } from "@/lib/question-types";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -568,65 +568,65 @@ export function QuizView({
           onMultiSubmit={(ans) => void session.handleOptionClick(ans)}
           onTextChange={session.setAnswerInput}
           onTextSubmit={(ans) => void session.handleOptionClick(ans)}
-          renderFreeResponse={() => (
-            <div className="rounded-xl border border-border/70 bg-muted/25 p-3.5 space-y-2.5" data-testid="quiz-free-response-box">
-              <p className="text-xs text-muted-foreground">{t("quiz.freeResponse.hint")}</p>
-              {!session.revealedDetail || session.revealedDetail.id !== problem.id ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={session.revealingDetail}
-                  data-testid="quiz-reveal-reference-btn"
-                  onClick={() => void session.handleRevealFreeResponse(problem.id)}
-                >
-                  <Eye className="size-3.5 mr-1.5" />
-                  {session.revealingDetail ? t("quiz.freeResponse.revealing") : t("quiz.freeResponse.revealAction")}
-                </Button>
-              ) : (
-                <div className="space-y-2 pt-1 border-t border-border/50" data-testid="quiz-revealed-detail">
-                  <div className="text-xs space-y-1">
-                    <p className="font-medium text-foreground">{t("quiz.correctAnswerLabel")}</p>
-                    {session.revealedDetail.correct_answer ? (
-                      <MarkdownRenderer
-                        content={session.revealedDetail.correct_answer}
-                        compact
-                        className="text-muted-foreground leading-relaxed"
-                      />
-                    ) : (
-                      <p className="text-muted-foreground whitespace-pre-wrap">
-                        {t("quiz.freeResponse.noReference")}
-                      </p>
-                    )}
-                  </div>
-                  {session.revealedDetail.explanation ? (
-                    <div className="text-xs space-y-1">
-                      <p className="font-medium text-foreground">{t("quiz.explanation")}</p>
-                      <MarkdownRenderer
-                        content={session.revealedDetail.explanation}
-                        compact
-                        className="text-muted-foreground leading-relaxed"
-                      />
-                    </div>
+        />
+
+        {normalizeQuestionType(problem.question_type) === "short_answer" && !session.result && (
+          <div className="rounded-xl border border-border/70 bg-muted/25 p-3.5 space-y-2.5" data-testid="quiz-free-response-box">
+            {!session.revealedDetail || session.revealedDetail.id !== problem.id ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={session.revealingDetail}
+                data-testid="quiz-reveal-reference-btn"
+                onClick={() => void session.handleRevealFreeResponse(problem.id)}
+              >
+                <Eye className="size-3.5 mr-1.5" />
+                {session.revealingDetail ? t("quiz.freeResponse.revealing") : t("quiz.freeResponse.revealAction")}
+              </Button>
+            ) : (
+              <div className="space-y-2 pt-1 border-t border-border/50" data-testid="quiz-revealed-detail">
+                <div className="text-xs space-y-1">
+                  <p className="font-medium text-foreground">{t("quiz.correctAnswerLabel")}</p>
+                  {session.revealedDetail.correct_answer ? (
+                    <MarkdownRenderer
+                      content={session.revealedDetail.correct_answer}
+                      compact
+                      className="text-muted-foreground leading-relaxed"
+                    />
                   ) : (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      className="h-7 text-xs"
-                      disabled={!aiActionsEnabled || session.generatingExplanation}
-                      data-testid="quiz-generate-explanation-btn"
-                      onClick={() => void session.handleGenerateExplanation(problem.id)}
-                    >
-                      <Sparkles className="size-3 mr-1" />
-                      {session.generatingExplanation ? t("quiz.generatingExplanation") : t("quiz.generateExplanation")}
-                    </Button>
+                    <p className="text-muted-foreground whitespace-pre-wrap">
+                      {t("quiz.freeResponse.noReference")}
+                    </p>
                   )}
                 </div>
-              )}
-            </div>
-          )}
-        />
+                {session.revealedDetail.explanation ? (
+                  <div className="text-xs space-y-1">
+                    <p className="font-medium text-foreground">{t("quiz.explanation")}</p>
+                    <MarkdownRenderer
+                      content={session.revealedDetail.explanation}
+                      compact
+                      className="text-muted-foreground leading-relaxed"
+                    />
+                  </div>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    disabled={!aiActionsEnabled || session.generatingExplanation}
+                    data-testid="quiz-generate-explanation-btn"
+                    onClick={() => void session.handleGenerateExplanation(problem.id)}
+                  >
+                    <Sparkles className="size-3 mr-1" />
+                    {session.generatingExplanation ? t("quiz.generatingExplanation") : t("quiz.generateExplanation")}
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {session.submitError && (
           <p role="alert" className="text-xs text-destructive mt-2">{session.submitError}</p>

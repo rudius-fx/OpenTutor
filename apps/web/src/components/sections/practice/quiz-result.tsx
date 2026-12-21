@@ -28,22 +28,31 @@ export function QuizResult({
   onGenerateExplanation,
 }: QuizResultProps) {
   const t = useT();
+  const isManual = result.judge_mode === "manual";
   const hasShortBadgeAnswer = isShortChoiceBadgeAnswer(result.correct_answer);
-  const badgeText = result.is_correct
-    ? t("quiz.correct")
-    : hasShortBadgeAnswer && result.correct_answer
-      ? result.correct_answer.toUpperCase()
+  const badgeText = isManual
+    ? t("quiz.manualGradingBadge")
+    : result.is_correct
+      ? t("quiz.correct")
+      : hasShortBadgeAnswer && result.correct_answer
+        ? result.correct_answer.toUpperCase()
+        : result.correct_answer
+          ? t("quiz.incorrect")
+          : t("quiz.answerRecorded");
+
+  const showDetailedReference =
+    (isManual && Boolean(result.correct_answer)) ||
+    (!result.is_correct && Boolean(result.correct_answer) && !hasShortBadgeAnswer);
+
+  const fallbackCopy = isManual
+    ? result.correct_answer
+      ? t("quiz.manualSelfCheckHint")
+      : t("quiz.noReferenceAnswerHint")
+    : result.is_correct
+      ? t("quiz.answerRecorded")
       : result.correct_answer
-        ? t("quiz.incorrect")
-        : t("quiz.answerRecorded");
-
-  const showDetailedReference = !result.is_correct && Boolean(result.correct_answer) && !hasShortBadgeAnswer;
-
-  const fallbackCopy = result.is_correct
-    ? t("quiz.answerRecorded")
-    : result.correct_answer
-      ? `${t("quiz.correctAnswerLabel")} ${hasShortBadgeAnswer ? result.correct_answer.toUpperCase() : result.correct_answer}`
-      : t("quiz.feedbackUnavailable");
+        ? `${t("quiz.correctAnswerLabel")} ${hasShortBadgeAnswer ? result.correct_answer.toUpperCase() : result.correct_answer}`
+        : t("quiz.feedbackUnavailable");
 
   const hasJudgePoints = Boolean(result.judge_points && result.judge_points.length > 0);
   const scorePercent =
@@ -55,7 +64,7 @@ export function QuizResult({
     <>
       <div className="space-y-2 pt-1" aria-live="assertive">
         <div className="flex flex-wrap items-center gap-1.5">
-          <Badge variant={result.is_correct ? "default" : "destructive"}>
+          <Badge variant={isManual ? "secondary" : result.is_correct ? "default" : "destructive"}>
             {badgeText}
           </Badge>
           {hasJudgePoints && scorePercent !== null ? (

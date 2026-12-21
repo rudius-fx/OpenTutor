@@ -49,6 +49,8 @@ export function UnifiedImportReviewPanel({
     switch (code) {
       case "qa_verify_flagged":
         return t("importCenter.diagReason.qa_verify_flagged");
+      case "missing_options":
+        return t("importCenter.diagReason.missing_options");
       case "missing_question_no":
         return t("importCenter.diagReason.missing_question_no");
       case "missing_sub_group":
@@ -57,6 +59,8 @@ export function UnifiedImportReviewPanel({
         return t("importCenter.diagReason.answer_subgroup_missing");
       case "missing_answer_entry":
         return t("importCenter.diagReason.missing_answer_entry");
+      case "no_answer_extracted":
+        return t("importCenter.diagReason.no_answer_extracted");
       case "llm_degraded_to_rules":
         return t("importCenter.diagReason.llm_degraded_to_rules");
       default:
@@ -329,7 +333,16 @@ export function UnifiedImportReviewPanel({
         </div>
       ) : null}
 
-      {/* 解析问题诊断日志块 */}
+      {/* 解析问题诊断日志块（常驻展示：0 问题显示绿色通过条，>0 问题显示琥珀色可折叠列表） */}
+      {diagLog && diagLog.total_issues === 0 ? (
+        <div
+          data-testid="unified-import-diagnostic-log-clean"
+          className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5"
+        >
+          <CheckCircle2 className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <span>{t("importCenter.diagLogClean")}</span>
+        </div>
+      ) : null}
       {diagLog && diagLog.total_issues > 0 ? (
         <div
           data-testid="unified-import-diagnostic-log"

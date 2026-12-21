@@ -39,7 +39,7 @@ import {
 } from "@/components/shell/task-center-drawer";
 import { EMPTY_CONTENT_TREE, useCourseStore } from "@/store/course";
 import { useT } from "@/lib/i18n-context";
-import { getQuestionTypeLabel } from "@/lib/question-types";
+import { getQuestionTypeLabel, PRACTICE_QUESTION_TYPE_ORDER } from "@/lib/question-types";
 import {
   isProblemInGuestActiveExam,
   overlayGuestBankItems,
@@ -603,7 +603,7 @@ function QuestionBankWorkspace({
             className="rounded-xl border border-border bg-background px-2.5 py-1.5"
           >
             <option value="all">{t("bank.filter.allTypes")}</option>
-            {["mc", "select_all", "tf", "fill_blank", "short_answer", "matching", "calculation", "coding", "free_response"].map(
+            {PRACTICE_QUESTION_TYPE_ORDER.map(
               (qt) => (
                 <option key={qt} value={qt}>
                   {getQuestionTypeLabel(qt, t)}
