@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
-import { FileUp, Layers, Loader2, Trash2, XCircle } from "lucide-react";
+import { AlertTriangle, FileUp, Layers, Loader2, Play, RotateCcw, Trash2, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
   DialogContent,
@@ -18,6 +19,7 @@ import {
   getUnifiedImportJob,
   isSuspiciousChapterExplosion,
   listUploadedSources,
+  resumeUnifiedImportJob,
   startUnifiedImportJob,
   uploadFileChunked,
   type SourcePriority,
@@ -80,8 +82,10 @@ export function UnifiedImportDialog({
   // 任务状态
   const [activeJobId, setActiveJobId] = useState<string | null>(initialJobId);
   const [job, setJob] = useState<UnifiedImportJobResponse | null>(null);
+  const [pollEpoch, setPollEpoch] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [resumingMode, setResumingMode] = useState<"retry_llm" | "fallback_rules" | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -150,6 +154,10 @@ export function UnifiedImportDialog({
           setCreateNewChapters(!isSuspiciousChapterExplosion(snap.chapter_plan));
           return;
         }
+        if (snap.status === "paused") {
+          notifyTaskCenterUpdated();
+          return;
+        }
         if (snap.status === "failed") {
           setError(snap.error || t("importCenter.analysisFailed"));
           return;
@@ -171,7 +179,7 @@ export function UnifiedImportDialog({
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
       ctrl?.abort();
     };
-  }, [open, activeJobId, t]);
+  }, [open, activeJobId, pollEpoch, t]);
 
   const handleFilesSelected = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
@@ -306,6 +314,22 @@ export function UnifiedImportDialog({
     }
   };
 
+  const handleResumeJob = async (mode: "retry_llm" | "fallback_rules") => {
+    if (!job || resumingMode) return;
+    setResumingMode(mode);
+    setError(null);
+    try {
+      const resumed = await resumeUnifiedImportJob(job.job_id, mode);
+      setJob(resumed);
+      setPollEpoch((v) => v + 1);
+      notifyTaskCenterUpdated();
+    } catch (err) {
+      setError((err as Error).message || t("importCenter.resumeFailed"));
+    } finally {
+      setResumingMode(null);
+    }
+  };
+
   const resetToSelectStep = () => {
     setActiveJobId(null);
     setJob(null);
@@ -315,7 +339,25 @@ export function UnifiedImportDialog({
   };
 
   const isRunning = Boolean(job && (job.status === "running" || job.status === "applying"));
+  const isPaused = Boolean(job && job.status === "paused");
   const isReview = Boolean(job && job.status === "ready_for_review");
+
+  const getPauseCategoryLabel = (category?: string | null) => {
+    switch (category) {
+      case "quota_exhausted":
+        return t("importCenter.pauseCategory.quota_exhausted");
+      case "auth":
+        return t("importCenter.pauseCategory.auth");
+      case "rate_limit":
+        return t("importCenter.pauseCategory.rate_limit");
+      case "model_not_found":
+        return t("importCenter.pauseCategory.model_not_found");
+      case "timeout":
+        return t("importCenter.pauseCategory.timeout");
+      default:
+        return t("importCenter.pauseCategory.unknown");
+    }
+  };
 
   return (
     <Dialog
@@ -607,6 +649,80 @@ export function UnifiedImportDialog({
                 />
               </div>
               <p className="text-[11px] text-muted-foreground">{t("importCenter.backgroundHint")}</p>
+            </div>
+          ) : isPaused && job ? (
+            <div
+              data-testid="unified-import-paused-banner"
+              className="rounded-xl border border-amber-500/50 bg-amber-500/10 p-4 space-y-3 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold text-amber-900 dark:text-amber-200">
+                  <AlertTriangle className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span>{t("importCenter.pausedTitle")}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Badge variant="outline" className="border-amber-500/40 text-amber-800 dark:text-amber-200 text-[11px]">
+                    {getPauseCategoryLabel(job.pause_info?.category)}
+                  </Badge>
+                  {job.pause_info?.status_code ? (
+                    <Badge variant="secondary" className="text-[11px] font-mono">
+                      HTTP {job.pause_info.status_code}
+                    </Badge>
+                  ) : null}
+                </div>
+              </div>
+              <p className="text-foreground leading-relaxed">
+                {job.pause_info?.detail || job.pause_info?.message || t("importCenter.pausedDefaultHint")}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                {t("importCenter.pausedCheckpointHint")
+                  .replace("{problems}", String(job.pause_info?.saved_problems_count ?? job.problem_count ?? 0))
+                  .replace("{answers}", String(job.pause_info?.saved_answers_count ?? 0))}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="unified-import-resume-llm-btn"
+                  disabled={Boolean(resumingMode) || cancelling}
+                  onClick={() => void handleResumeJob("retry_llm")}
+                  className="gap-1.5"
+                >
+                  {resumingMode === "retry_llm" ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Play className="size-3.5" />
+                  )}
+                  {t("importCenter.resumeLlmBtn")}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="unified-import-resume-rules-btn"
+                  disabled={Boolean(resumingMode) || cancelling}
+                  onClick={() => void handleResumeJob("fallback_rules")}
+                  className="gap-1.5"
+                >
+                  {resumingMode === "fallback_rules" ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="size-3.5" />
+                  )}
+                  {t("importCenter.resumeRulesBtn")}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={Boolean(resumingMode) || cancelling}
+                  onClick={() => void handleCancelJob()}
+                  className="text-muted-foreground hover:text-destructive gap-1"
+                >
+                  <XCircle className="size-3.5" />
+                  {t("taskCenter.cancel")}
+                </Button>
+              </div>
             </div>
           ) : isReview ? (
             <UnifiedImportReviewPanel
