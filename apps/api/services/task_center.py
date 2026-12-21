@@ -105,6 +105,38 @@ async def update_center_task_progress(
         logger.warning("Failed to update center task progress for %s", task_id, exc_info=True)
 
 
+async def reopen_center_task(
+    task_id: uuid.UUID,
+    *,
+    summary: str | None = None,
+    metadata_patch: dict[str, Any] | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+) -> None:
+    """将待处理/暂停的任务中心记录重新恢复为 running（用于断点续跑）。"""
+    factory = session_factory or database.async_session
+    try:
+        async with factory() as db:
+            row = (
+                await db.execute(select(AgentTask).where(AgentTask.id == task_id))
+            ).scalar_one_or_none()
+            if row is None:
+                return
+            row.status = "running"
+            row.requires_approval = False
+            row.approval_status = "not_required"
+            row.completed_at = None
+            row.error_message = None
+            if summary is not None:
+                row.summary = summary
+            if metadata_patch:
+                merged = dict(row.metadata_json or {})
+                merged.update(metadata_patch)
+                row.metadata_json = merged
+            await db.commit()
+    except Exception:
+        logger.warning("Failed to reopen center task %s", task_id, exc_info=True)
+
+
 async def finish_center_task(
     task_id: uuid.UUID,
     *,
