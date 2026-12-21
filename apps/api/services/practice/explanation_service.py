@@ -321,6 +321,11 @@ def _validate_generated_answer(target: SolutionTarget, raw_answer: Any) -> str |
     if qtype in {"short_answer", "fill_blank"} and target.answer_type == "number":
         if parse_numeric_answer(text) is None:
             return None
+    if qtype == "coding":
+        # 编码题参考答案统一包 Markdown 代码围栏（与导入路径同一规则，v0.38.4）
+        from services.practice.importer import ensure_fenced_code_answer
+
+        return ensure_fenced_code_answer(text[:_MAX_ANSWER_CHARS])
     return text[:_MAX_ANSWER_CHARS]
 
 
