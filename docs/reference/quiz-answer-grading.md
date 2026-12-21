@@ -49,3 +49,16 @@ Free-response (extended written/essay) questions are not automatically graded un
 **`free_response` 定位**：在题型注册表中标记为 `supports_auto_grading=False`（`judge_mode="manual"`），`/submit` 仍 422 拦截，前端在练习视图中提供「查看参考答案与解析」支持自测。
 
 **4 维评分落库（P2 `v0.23.0`）**：每次判分将 `result_score`、`quality_score`、`judge_points`、`judge_mode` 写入 `PracticeResult`（SQLite revision `sqlite_20261219_01`），并通过 `AnswerResponse` 透传前端 `QuizResult` 展示得分徽章与逐条 ✓/✗ 判分要点。
+
+---
+
+## v0.38.9 解答题「完整性」判分（2026-12-21）
+
+对 `short_answer`（含 `calculation` 别名）且 **有解析（`explanation`）** 的题：
+
+- 不再因为学生作答与 `correct_answer` 字面相等就给 `deterministic` 满分——那等于把解答题当填空题判；
+- 把 `explanation` 作为 `reference_explanation`（Reference solution）传给 `grade_structured_answer`，rubric 采分点必须覆盖：公式/方法 → 关键中间步骤 → 最终数值 + 单位；
+- 有 Reference solution 时 **所有采分点都命中才算对**（`hit_count == len(points)`）：只报最终答案（哪怕数值正确）会命中 0 个公式/步骤点 → `is_correct=False`；`result_score` 仍按命中率显示部分分；
+- 无解析的题保持原行为（exact 快路径 / 0.8 阈值）；无 LLM（`allow_llm=False`）时仍回落 `manual`。
+
+依据：2026-12-21 计网 19 道计算题（+1 道 short_answer）的判分要求「公式、步骤都要有」。
