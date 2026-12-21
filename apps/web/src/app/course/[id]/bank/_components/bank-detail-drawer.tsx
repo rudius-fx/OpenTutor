@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Eye, EyeOff, Pause, Play, Save, Trash2, X } from "lucide-react";
+import { Eye, EyeOff, Pause, Pencil, Play, Plus, Save, Trash2, X } from "lucide-react";
 import {
   applyProblemSrsAction,
   archiveProblem,
@@ -67,10 +67,13 @@ export function BankDetailDrawer({
   const [loading, setLoading] = useState(false);
   // D23 铁律：答案与解析默认隐藏，点击才显示
   const [revealAnswer, setRevealAnswer] = useState(false);
+  // 默认预览渲染态（确保公式正常显示），课程拥有者可一键切换编辑态
+  const [isEditing, setIsEditing] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // 编辑表单草稿
   const [question, setQuestion] = useState("");
+  const [optionEntries, setOptionEntries] = useState<Array<{ key: string; value: string }>>([]);
   const [correctAnswer, setCorrectAnswer] = useState("");
   const [explanation, setExplanation] = useState("");
   const [difficultyLayer, setDifficultyLayer] = useState<number>(2);
@@ -84,11 +87,16 @@ export function BankDetailDrawer({
     let cancelled = false;
     setLoading(true);
     setRevealAnswer(false);
+    setIsEditing(false);
     getProblemDetail(problemId)
       .then((res) => {
         if (cancelled) return;
         setDetail(res);
         setQuestion(res.question ?? "");
+        const entries = Object.entries(res.options ?? {})
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([key, value]) => ({ key, value: String(value ?? "") }));
+        setOptionEntries(entries);
         setCorrectAnswer(res.correct_answer ?? "");
         setExplanation(res.explanation ?? "");
         setDifficultyLayer(res.difficulty_layer ?? 2);
@@ -113,6 +121,33 @@ export function BankDetailDrawer({
   if (!problemId) return null;
 
   const flatChapters = flattenChapters(chapters);
+  const supportsOptions =
+    optionEntries.length > 0 ||
+    Boolean(detail && ["mc", "select_all", "matching"].includes(detail.question_type));
+
+  const handleAddOption = () => {
+    const used = new Set(optionEntries.map((o) => o.key.toUpperCase()));
+    let nextKey = "";
+    for (let code = 65; code <= 90; code += 1) {
+      const ch = String.fromCharCode(code);
+      if (!used.has(ch)) {
+        nextKey = ch;
+        break;
+      }
+    }
+    if (!nextKey) nextKey = String(optionEntries.length + 1);
+    setOptionEntries((prev) => [...prev, { key: nextKey, value: "" }]);
+  };
+
+  const handleUpdateOption = (index: number, nextVal: string) => {
+    setOptionEntries((prev) =>
+      prev.map((item, idx) => (idx === index ? { ...item, value: nextVal } : item)),
+    );
+  };
+
+  const handleRemoveOption = (index: number) => {
+    setOptionEntries((prev) => prev.filter((_, idx) => idx !== index));
+  };
 
   const handleSave = async () => {
     if (!detail) return;
@@ -122,8 +157,16 @@ export function BankDetailDrawer({
         .split(/[,，;；、]+/)
         .map((s) => s.trim())
         .filter(Boolean);
+      const optionsPayload: Record<string, string> | undefined = supportsOptions
+        ? Object.fromEntries(
+            optionEntries
+              .map((o) => [o.key.trim(), o.value.trim()] as const)
+              .filter(([k]) => Boolean(k)),
+          )
+        : undefined;
       const updated = await updateProblem(detail.id, {
         question: question.trim(),
+        ...(optionsPayload !== undefined ? { options: optionsPayload } : {}),
         ...(revealAnswer
           ? {
               correct_answer: correctAnswer,
@@ -137,6 +180,12 @@ export function BankDetailDrawer({
         knowledge_points: kps,
       });
       setDetail(updated);
+      setOptionEntries(
+        Object.entries(updated.options ?? {})
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([key, value]) => ({ key, value: String(value ?? "") })),
+      );
+      setIsEditing(false);
       toast.success(t("bank.detail.saved"));
       onUpdated();
     } catch (err) {
@@ -184,16 +233,29 @@ export function BankDetailDrawer({
       data-testid="bank-detail-drawer"
       className="fixed inset-y-0 right-0 z-40 w-full max-w-[500px] border-l border-border bg-card shadow-2xl flex flex-col"
     >
-      <div className="flex items-center justify-between border-b border-border px-5 py-3.5 shrink-0">
+      <div className="flex items-center justify-between border-b border-border px-5 py-3.5 shrink-0 gap-2">
         <h3 className="text-sm font-semibold text-foreground">{t("bank.detail.title")}</h3>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={t("bank.detail.close")}
-          className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-        >
-          <X className="size-4" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          {!readOnly && detail && !loading && (
+            <button
+              type="button"
+              data-testid="bank-detail-toggle-edit"
+              onClick={() => setIsEditing((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
+            >
+              {isEditing ? <Eye className="size-3.5" /> : <Pencil className="size-3.5" />}
+              {isEditing ? t("bank.detail.previewMode") : t("bank.detail.editMode")}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("bank.detail.close")}
+            className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
@@ -203,25 +265,71 @@ export function BankDetailDrawer({
           <>
             <div className="space-y-1.5">
               <label className="font-medium text-foreground block">{t("bank.detail.question")}</label>
-              <textarea
-                value={question}
-                onChange={(e) => setQuestion(e.target.value)}
-                rows={4}
-                className="w-full rounded-xl border border-border bg-background p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-brand/40"
-              />
+              {isEditing && !readOnly ? (
+                <textarea
+                  value={question}
+                  onChange={(e) => setQuestion(e.target.value)}
+                  rows={4}
+                  className="w-full rounded-xl border border-border bg-background p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-brand/40"
+                />
+              ) : (
+                <div className="rounded-xl border border-border/60 bg-muted/20 p-3 text-xs text-foreground">
+                  <MarkdownRenderer content={question} compact />
+                </div>
+              )}
             </div>
 
-            {detail.options && Object.keys(detail.options).length > 0 && (
-              <div className="space-y-1">
-                <span className="font-medium text-foreground block">{t("bank.detail.options")}</span>
-                <ul className="space-y-1 rounded-xl bg-muted/30 p-3">
-                  {Object.entries(detail.options).map(([k, v]) => (
-                    <li key={k} className="flex items-baseline gap-1.5 text-xs text-foreground">
-                      <span className="font-semibold shrink-0">{k}.</span>
-                      <MarkdownRenderer content={v} inline className="min-w-0 flex-1" />
-                    </li>
-                  ))}
-                </ul>
+            {supportsOptions && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-foreground block">{t("bank.detail.options")}</span>
+                  {isEditing && !readOnly && (
+                    <button
+                      type="button"
+                      data-testid="bank-detail-add-option"
+                      onClick={handleAddOption}
+                      className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2 py-0.5 text-[11px] text-foreground hover:bg-muted"
+                    >
+                      <Plus className="size-3" />
+                      {t("bank.detail.addOption")}
+                    </button>
+                  )}
+                </div>
+                {isEditing && !readOnly ? (
+                  <div className="space-y-2 rounded-xl border border-border/70 bg-muted/20 p-3">
+                    {optionEntries.map((opt, idx) => (
+                      <div key={`${opt.key}-${idx}`} className="flex items-center gap-2">
+                        <span className="w-6 shrink-0 text-center font-semibold text-foreground">
+                          {opt.key}.
+                        </span>
+                        <input
+                          type="text"
+                          value={opt.value}
+                          onChange={(e) => handleUpdateOption(idx, e.target.value)}
+                          aria-label={`${t("bank.detail.options")} ${opt.key}`}
+                          className="min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-brand/40"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveOption(idx)}
+                          aria-label={t("bank.detail.removeOption")}
+                          className="rounded-md p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                        >
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : optionEntries.length > 0 ? (
+                  <ul className="space-y-1.5 rounded-xl bg-muted/30 p-3">
+                    {optionEntries.map((opt) => (
+                      <li key={opt.key} className="flex items-baseline gap-1.5 text-xs text-foreground">
+                        <span className="font-semibold shrink-0">{opt.key}.</span>
+                        <MarkdownRenderer content={opt.value} inline className="min-w-0 flex-1" />
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
               </div>
             )}
 
@@ -246,17 +354,17 @@ export function BankDetailDrawer({
                 <p className="text-[11px] text-muted-foreground">
                   {t("bank.detail.hiddenHint")}
                 </p>
-              ) : (
+              ) : isEditing && !readOnly ? (
                 <div className="space-y-3">
                   <div className="space-y-1">
                     <label className="text-[11px] text-muted-foreground block">
                       {t("bank.detail.correctAnswer")}
                     </label>
-                    <input
-                      type="text"
+                    <textarea
                       value={correctAnswer}
                       onChange={(e) => setCorrectAnswer(e.target.value)}
-                      className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs"
+                      rows={2}
+                      className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-brand/40"
                     />
                   </div>
                   <div className="space-y-1">
@@ -266,9 +374,36 @@ export function BankDetailDrawer({
                     <textarea
                       value={explanation}
                       onChange={(e) => setExplanation(e.target.value)}
-                      rows={4}
-                      className="w-full rounded-lg border border-border bg-background p-2.5 text-xs"
+                      rows={5}
+                      className="w-full rounded-lg border border-border bg-background p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-brand/40"
                     />
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-medium text-muted-foreground">
+                      {t("bank.detail.correctAnswer")}
+                    </div>
+                    <div className="rounded-lg border border-border/60 bg-background/80 px-3 py-2 text-xs text-foreground">
+                      {correctAnswer.trim() ? (
+                        <MarkdownRenderer content={correctAnswer} compact />
+                      ) : (
+                        <span className="text-muted-foreground">{t("bank.detail.noAnswer")}</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-medium text-muted-foreground">
+                      {t("bank.detail.explanation")}
+                    </div>
+                    <div className="rounded-lg border border-border/60 bg-background/80 px-3 py-2 text-xs text-foreground">
+                      {explanation.trim() ? (
+                        <MarkdownRenderer content={explanation} compact />
+                      ) : (
+                        <span className="text-muted-foreground">{t("bank.detail.noExplanation")}</span>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}
