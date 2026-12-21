@@ -21,6 +21,8 @@ const MAX_STORED_EXAM_REPORTS = 30;
 export interface GuestProblemStats {
   total_attempts: number;
   correct_attempts: number;
+  /** 未自动判分（manual 自评）的作答次数：计入「已答」，但不计入对错与正确率。 */
+  manual_attempts?: number;
   last_user_answer: string;
   last_is_correct: boolean;
   last_answered_at: string;
@@ -86,20 +88,28 @@ export function recordGuestPracticeAttempt(
   problemId: string,
   userAnswer: string,
   isCorrect: boolean,
+  options?: { manual?: boolean },
 ): GuestProblemStats | null {
   if (!courseId || !problemId) return null;
+  const manual = Boolean(options?.manual);
   const map = { ...getGuestPracticeStatsMap(courseId) };
   const prev = map[problemId];
   const next: GuestProblemStats = {
     total_attempts: (prev?.total_attempts ?? 0) + 1,
-    correct_attempts: (prev?.correct_attempts ?? 0) + (isCorrect ? 1 : 0),
+    correct_attempts: (prev?.correct_attempts ?? 0) + (!manual && isCorrect ? 1 : 0),
+    manual_attempts: (prev?.manual_attempts ?? 0) + (manual ? 1 : 0),
     last_user_answer: userAnswer,
-    last_is_correct: isCorrect,
+    last_is_correct: manual ? (prev?.last_is_correct ?? false) : isCorrect,
     last_answered_at: new Date().toISOString(),
   };
   map[problemId] = next;
   safeWriteJson(practiceKey(courseId), map);
   return next;
+}
+
+/** 已自动判分的作答次数（排除 manual 自评）。 */
+function gradedAttempts(st: GuestProblemStats): number {
+  return Math.max(0, st.total_attempts - (st.manual_attempts ?? 0));
 }
 
 export function overlayGuestBankItems(
@@ -117,7 +127,9 @@ export function overlayGuestBankItems(
         accuracy: null,
       };
     }
-    const accuracy = Math.round((st.correct_attempts / st.total_attempts) * 10000) / 10000;
+    const graded = gradedAttempts(st);
+    const accuracy =
+      graded > 0 ? Math.round((st.correct_attempts / graded) * 10000) / 10000 : null;
     return {
       ...item,
       total_attempts: st.total_attempts,
@@ -141,15 +153,15 @@ export function filterAndOrderGuestPracticeItems(
 
   const filtered = overlaid.filter((item) => {
     const total = item.total_attempts ?? 0;
-    const correct = item.correct_attempts ?? 0;
     const acc = item.accuracy;
     switch (options.attemptStatus) {
       case "unanswered":
         return total === 0;
       case "attempted":
         return total > 0;
+      // 曾答错：至少有一次自动判分且存在错误（accuracy 仅基于已判分作答，manual 自评不计入）
       case "wrong_ever":
-        return total > 0 && correct < total;
+        return total > 0 && acc !== null && acc < 1;
       case "low_accuracy":
         return total > 0 && acc !== null && acc < options.accuracyThreshold;
       case "all":

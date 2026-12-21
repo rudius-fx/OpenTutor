@@ -331,3 +331,49 @@ describe("guest-local-store", () => {
     expect(getGuestPracticeStatsMap("c1")).toEqual({});
   });
 });
+
+describe("guest manual attempts (v0.38.3)", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("counts manual self-check attempts as answered but never as wrong or accuracy", () => {
+    const courseId = "c-manual";
+    // 解答题 p-m：访客只能 manual 自评（仅计入已答）
+    recordGuestPracticeAttempt(courseId, "p-m", "my steps", false, { manual: true });
+    // 选择题 p-w：自动判分答错
+    recordGuestPracticeAttempt(courseId, "p-w", "A", false);
+    // 选择题 p-ok：自动判分答对
+    recordGuestPracticeAttempt(courseId, "p-ok", "B", true);
+
+    const items = [
+      makeBankItem({ id: "p-m", course_id: courseId }),
+      makeBankItem({ id: "p-w", course_id: courseId }),
+      makeBankItem({ id: "p-ok", course_id: courseId }),
+      makeBankItem({ id: "p-new", course_id: courseId }),
+    ];
+    const opts = { accuracyThreshold: 0.6, order: "default" as const, limit: 50 };
+
+    const attempted = filterAndOrderGuestPracticeItems(courseId, items, {
+      ...opts,
+      attemptStatus: "attempted",
+    });
+    expect(attempted.items.map((i) => i.id).sort()).toEqual(["p-m", "p-ok", "p-w"]);
+
+    const wrong = filterAndOrderGuestPracticeItems(courseId, items, {
+      ...opts,
+      attemptStatus: "wrong_ever",
+    });
+    expect(wrong.items.map((i) => i.id)).toEqual(["p-w"]);
+
+    const unanswered = filterAndOrderGuestPracticeItems(courseId, items, {
+      ...opts,
+      attemptStatus: "unanswered",
+    });
+    expect(unanswered.items.map((i) => i.id)).toEqual(["p-new"]);
+
+    const overlaid = overlayGuestBankItems(courseId, items);
+    expect(overlaid.find((i) => i.id === "p-m")?.accuracy).toBeNull();
+    expect(overlaid.find((i) => i.id === "p-m")?.total_attempts).toBe(1);
+  });
+});

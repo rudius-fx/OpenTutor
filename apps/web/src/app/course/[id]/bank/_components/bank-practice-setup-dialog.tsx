@@ -35,6 +35,8 @@ const SOURCE_PRIORITY_OPTIONS: SourcePriority[] = [
 const DIFFICULTY_OPTIONS: Array<1 | 2 | 3> = [1, 2, 3];
 const LIMIT_OPTIONS = [10, 20, 30, 50, 200] as const;
 const ACCURACY_THRESHOLDS = [0.6, 0.7, 0.8] as const;
+/** 访客本地筛选需拉取全量候选池（服务端上限 1000），否则超过上限的题目的已答/曾答错记录会被截断丢失。 */
+const GUEST_LOCAL_FILTER_POOL_LIMIT = 1000;
 
 export interface BankPracticeInitialFilters {
   chapterId: string;
@@ -201,7 +203,7 @@ export function BankPracticeSetupDialog({
             ...parsed,
             attempt_status: "all",
             order: "default",
-            limit: 200,
+            limit: GUEST_LOCAL_FILTER_POOL_LIMIT,
             preview_only: false,
           }
         : { ...parsed, preview_only: true };
@@ -269,7 +271,7 @@ export function BankPracticeSetupDialog({
             ...requestPayload,
             attempt_status: "all",
             order: "default",
-            limit: 200,
+            limit: GUEST_LOCAL_FILTER_POOL_LIMIT,
             preview_only: false,
           }
         : {
