@@ -271,3 +271,30 @@ def test_split_json_for_llm_chunks_preserves_complete_objects():
         reconstructed.extend(parsed)
     assert [it["id"] for it in reconstructed] == [f"q{i}" for i in range(1, 7)]
 
+
+@pytest.mark.asyncio
+async def test_detect_auto_role_uses_llm_on_content_not_filename(monkeypatch):
+    from services.import_center.pipeline import _detect_auto_role, _detect_auto_role_with_llm
+
+    md_content = (
+        "# 计算机网络（作业9）100题整理与解析\n\n"
+        "## 一、答案速查表\n| 1 | 2 |\n| B | A |\n\n"
+        "## 二、题目与解析\n"
+        "1. 以下关于网络体系结构描述错误的是？\n"
+        "A. 层次模型\nB. 必须遵循 OSI\nC. 抽象\nD. 精确定义\n"
+        "答案：B\n解析：TCP/IP 也是体系结构。\n"
+    )
+    # 1. LLM 路径按内容判定为 questions
+    fake_client = SimpleNamespace(
+        provider_name="openai",
+        chat=AsyncMock(return_value=('{"role": "questions", "reason": "contains full stems and options"}', {})),
+    )
+    monkeypatch.setattr("services.llm.router.get_llm_client", lambda: fake_client)
+    role_llm = await _detect_auto_role_with_llm("计网作业9_100题整理与解析.md", md_content, use_llm_parser=True)
+    assert role_llm == "questions"
+    fake_client.chat.assert_awaited_once()
+
+    # 2. 即使规则降级，含选项的“解析”文档也不再被文件名误杀为纯答案册
+    assert _detect_auto_role("计网作业9_100题整理与解析.md", md_content) == "questions"
+
+

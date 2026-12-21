@@ -150,15 +150,88 @@ def _is_answer_filename(filename: str) -> bool:
     return has_ans
 
 
-def _detect_auto_role(filename: str, text: str) -> Literal["questions", "answers", "mixed", "outline"]:
-    """对 role='auto' 文件做轻量确定性角色判定。"""
-    if _is_answer_filename(filename):
-        return "answers"
+_LLM_ROLE_CLASSIFY_PROMPT = """You are classifying an uploaded study/exam file for a question-bank importer based on its ACTUAL CONTENT (not just the filename).
 
+Choose EXACTLY ONE role from:
+- "questions": The file contains actual question stems (with or without options, and WITH OR WITHOUT inline answers & explanations right after each question). NOTE: A study sheet or "整理与解析" file that lists full question stems + options + answers + explanations MUST be classified as "questions" (NOT "answers"). Even if it has a short quick-answer summary table at the top followed by full questions, choose "questions".
+- "answers": The file contains ONLY an answer key / solution manual WITHOUT the original question stems (e.g. numbered answers like "1. B", "2. 解：..." meant to match a separate question file).
+- "mixed": The file has full question stems in the first half and a separate standalone answer-key section appended at the end (no inline answers under each question).
+- "outline": The file is ONLY a chapter outline / table of contents / syllabus with no questions and no answers.
+
+Output ONLY a valid JSON object: {"role": "questions" | "answers" | "mixed" | "outline", "reason": "brief reason"}."""
+
+
+def _sample_text_for_role_classification(text: str) -> str:
+    """抽取文件开头 + 中段 + 结尾的代表性内容供 LLM 判断文件角色。"""
+    cleaned = (text or "").strip()
+    if len(cleaned) <= 4200:
+        return cleaned
+    mid_start = max(2000, (len(cleaned) // 2) - 600)
+    return (
+        f"[BEGINNING]\n{cleaned[:2000]}\n\n"
+        f"[MIDDLE]\n{cleaned[mid_start:mid_start + 1200]}\n\n"
+        f"[END]\n{cleaned[-1000:]}"
+    )
+
+
+async def _detect_auto_role_with_llm(
+    filename: str,
+    text: str,
+    *,
+    use_llm_parser: bool = True,
+    raise_on_llm_unavailable: bool = False,
+) -> Literal["questions", "answers", "mixed", "outline"]:
+    """优先使用 LLM 按文件内容判定文件角色，仅在禁用 LLM 或 Mock 时降级规则判定。"""
+    if not use_llm_parser or not (text or "").strip():
+        return _detect_auto_role(filename, text)
+
+    from libs.text_utils import parse_llm_json
+    from services.llm.router import get_llm_client
+
+    try:
+        client = get_llm_client()
+    except Exception as exc:
+        if raise_on_llm_unavailable:
+            raise LLMUnavailableError("LLM client unavailable for file role classification.") from exc
+        return _detect_auto_role(filename, text)
+
+    if (
+        getattr(client, "provider_name", None) == "mock"
+        or client.__class__.__name__.startswith("Mock")
+    ):
+        return _detect_auto_role(filename, text)
+
+    sample = _sample_text_for_role_classification(text)
+    user_prompt = f"Filename: {filename}\n\nContent excerpt:\n{sample}"
+    try:
+        raw, _ = await asyncio.wait_for(
+            client.chat(_LLM_ROLE_CLASSIFY_PROMPT, user_prompt, temperature=0.0),
+            timeout=20.0,
+        )
+        parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+        if isinstance(parsed, dict):
+            role = str(parsed.get("role") or "").strip().lower()
+            if role in {"questions", "answers", "mixed", "outline"}:
+                return role  # type: ignore[return-value]
+    except LLMUnavailableError:
+        if raise_on_llm_unavailable:
+            raise
+        logger.warning("LLM auto-role classification unavailable for %s, falling back to rules", filename)
+    except Exception:
+        logger.warning("LLM auto-role classification failed for %s, falling back to rules", filename, exc_info=True)
+
+    return _detect_auto_role(filename, text)
+
+
+def _detect_auto_role(filename: str, text: str) -> Literal["questions", "answers", "mixed", "outline"]:
+    """对 role='auto' 文件的规则降级判定（先看内容特征，避免仅凭文件名含“解析”误杀题答合一文档）。"""
     has_options = len(re.findall(r"(?:^|\s)[A-D][.、]\s*\S", text)) >= 2
     has_q_marks = len(re.findall(r"[?？]|下列|以下|说法正确|不正确|简述|计算", text)) >= 2
     answer_entries = extract_answer_entries(text)
     chapters = extract_chapters_from_text(text)
+
+    if _is_answer_filename(filename) and not has_options:
+        return "answers"
 
     if _ANSWER_SECTION_RE.search(text) and (has_options or has_q_marks):
         return "mixed"
@@ -659,7 +732,16 @@ async def _run_unified_import_job(
                 effective_role = (
                     req_role
                     if req_role != "auto"
-                    else ("questions" if (direct_items is not None or image_payload is not None) else _detect_auto_role(filename, raw_text))
+                    else (
+                        "questions"
+                        if (direct_items is not None or image_payload is not None)
+                        else await _detect_auto_role_with_llm(
+                            filename,
+                            raw_text,
+                            use_llm_parser=use_llm_parser,
+                            raise_on_llm_unavailable=use_llm_parser,
+                        )
+                    )
                 )
 
                 chapters_in_file = extract_chapters_from_text(raw_text, heading_map=heading_map) if raw_text else []
