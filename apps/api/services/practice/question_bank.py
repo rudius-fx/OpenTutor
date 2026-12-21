@@ -58,26 +58,38 @@ async def _load_user_problem_stats(
     *,
     user_id: uuid.UUID,
     problem_ids: list[uuid.UUID],
-) -> dict[uuid.UUID, tuple[int, int]]:
-    """单条 GROUP BY SQL 聚合当前用户在目标题目集合上的 (total_attempts, correct_attempts)。"""
+) -> dict[uuid.UUID, tuple[int, int, int]]:
+    """单条 GROUP BY SQL 聚合当前用户在目标题目集合上的 (total_attempts, correct_attempts, graded_attempts)。
+
+    - total_attempts：全部作答（含 manual 自评），决定「已答/未做过」；
+    - correct_attempts：判对次数；
+    - graded_attempts：已自动判分的作答（排除 manual），作为正确率与「曾答错」的分母。
+    """
     if not problem_ids:
         return {}
+    graded_expr = case(
+        (or_(PracticeResult.judge_mode.is_(None), PracticeResult.judge_mode != "manual"), 1),
+        else_=0,
+    )
     rows = (
         await db.execute(
             select(
                 PracticeResult.problem_id,
                 func.count(PracticeResult.id),
                 func.sum(case((PracticeResult.is_correct.is_(True), 1), else_=0)),
+                func.sum(graded_expr),
             )
             .where(
                 PracticeResult.user_id == user_id,
                 PracticeResult.problem_id.in_(problem_ids),
-                or_(PracticeResult.judge_mode.is_(None), PracticeResult.judge_mode != "manual"),
             )
             .group_by(PracticeResult.problem_id)
         )
     ).all()
-    return {pid: (int(total or 0), int(correct or 0)) for pid, total, correct in rows}
+    return {
+        pid: (int(total or 0), int(correct or 0), int(graded or 0))
+        for pid, total, correct, graded in rows
+    }
 
 
 async def _load_course_concept_canonicals(
@@ -120,12 +132,12 @@ def _serialize_bank_item(
     problem: PracticeProblem,
     *,
     chapter_titles: dict[uuid.UUID, str],
-    stats_by_pid: dict[uuid.UUID, tuple[int, int]],
+    stats_by_pid: dict[uuid.UUID, tuple[int, int, int]],
     known_canonicals: set[str],
 ) -> dict[str, Any]:
     """D23 零泄露序列化：列表项绝不返回 correct_answer / explanation 正文。"""
-    total, correct = stats_by_pid.get(problem.id, (0, 0))
-    accuracy = round(correct / total, 4) if total > 0 else None
+    total, correct, graded = stats_by_pid.get(problem.id, (0, 0, 0))
+    accuracy = round(correct / graded, 4) if graded > 0 else None
     meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
     priority = problem_source_priority(problem.source, meta)
     bank_status = problem_bank_status(problem.source, meta, total_attempts=total)
@@ -238,7 +250,7 @@ async def list_question_bank(
 
     items: list[dict[str, Any]] = []
     for p in problems:
-        total, _correct = stats_by_pid.get(p.id, (0, 0))
+        total, _correct, _graded = stats_by_pid.get(p.id, (0, 0, 0))
         meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
         b_status = problem_bank_status(p.source, meta, total_attempts=total)
         if not include_staging and b_status != "in_bank":
@@ -340,7 +352,7 @@ async def get_question_bank_summary(
     by_priority: dict[str, int] = {p: 0 for p in SOURCE_PRIORITY_ORDER}
 
     for p in problems:
-        total, _ = stats_by_pid.get(p.id, (0, 0))
+        total, _, _ = stats_by_pid.get(p.id, (0, 0, 0))
         meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
         b_status = problem_bank_status(p.source, meta, total_attempts=total)
         if b_status == "staging":
@@ -444,7 +456,7 @@ async def pull_problems_for_concept(
             continue
         if meta.get("review_suspended") is True:
             continue
-        total, _ = stats_by_pid.get(p.id, (0, 0))
+        total, _, _ = stats_by_pid.get(p.id, (0, 0, 0))
         if total > 0:
             continue
         kps = extract_problem_concept_names(p.knowledge_points)
@@ -722,7 +734,7 @@ async def build_question_bank_practice_set(
     excluded_ungradable_count = 0
 
     for p in problems:
-        total, correct = stats_by_pid.get(p.id, (0, 0))
+        total, correct, graded = stats_by_pid.get(p.id, (0, 0, 0))
         meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
         b_status = problem_bank_status(p.source, meta, total_attempts=total)
         if not include_staging and b_status != "in_bank":
@@ -757,10 +769,11 @@ async def build_question_bank_practice_set(
             if total != 0:
                 continue
         elif attempt_status == "wrong_ever":
-            if not (total > 0 and correct < total):
+            # 曾答错：至少有一次自动判分，且判对次数少于判分次数（manual 自评不计入）
+            if not (graded > 0 and correct < graded):
                 continue
         elif attempt_status == "low_accuracy":
-            if not (total > 0 and (correct / total) < accuracy_threshold):
+            if not (graded > 0 and (correct / graded) < accuracy_threshold):
                 continue
         elif attempt_status == "attempted":
             if total <= 0:
@@ -782,7 +795,7 @@ async def build_question_bank_practice_set(
         )
 
     total_matched = len(matched_items)
-    clamped_limit = max(1, min(200, int(limit)))
+    clamped_limit = max(1, min(1000, int(limit)))
 
     if preview_only:
         return {
