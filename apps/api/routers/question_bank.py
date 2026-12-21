@@ -55,7 +55,7 @@ class BankPracticeSetRequest(BaseModel):
     exclude_ungradable: bool = True
     q: str | None = Field(default=None, max_length=200)
     order: Literal["default", "random", "lowest_accuracy", "difficulty_asc", "difficulty_desc"] = "default"
-    limit: int = Field(default=20, ge=1, le=200)
+    limit: int = Field(default=20, ge=1, le=1000)
     preview_only: bool = False
 
 

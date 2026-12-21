@@ -142,14 +142,16 @@ export function BankPracticeRunner({
           : await submitAnswer(submittedProblemId, cleaned, elapsed);
         setAnswersById((prev) => ({ ...prev, [submittedProblemId]: cleaned }));
         setResultsById((prev) => ({ ...prev, [submittedProblemId]: res }));
-        if (isGuest && res.judge_mode !== "manual") {
+        if (isGuest) {
           const effectiveCourseId = courseId || currentItem.course_id;
           if (effectiveCourseId) {
+            // manual（未自动判分，需自评）也计入「已答」，但不计入对错与正确率
             recordGuestPracticeAttempt(
               effectiveCourseId,
               submittedProblemId,
               cleaned,
               res.is_correct,
+              { manual: res.judge_mode === "manual" },
             );
           }
         }
