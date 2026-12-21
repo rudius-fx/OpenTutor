@@ -40,6 +40,10 @@ import {
 import { EMPTY_CONTENT_TREE, useCourseStore } from "@/store/course";
 import { useT } from "@/lib/i18n-context";
 import { getQuestionTypeLabel } from "@/lib/question-types";
+import {
+  isProblemInGuestActiveExam,
+  overlayGuestBankItems,
+} from "@/lib/guest-local-store";
 import { BankDetailDrawer } from "./_components/bank-detail-drawer";
 import { BankPracticeRunner } from "./_components/bank-practice-runner";
 import { BankPracticeSetupDialog } from "./_components/bank-practice-setup-dialog";
@@ -190,7 +194,19 @@ function QuestionBankWorkspace({
         limit: 100,
         offset: 0,
       });
-      setItems(res.items);
+      let nextItems = isGuest ? overlayGuestBankItems(courseId, res.items) : res.items;
+      if (isGuest && sortBy === "accuracy") {
+        nextItems = [...nextItems].sort((a, b) => {
+          const aNull = a.accuracy === null ? 1 : 0;
+          const bNull = b.accuracy === null ? 1 : 0;
+          if (aNull !== bNull) return aNull - bNull;
+          const aAcc = a.accuracy ?? 2;
+          const bAcc = b.accuracy ?? 2;
+          if (aAcc !== bAcc) return aAcc - bAcc;
+          return a.id.localeCompare(b.id);
+        });
+      }
+      setItems(nextItems);
       setTotal(res.total);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("bank.loadFailed"));
@@ -209,6 +225,7 @@ function QuestionBankWorkspace({
     includeStaging,
     search,
     sortBy,
+    isGuest,
     t,
   ]);
 
@@ -375,6 +392,7 @@ function QuestionBankWorkspace({
     return (
       <>
         <BankPracticeRunner
+          courseId={courseId}
           items={practiceItems}
           isGuest={isGuest}
           aiActionsEnabled={!isGuest && aiActionsEnabled}
@@ -407,6 +425,11 @@ function QuestionBankWorkspace({
 
   return (
     <div className="space-y-4" data-testid="question-bank-workspace">
+      {isGuest && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-3.5 py-2 text-xs text-muted-foreground">
+          {t("bank.guestLocalNotice")}
+        </div>
+      )}
       {/* 顶部概览卡片 */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="rounded-2xl border border-border bg-card p-4 card-shadow">
@@ -786,7 +809,13 @@ function QuestionBankWorkspace({
 
                   <button
                     type="button"
-                    onClick={() => setDetailProblemId(item.id)}
+                    onClick={() => {
+                      if (isGuest && isProblemInGuestActiveExam(courseId, item.id)) {
+                        toast.warning(t("bank.guestActiveExamBlocked"));
+                        return;
+                      }
+                      setDetailProblemId(item.id);
+                    }}
                     className="min-w-0 flex-1 text-left space-y-1.5"
                   >
                     <MarkdownRenderer
