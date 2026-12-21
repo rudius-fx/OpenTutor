@@ -17,6 +17,7 @@ from services.import_center.pipeline import (
     cancel_unified_import_job,
     create_unified_import_job,
     get_unified_import_job,
+    resume_unified_import_job,
 )
 
 router = APIRouter()
@@ -59,6 +60,10 @@ class ApplyUnifiedImportJobRequest(BaseModel):
     auto_complete_solutions: bool | None = None
     source_priority: SourcePriority | None = None
     source_label: str | None = Field(default=None, max_length=80)
+
+
+class ResumeUnifiedImportJobRequest(BaseModel):
+    mode: Literal["retry_llm", "fallback_rules"] = "retry_llm"
 
 
 @router.post("/jobs", status_code=201, summary="Create and launch a multi-file unified import analysis job")
@@ -117,6 +122,21 @@ async def apply_unified_import(
         auto_complete_solutions=req.auto_complete_solutions,
         source_priority=req.source_priority,
         source_label=req.source_label,
+    )
+
+
+@router.post("/jobs/{job_id}/resume", summary="Resume a paused unified import job from checkpoint")
+async def resume_unified_import(
+    job_id: uuid.UUID,
+    body: ResumeUnifiedImportJobRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await resume_unified_import_job(
+        db,
+        user_id=user.id,
+        job_id=job_id,
+        mode=body.mode,
     )
 
 

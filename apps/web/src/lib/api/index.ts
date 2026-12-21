@@ -471,6 +471,7 @@ export {
   startUnifiedImportJob,
   getUnifiedImportJob,
   applyUnifiedImportJob,
+  resumeUnifiedImportJob,
   cancelUnifiedImportJob,
   isSuspiciousChapterExplosion,
 } from "./import-center";
@@ -488,6 +489,10 @@ export type {
   UnifiedImportSourceSummary,
   UnifiedImportProblemPreview,
   UnifiedImportApplyResult,
+  UnifiedImportPauseInfo,
+  UnifiedImportDiagnosticSummaryItem,
+  UnifiedImportDiagnosticItem,
+  UnifiedImportDiagnosticLog,
   UnifiedImportJobResponse,
 } from "./import-center";
 

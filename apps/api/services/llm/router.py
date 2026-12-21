@@ -75,6 +75,55 @@ class ProviderRegistry:
         """Register a model variant for size hints (large/small/fast)."""
         self._model_variants[hint] = client
 
+    def reset_all_circuit_breakers(self) -> int:
+        """显式重置注册表内所有 provider 与 model variant 的熔断状态。"""
+        seen: set[int] = set()
+        count = 0
+        for client in (*self._providers.values(), *self._model_variants.values()):
+            cid = id(client)
+            if cid in seen:
+                continue
+            seen.add(cid)
+            if hasattr(client, "reset_circuit_breaker"):
+                client.reset_circuit_breaker()
+            elif hasattr(client, "mark_healthy"):
+                client.mark_healthy()
+            count += 1
+        return count
+
+    def get_last_failure_snapshot(self, name: str | None = None) -> dict | None:
+        """返回最近一次 LLM 异常的结构化诊断快照（不含密钥）。"""
+        candidates: list[LLMClient] = []
+        if name and name in self._model_variants:
+            candidates.append(self._model_variants[name])
+        if name and name in self._providers:
+            candidates.append(self._providers[name])
+        if self._primary and self._primary in self._providers:
+            candidates.append(self._providers[self._primary])
+        for pname in self._fallback_order:
+            if pname in self._providers:
+                candidates.append(self._providers[pname])
+        candidates.extend(self._model_variants.values())
+
+        seen: set[int] = set()
+        for client in candidates:
+            cid = id(client)
+            if cid in seen:
+                continue
+            seen.add(cid)
+            detail = getattr(client, "last_error_detail", None)
+            cat = getattr(client, "last_error_category", None)
+            code = getattr(client, "last_status_code", None)
+            if detail or cat or code is not None or not client.is_healthy:
+                return {
+                    "category": cat or "unknown",
+                    "status_code": code,
+                    "detail": detail,
+                    "provider": getattr(client, "provider_name", type(client).__name__),
+                    "model": getattr(client, "model", None),
+                }
+        return None
+
     def get(self, name: str | None = None) -> LLMClient:
         """Get a healthy provider, with automatic fallback.
 
@@ -410,3 +459,13 @@ def get_registry() -> ProviderRegistry:
             if _registry is None:
                 _registry = _build_registry()
     return _registry
+
+
+def reset_llm_circuit_breakers() -> int:
+    """重置全局注册表中所有 LLM 客户端的熔断器（用户处理异常后调用）。"""
+    return get_registry().reset_all_circuit_breakers()
+
+
+def get_llm_failure_snapshot(name: str | None = None) -> dict | None:
+    """读取最近一次 LLM 失败的结构化诊断快照。"""
+    return get_registry().get_last_failure_snapshot(name)

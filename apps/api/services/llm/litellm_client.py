@@ -109,13 +109,13 @@ class LiteLLMClient(LLMClient):
             openai.RateLimitError,
             openai.APIError,
         ) as e:
-            self.mark_unhealthy(str(e))
+            self.mark_unhealthy(e)
             raise
         except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPStatusError) as e:
-            self.mark_unhealthy(str(e))
+            self.mark_unhealthy(e)
             raise
         except Exception as e:  # Catch-all: litellm may raise provider-specific errors
-            self.mark_unhealthy(str(e))
+            self.mark_unhealthy(e)
             raise
 
     async def chat(
@@ -149,13 +149,13 @@ class LiteLLMClient(LLMClient):
             openai.RateLimitError,
             openai.APIError,
         ) as e:
-            self.mark_unhealthy(str(e))
+            self.mark_unhealthy(e)
             raise
         except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPStatusError) as e:
-            self.mark_unhealthy(str(e))
+            self.mark_unhealthy(e)
             raise
         except Exception as e:  # Catch-all: litellm may raise provider-specific errors
-            self.mark_unhealthy(str(e))
+            self.mark_unhealthy(e)
             raise
 
     async def extract(self, system_prompt: str, user_message: str) -> tuple[str, dict]:
@@ -207,11 +207,11 @@ class LiteLLMClient(LLMClient):
             openai.RateLimitError,
             openai.APIError,
         ) as e:
-            self.mark_unhealthy(str(e))
+            self.mark_unhealthy(e)
             raise
         except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPStatusError) as e:
-            self.mark_unhealthy(str(e))
+            self.mark_unhealthy(e)
             raise
         except Exception as e:  # Catch-all: litellm may raise provider-specific errors
-            self.mark_unhealthy(str(e))
+            self.mark_unhealthy(e)
             raise

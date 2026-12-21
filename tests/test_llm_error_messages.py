@@ -24,7 +24,7 @@ from services.llm.errors import classify_llm_error, describe_llm_error
     ("Error code: 404 - unknown model", "model_not_found"),
     ("Error code: 429 - Rate limit reached", "rate_limit"),
     ("rate_limited", "rate_limit"),
-    ("insufficient_quota: You exceeded your current quota", "rate_limit"),
+    ("insufficient_quota: You exceeded your current quota", "quota_exhausted"),
     ("getaddrinfo failed", "dns"),
     ("Name or service not known", "dns"),
     ("something inexplicable", "unknown"),

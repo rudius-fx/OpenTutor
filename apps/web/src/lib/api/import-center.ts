@@ -134,11 +134,46 @@ export interface UnifiedImportApplyResult {
   flashcards_created: number;
 }
 
+export interface UnifiedImportPauseInfo {
+  stage: string;
+  category: string;
+  status_code?: number | null;
+  message: string;
+  detail?: string | null;
+  paused_at?: string | null;
+  saved_problems_count: number;
+  saved_answers_count: number;
+}
+
+export interface UnifiedImportDiagnosticSummaryItem {
+  code: string;
+  count: number;
+}
+
+export interface UnifiedImportDiagnosticItem {
+  index: number;
+  question_no?: string | null;
+  chapter_hint?: string | null;
+  sub_group?: string | null;
+  question_type: string;
+  question: string;
+  severity: "warning" | "info";
+  reason_code: string;
+  detail: string;
+}
+
+export interface UnifiedImportDiagnosticLog {
+  total_issues: number;
+  truncated: boolean;
+  summary_by_reason: UnifiedImportDiagnosticSummaryItem[];
+  items: UnifiedImportDiagnosticItem[];
+}
+
 export interface UnifiedImportJobResponse {
   job_id: string;
   course_id: string;
   center_task_id?: string | null;
-  status: "running" | "ready_for_review" | "applying" | "applied" | "failed" | "cancelled";
+  status: "running" | "paused" | "ready_for_review" | "applying" | "applied" | "failed" | "cancelled";
   phase: string;
   completed_steps: number;
   total_steps: number;
@@ -148,6 +183,8 @@ export interface UnifiedImportJobResponse {
   chapter_plan?: ChapterAlignmentPlan | null;
   qa_match_report?: QAMatchReport | null;
   qa_verification?: QAVerificationReport | null;
+  pause_info?: UnifiedImportPauseInfo | null;
+  diagnostic_log?: UnifiedImportDiagnosticLog | null;
   problem_count: number;
   problem_previews: UnifiedImportProblemPreview[];
   flashcard_count: number;
@@ -194,6 +231,21 @@ export async function applyUnifiedImportJob(
     method: "POST",
     body: JSON.stringify(payload),
     timeoutMs: 120_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export async function resumeUnifiedImportJob(
+  jobId: string,
+  mode: "retry_llm" | "fallback_rules",
+): Promise<UnifiedImportJobResponse> {
+  const res = await apiFetch(`/import-center/jobs/${jobId}/resume`, {
+    method: "POST",
+    body: JSON.stringify({ mode }),
+    timeoutMs: 30_000,
   });
   if (!res.ok) {
     throw await parseApiError(res);

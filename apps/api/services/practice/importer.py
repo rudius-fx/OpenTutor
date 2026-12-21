@@ -718,6 +718,7 @@ async def _parse_text_with_llm_fallback(
     warnings: list[str] | None = None,
     on_progress: Callable[[int, int, int, int], Awaitable[None]] | None = None,
     is_cancelled: Callable[[], bool] | None = None,
+    raise_on_llm_unavailable: bool = False,
 ) -> list[dict[str, Any]]:
     try:
         client = get_llm_client()
@@ -725,10 +726,16 @@ async def _parse_text_with_llm_fallback(
         raise LLMUnavailableError(
             "Automatic text splitting requires a configured LLM provider, or format input as JSON/CSV/numbered questions."
         ) from exc
-    if getattr(client, "provider_name", None) == "mock":
-        raise LLMUnavailableError(
+    if (
+        getattr(client, "provider_name", None) == "mock"
+        or client.__class__.__name__.startswith("Mock")
+    ):
+        # 显式标记为 mock，便于外层区分“测试用 mock 回退”与“真实 LLM 故障暂停”
+        exc = LLMUnavailableError(
             "Automatic text splitting requires a configured LLM provider, or format input as JSON/CSV/numbered questions."
         )
+        setattr(exc, "is_mock_client", True)
+        raise exc
 
     from libs.text_utils import parse_llm_json
 
@@ -780,12 +787,16 @@ async def _parse_text_with_llm_fallback(
                     raise
                 except (asyncio.TimeoutError, LLMUnavailableError, Exception) as exc:
                     last_exc = exc
+                    status_code = getattr(exc, "status_code", None)
+                    if status_code is None:
+                        status_code = getattr(getattr(exc, "response", None), "status_code", None)
                     logger.warning(
-                        "LLM import chunk %d/%d attempt %d failed (%s)",
+                        "LLM import chunk %d/%d attempt %d failed (%s, status_code=%s)",
                         idx + 1,
                         total_chunks,
                         attempt + 1,
                         type(exc).__name__,
+                        status_code,
                     )
                     if attempt + 1 < LLM_CHUNK_MAX_ATTEMPTS:
                         delay = LLM_CHUNK_RETRY_BASE_SECONDS * (2**attempt)
@@ -823,6 +834,13 @@ async def _parse_text_with_llm_fallback(
     # 防止单块规则兜底被外层误标为 parser_used="llm" 或因切块截断题干。
     if llm_succeeded_chunks == 0:
         raise LLMUnavailableError("LLM question parser failed for all chunks.")
+
+    if failed_indices and raise_on_llm_unavailable:
+        last_cat = getattr(client, "last_error_category", None)
+        if getattr(client, "_circuit_open", False) or last_cat in {"quota_exhausted", "auth", "model_not_found"}:
+            raise LLMUnavailableError(
+                f"LLM question parser interrupted ({last_cat or 'circuit_open'})."
+            )
 
     # 仅部分块失败时，对失败块局部规则兜底并记录告警，保留已成功块的结果
     for idx in sorted(failed_indices):
@@ -1062,6 +1080,7 @@ async def import_practice_problems(
     pre_warnings: list[str] | None = None,
     on_progress: Callable[[int, int, int, int], Awaitable[None]] | None = None,
     is_cancelled: Callable[[], bool] | None = None,
+    raise_on_llm_unavailable: bool = False,
 ) -> ImportResult:
     """解析、校验、去重并可选落库原题（不提交事务，由路由统一 commit）。"""
     if content_node_id is not None:
@@ -1120,11 +1139,14 @@ async def import_practice_problems(
                         warnings=warnings,
                         on_progress=on_progress,
                         is_cancelled=is_cancelled,
+                        raise_on_llm_unavailable=raise_on_llm_unavailable,
                     )
                     # LLM 正常返回合法空数组 [] 表示当前区块不含真实题目（如封面/目录/导学文案），
                     # 直接信任 LLM 判断，不再降级到规则拆题器强行切碎。
                     parser_used = "llm"
-                except LLMUnavailableError:
+                except LLMUnavailableError as exc:
+                    if raise_on_llm_unavailable and not getattr(exc, "is_mock_client", False):
+                        raise
                     warnings.append("llm_parser_unavailable_fallback_to_rules")
                     raw_items = _parse_plain_text_items(raw_text)
                     parser_used = "rules_fallback"
