@@ -57,9 +57,9 @@ def test_quiz_prompts_preserve_legacy_contracts_and_enforce_transfer():
     assert "Match the primary language of the provided source material" in EXTRACTION_PROMPT
     assert "Match the primary language of the provided source excerpt" in _REPAIR_PROMPT
 
-    # 新举一反三、禁 free_response、校验器映射与锚定契约
+    # 新举一反三、6 题型收敛、校验器映射与锚定契约
     assert "Anti-parroting" in EXTRACTION_PROMPT
-    assert "NEVER output `free_response`" in EXTRACTION_PROMPT
+    assert "ONLY from: `mc`" in EXTRACTION_PROMPT
     assert "60%" in EXTRACTION_PROMPT
     assert "[延伸]" in EXTRACTION_PROMPT
     assert "Layer 1" in EXTRACTION_PROMPT and "Layer 2" in EXTRACTION_PROMPT and "Layer 3" in EXTRACTION_PROMPT
@@ -164,7 +164,7 @@ async def test_grade_problem_answer_preserves_semantic_feedback(monkeypatch):
     async def _fake_semantic(**_kwargs):
         return {"is_correct": False, "feedback": "数组在声明时也不能用另一个数组整体初始化。"}
 
-    monkeypatch.setattr("services.diagnosis.text_grader.grade_text_answer_semantic", _fake_semantic)
+    monkeypatch.setattr("services.diagnosis.structured_grader.grade_structured_answer", _fake_semantic)
     problem = PracticeProblem(
         id=uuid.uuid4(),
         course_id=uuid.uuid4(),

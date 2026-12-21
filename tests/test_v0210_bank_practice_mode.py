@@ -149,14 +149,15 @@ async def _seed_bank(api, owner_id: uuid.UUID):
             knowledge_points=["结构体", "指针"],
             problem_metadata={"bank_status": "in_bank", "source_priority": "mock", "source_label": "模拟卷A"},
         )
-        # p4: free_response (应被 exclude_ungradable=True 排除)
+        # p4: 缺参考答案的客观题 (应被 exclude_ungradable=True 排除)
         p4 = PracticeProblem(
             id=uuid.uuid4(),
             course_id=course.id,
             content_node_id=ch1.id,
-            question_type="free_response",
+            question_type="mc",
             question="Explain struct vs array",
-            correct_answer="Value copy",
+            options={"A": "Value copy", "B": "Reference"},
+            correct_answer=None,
             explanation="free exp",
             difficulty_layer=2,
             order_index=3,

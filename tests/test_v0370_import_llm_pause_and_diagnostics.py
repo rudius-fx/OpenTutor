@@ -110,6 +110,7 @@ def test_diagnostic_log_attributes_all_six_reason_codes():
             "chapter_hint": "第一节 函数",
             "sub_group": "basic",
             "question_type": "mc",
+            "options": {"A": "1", "B": "2"},
             "question": "已匹配但被抽样核验标记错配",
             "correct_answer": "B",
         },
@@ -120,6 +121,7 @@ def test_diagnostic_log_attributes_all_six_reason_codes():
             "chapter_hint": "第一节 函数",
             "sub_group": "basic",
             "question_type": "mc",
+            "options": {"A": "1", "B": "2"},
             "question": "无原题号题目",
             "correct_answer": None,
         },
@@ -129,6 +131,7 @@ def test_diagnostic_log_attributes_all_six_reason_codes():
             "chapter_hint": "第一节 函数",
             "sub_group": None,
             "question_type": "mc",
+            "options": {"A": "1", "B": "2"},
             "question": "题册漏分组标题",
             "correct_answer": None,
         },
@@ -147,6 +150,7 @@ def test_diagnostic_log_attributes_all_six_reason_codes():
             "chapter_hint": "第一节 函数",
             "sub_group": "basic",
             "question_type": "mc",
+            "options": {"A": "1", "B": "2"},
             "question": "答案池缺 #99",
             "correct_answer": None,
         },
@@ -156,6 +160,7 @@ def test_diagnostic_log_attributes_all_six_reason_codes():
             "chapter_hint": "第一节 函数",
             "sub_group": "basic",
             "question_type": "mc",
+            "options": {"A": "1", "B": "2"},
             "question": "规则降级解析题",
             "correct_answer": "A",
             "_parsed_by_rule_fallback": True,
@@ -185,9 +190,10 @@ def test_diagnostic_log_attributes_all_six_reason_codes():
         6: "llm_degraded_to_rules",
     }
 
-    # 无答案池时不应批量误报 missing_answer_entry
+    # 无答案池时应归因为 no_answer_extracted（而非误报 missing_answer_entry / missing_question_no）
     no_ans_log = build_import_diagnostic_log(problems[2:5], answers=[])
-    assert no_ans_log["total_issues"] == 0
+    assert no_ans_log["total_issues"] == 3
+    assert {it["reason_code"] for it in no_ans_log["items"]} == {"no_answer_extracted"}
 
 
 @pytest_asyncio.fixture

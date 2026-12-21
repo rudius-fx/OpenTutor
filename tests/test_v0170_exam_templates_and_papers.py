@@ -373,7 +373,7 @@ async def test_paper_import_start_anti_leak_free_response_manual_scoring_and_exp
     assert "O(log n)" in r_exp_q.json()["markdown"]
 
     # 3. 整卷交卷：单选答对（得 4 分），解答题作答（默认 0 分 + needs_manual_grading=True）
-    fr_pid = next(it["problem_id"] for it in active["items"] if it["question_type"] == "free_response")
+    fr_pid = next(it["problem_id"] for it in active["items"] if it["question_type"] == "short_answer")
     mc_pid = next(it["problem_id"] for it in active["items"] if it["question_type"] == "mc")
 
     r_sub = await api_client.post(
@@ -393,7 +393,7 @@ async def test_paper_import_start_anti_leak_free_response_manual_scoring_and_exp
     assert fr_item["needs_manual_grading"] is True
     assert fr_item["earned_points"] == 0.0
 
-    # 记录调分前 FSRS 状态，确保调分不污染 FSRS
+    # v0.38.0：manual 模式交卷绝不污染 FSRS（不应提前建 ProblemSRS），调分后同样不改写 FSRS
     srs_before = (
         await db_session.execute(
             select(ProblemSRS).where(
@@ -401,8 +401,8 @@ async def test_paper_import_start_anti_leak_free_response_manual_scoring_and_exp
                 ProblemSRS.problem_id == uuid.UUID(fr_pid),
             )
         )
-    ).scalar_one()
-    stab_before = srs_before.fsrs_stability
+    ).scalar_one_or_none()
+    assert srs_before is None
 
     # 4. 主观题手动调分：给解答题 8.5 分 → 总分立刻重算为 12.5 / 14.0
     r_ov = await api_client.patch(
@@ -425,8 +425,15 @@ async def test_paper_import_start_anti_leak_free_response_manual_scoring_and_exp
     assert r_bad_ov.status_code == 422
 
     # 核验 FSRS 未被调分改写
-    await db_session.refresh(srs_before)
-    assert srs_before.fsrs_stability == pytest.approx(stab_before)
+    srs_after = (
+        await db_session.execute(
+            select(ProblemSRS).where(
+                ProblemSRS.user_id == user.id,
+                ProblemSRS.problem_id == uuid.UUID(fr_pid),
+            )
+        )
+    ).scalar_one_or_none()
+    assert srs_after is None
 
     # 5. 往次记录包含总分与得分，且交卷后可正常导出含解析 Markdown
     r_hist = await api_client.get(f"/api/exams/{course.id}/history")

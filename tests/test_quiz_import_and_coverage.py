@@ -175,8 +175,8 @@ async def test_import_items_dry_run_dedupe_and_coverage_audit(quiz_env):
     assert q_cov["note_coverage"]["status"] == "covered"
     assert "第3章 微分中值定理" in q_cov["note_coverage"]["matched_node_titles"]
 
-    # 考纲节点被排除，斯托克斯公式标记为 uncovered
-    assert q_uncov["question_type"] == "free_response"
+    # 考纲节点被排除，斯托克斯公式标记为 uncovered（v0.38.0 free_response 归一化为 short_answer）
+    assert q_uncov["question_type"] == "short_answer"
     assert q_uncov["note_coverage"]["status"] == "uncovered"
     assert "斯托克斯公式" in q_uncov["note_coverage"]["missing_concepts"]
 
