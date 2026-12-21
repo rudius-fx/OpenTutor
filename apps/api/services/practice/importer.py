@@ -153,7 +153,7 @@ _CSV_HEADER_ALIASES: dict[str, tuple[str, ...]] = {
     "difficulty_layer": ("difficulty_layer", "difficulty", "level", "难度", "难度层级"),
 }
 
-_LLM_SPLIT_PROMPT = """You are a precise, lossless question-bank parser that converts raw exam/exercise text into structured JSON.
+_LLM_SPLIT_PROMPT = """You are a precise, lossless question-bank parser that converts raw exam/exercise text or third-party JSON into structured JSON.
 
 Strict rules:
 1. Extract EVERY real question from the input WITHOUT inventing extra questions.
@@ -713,6 +713,50 @@ def _split_text_for_llm_chunks(raw_text: str, max_chars: int = LLM_CHUNK_MAX_CHA
     return chunks or [text[:max_chars]]
 
 
+def _split_json_for_llm_chunks(raw_text: str, *, max_chars: int = LLM_CHUNK_MAX_CHARS) -> list[str]:
+    """按完整 JSON 题目对象分批切块，避免截断单个对象，供 LLM 统一解析任意第三方 JSON 结构。"""
+    try:
+        parsed = json.loads(raw_text)
+    except json.JSONDecodeError:
+        return _split_text_for_llm_chunks(raw_text, max_chars=max_chars)
+
+    items: list[Any] | None = None
+    if isinstance(parsed, list):
+        items = parsed
+    elif isinstance(parsed, dict):
+        for container_key in ("items", "questions", "problems"):
+            if isinstance(parsed.get(container_key), list):
+                items = parsed[container_key]
+                break
+        if items is None:
+            list_candidates = [
+                v for v in parsed.values()
+                if isinstance(v, list) and v and all(isinstance(x, dict) for x in v)
+            ]
+            if list_candidates:
+                items = max(list_candidates, key=len)
+
+    if not items:
+        return _split_text_for_llm_chunks(raw_text, max_chars=max_chars)
+
+    chunks: list[str] = []
+    batch: list[Any] = []
+    batch_len = 2  # "[]"
+    for obj in items:
+        serialized = json.dumps(obj, ensure_ascii=False)
+        extra = len(serialized) + (1 if batch else 0)
+        if batch and batch_len + extra > max_chars:
+            chunks.append(json.dumps(batch, ensure_ascii=False))
+            batch = [obj]
+            batch_len = 2 + len(serialized)
+        else:
+            batch.append(obj)
+            batch_len += extra
+    if batch:
+        chunks.append(json.dumps(batch, ensure_ascii=False))
+    return chunks or [raw_text[:max_chars]]
+
+
 async def _parse_text_with_llm_fallback(
     raw_text: str,
     *,
@@ -720,6 +764,8 @@ async def _parse_text_with_llm_fallback(
     on_progress: Callable[[int, int, int, int], Awaitable[None]] | None = None,
     is_cancelled: Callable[[], bool] | None = None,
     raise_on_llm_unavailable: bool = False,
+    chunks_override: list[str] | None = None,
+    chunk_fallback_fn: Callable[[str], list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     try:
         client = get_llm_client()
@@ -740,7 +786,7 @@ async def _parse_text_with_llm_fallback(
 
     from libs.text_utils import parse_llm_json
 
-    chunks = _split_text_for_llm_chunks(raw_text, max_chars=LLM_CHUNK_MAX_CHARS)
+    chunks = chunks_override if chunks_override is not None else _split_text_for_llm_chunks(raw_text, max_chars=LLM_CHUNK_MAX_CHARS)
     total_chunks = len(chunks)
     if on_progress is not None:
         await on_progress(0, total_chunks, 0, 0)
@@ -844,8 +890,9 @@ async def _parse_text_with_llm_fallback(
             )
 
     # 仅部分块失败时，对失败块局部规则兜底并记录告警，保留已成功块的结果
+    fallback_fn = chunk_fallback_fn or _parse_plain_text_items
     for idx in sorted(failed_indices):
-        fallback_items = _parse_plain_text_items(chunks[idx])
+        fallback_items = fallback_fn(chunks[idx])
         chunk_items[idx] = fallback_items
         if warnings is not None:
             warnings.append(f"llm_chunk_fallback:{idx + 1}")
@@ -1125,8 +1172,27 @@ async def import_practice_problems(
     elif raw_text and raw_text.strip():
         detected_format = _detect_format(raw_text, input_format)
         if detected_format == "json":
-            raw_items = _parse_json_items(raw_text)
-            parser_used = "json"
+            if use_llm_parser:
+                try:
+                    raw_items = await _parse_text_with_llm_fallback(
+                        raw_text,
+                        warnings=warnings,
+                        on_progress=on_progress,
+                        is_cancelled=is_cancelled,
+                        raise_on_llm_unavailable=raise_on_llm_unavailable,
+                        chunks_override=_split_json_for_llm_chunks(raw_text, max_chars=LLM_CHUNK_MAX_CHARS),
+                        chunk_fallback_fn=_parse_json_items,
+                    )
+                    parser_used = "llm"
+                except LLMUnavailableError as exc:
+                    if raise_on_llm_unavailable and not getattr(exc, "is_mock_client", False):
+                        raise
+                    warnings.append("llm_parser_unavailable_fallback_to_rules")
+                    raw_items = _parse_json_items(raw_text)
+                    parser_used = "json"
+            else:
+                raw_items = _parse_json_items(raw_text)
+                parser_used = "json"
         elif detected_format == "csv":
             raw_items = _parse_csv_items(raw_text)
             parser_used = "csv"
