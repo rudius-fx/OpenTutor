@@ -241,3 +241,33 @@ def test_diagnostics_missing_options_and_no_answer_extracted_without_pool():
     by_idx = {it["index"]: it["reason_code"] for it in log["items"]}
     # 无答案池时第 2 题应归因为 no_answer_extracted，绝不误报 missing_question_no
     assert by_idx == {1: "missing_options", 2: "no_answer_extracted"}
+
+
+def test_split_json_for_llm_chunks_preserves_complete_objects():
+    import json as _json
+    from services.practice.importer import _split_json_for_llm_chunks
+
+    payload = {
+        "name": "第三方题库",
+        "questions": [
+            {
+                "id": f"q{i}",
+                "number": str(i),
+                "type": "single",
+                "question": f"第 {i} 题题干内容" + ("x" * 60),
+                "options": {"A": "选项A", "B": "选项B"},
+                "answer": ["B"],
+                "analysis": "选 B。",
+            }
+            for i in range(1, 7)
+        ],
+    }
+    chunks = _split_json_for_llm_chunks(_json.dumps(payload, ensure_ascii=False), max_chars=450)
+    assert len(chunks) >= 2
+    reconstructed = []
+    for ch in chunks:
+        parsed = _json.loads(ch)
+        assert isinstance(parsed, list)
+        reconstructed.extend(parsed)
+    assert [it["id"] for it in reconstructed] == [f"q{i}" for i in range(1, 7)]
+
