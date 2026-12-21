@@ -79,3 +79,18 @@ def test_plain_paragraph_text_unchanged():
     buf = io.BytesIO()
     doc.save(buf)
     assert extract_docx_text_from_bytes(buf.getvalue()) == "就是普通文本，没有公式。"
+
+
+def test_omml_escapes_percent_nbsp_and_standard_math_funcs():
+    # % 必须转义为 \% 防止 KaTeX 注释截断；\u00a0 转普通空格；log 下标转 \log_{2}
+    xml = (
+        f"<m:oMath {nsdecls('m')}>"
+        "<m:r><m:t>η=100%≈7.54%\u00a0+</m:t></m:r>"
+        "<m:sSub><m:e><m:r><m:t>log</m:t></m:r></m:e><m:sub><m:r><m:t>2</m:t></m:r></m:sub></m:sSub>"
+        "<m:r><m:t>16</m:t></m:r>"
+        "</m:oMath>"
+    )
+    out = _omml_to_latex(parse_xml(xml))
+    assert r"100\%\approx 7.54\% +" in out
+    assert "\u00a0" not in out
+    assert r"\log_{2}16" in out
