@@ -103,7 +103,40 @@ _OMML_LATEX_SYMBOLS = {
     "∫": r"\int ",
     "→": r"\to ",
     "∈": r"\in ",
+    "%": r"\%",
+    "\u00a0": " ",
 }
+
+_OMML_LATEX_FUNCS = frozenset(
+    {
+        "log",
+        "ln",
+        "lg",
+        "sin",
+        "cos",
+        "tan",
+        "cot",
+        "sec",
+        "csc",
+        "lim",
+        "max",
+        "min",
+        "exp",
+        "det",
+        "gcd",
+        "arg",
+        "sup",
+        "inf",
+    }
+)
+
+
+def _omml_format_base(base: str) -> str:
+    """将常见函数名底数（如 log/lim/sin）规范为 LaTeX 正体命令（\\log），其余保持花括号包裹。"""
+    stripped = base.strip()
+    if stripped in _OMML_LATEX_FUNCS:
+        return rf"\{stripped}"
+    return f"{{{base}}}"
 
 
 def _omml_local_name(tag: str) -> str:
@@ -143,11 +176,11 @@ def _omml_to_latex(el) -> str:
         return _omml_to_latex(child) if child is not None else ""
 
     if name == "sSub":
-        return f"{{{_part('e')}}}_{{{_part('sub')}}}"
+        return f"{_omml_format_base(_part('e'))}_{{{_part('sub')}}}"
     if name == "sSup":
-        return f"{{{_part('e')}}}^{{{_part('sup')}}}"
+        return f"{_omml_format_base(_part('e'))}^{{{_part('sup')}}}"
     if name == "sSubSup":
-        return f"{{{_part('e')}}}_{{{_part('sub')}}}^{{{_part('sup')}}}"
+        return f"{_omml_format_base(_part('e'))}_{{{_part('sub')}}}^{{{_part('sup')}}}"
     if name == "f":
         return rf"\frac{{{_part('num')}}}{{{_part('den')}}}"
     if name == "rad":
@@ -181,7 +214,9 @@ def _omml_to_latex(el) -> str:
         body = _part("e")
         return f"{symbol}_{{{sub}}}^{{{sup}}}{{{body}}}"
     if name == "func":
-        return f"{_part('fName')}{{{_part('e')}}}"
+        fname = _part("fName").strip()
+        prefix = rf"\{fname}" if fname in _OMML_LATEX_FUNCS else fname
+        return f"{prefix}{{{_part('e')}}}"
 
     return "".join(_omml_to_latex(c) for c in children)
 
