@@ -16,6 +16,218 @@ const REHYPE_PLUGINS: Parameters<typeof ReactMarkdown>[0]["rehypePlugins"] = [
   [rehypeKatex, { strict: false }],
 ];
 
+// 仅限 display mode 且无法等价内联改写的环境/命令
+const DISPLAY_ONLY_UNINLINABLE_RE =
+  /\\begin\{(?:alignat\*?|CD|darray|dcases|drcases)\}|\\tag\*?\s*\{/;
+
+function hasEvenPrecedingBackslashes(text: string, index: number): boolean {
+  let count = 0;
+  let pos = index - 1;
+  while (pos >= 0 && text[pos] === "\\") {
+    count += 1;
+    pos -= 1;
+  }
+  return count % 2 === 0;
+}
+
+function findEscapedDelimiter(text: string, from: number, closeChar: ")" | "]"): number {
+  let i = from;
+  while (i < text.length - 1) {
+    if (text[i] === "\\" && text[i + 1] === closeChar && hasEvenPrecedingBackslashes(text, i)) {
+      return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function findUnescapedDoubleDollar(text: string, from: number): number {
+  let i = from;
+  while (i < text.length - 1) {
+    if (text[i] === "$" && text[i + 1] === "$" && hasEvenPrecedingBackslashes(text, i)) {
+      return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function findUnescapedSingleDollar(text: string, from: number): number {
+  let i = from;
+  while (i < text.length) {
+    if (text[i] === "\n" && text[i + 1] === "\n") {
+      return -1;
+    }
+    if (text[i] === "$" && hasEvenPrecedingBackslashes(text, i)) {
+      if (text[i + 1] === "$") {
+        i += 2;
+        continue;
+      }
+      return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function formatBlockMath(inner: string, outPrefix: string): string {
+  const trimmed = inner.trim();
+  const leading = outPrefix.length === 0 || outPrefix.endsWith("\n") ? "" : "\n";
+  return `${leading}$$\n${trimmed}\n$$\n`;
+}
+
+function formatInlineSafeDisplayMath(inner: string, outPrefix: string): string {
+  let body = inner.trim();
+  if (!body) return "";
+  // 将常见可等价内联的 display-only 环境改写为行内兼容形式
+  body = body
+    .replace(/\\begin\{align\*?\}/g, "\\begin{aligned}")
+    .replace(/\\end\{align\*?\}/g, "\\end{aligned}")
+    .replace(/\\begin\{gather\*?\}/g, "\\begin{gathered}")
+    .replace(/\\end\{gather\*?\}/g, "\\end{gathered}")
+    .replace(/\\begin\{equation\*?\}/g, "")
+    .replace(/\\end\{equation\*?\}/g, "")
+    .trim();
+
+  if (DISPLAY_ONLY_UNINLINABLE_RE.test(body)) {
+    return formatBlockMath(body, outPrefix);
+  }
+  const collapsed = body.replace(/\r?\n/g, " ").replace(/\s{2,}/g, " ").trim();
+  return `$${collapsed}$`;
+}
+
+/**
+ * 单遍词法扫描数学定界符归一化：
+ * 1. 原样保护不定长 fenced code block 与多反引号行内代码；
+ * 2. 原样保护已有 `$...$` / `$$...$$`（避免 `\\[6pt]` 被误当成 `\[` 开头）；
+ * 3. 在非代码/非已有数学区将 `\(...\)` / `\[...\]` 规范化为 `remark-math@6` 支持的定界符；
+ * 4. 在 `inline=true` 下将块级公式安全改写/折叠，避免撑破按钮或 `line-clamp` 紧凑行。
+ */
+export function normalizeMathDelimiters(content: string, inline = false): string {
+  if (!content) return content;
+  if (
+    !content.includes("\\(") &&
+    !content.includes("\\[") &&
+    !(inline && content.includes("$$"))
+  ) {
+    return content;
+  }
+
+  let out = "";
+  let i = 0;
+  const len = content.length;
+
+  while (i < len) {
+    // 1. 不定长 fenced code block（行首 0-3 空格后接 3+ 个 ` 或 ~）
+    if (i === 0 || content[i - 1] === "\n") {
+      const fenceMatch = /^([ \t]{0,3})(`{3,}|~{3,})/.exec(content.slice(i));
+      if (fenceMatch) {
+        const fenceChar = fenceMatch[2][0];
+        const fenceLen = fenceMatch[2].length;
+        const firstLineEnd = content.indexOf("\n", i);
+        if (firstLineEnd === -1) {
+          out += content.slice(i);
+          break;
+        }
+        let scan = firstLineEnd + 1;
+        let closeEnd = len;
+        const closeRe = new RegExp(`^[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
+        while (scan < len) {
+          const nextNl = content.indexOf("\n", scan);
+          const lineEnd = nextNl === -1 ? len : nextNl;
+          const line = content.slice(scan, lineEnd).replace(/\r$/, "");
+          if (closeRe.test(line)) {
+            closeEnd = nextNl === -1 ? len : nextNl + 1;
+            break;
+          }
+          scan = nextNl === -1 ? len : nextNl + 1;
+        }
+        out += content.slice(i, closeEnd);
+        i = closeEnd;
+        continue;
+      }
+    }
+
+    const ch = content[i];
+
+    // 2. 多反引号行内代码
+    if (ch === "`") {
+      let tickCount = 1;
+      while (i + tickCount < len && content[i + tickCount] === "`") {
+        tickCount += 1;
+      }
+      const closer = "`".repeat(tickCount);
+      const closeIdx = content.indexOf(closer, i + tickCount);
+      if (closeIdx !== -1) {
+        out += content.slice(i, closeIdx + tickCount);
+        i = closeIdx + tickCount;
+        continue;
+      }
+      out += closer;
+      i += tickCount;
+      continue;
+    }
+
+    // 3. 已有 $$...$$ 块级数学
+    if (ch === "$" && content[i + 1] === "$" && hasEvenPrecedingBackslashes(content, i)) {
+      const closeIdx = findUnescapedDoubleDollar(content, i + 2);
+      if (closeIdx !== -1) {
+        const inner = content.slice(i + 2, closeIdx);
+        out += inline
+          ? formatInlineSafeDisplayMath(inner, out)
+          : content.slice(i, closeIdx + 2);
+        i = closeIdx + 2;
+        continue;
+      }
+      out += "$$";
+      i += 2;
+      continue;
+    }
+
+    // 4. 已有 $...$ 行内数学（未闭合时安全回退，避免吞掉后文公式）
+    if (ch === "$" && hasEvenPrecedingBackslashes(content, i)) {
+      const closeIdx = findUnescapedSingleDollar(content, i + 1);
+      if (closeIdx !== -1 && closeIdx > i + 1) {
+        out += content.slice(i, closeIdx + 1);
+        i = closeIdx + 1;
+        continue;
+      }
+      out += "$";
+      i += 1;
+      continue;
+    }
+
+    // 5. 正文中的 \[...\] 与 \(...\)（校验前置偶数个反斜杠）
+    if (ch === "\\" && hasEvenPrecedingBackslashes(content, i)) {
+      const nextCh = content[i + 1];
+      if (nextCh === "[") {
+        const closeIdx = findEscapedDelimiter(content, i + 2, "]");
+        if (closeIdx !== -1) {
+          const inner = content.slice(i + 2, closeIdx);
+          out += inline
+            ? formatInlineSafeDisplayMath(inner, out)
+            : formatBlockMath(inner, out);
+          i = closeIdx + 2;
+          continue;
+        }
+      } else if (nextCh === "(") {
+        const closeIdx = findEscapedDelimiter(content, i + 2, ")");
+        if (closeIdx !== -1) {
+          const inner = content.slice(i + 2, closeIdx).trim();
+          out += `$${inner}$`;
+          i = closeIdx + 2;
+          continue;
+        }
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
 let mermaidLoader: Promise<MermaidInstance> | null = null;
 
 function getMermaid() {
@@ -141,6 +353,17 @@ function buildInlineComponents(): Components {
   return {
     p({ children }) {
       return <span className="block [&+&]:mt-1 whitespace-pre-line">{children}</span>;
+    },
+    div({ children, className: divClassName, node: _node, ...props }) {
+      void _node;
+      return (
+        <span
+          className={["inline", divClassName].filter(Boolean).join(" ")}
+          {...props}
+        >
+          {children}
+        </span>
+      );
     },
     a({ children }) {
       return <span className="underline">{children}</span>;
@@ -294,15 +517,24 @@ export function MarkdownRenderer({
   compact = false,
   disableLinks = false,
 }: MarkdownRendererProps) {
+  const normalizedContent = normalizeMathDelimiters(content, inline);
+
   if (inline) {
     return (
-      <span className={className}>
+      <span
+        className={[
+          "[&_.katex-display]:inline-block [&_.katex-display]:my-0",
+          className,
+        ]
+          .filter(Boolean)
+          .join(" ")}
+      >
         <ReactMarkdown
           remarkPlugins={REMARK_PLUGINS}
           rehypePlugins={REHYPE_PLUGINS}
           components={INLINE_COMPONENTS}
         >
-          {content}
+          {normalizedContent}
         </ReactMarkdown>
       </span>
     );
@@ -330,7 +562,7 @@ export function MarkdownRenderer({
         rehypePlugins={REHYPE_PLUGINS}
         components={components}
       >
-        {content}
+        {normalizedContent}
       </ReactMarkdown>
     </div>
   );

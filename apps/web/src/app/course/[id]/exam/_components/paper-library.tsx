@@ -11,6 +11,7 @@ import {
   Upload,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
 import { useT, useTF } from "@/lib/i18n-context";
 import { getGuestActiveExam, saveGuestActiveExam } from "@/lib/guest-local-store";
@@ -402,7 +403,11 @@ export function PaperLibrary({
                     }
                     className="mt-0.5"
                   />
-                  <span className="flex-1 line-clamp-2">{p.question}</span>
+                  <MarkdownRenderer
+                    content={p.question}
+                    inline
+                    className="min-w-0 flex-1 line-clamp-2"
+                  />
                   <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px]">
                     {getQuestionTypeLabel(p.question_type, t)}
                   </span>

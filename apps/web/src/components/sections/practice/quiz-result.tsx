@@ -14,11 +14,11 @@ interface QuizResultProps {
   onGenerateExplanation?: () => void;
 }
 
-/** 只有简短选项/判断/单词答案适合塞进徽章转大写；长简答与代码答案绝不强转大写。 */
+/** 只有简短选项/判断/单词答案适合塞进徽章转大写；长简答、代码与含反斜杠公式答案绝不强转大写。 */
 function isShortChoiceBadgeAnswer(answer: string | null | undefined): boolean {
   const trimmed = (answer || "").trim();
   if (!trimmed || trimmed.length > 16) return false;
-  return !/[\s`$\n]/.test(trimmed);
+  return !/[\s`$\n\\]/.test(trimmed);
 }
 
 export function QuizResult({
@@ -79,10 +79,17 @@ export function QuizResult({
                   ) : (
                     <XCircle className="size-3.5 mt-0.5 shrink-0 text-destructive" />
                   )}
-                  <div className="min-w-0">
-                    <span className="font-medium text-foreground">{pt.label}</span>
+                  <div className="min-w-0 flex flex-wrap items-baseline gap-1">
+                    <MarkdownRenderer
+                      content={pt.label}
+                      inline
+                      className="font-medium text-foreground"
+                    />
                     {pt.note ? (
-                      <span className="text-muted-foreground ml-1.5">— {pt.note}</span>
+                      <span className="inline-flex flex-wrap items-baseline gap-1 text-muted-foreground">
+                        <span className="shrink-0">—</span>
+                        <MarkdownRenderer content={pt.note} inline />
+                      </span>
                     ) : null}
                   </div>
                 </li>

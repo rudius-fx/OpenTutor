@@ -5,6 +5,7 @@ import { AlertTriangle, Check, ChevronDown, ChevronUp, Loader2, X } from "lucide
 import { useT } from "@/lib/i18n-context";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import type { PendingSyncRunDetail, PendingSyncRunSummary } from "@/lib/api";
 
 const INITIAL_GROUP_LIMIT = 6;
@@ -223,7 +224,11 @@ export function PendingSyncReviewDrawer({
                     key={prob.id}
                     className="rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-xs space-y-1"
                   >
-                    <p className="text-foreground line-clamp-2">{prob.question}</p>
+                    <MarkdownRenderer
+                      content={prob.question}
+                      inline
+                      className="text-foreground line-clamp-2"
+                    />
                     <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                       <span className="truncate">{prob.chapter_title ?? "—"}</span>
                       <Badge variant="secondary" className="shrink-0 text-[10px]">

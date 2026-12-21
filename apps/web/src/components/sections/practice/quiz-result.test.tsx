@@ -56,4 +56,23 @@ describe("QuizResult structured grading checkpoints", () => {
     expect(screen.queryByTestId("quiz-score-badge")).toBeNull();
     expect(screen.queryByTestId("quiz-judge-points")).toBeNull();
   });
+
+  it("does not uppercase short LaTeX answers containing backslashes into a choice badge", () => {
+    render(
+      <QuizResult
+        result={{
+          is_correct: false,
+          correct_answer: "\\(x^2\\)",
+          explanation: null,
+          result_score: 0,
+          judge_mode: "deterministic",
+          judge_points: null,
+        }}
+      />,
+    );
+
+    const refBox = screen.getByTestId("quiz-reference-answer");
+    expect(refBox).toHaveTextContent("\\(x^2\\)");
+    expect(screen.queryByText("\\(X^2\\)")).toBeNull();
+  });
 });

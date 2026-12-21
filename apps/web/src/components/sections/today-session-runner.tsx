@@ -390,7 +390,11 @@ function CardStep({
   if (!rawCard) {
     return (
       <div className="flex flex-col items-center gap-3 py-6 text-center">
-        <p className="text-sm font-medium text-foreground">{item.question}</p>
+        <MarkdownRenderer
+          content={item.question}
+          compact
+          className="text-sm font-medium text-foreground"
+        />
         <p className="text-xs text-muted-foreground">{t("today.runner.cardMissing")}</p>
         <Button variant="outline" size="sm" onClick={onSkip}>
           {t("today.runner.skip")}

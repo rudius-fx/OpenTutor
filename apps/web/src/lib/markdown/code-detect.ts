@@ -28,11 +28,16 @@ const BARE_IDENTIFIER_RE = /^(?:_[A-Za-z0-9_]+|[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]
 const BARE_MULTIPLY_PAIR_RE = /[A-Za-z0-9_)\]]\*[A-Za-z0-9_(].*[A-Za-z0-9_)\]]\*[A-Za-z0-9_(]/;
 const AMBIGUOUS_BLOCK_START_RE = /^(?:>\s*\S|-\s*\d|\*\s*[A-Za-z_(]|#\s+\S|---+\s*$)/;
 
+// 成对出现的 LaTeX 行内/块级公式定界符 \(...\) 或 \[...\]
+const PAIRED_LATEX_DELIM_RE = /\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]/;
+
 export function looksLikeBareCodeOption(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
   // 已含反引号或数学公式定界符时交由 MarkdownRenderer 精准渲染
-  if (trimmed.includes("`") || trimmed.includes("$")) return false;
+  if (trimmed.includes("`") || trimmed.includes("$") || PAIRED_LATEX_DELIM_RE.test(trimmed)) {
+    return false;
+  }
 
   // 包含较多中文时属于自然语言表述，不强行切等宽
   const cjkCount = trimmed.match(CJK_RE)?.length ?? 0;
@@ -59,7 +64,9 @@ export function looksLikeBareCodeOption(text: string): boolean {
 export function hasAmbiguousMarkdownStart(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
-  if (trimmed.includes("`") || trimmed.includes("$")) return false;
+  if (trimmed.includes("`") || trimmed.includes("$") || PAIRED_LATEX_DELIM_RE.test(trimmed)) {
+    return false;
+  }
   // 合法 **加粗** 不绕过
   if (/\*\*[^*]+\*\*/.test(trimmed)) return false;
   if (AMBIGUOUS_BLOCK_START_RE.test(trimmed)) return true;

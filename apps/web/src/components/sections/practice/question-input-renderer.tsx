@@ -2,6 +2,7 @@
 
 import type { ChangeEvent, ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { useT } from "@/lib/i18n-context";
 import { getQuestionTypeConfig, resolveQuestionOptions } from "@/lib/question-types";
 import { QuizOptions } from "./quiz-options";
@@ -108,7 +109,11 @@ export function QuestionInputRenderer({
             {referenceOptions.optionKeys.map((k) => (
               <div key={k} className="flex gap-2">
                 <span className="font-semibold text-foreground shrink-0">{k}.</span>
-                <span className="text-muted-foreground">{referenceOptions.options[k]}</span>
+                <MarkdownRenderer
+                  content={referenceOptions.options[k]}
+                  inline
+                  className="text-muted-foreground min-w-0 flex-1"
+                />
               </div>
             ))}
           </div>

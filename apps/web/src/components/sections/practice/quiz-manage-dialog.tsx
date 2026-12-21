@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { toast } from "sonner";
 
 interface QuizManageDialogProps {
@@ -117,7 +118,11 @@ export function QuizManageDialog({
                       </Badge>
                     ) : null}
                   </div>
-                  <p className="text-xs text-foreground line-clamp-2">{item.question}</p>
+                  <MarkdownRenderer
+                    content={item.question}
+                    inline
+                    className="text-xs text-foreground line-clamp-2"
+                  />
                 </div>
               </label>
             );
