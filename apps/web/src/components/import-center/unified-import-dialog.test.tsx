@@ -7,6 +7,7 @@ const mockListUploadedSources = vi.fn();
 const mockStartUnifiedImportJob = vi.fn();
 const mockGetUnifiedImportJob = vi.fn();
 const mockApplyUnifiedImportJob = vi.fn();
+const mockResumeUnifiedImportJob = vi.fn();
 const mockCancelUnifiedImportJob = vi.fn();
 
 vi.mock("@/lib/api", async () => {
@@ -17,6 +18,7 @@ vi.mock("@/lib/api", async () => {
     startUnifiedImportJob: (...args: unknown[]) => mockStartUnifiedImportJob(...args),
     getUnifiedImportJob: (...args: unknown[]) => mockGetUnifiedImportJob(...args),
     applyUnifiedImportJob: (...args: unknown[]) => mockApplyUnifiedImportJob(...args),
+    resumeUnifiedImportJob: (...args: unknown[]) => mockResumeUnifiedImportJob(...args),
     cancelUnifiedImportJob: (...args: unknown[]) => mockCancelUnifiedImportJob(...args),
     isSuspiciousChapterExplosion: actual.isSuspiciousChapterExplosion,
   };
@@ -536,5 +538,123 @@ describe("UnifiedImportDialog", () => {
     await waitFor(() => {
       expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/跳过重复 3 道|3 duplicates skipped/));
     });
+  });
+
+  it("renders paused LLM banner, resumes with retry_llm and restarts polling into diagnostic log review", async () => {
+    const pausedSnap = {
+      job_id: "job-paused",
+      course_id: "c1",
+      center_task_id: "t-paused",
+      status: "paused" as const,
+      phase: "LLM 调用中断，等待处理",
+      completed_steps: 1,
+      total_steps: 4,
+      error: null,
+      options: {},
+      sources_summary: [],
+      chapter_plan: null,
+      qa_match_report: null,
+      qa_verification: null,
+      pause_info: {
+        stage: "file_parsing",
+        category: "quota_exhausted",
+        status_code: 402,
+        message: "402 Payment Required",
+        detail: "Account balance is insufficient.",
+        saved_problems_count: 120,
+        saved_answers_count: 0,
+      },
+      diagnostic_log: null,
+      problem_count: 120,
+      problem_previews: [],
+      flashcard_count: 0,
+      warnings: [],
+      apply_result: null,
+    };
+
+    const readySnap = {
+      ...pausedSnap,
+      status: "ready_for_review" as const,
+      phase: "分析完成，等待确认应用",
+      pause_info: null,
+      problem_count: 150,
+      diagnostic_log: {
+        total_issues: 2,
+        truncated: false,
+        summary_by_reason: [
+          { code: "missing_sub_group", count: 1 },
+          { code: "answer_subgroup_missing", count: 1 },
+        ],
+        items: [
+          {
+            index: 1,
+            question_no: "3",
+            chapter_hint: "第一节 函数",
+            sub_group: null,
+            question_type: "mc",
+            question: "求 $f(x)=x^2$ 定义域",
+            severity: "warning" as const,
+            reason_code: "missing_sub_group",
+            detail: "同章答案池存在分组",
+          },
+          {
+            index: 2,
+            question_no: "4",
+            chapter_hint: "第三节 隐函数",
+            sub_group: "advanced",
+            question_type: "calculation",
+            question: "求隐函数导数",
+            severity: "warning" as const,
+            reason_code: "answer_subgroup_missing",
+            detail: "答案池分组 advanced 缺失",
+          },
+        ],
+      },
+    };
+
+    mockGetUnifiedImportJob
+      .mockResolvedValueOnce(pausedSnap)
+      .mockResolvedValueOnce(readySnap);
+
+    mockResumeUnifiedImportJob.mockResolvedValueOnce({
+      ...pausedSnap,
+      status: "running",
+      phase: "已恢复，继续 LLM 解析...",
+      pause_info: null,
+    });
+
+    render(
+      <LocaleProvider>
+        <UnifiedImportDialog
+          open
+          courseId="c1"
+          initialJobId="job-paused"
+          onOpenChange={vi.fn()}
+          onApplied={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("unified-import-paused-banner")).toBeInTheDocument();
+    });
+    expect(screen.getByText("HTTP 402")).toBeInTheDocument();
+    expect(screen.getByText(/Account balance is insufficient/)).toBeInTheDocument();
+
+    // 点击“已处理好，继续 LLM 解析”后应调用 resume 并重启轮询拿到 ready_for_review
+    fireEvent.click(screen.getByTestId("unified-import-resume-llm-btn"));
+
+    await waitFor(() => {
+      expect(mockResumeUnifiedImportJob).toHaveBeenCalledWith("job-paused", "retry_llm");
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("unified-import-diagnostic-log")).toBeInTheDocument();
+    });
+
+    // 点击按原因筛选按钮并验证只展示对应明细
+    fireEvent.click(screen.getByTestId("diag-filter-answer_subgroup_missing"));
+    expect(screen.getByText(/答案池分组 advanced 缺失/)).toBeInTheDocument();
+    expect(screen.queryByText(/同章答案池存在分组/)).toBeNull();
   });
 });

@@ -342,6 +342,26 @@ class HeadingDecision:
     sub_group: str | None = None
     section_type: str | None = None
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "chapter": self.chapter,
+            "sub_group": self.sub_group,
+            "section_type": self.section_type,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "HeadingDecision":
+        kind_raw = str(data.get("kind") or "ignore").strip().lower()
+        if kind_raw not in {"chapter", "sub_group", "section_type", "card_meta", "ignore"}:
+            kind_raw = "ignore"
+        return cls(
+            kind=kind_raw,  # type: ignore[arg-type]
+            chapter=data.get("chapter"),
+            sub_group=data.get("sub_group"),
+            section_type=data.get("section_type"),
+        )
+
 
 @dataclass(frozen=True)
 class HeadingClassification:
@@ -350,6 +370,33 @@ class HeadingClassification:
     exact_decisions: dict[str, HeadingDecision]
     cleaned_decisions: dict[str, HeadingDecision]
     chapter_by_norm_key: dict[str, HeadingDecision]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "exact_decisions": {k: v.to_dict() for k, v in self.exact_decisions.items()},
+            "cleaned_decisions": {k: v.to_dict() for k, v in self.cleaned_decisions.items()},
+            "chapter_by_norm_key": {k: v.to_dict() for k, v in self.chapter_by_norm_key.items()},
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "HeadingClassification":
+        return cls(
+            exact_decisions={
+                str(k): HeadingDecision.from_dict(v)
+                for k, v in (data.get("exact_decisions") or {}).items()
+                if isinstance(v, dict)
+            },
+            cleaned_decisions={
+                str(k): HeadingDecision.from_dict(v)
+                for k, v in (data.get("cleaned_decisions") or {}).items()
+                if isinstance(v, dict)
+            },
+            chapter_by_norm_key={
+                str(k): HeadingDecision.from_dict(v)
+                for k, v in (data.get("chapter_by_norm_key") or {}).items()
+                if isinstance(v, dict)
+            },
+        )
 
     def lookup(self, raw_h: str) -> HeadingDecision | None:
         key = (raw_h or "").strip()
@@ -418,6 +465,7 @@ async def classify_headings_with_llm(
     *,
     timeout_seconds: float = 90.0,
     batch_size: int = 80,
+    raise_on_llm_unavailable: bool = False,
 ) -> HeadingClassification | None:
     """调用轻量 fast LLM 统一分类跨文件候选标题，构建白名单分类表。
 
@@ -443,7 +491,11 @@ async def classify_headings_with_llm(
             or client.__class__.__name__.startswith("Mock")
         ):
             return None
-    except Exception:
+    except Exception as exc:
+        if raise_on_llm_unavailable:
+            from libs.exceptions import LLMUnavailableError
+
+            raise LLMUnavailableError(f"LLM heading classifier unavailable: {exc}") from exc
         return None
 
     from libs.text_utils import parse_llm_json
@@ -487,6 +539,12 @@ async def classify_headings_with_llm(
                 "LLM heading classification failed (%s), falling back to rules",
                 type(last_exc).__name__,
             )
+            if raise_on_llm_unavailable:
+                from libs.exceptions import LLMUnavailableError
+
+                raise LLMUnavailableError(
+                    f"LLM heading classification failed ({type(last_exc).__name__})."
+                ) from last_exc
             return None
         if not isinstance(parsed, list):
             continue
@@ -873,6 +931,7 @@ async def clean_and_structure_chapters_with_llm(
     titles: list[str],
     *,
     timeout_seconds: float = 30.0,
+    raise_on_llm_unavailable: bool = False,
 ) -> list[dict[str, Any]]:
     """调用轻量 fast LLM 清洗候选章节（去书名/合并换行碎片）并构建 0..2 级树结构。
 
@@ -891,7 +950,11 @@ async def clean_and_structure_chapters_with_llm(
             or client.__class__.__name__.startswith("Mock")
         ):
             return infer_chapter_hierarchy_by_rules(candidates)
-    except Exception:
+    except Exception as exc:
+        if raise_on_llm_unavailable:
+            from libs.exceptions import LLMUnavailableError
+
+            raise LLMUnavailableError(f"LLM chapter structuring unavailable: {exc}") from exc
         return infer_chapter_hierarchy_by_rules(candidates)
 
     from libs.text_utils import parse_llm_json
@@ -914,6 +977,12 @@ async def clean_and_structure_chapters_with_llm(
             return infer_chapter_hierarchy_by_rules(candidates)
     except Exception as exc:
         logger.warning("LLM chapter tree structuring failed (%s), falling back to rules", type(exc).__name__)
+        if raise_on_llm_unavailable:
+            from libs.exceptions import LLMUnavailableError
+
+            raise LLMUnavailableError(
+                f"LLM chapter structuring failed ({type(exc).__name__})."
+            ) from exc
         return infer_chapter_hierarchy_by_rules(candidates)
 
     # 后置强校验：仅允许指向前序已接受节点（天然无环），按 (parent_title, norm_key) 去重，level 封顶 2

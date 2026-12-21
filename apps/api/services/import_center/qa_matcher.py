@@ -82,6 +82,29 @@ class AnswerEntry:
     section_type: str | None = None
     sub_group: str | None = None
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "chapter_hint": self.chapter_hint,
+            "chapter_key": self.chapter_key,
+            "question_no": self.question_no,
+            "answer": self.answer,
+            "explanation": self.explanation,
+            "section_type": self.section_type,
+            "sub_group": self.sub_group,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "AnswerEntry":
+        return cls(
+            chapter_hint=data.get("chapter_hint"),
+            chapter_key=str(data.get("chapter_key") or ""),
+            question_no=str(data.get("question_no") or ""),
+            answer=str(data.get("answer") or ""),
+            explanation=data.get("explanation"),
+            section_type=data.get("section_type"),
+            sub_group=data.get("sub_group"),
+        )
+
 
 def normalize_section_type(raw: str | None) -> str:
     """将题型归一为同构匹配键（free_response 与 calculation 在数学大题场景下互通）。"""
@@ -428,6 +451,7 @@ async def extract_answer_entries_with_llm(
     heading_map: HeadingClassification | None = None,
     on_progress: Callable[[int, int, int], Awaitable[None]] | None = None,
     is_cancelled: Callable[[], bool] | None = None,
+    raise_on_llm_unavailable: bool = False,
 ) -> tuple[list[AnswerEntry], list[str]]:
     """使用轻量 fast LLM 按白名单 SectionSpan 并发结构化提取答案本（与题本拆题对称）。
 
@@ -460,7 +484,11 @@ async def extract_answer_entries_with_llm(
                 extract_answer_entries(text, default_chapter=default_chapter, heading_map=heading_map),
                 ["llm_answer_parser_unavailable_fallback_to_rules"],
             )
-    except Exception:
+    except Exception as exc:
+        if raise_on_llm_unavailable:
+            from libs.exceptions import LLMUnavailableError
+
+            raise LLMUnavailableError(f"LLM answer parser unavailable: {exc}") from exc
         return (
             extract_answer_entries(text, default_chapter=default_chapter, heading_map=heading_map),
             ["llm_answer_parser_unavailable_fallback_to_rules"],
@@ -592,11 +620,24 @@ async def extract_answer_entries_with_llm(
 
     warnings: list[str] = []
     if llm_succeeded_chunks == 0:
+        if raise_on_llm_unavailable:
+            from libs.exceptions import LLMUnavailableError
+
+            raise LLMUnavailableError("LLM answer parser failed for all chunks.")
         # 全部块均失败时放弃切块结果，整篇回退规则提取避免跨块腰斩
         return (
             extract_answer_entries(text, default_chapter=default_chapter, heading_map=heading_map),
             ["llm_answer_parser_unavailable_fallback_to_rules"],
         )
+
+    if failed_indices and raise_on_llm_unavailable:
+        last_cat = getattr(client, "last_error_category", None)
+        if getattr(client, "_circuit_open", False) or last_cat in {"quota_exhausted", "auth", "model_not_found"}:
+            from libs.exceptions import LLMUnavailableError
+
+            raise LLMUnavailableError(
+                f"LLM answer extraction interrupted ({last_cat or 'circuit_open'})."
+            )
 
     if failed_indices:
         for idx in sorted(failed_indices):
@@ -937,6 +978,7 @@ async def match_remaining_with_llm(
     *,
     prefer_external_answers: bool = False,
     is_cancelled: Callable[[], bool] | None = None,
+    raise_on_llm_unavailable: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
     """对前 5 级确定性匹配后剩余的同章未匹配题与未匹配答案执行只读并发 LLM 语义配对。
 
@@ -968,7 +1010,11 @@ async def match_remaining_with_llm(
             or client.__class__.__name__.startswith("Mock")
         ):
             return updated, new_report, new_pairs
-    except Exception:
+    except Exception as exc:
+        if raise_on_llm_unavailable:
+            from libs.exceptions import LLMUnavailableError
+
+            raise LLMUnavailableError(f"LLM semantic matcher unavailable: {exc}") from exc
         return updated, new_report, new_pairs
 
     # 按非空 chapter_key 分桶
@@ -1095,12 +1141,20 @@ async def match_remaining_with_llm(
                 raise
             except Exception as exc:
                 logger.warning("LLM semantic QA matching bucket %d failed (%s), skipping", order, type(exc).__name__)
+                if raise_on_llm_unavailable:
+                    last_cat = getattr(client, "last_error_category", None)
+                    if getattr(client, "_circuit_open", False) or last_cat in {"quota_exhausted", "auth", "model_not_found"}:
+                        from libs.exceptions import LLMUnavailableError
+
+                        raise LLMUnavailableError(
+                            f"LLM semantic QA matching interrupted ({last_cat or 'circuit_open'})."
+                        ) from exc
                 return order, set(p_idxs), set(a_idxs), []
 
     coros = [asyncio.create_task(_run_bucket(order, p_idxs, a_idxs)) for order, p_idxs, a_idxs in work_tasks]
     try:
         bucket_results = await asyncio.gather(*coros)
-    except ImportJobCancelledError:
+    except Exception:
         for t in coros:
             if not t.done():
                 t.cancel()
@@ -1287,6 +1341,7 @@ async def verify_qa_matches_sampled(
         else:
             flagged.append(
                 {
+                    "problem_index": sample.get("problem_index"),
                     "question_no": sample.get("question_no"),
                     "question": sample.get("question"),
                     "matched_answer": sample.get("matched_answer"),

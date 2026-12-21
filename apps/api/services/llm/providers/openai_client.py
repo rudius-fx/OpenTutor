@@ -108,10 +108,10 @@ class OpenAIClient(LLMClient):
                         marked_healthy = True
                     yield chunk.choices[0].delta.content
         except (openai.APIConnectionError, openai.APITimeoutError, openai.RateLimitError, openai.APIError) as e:
-            self.mark_unhealthy(str(e))
+            self.mark_unhealthy(e)
             raise
         except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPStatusError) as e:
-            self.mark_unhealthy(str(e))
+            self.mark_unhealthy(e)
             raise
 
     async def chat(
@@ -142,10 +142,10 @@ class OpenAIClient(LLMClient):
             self._last_usage = usage
             return response.choices[0].message.content or "", usage
         except (openai.APIConnectionError, openai.APITimeoutError, openai.RateLimitError, openai.APIError) as e:
-            self.mark_unhealthy(str(e))
+            self.mark_unhealthy(e)
             raise
         except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPStatusError) as e:
-            self.mark_unhealthy(str(e))
+            self.mark_unhealthy(e)
             raise
 
     async def chat_with_tools(
@@ -192,10 +192,10 @@ class OpenAIClient(LLMClient):
             self._last_usage = usage
             return text, tool_calls, usage
         except (openai.APIConnectionError, openai.APITimeoutError, openai.RateLimitError, openai.APIError) as e:
-            self.mark_unhealthy(str(e))
+            self.mark_unhealthy(e)
             raise
         except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPStatusError) as e:
-            self.mark_unhealthy(str(e))
+            self.mark_unhealthy(e)
             raise
 
     async def extract(self, system_prompt: str, user_message: str) -> tuple[str, dict]:

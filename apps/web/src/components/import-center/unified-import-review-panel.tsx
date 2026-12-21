@@ -1,6 +1,7 @@
 "use client";
 
-import { AlertTriangle, CheckCircle2, FolderTree, Layers, Sparkles } from "lucide-react";
+import { useState } from "react";
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FolderTree, Layers, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { useT } from "@/lib/i18n-context";
@@ -40,6 +41,34 @@ export function UnifiedImportReviewPanel({
   const chapterPlan = job.chapter_plan;
   const qaReport = job.qa_match_report;
   const qaVer = job.qa_verification;
+  const diagLog = job.diagnostic_log;
+  const [diagExpanded, setDiagExpanded] = useState(false);
+  const [diagFilter, setDiagFilter] = useState<string>("all");
+
+  const getDiagReasonLabel = (code: string) => {
+    switch (code) {
+      case "qa_verify_flagged":
+        return t("importCenter.diagReason.qa_verify_flagged");
+      case "missing_question_no":
+        return t("importCenter.diagReason.missing_question_no");
+      case "missing_sub_group":
+        return t("importCenter.diagReason.missing_sub_group");
+      case "answer_subgroup_missing":
+        return t("importCenter.diagReason.answer_subgroup_missing");
+      case "missing_answer_entry":
+        return t("importCenter.diagReason.missing_answer_entry");
+      case "llm_degraded_to_rules":
+        return t("importCenter.diagReason.llm_degraded_to_rules");
+      default:
+        return code;
+    }
+  };
+
+  const filteredDiagItems = diagLog
+    ? diagFilter === "all"
+      ? diagLog.items
+      : diagLog.items.filter((it) => it.reason_code === diagFilter)
+    : [];
 
   return (
     <div className="space-y-4" data-testid="unified-import-review-panel">
@@ -297,6 +326,114 @@ export function UnifiedImportReviewPanel({
               ) : null}
             </div>
           ))}
+        </div>
+      ) : null}
+
+      {/* 解析问题诊断日志块 */}
+      {diagLog && diagLog.total_issues > 0 ? (
+        <div
+          data-testid="unified-import-diagnostic-log"
+          className="rounded-xl border border-amber-500/35 bg-amber-500/5 p-3 space-y-2.5 text-xs"
+        >
+          <button
+            type="button"
+            data-testid="unified-import-diagnostic-toggle"
+            onClick={() => setDiagExpanded((prev) => !prev)}
+            className="flex w-full items-center justify-between gap-2 text-left"
+          >
+            <span className="flex items-center gap-1.5 font-medium text-amber-900 dark:text-amber-200">
+              {diagExpanded ? (
+                <ChevronDown className="size-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="size-3.5 shrink-0" />
+              )}
+              <AlertTriangle className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                {t("importCenter.diagLogTitle").replace("{count}", String(diagLog.total_issues))}
+              </span>
+            </span>
+            <span className="text-[11px] text-muted-foreground shrink-0">
+              {diagExpanded ? t("importCenter.diagCollapse") : t("importCenter.diagExpand")}
+            </span>
+          </button>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setDiagFilter("all");
+                setDiagExpanded(true);
+              }}
+              className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+                diagFilter === "all"
+                  ? "border-amber-500 bg-amber-500/20 font-medium text-foreground"
+                  : "border-border bg-background/70 text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {t("importCenter.diagFilterAll")} ({diagLog.total_issues})
+            </button>
+            {diagLog.summary_by_reason.map((s) => (
+              <button
+                key={s.code}
+                type="button"
+                data-testid={`diag-filter-${s.code}`}
+                onClick={() => {
+                  setDiagFilter(s.code);
+                  setDiagExpanded(true);
+                }}
+                className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+                  diagFilter === s.code
+                    ? "border-amber-500 bg-amber-500/20 font-medium text-foreground"
+                    : "border-border bg-background/70 text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {getDiagReasonLabel(s.code)} ({s.count})
+              </button>
+            ))}
+          </div>
+
+          {diagExpanded ? (
+            <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+              {filteredDiagItems.map((item) => (
+                <div
+                  key={`${item.index}-${item.reason_code}`}
+                  className="rounded-lg border border-border/60 bg-background/90 px-2.5 py-2 space-y-1 text-[11px]"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono font-semibold text-muted-foreground">
+                      #{item.question_no || item.index}
+                    </span>
+                    <Badge variant="outline" className="text-[10px]">
+                      {getQuestionTypeLabel(item.question_type, t)}
+                    </Badge>
+                    {item.chapter_hint ? (
+                      <Badge variant="outline" className="text-[10px] text-muted-foreground">
+                        {item.chapter_hint}
+                      </Badge>
+                    ) : null}
+                    <Badge
+                      variant="secondary"
+                      className="text-[10px] bg-amber-500/15 text-amber-800 dark:text-amber-200"
+                    >
+                      {getDiagReasonLabel(item.reason_code)}
+                    </Badge>
+                  </div>
+                  <MarkdownRenderer
+                    content={item.question}
+                    inline
+                    disableLinks
+                    className="text-foreground line-clamp-2"
+                  />
+                  <p className="text-muted-foreground">{item.detail}</p>
+                </div>
+              ))}
+              {diagLog.truncated ? (
+                <p className="text-center text-[10px] text-muted-foreground pt-1">
+                  {t("importCenter.diagTruncatedHint").replace("{shown}", String(diagLog.items.length))}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
 

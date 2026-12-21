@@ -44,7 +44,7 @@ def classify_llm_error(error: BaseException | str) -> str:
     """Classify an LLM failure into a category keyword.
 
     Returns one of: ``connection_refused`` | ``dns`` | ``timeout`` | ``auth``
-    | ``model_not_found`` | ``rate_limit`` | ``unknown``.
+    | ``model_not_found`` | ``quota_exhausted`` | ``rate_limit`` | ``unknown``.
     """
     text = _text_of(error).lower()
 
@@ -73,6 +73,12 @@ def classify_llm_error(error: BaseException | str) -> str:
         "notfounderror",
     )) or ("404" in text and "model" in text):
         return "model_not_found"
+    if any(p in text for p in (
+        "402", "payment required", "insufficient_quota", "insufficient_balance",
+        "insufficient balance", "out of credits", "credit balance", "arrearage",
+        "exceeded your current quota", "余额不足", "额度不足", "欠费",
+    )):
+        return "quota_exhausted"
     if any(p in text for p in ("429", "rate limit", "rate_limit", "ratelimit", "quota", "overloaded")):
         return "rate_limit"
     return "unknown"
@@ -133,6 +139,11 @@ def describe_llm_error(
             msg = f"Model{model_part} not found on {provider}{endpoint} — pull it with {pull} or pick an installed model (`ollama list`)."
         else:
             msg = f"Model{model_part} not found on {provider}{endpoint} — check the model name in settings and your account's model access."
+    elif category == "quota_exhausted":
+        msg = (
+            f"{provider} account has insufficient quota or balance — "
+            "top up your balance or switch to another provider/model in Settings, then resume."
+        )
     elif category == "rate_limit":
         msg = f"{provider} is rate-limiting or out of quota — wait and retry, or check the plan/quota for this key."
     else:
