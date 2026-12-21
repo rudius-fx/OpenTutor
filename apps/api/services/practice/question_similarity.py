@@ -20,7 +20,7 @@ the 21 drifted duplicates from the Java re-import as positives):
   punctuation, the drifted duplicates score 0.979–1.0, while the highest
   *distinct* pair that also has equal options and equal answers scores 0.958
   ("一台计算机…" vs "两台计算机…").
-* ``SIMILARITY_THRESHOLD = 0.96`` sits between those two: it catches all 21
+* ``SIMILARITY_THRESHOLD = 0.97`` is the midpoint of that gap: it catches all 21
   drifted duplicates and does not merge any of the distinct pairs we know of.
 
 A pair is only considered a duplicate when **all** of these hold:
@@ -44,9 +44,9 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
-# Empirically chosen, see module docstring. 0.96 = midpoint of the gap
-# [0.9583 distinct, 0.979 drifted duplicate].
-SIMILARITY_THRESHOLD = 0.96
+# Empirically chosen, see module docstring. 0.97 = midpoint of the measured
+# gap [0.9583 highest distinct, 0.979 lowest drifted duplicate].
+SIMILARITY_THRESHOLD = 0.97
 ANSWER_SIMILARITY_THRESHOLD = 0.90
 LENGTH_RATIO_FLOOR = 0.60
 
