@@ -239,11 +239,11 @@ Strict rules:
 3. SKIP non-entry content: quick-answer range lines ("1 - 5 DBDBD", "6-10 ACABC"), study tips/callouts ("技巧点拨", "易错提醒", "一题多解", "要点总结"), cover text, and standalone formulas that belong to an adjacent question's explanation.
 4. For each entry, output an object with EXACTLY 3 keys:
    - "question_no": string question number from the input (e.g. "1", "10", "R2-9").
-   - "answer": concise final answer string:
+   - "answer": reference answer string:
      * Multiple-choice: ONLY option letter(s) like "A" or "A,C".
      * Fill-in-the-blank: exact blank answer (keep LaTeX $...$ if present).
-     * Calculation / problem-solving: extract the concise final result (e.g. "2", "-12", "$\\frac{1}{2}$", "$x^2 + C$"); if it is a pure proof or cannot be condensed to a short result, set "answer": "见解析".
-   - "explanation": full reasoning / derivation steps (keep LaTeX $...$ intact; null if no explanation is present).
+     * Calculation / derivation / proof / written problem-solving: MUST contain the COMPLETE reference solution (formula + key calculation/derivation steps + final conclusion & unit, keeping LaTeX $...$ intact; NEVER strip down to just a bare number or "见解析").
+   - "explanation": additional concept takeaways, alternative methods, or pitfall notes if shown (keep LaTeX $...$ intact; null if no extra commentary beyond the solution steps).
 5. If the input contains NO numbered answer entries, return an empty JSON array [].
 6. Output ONLY a valid JSON array. No markdown fences, no commentary."""
 
@@ -277,7 +277,7 @@ def _extract_answer_entries_from_span_text(
                     chapter_hint=chapter_hint,
                     chapter_key=span_ch_key,
                     question_no=current_no,
-                    answer=ans[:2000],
+                    answer=ans[:5000],
                     explanation=exp[:5000] if exp else None,
                     section_type=span_sec_type,
                     sub_group=sub_group,
@@ -577,7 +577,8 @@ async def extract_answer_entries_with_llm(
                     raw_ans = str(item.get("answer") or "").strip()
                     raw_exp = str(item.get("explanation") or "").strip() if item.get("explanation") is not None else ""
                     if not raw_ans and raw_exp:
-                        raw_ans = "见解析"
+                        raw_ans = raw_exp
+                        raw_exp = ""
                     if not raw_ans:
                         continue
                     built_entries.append(
@@ -585,7 +586,7 @@ async def extract_answer_entries_with_llm(
                             chapter_hint=span_chapter,
                             chapter_key=span_ch_key,
                             question_no=qno,
-                            answer=raw_ans[:2000],
+                            answer=raw_ans[:5000],
                             explanation=raw_exp[:5000] if raw_exp else None,
                             section_type=span_sec_type,
                             sub_group=span_sub_group,
@@ -996,15 +997,25 @@ def match_questions_with_answers(
     return updated, report, matched_pairs
 
 
-_SEMANTIC_MATCH_LLM_PROMPT = """You are matching remaining unmatched exam/workbook questions with remaining unused answers from the SAME chapter.
-Each question has an integer "p_idx", "type", "no", "stem", and optional "options".
-Each answer has an integer "a_idx", "type", "no", "answer", and "exp" (explanation excerpt).
+PHASE_C_MAX_LLM_CALLS = 20
+
+_SEMANTIC_MATCH_LLM_PROMPT = """You are matching remaining unmatched exam/workbook questions with remaining unused answers.
+Each question has an integer "p_idx", "type", "no", "chapter", "stem", and optional "options".
+Each answer has an integer "a_idx", "type", "no", "chapter", "answer", and "exp" (explanation excerpt).
 
 Strict rules:
-1. Match each question to its TRUE corresponding answer based on mathematical/domain semantic meaning, options compatibility, and explanation content — do NOT rely blindly on question numbers (numbers or sub-group labels may be missing or shifted due to OCR).
+1. Match each question to its TRUE corresponding answer based on mathematical/domain semantic meaning, options compatibility, chapter hints, and solution/explanation content — do NOT rely blindly on question numbers (numbers, chapter titles, or sub-group labels may be missing or shifted due to OCR).
 2. Each p_idx and each a_idx may appear AT MOST ONCE (strict one-to-one matching).
 3. If a question has NO clearly corresponding answer in the provided list, OMIT it. NEVER guess or force a weak match.
 4. Output ONLY a valid JSON array of objects: [{"p_idx": 12, "a_idx": 45}, ...]. Return [] if no confident matches exist. No markdown fences, no commentary."""
+
+
+def _written_merged_bucket_type(raw: Any) -> str:
+    """将 calculation 与 short_answer 合并到同一书面解答题桶键，避免超大章/全局分桶互相隔离。"""
+    st = normalize_section_type(raw)
+    if st in {"calculation", "short_answer"}:
+        return "short_answer"
+    return st
 
 
 async def match_remaining_with_llm(
@@ -1017,10 +1028,12 @@ async def match_remaining_with_llm(
     is_cancelled: Callable[[], bool] | None = None,
     raise_on_llm_unavailable: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
-    """对前 5 级确定性匹配后剩余的同章未匹配题与未匹配答案执行只读并发 LLM 语义配对。
+    """对前 5 级确定性匹配后剩余的未匹配题与未匹配答案执行三阶段 LLM 语义补配：
 
-    - 不原地修改入参，返回浅拷贝后的 (updated_problems, new_report, new_pairs)；
-    - 并发任务仅做只读 LLM 推理，主协程按确定性顺序统一执行一对一/子分组/题型兼容性强校验。
+    - Phase A：精确同章桶（阶段内互斥并发，策略标记 ``llm_semantic_chapter``）；
+    - Phase B：弱章名模糊桶（基于 Phase A 剩余池，显式排除精确同章，相似度 >= 0.45 严格一对一分配，策略标记 ``llm_semantic_fuzzy_chapter``）；
+    - Phase C：无章节/残余全局兜底桶（基于 Phase A+B 剩余池，按题型分桶并兼容注入无题型答案，串行 30×100 非重叠窗口 + 全局调用硬上限，策略标记 ``llm_semantic_global``）。
+    - 不原地修改入参，主协程按确定性顺序统一执行一对一/子分组/题型兼容性强校验。
     """
     updated = [dict(p) for p in problems]
     new_report = dict(report)
@@ -1035,9 +1048,8 @@ async def match_remaining_with_llm(
         if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) and 0 <= raw_idx < len(answers):
             used_answer_indices.add(raw_idx)
 
-    rem_p_indices = [i for i, p in enumerate(updated) if not p.get("_qa_match_strategy")]
-    rem_a_indices = [i for i in range(len(answers)) if i not in used_answer_indices]
-    if not rem_p_indices or not rem_a_indices:
+    matched_p_set: set[int] = {i for i, p in enumerate(updated) if p.get("_qa_match_strategy")}
+    if len(matched_p_set) >= len(updated) or len(used_answer_indices) >= len(answers):
         return updated, new_report, new_pairs
 
     try:
@@ -1054,74 +1066,13 @@ async def match_remaining_with_llm(
             raise LLMUnavailableError(f"LLM semantic matcher unavailable: {exc}") from exc
         return updated, new_report, new_pairs
 
-    # 按非空 chapter_key 分桶
-    probs_by_ch: dict[str, list[int]] = {}
-    for p_idx in rem_p_indices:
-        ch_key = normalize_chapter_key(str(updated[p_idx].get("chapter_hint") or ""))
-        if ch_key:
-            probs_by_ch.setdefault(ch_key, []).append(p_idx)
-
-    ans_by_ch: dict[str, list[int]] = {}
-    for a_idx in rem_a_indices:
-        ch_key = answers[a_idx].chapter_key
-        if ch_key:
-            ans_by_ch.setdefault(ch_key, []).append(a_idx)
-
-    # 构建只读任务列表: (task_order, p_batch_indices, a_cand_indices)
-    work_tasks: list[tuple[int, list[int], list[int]]] = []
-    max_p_per_batch = 40
-    max_a_per_batch = 120
-
-    for ch_key in sorted(probs_by_ch.keys()):
-        ch_p = probs_by_ch[ch_key]
-        ch_a = ans_by_ch.get(ch_key) or []
-        if not ch_a:
-            continue
-
-        if len(ch_p) <= max_p_per_batch and len(ch_a) <= max_a_per_batch:
-            work_tasks.append((len(work_tasks), ch_p, ch_a))
-            continue
-
-        # 超大章节按题目 section_type 二次分桶；空 section_type 答案按兼容原则注入所有兼容子桶，杜绝孤立漏配
-        sub_probs: dict[str, list[int]] = {}
-        for p_idx in ch_p:
-            st = normalize_section_type(updated[p_idx].get("section_type") or updated[p_idx].get("question_type"))
-            sub_probs.setdefault(st, []).append(p_idx)
-
-        typed_ans: dict[str, list[int]] = {}
-        untyped_ans: list[int] = []
-        for a_idx in ch_a:
-            ast = normalize_section_type(answers[a_idx].section_type)
-            if ast:
-                typed_ans.setdefault(ast, []).append(a_idx)
-            else:
-                untyped_ans.append(a_idx)
-
-        for st, st_p_list in sorted(sub_probs.items()):
-            if not st:
-                cand_a = list(ch_a)
-            else:
-                bucket_prob_dicts = [updated[i] for i in st_p_list]
-                compat_untyped = [
-                    ai
-                    for ai in untyped_ans
-                    if any(_is_answer_type_compatible(p_d, answers[ai]) for p_d in bucket_prob_dicts)
-                ]
-                cand_a = list(typed_ans.get(st, [])) + compat_untyped
-            if not cand_a:
-                continue
-            cand_a_capped = cand_a[:max_a_per_batch]
-            for start in range(0, len(st_p_list), max_p_per_batch):
-                work_tasks.append((len(work_tasks), st_p_list[start : start + max_p_per_batch], cand_a_capped))
-
-    if not work_tasks:
-        return updated, new_report, new_pairs
-
     def _check_cancel() -> None:
         if is_cancelled is not None and is_cancelled():
             raise ImportJobCancelledError("Semantic QA matching was cancelled.")
 
     semaphore = asyncio.Semaphore(3)
+    semantic_matched = 0
+    overwritten = int(new_report.get("overwritten_llm_answers") or 0)
 
     async def _run_bucket(
         order: int,
@@ -1135,7 +1086,7 @@ async def match_remaining_with_llm(
                 p = updated[pi]
                 opts = p.get("options")
                 opts_preview = (
-                    {str(k): str(v)[:50] for k, v in list(opts.items())[:6]}
+                    {str(k): str(v)[:60] for k, v in list(opts.items())[:6]}
                     if isinstance(opts, dict) and opts
                     else None
                 )
@@ -1144,7 +1095,8 @@ async def match_remaining_with_llm(
                         "p_idx": pi,
                         "type": normalize_section_type(p.get("section_type") or p.get("question_type")) or "unknown",
                         "no": str(p.get("question_no") or ""),
-                        "stem": str(p.get("question") or "")[:220],
+                        "chapter": str(p.get("chapter_hint") or ""),
+                        "stem": str(p.get("question") or "")[:360],
                         "options": opts_preview,
                     }
                 )
@@ -1156,8 +1108,9 @@ async def match_remaining_with_llm(
                         "a_idx": ai,
                         "type": normalize_section_type(ae.section_type) or "unknown",
                         "no": ae.question_no,
-                        "answer": (ae.answer or "")[:100],
-                        "exp": (ae.explanation or "")[:120],
+                        "chapter": ae.chapter_hint or "",
+                        "answer": (ae.answer or "")[:260],
+                        "exp": (ae.explanation or "")[:240],
                     }
                 )
             user_msg = json.dumps({"questions": q_payload, "answers": a_payload}, ensure_ascii=False)
@@ -1188,77 +1141,274 @@ async def match_remaining_with_llm(
                         ) from exc
                 return order, set(p_idxs), set(a_idxs), []
 
-    coros = [asyncio.create_task(_run_bucket(order, p_idxs, a_idxs)) for order, p_idxs, a_idxs in work_tasks]
-    try:
-        bucket_results = await asyncio.gather(*coros)
-    except Exception:
-        for t in coros:
-            if not t.done():
-                t.cancel()
-        await asyncio.gather(*coros, return_exceptions=True)
-        raise
+    def _commit_results(
+        bucket_results: list[tuple[int, set[int], set[int], list[dict[str, Any]]]],
+        strategy: str,
+    ) -> None:
+        nonlocal semantic_matched, overwritten
+        bucket_results.sort(key=lambda item: item[0])
+        for _order, allowed_p, allowed_a, raw_pairs in bucket_results:
+            for pair in raw_pairs:
+                p_idx = pair.get("p_idx")
+                a_idx = pair.get("a_idx")
+                if not (isinstance(p_idx, int) and not isinstance(p_idx, bool)):
+                    continue
+                if not (isinstance(a_idx, int) and not isinstance(a_idx, bool)):
+                    continue
+                if p_idx not in allowed_p or a_idx not in allowed_a:
+                    continue
+                if p_idx in matched_p_set or a_idx in used_answer_indices:
+                    continue
 
-    # 主协程按 task_order 确定性顺序执行后置强校验与落盘
-    bucket_results.sort(key=lambda item: item[0])
-    matched_p_set: set[int] = {i for i, p in enumerate(updated) if p.get("_qa_match_strategy")}
-    semantic_matched = 0
-    overwritten = int(new_report.get("overwritten_llm_answers") or 0)
+                prob = updated[p_idx]
+                ans = answers[a_idx]
+                if not _sub_group_compatible(prob.get("sub_group"), ans.sub_group):
+                    continue
+                if not _is_answer_type_compatible(prob, ans):
+                    continue
 
-    for _order, allowed_p, allowed_a, raw_pairs in bucket_results:
-        for pair in raw_pairs:
-            p_idx = pair.get("p_idx")
-            a_idx = pair.get("a_idx")
-            if not (isinstance(p_idx, int) and not isinstance(p_idx, bool)):
-                continue
-            if not (isinstance(a_idx, int) and not isinstance(a_idx, bool)):
-                continue
-            if p_idx not in allowed_p or a_idx not in allowed_a:
-                continue
-            if p_idx in matched_p_set or a_idx in used_answer_indices:
-                continue
+                had_ans = bool(str(prob.get("correct_answer") or "").strip())
+                had_exp = bool(str(prob.get("explanation") or "").strip())
+                can_overwrite = (
+                    prefer_external_answers
+                    and (str(prob.get("_source_role") or "") != "mixed" or not had_exp)
+                )
+                if not had_ans:
+                    prob["correct_answer"] = ans.answer
+                    if not had_exp and ans.explanation:
+                        prob["explanation"] = ans.explanation
+                elif can_overwrite:
+                    prob["correct_answer"] = ans.answer
+                    overwritten += 1
+                    if ans.explanation:
+                        prob["explanation"] = ans.explanation
+                else:
+                    if not had_exp and ans.explanation:
+                        prob["explanation"] = ans.explanation
 
-            prob = updated[p_idx]
-            ans = answers[a_idx]
-            if not _sub_group_compatible(prob.get("sub_group"), ans.sub_group):
-                continue
-            if not _is_answer_type_compatible(prob, ans):
-                continue
+                prob["_qa_match_strategy"] = strategy
+                prob["_qa_matched_answer_idx"] = a_idx
+                matched_p_set.add(p_idx)
+                used_answer_indices.add(a_idx)
+                semantic_matched += 1
+                new_pairs.append(
+                    {
+                        "problem_index": p_idx,
+                        "question_no": ans.question_no,
+                        "chapter_hint": prob.get("chapter_hint") or ans.chapter_hint,
+                        "question": str(prob.get("question") or "")[:300],
+                        "options": prob.get("options"),
+                        "matched_answer": ans.answer[:200],
+                        "strategy": strategy,
+                    }
+                )
 
-            had_ans = bool(str(prob.get("correct_answer") or "").strip())
-            had_exp = bool(str(prob.get("explanation") or "").strip())
-            can_overwrite = (
-                prefer_external_answers
-                and (str(prob.get("_source_role") or "") != "mixed" or not had_exp)
-            )
-            if not had_ans:
-                prob["correct_answer"] = ans.answer
-                if not had_exp and ans.explanation:
-                    prob["explanation"] = ans.explanation
-            elif can_overwrite:
-                prob["correct_answer"] = ans.answer
-                overwritten += 1
-                if ans.explanation:
-                    prob["explanation"] = ans.explanation
+    async def _run_concurrent_tasks(
+        work_tasks: list[tuple[int, list[int], list[int]]],
+        strategy: str,
+    ) -> None:
+        if not work_tasks:
+            return
+        coros = [asyncio.create_task(_run_bucket(order, p_idxs, a_idxs)) for order, p_idxs, a_idxs in work_tasks]
+        try:
+            bucket_results = await asyncio.gather(*coros)
+        except Exception:
+            for t in coros:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*coros, return_exceptions=True)
+            raise
+        _commit_results(bucket_results, strategy)
+
+    def _build_sub_bucket_tasks(
+        ch_p: list[int],
+        ch_a: list[int],
+        *,
+        max_p: int,
+        max_a: int,
+        start_order: int,
+    ) -> list[tuple[int, list[int], list[int]]]:
+        """对超大章节按合并题型二次分桶，并兼容注入空题型答案。"""
+        tasks_out: list[tuple[int, list[int], list[int]]] = []
+        if len(ch_p) <= max_p and len(ch_a) <= max_a:
+            tasks_out.append((start_order, ch_p, ch_a))
+            return tasks_out
+
+        sub_probs: dict[str, list[int]] = {}
+        for p_idx in ch_p:
+            st = _written_merged_bucket_type(updated[p_idx].get("section_type") or updated[p_idx].get("question_type"))
+            sub_probs.setdefault(st, []).append(p_idx)
+
+        typed_ans: dict[str, list[int]] = {}
+        untyped_ans: list[int] = []
+        for a_idx in ch_a:
+            ast = _written_merged_bucket_type(answers[a_idx].section_type)
+            if ast:
+                typed_ans.setdefault(ast, []).append(a_idx)
             else:
-                if not had_exp and ans.explanation:
-                    prob["explanation"] = ans.explanation
+                untyped_ans.append(a_idx)
 
-            prob["_qa_match_strategy"] = "llm_semantic_chapter"
-            prob["_qa_matched_answer_idx"] = a_idx
-            matched_p_set.add(p_idx)
-            used_answer_indices.add(a_idx)
-            semantic_matched += 1
-            new_pairs.append(
-                {
-                    "problem_index": p_idx,
-                    "question_no": ans.question_no,
-                    "chapter_hint": prob.get("chapter_hint") or ans.chapter_hint,
-                    "question": str(prob.get("question") or "")[:300],
-                    "options": prob.get("options"),
-                    "matched_answer": ans.answer[:200],
-                    "strategy": "llm_semantic_chapter",
-                }
+        for st, st_p_list in sorted(sub_probs.items()):
+            if not st:
+                cand_a = list(ch_a)
+            else:
+                bucket_prob_dicts = [updated[i] for i in st_p_list]
+                compat_untyped = [
+                    ai
+                    for ai in untyped_ans
+                    if any(_is_answer_type_compatible(p_d, answers[ai]) for p_d in bucket_prob_dicts)
+                ]
+                cand_a = list(typed_ans.get(st, [])) + compat_untyped
+            if not cand_a:
+                continue
+            cand_a_capped = cand_a[:max_a]
+            for start in range(0, len(st_p_list), max_p):
+                tasks_out.append(
+                    (start_order + len(tasks_out), st_p_list[start : start + max_p], cand_a_capped)
+                )
+        return tasks_out
+
+    # ── Phase A：精确同章桶（阶段内互斥并发）──
+    max_p_per_batch = 40
+    max_a_per_batch = 120
+    probs_by_ch: dict[str, list[int]] = {}
+    for p_idx in range(len(updated)):
+        if p_idx in matched_p_set:
+            continue
+        ch_key = normalize_chapter_key(str(updated[p_idx].get("chapter_hint") or ""))
+        if ch_key:
+            probs_by_ch.setdefault(ch_key, []).append(p_idx)
+
+    ans_by_ch: dict[str, list[int]] = {}
+    for a_idx in range(len(answers)):
+        if a_idx in used_answer_indices:
+            continue
+        ch_key = answers[a_idx].chapter_key
+        if ch_key:
+            ans_by_ch.setdefault(ch_key, []).append(a_idx)
+
+    phase_a_tasks: list[tuple[int, list[int], list[int]]] = []
+    for ch_key in sorted(probs_by_ch.keys()):
+        ch_a = ans_by_ch.get(ch_key) or []
+        if not ch_a:
+            continue
+        phase_a_tasks.extend(
+            _build_sub_bucket_tasks(
+                probs_by_ch[ch_key],
+                ch_a,
+                max_p=max_p_per_batch,
+                max_a=max_a_per_batch,
+                start_order=len(phase_a_tasks),
             )
+        )
+    await _run_concurrent_tasks(phase_a_tasks, "llm_semantic_chapter")
+
+    # ── Phase B：弱章名模糊桶（基于 Phase A 剩余池，显式排除精确同章，严格一对一分配）──
+    rem_probs_by_ch: dict[str, list[int]] = {}
+    rem_prob_raw_by_ch: dict[str, str] = {}
+    for p_idx in range(len(updated)):
+        if p_idx in matched_p_set:
+            continue
+        ch_raw = str(updated[p_idx].get("chapter_hint") or "").strip()
+        ch_key = normalize_chapter_key(ch_raw)
+        if ch_key:
+            rem_probs_by_ch.setdefault(ch_key, []).append(p_idx)
+            rem_prob_raw_by_ch.setdefault(ch_key, ch_raw)
+
+    rem_ans_by_ch: dict[str, list[int]] = {}
+    rem_ans_raw_by_ch: dict[str, str] = {}
+    for a_idx in range(len(answers)):
+        if a_idx in used_answer_indices:
+            continue
+        ch_key = answers[a_idx].chapter_key
+        if ch_key:
+            rem_ans_by_ch.setdefault(ch_key, []).append(a_idx)
+            rem_ans_raw_by_ch.setdefault(ch_key, answers[a_idx].chapter_hint or ch_key)
+
+    fuzzy_pairs: list[tuple[float, str, str]] = []
+    for p_ch_key in sorted(rem_probs_by_ch.keys()):
+        for a_ch_key in sorted(rem_ans_by_ch.keys()):
+            if p_ch_key == a_ch_key:
+                # 精确同章已在 Phase A 处理，严禁在 Phase B 重复调用
+                continue
+            sim = chapter_similarity(rem_prob_raw_by_ch[p_ch_key], rem_ans_raw_by_ch[a_ch_key])
+            if sim >= 0.45:
+                fuzzy_pairs.append((sim, p_ch_key, a_ch_key))
+    fuzzy_pairs.sort(key=lambda item: (-item[0], item[1], item[2]))
+
+    claimed_p_ch: set[str] = set()
+    claimed_a_ch: set[str] = set()
+    phase_b_tasks: list[tuple[int, list[int], list[int]]] = []
+    for _sim, p_ch_key, a_ch_key in fuzzy_pairs:
+        if p_ch_key in claimed_p_ch or a_ch_key in claimed_a_ch:
+            continue
+        claimed_p_ch.add(p_ch_key)
+        claimed_a_ch.add(a_ch_key)
+        phase_b_tasks.extend(
+            _build_sub_bucket_tasks(
+                rem_probs_by_ch[p_ch_key],
+                rem_ans_by_ch[a_ch_key],
+                max_p=max_p_per_batch,
+                max_a=max_a_per_batch,
+                start_order=len(phase_b_tasks),
+            )
+        )
+    await _run_concurrent_tasks(phase_b_tasks, "llm_semantic_fuzzy_chapter")
+
+    # ── Phase C：无章节/残余全局兜底桶（串行 30×100 非重叠窗口 + 全局调用硬上限）──
+    rem_p_global = [i for i in range(len(updated)) if i not in matched_p_set]
+    rem_a_global = [i for i in range(len(answers)) if i not in used_answer_indices]
+    if rem_p_global and rem_a_global:
+        global_p_by_type: dict[str, list[int]] = {}
+        for p_idx in rem_p_global:
+            st = _written_merged_bucket_type(updated[p_idx].get("section_type") or updated[p_idx].get("question_type"))
+            global_p_by_type.setdefault(st, []).append(p_idx)
+
+        phase_c_calls = 0
+        phase_c_p_batch = 30
+        phase_c_a_window = 100
+
+        for st, st_p_list in sorted(global_p_by_type.items()):
+            if phase_c_calls >= PHASE_C_MAX_LLM_CALLS:
+                break
+            for p_start in range(0, len(st_p_list), phase_c_p_batch):
+                if phase_c_calls >= PHASE_C_MAX_LLM_CALLS:
+                    break
+                batch_p = [pi for pi in st_p_list[p_start : p_start + phase_c_p_batch] if pi not in matched_p_set]
+                if not batch_p:
+                    continue
+
+                # 每次基于当前最新未用答案池构建本批兼容答案列表（含 untyped_ans 兼容注入）
+                batch_p_dicts = [updated[i] for i in batch_p]
+                cur_unused_a = [ai for ai in range(len(answers)) if ai not in used_answer_indices]
+                if not st:
+                    compat_a = cur_unused_a
+                else:
+                    compat_a = []
+                    for ai in cur_unused_a:
+                        ast = _written_merged_bucket_type(answers[ai].section_type)
+                        if ast == st:
+                            compat_a.append(ai)
+                        elif not ast and any(_is_answer_type_compatible(p_d, answers[ai]) for p_d in batch_p_dicts):
+                            compat_a.append(ai)
+                if not compat_a:
+                    continue
+
+                # 确定性非重叠窗口依次扫描答案池，每窗落盘后立即扣减，批空即提前退出
+                for a_start in range(0, len(compat_a), phase_c_a_window):
+                    if phase_c_calls >= PHASE_C_MAX_LLM_CALLS:
+                        break
+                    pending_p = [pi for pi in batch_p if pi not in matched_p_set]
+                    if not pending_p:
+                        break
+                    window_a = [
+                        ai for ai in compat_a[a_start : a_start + phase_c_a_window] if ai not in used_answer_indices
+                    ]
+                    if not window_a:
+                        continue
+                    phase_c_calls += 1
+                    res = await _run_bucket(phase_c_calls, pending_p, window_a)
+                    _commit_results([res], "llm_semantic_global")
 
     new_report["matched_by_llm_semantic"] = int(new_report.get("matched_by_llm_semantic") or 0) + semantic_matched
     new_report["matched_count"] = len(matched_p_set)
@@ -1281,10 +1431,10 @@ def _pick_stratified_samples(items: list[dict[str, Any]], limit: int) -> list[di
 async def verify_qa_matches_sampled(
     matched_pairs: list[dict[str, Any]],
     *,
-    sample_size: int = 5,
+    sample_size: int = 8,
     timeout_seconds: float = 30.0,
 ) -> dict[str, Any]:
-    """从已匹配的题↔答对中分层抽样 3-5 题做单次批量 LLM 语义一致性校验。"""
+    """从已匹配的题↔答对中分层抽样（默认 8 题，上限 10 题）做单次批量 LLM 语义一致性校验。"""
     if not matched_pairs:
         return {
             "status": "skipped",
@@ -1295,7 +1445,7 @@ async def verify_qa_matches_sampled(
             "message": "No cross-file matches to verify.",
         }
 
-    samples = _pick_stratified_samples(matched_pairs, max(1, min(sample_size, 5)))
+    samples = _pick_stratified_samples(matched_pairs, max(1, min(sample_size, 10)))
     try:
         client = get_llm_client()
     except Exception:

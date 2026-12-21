@@ -68,6 +68,8 @@ Strict rules:
    - NEVER output raw bare LaTeX commands like `\\int \\cot x\\,dx` outside `$...$`.
    - Preserve code blocks cleanly with fenced markdown.
 3. Separate options, correct_answer, and explanation out of "question" if visible in the image.
+   - For objective questions (`mc`, `select_all`, `tf`, `fill_blank`), keep `correct_answer` concise (e.g. "B", "A,C", "True", or exact blank text) and put analysis in `explanation`.
+   - For `short_answer` (calculation, derivation, proof, open-ended written problems), `correct_answer` MUST contain the COMPLETE reference solution (formula + key intermediate steps + final value & unit; merge any separate "公式"/"解答"/"答案" blocks into `correct_answer` rather than keeping only the final number); put only extra concept takeaways/pitfalls in `explanation` (or null if none).
    - If the image has no answer or explanation for a question, set "correct_answer": null and/or "explanation": null.
 4. Allowed question_type (ONLY these 6 canonical values): mc, select_all, tf, fill_blank, short_answer, coding.
    - For math/physics/engineering computation, proof, derivation, and open-ended written problems WITHOUT multiple-choice options, use `short_answer`.
@@ -100,8 +102,8 @@ Strict rules:
 3. For each entry, return:
    - "chapter_hint": visible chapter/section heading on this page (or null)
    - "question_no": the question number string (e.g. "1", "2", "15")
-   - "answer": concise final answer (e.g. "B", "$\\ln|\\sin x| + C$", "True")
-   - "explanation": full step-by-step solution/analysis if shown (or null)
+   - "answer": for objective questions (choice/TF/fill-blank), the concise final answer (e.g. "B", "$\\ln|\\sin x| + C$", "True"); for calculation/derivation/proof/written questions, the COMPLETE reference solution (formula + key steps + final conclusion & unit, NOT just the final number)
+   - "explanation": additional analysis, concept summary, or pitfall notes if shown (or null)
 4. Preserve the original language of the image. Output ONLY a valid JSON array of objects."""
 
 
@@ -176,8 +178,10 @@ def normalize_tabular_rows(
     return items
 
 
-def parse_xlsx_bytes(data: bytes) -> list[dict[str, Any]]:
-    """安全解析 Excel .xlsx 文件字节为标准化题目字典列表（零 LLM）。"""
+def _read_xlsx_sheets(
+    data: bytes,
+) -> list[tuple[str, list[str], list[dict[str, Any]]]]:
+    """单次安全解包并读取 .xlsx 所有非空工作表（含 zip-bomb 与行数上限校验）。"""
     if not data.startswith(b"PK"):
         raise ValidationError("Invalid .xlsx file signature.")
 
@@ -202,7 +206,7 @@ def parse_xlsx_bytes(data: bytes) -> list[dict[str, Any]]:
     except Exception as exc:
         raise ValidationError("Failed to read .xlsx workbook.") from exc
 
-    all_items: list[dict[str, Any]] = []
+    sheets: list[tuple[str, list[str], list[dict[str, Any]]]] = []
     remaining_rows = MAX_XLSX_ROWS
     try:
         for ws in wb.worksheets:
@@ -229,11 +233,59 @@ def parse_xlsx_bytes(data: bytes) -> list[dict[str, Any]]:
                 if any(v is not None and str(v).strip() for v in row_dict.values()):
                     sheet_rows.append(row_dict)
             if headers and sheet_rows:
-                parsed = normalize_tabular_rows(headers, sheet_rows)
-                all_items.extend(parsed)
+                sheets.append((str(ws.title or ""), headers, sheet_rows))
                 remaining_rows -= len(sheet_rows)
     finally:
         wb.close()
+
+    return sheets
+
+
+def extract_xlsx_payload_sync(data: bytes) -> tuple[str, list[dict[str, Any]] | None]:
+    """单次读取 .xlsx，同时产出供 LLM 消费的原始行 JSON 与可选的规则降级 items。
+
+    规则降级 items 仅在至少识别出一条非空 question 题干时才保留；若表格使用非标准列名
+    导致规则列映射全部产出空题干，则返回 items=None（允许 LLM 路径正常解析，而
+    use_llm_parser=False 路径会明确抛出 422）。
+    """
+    sheets = _read_xlsx_sheets(data)
+    raw_rows: list[dict[str, Any]] = []
+    rule_items: list[dict[str, Any]] = []
+    for sheet_name, headers, sheet_rows in sheets:
+        for row in sheet_rows:
+            cleaned_row = {
+                k: v for k, v in row.items() if v is not None and str(v).strip()
+            }
+            if sheet_name and len(sheets) > 1:
+                cleaned_row.setdefault("_sheet", sheet_name)
+            if cleaned_row:
+                raw_rows.append(cleaned_row)
+        rule_items.extend(normalize_tabular_rows(headers, sheet_rows))
+
+    if not raw_rows:
+        raise ValidationError("Excel workbook contains no recognizable question rows.")
+
+    raw_rows_json = json.dumps(raw_rows, ensure_ascii=False, default=str)
+    valid_rule_items = (
+        rule_items
+        if any(str(it.get("question") or "").strip() for it in rule_items)
+        else None
+    )
+    return raw_rows_json, valid_rule_items
+
+
+def extract_xlsx_rows_as_json(data: bytes) -> str:
+    """将 .xlsx 原始工作表数据行序列化为 JSON 数组字符串供 LLM 统一解析。"""
+    raw_rows_json, _ = extract_xlsx_payload_sync(data)
+    return raw_rows_json
+
+
+def parse_xlsx_bytes(data: bytes) -> list[dict[str, Any]]:
+    """安全解析 Excel .xlsx 文件字节为标准化题目字典列表（零 LLM）。"""
+    sheets = _read_xlsx_sheets(data)
+    all_items: list[dict[str, Any]] = []
+    for _sheet_name, headers, sheet_rows in sheets:
+        all_items.extend(normalize_tabular_rows(headers, sheet_rows))
 
     if not all_items:
         raise ValidationError("Excel workbook contains no recognizable question rows.")
