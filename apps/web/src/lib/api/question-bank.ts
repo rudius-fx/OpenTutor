@@ -135,6 +135,7 @@ export async function listQuestionBank(
   courseId: string,
   params?: {
     problemSetId?: string;
+    sectionId?: string;
     includeHidden?: boolean;
     hiddenOnly?: boolean;
     contentNodeId?: string;
@@ -145,6 +146,8 @@ export async function listQuestionBank(
     difficultyLayer?: number;
     sourcePriority?: "all" | SourcePriority;
     sourceLabel?: string;
+    attemptStatus?: "all" | "unanswered" | "wrong_ever" | "attempted";
+    examEligibleOnly?: boolean;
     unclassifiedOnly?: boolean;
     missingSolutionOnly?: boolean;
     includeStaging?: boolean;
@@ -156,6 +159,7 @@ export async function listQuestionBank(
 ): Promise<QuestionBankListResponse> {
   const search = new URLSearchParams();
   if (params?.problemSetId) search.set("problem_set_id", params.problemSetId);
+  if (params?.sectionId) search.set("section_id", params.sectionId);
   if (params?.includeHidden) search.set("include_hidden", "true");
   if (params?.hiddenOnly) search.set("hidden_only", "true");
   if (params?.contentNodeId) search.set("content_node_id", params.contentNodeId);
@@ -178,6 +182,10 @@ export async function listQuestionBank(
   if (params?.sourceLabel && params.sourceLabel.trim()) {
     search.set("source_label", params.sourceLabel.trim());
   }
+  if (params?.attemptStatus && params.attemptStatus !== "all") {
+    search.set("attempt_status", params.attemptStatus);
+  }
+  if (params?.examEligibleOnly) search.set("exam_eligible_only", "true");
   if (params?.unclassifiedOnly) search.set("unclassified_only", "true");
   if (params?.missingSolutionOnly) search.set("missing_solution_only", "true");
   if (params?.includeStaging) search.set("include_staging", "true");

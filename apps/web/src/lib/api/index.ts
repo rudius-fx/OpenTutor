@@ -523,6 +523,9 @@ export {
   importExamPaperFile,
   startExamFromPaper,
   exportExamPaperMarkdown,
+  autofillExamPaperWorkbench,
+  publishSavedExamPaperToSet,
+  publishDraftExamPaperToSet,
 } from "./exam-papers";
 
 export {
@@ -584,6 +587,13 @@ export type {
   ExamPaperDetail,
   ExamPaperGenerateResponse,
   ExamPaperExportResponse,
+  WorkbenchAutofillSectionInput,
+  WorkbenchAutofillRequest,
+  WorkbenchAutofillSectionResult,
+  WorkbenchAutofillResponse,
+  PublishPaperToSetPayload,
+  PublishDraftPaperToSetPayload,
+  PublishPaperToSetResponse,
 } from "./exam-papers";
 
 export {
@@ -611,6 +621,10 @@ export {
   getProblemSetExamReport,
   overrideProblemSetExamScores,
   abandonProblemSetExam,
+  getProblemSetPaperDetail,
+  exportProblemSetPaperMarkdown,
+  importProblemSetPaperText,
+  importProblemSetPaperFile,
   forkProblemSet,
 } from "./problem-sets";
 
@@ -633,4 +647,9 @@ export type {
   ProblemSetProblemsResponse,
   ProblemSetPracticePayload,
   ProblemSetWrongAnswerItem,
+  ProblemSetPaperProblemPreview,
+  ProblemSetPaperSectionPreview,
+  ProblemSetPaperDetail,
+  ProblemSetPaperImportResponse,
+  ProblemSetPaperExportResponse,
 } from "./problem-sets";

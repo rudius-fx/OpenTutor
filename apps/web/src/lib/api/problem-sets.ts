@@ -4,7 +4,8 @@
  * 对应后端 `apps/api/routers/problem_sets.py` 与 `POST /api/wrong-answers/{id}/master`。
  */
 
-import { request } from "./client";
+import { apiFetch } from "./fetch";
+import { parseApiError, request } from "./client";
 import type {
   ExamAnswerInput,
   ExamHistoryItem,
@@ -12,7 +13,7 @@ import type {
   ExamRoundActive,
   GuestExamGradePayload,
 } from "./exams";
-import type { BankPracticeSetResponse, QuestionBankItem } from "./question-bank";
+import type { BankPracticeSetResponse, QuestionBankItem, SourcePriority } from "./question-bank";
 
 export type ProblemSetOrganizationMode = "flat" | "workbook" | "past_papers";
 export type ProblemSetSectionType = "chapter" | "paper";
@@ -23,6 +24,7 @@ export interface ProblemSetPaperSectionConfig {
   title: string;
   question_type: string;
   points_per_question: number;
+  target_count?: number | null;
   problem_ids: string[];
 }
 
@@ -268,6 +270,8 @@ export async function listProblemSetProblems(
     question_type?: string;
     difficulty_layer?: number;
     knowledge_point?: string;
+    source_priority?: "all" | SourcePriority;
+    exam_eligible_only?: boolean;
     status?: string;
     q?: string;
     limit?: number;
@@ -279,6 +283,10 @@ export async function listProblemSetProblems(
   if (params?.question_type) qs.set("question_type", params.question_type);
   if (params?.difficulty_layer != null) qs.set("difficulty_layer", String(params.difficulty_layer));
   if (params?.knowledge_point) qs.set("knowledge_point", params.knowledge_point);
+  if (params?.source_priority && params.source_priority !== "all") {
+    qs.set("source_priority", params.source_priority);
+  }
+  if (params?.exam_eligible_only) qs.set("exam_eligible_only", "true");
   if (params?.status) qs.set("status", params.status);
   if (params?.q) qs.set("q", params.q);
   if (params?.limit != null) qs.set("limit", String(params.limit));
@@ -423,6 +431,156 @@ export async function abandonProblemSetExam(
   return request(`/problem-sets/exams/${roundId}/abandon`, {
     method: "POST",
   });
+}
+
+export interface ProblemSetPaperProblemPreview {
+  problem_id: string;
+  question_type: string;
+  question: string;
+  options: Record<string, string> | null;
+  difficulty_layer: number | null;
+  source_priority: SourcePriority | string;
+  source_label: string | null;
+  knowledge_points: string[];
+  points: number;
+  problem_set_id: string | null;
+  section_id: string | null;
+  is_archived: boolean;
+}
+
+export interface ProblemSetPaperSectionPreview {
+  id: string;
+  title: string;
+  question_type: string;
+  points_per_question: number;
+  target_count: number | null;
+  problem_ids: string[];
+  problems: ProblemSetPaperProblemPreview[];
+}
+
+export interface ProblemSetPaperDetail {
+  section_id: string;
+  problem_set_id: string;
+  title: string;
+  description: string | null;
+  duration_minutes: number | null;
+  year: number | null;
+  source_label: string | null;
+  origin: string | null;
+  total_questions: number;
+  total_points: number;
+  sections: ProblemSetPaperSectionPreview[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProblemSetPaperImportResponse {
+  section: ProblemSetSection;
+  parsed_count: number;
+  created_count: number;
+  skipped_duplicates: number;
+  total_questions: number;
+  total_points: number;
+  warnings: string[];
+  failed_items: Array<{ index: number; reason: string; snippet: string }>;
+}
+
+export interface ProblemSetPaperExportResponse {
+  section_id: string;
+  problem_set_id: string;
+  filename: string;
+  include_answers: boolean;
+  markdown: string;
+}
+
+export async function getProblemSetPaperDetail(
+  setId: string,
+  sectionId: string,
+): Promise<ProblemSetPaperDetail> {
+  return request(`/problem-sets/${setId}/sections/${sectionId}/paper`);
+}
+
+export async function exportProblemSetPaperMarkdown(
+  setId: string,
+  sectionId: string,
+  includeAnswers = false,
+): Promise<ProblemSetPaperExportResponse> {
+  return request(
+    `/problem-sets/${setId}/sections/${sectionId}/export?include_answers=${includeAnswers ? "true" : "false"}`,
+  );
+}
+
+export async function importProblemSetPaperText(
+  setId: string,
+  payload: {
+    title: string;
+    raw_text: string;
+    input_format?: "auto" | "json" | "csv" | "text";
+    duration_minutes?: number | null;
+    year?: number | null;
+    source_priority?: SourcePriority;
+    source_label?: string | null;
+    section_points_by_type?: Record<string, number> | null;
+    use_llm_parser?: boolean;
+    auto_complete_solutions?: boolean;
+  },
+): Promise<ProblemSetPaperImportResponse> {
+  const res = await apiFetch(`/problem-sets/${setId}/papers/import`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+    timeoutMs: 180_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export async function importProblemSetPaperFile(
+  setId: string,
+  payload: {
+    file: File;
+    title: string;
+    duration_minutes?: number | null;
+    year?: number | null;
+    source_priority?: SourcePriority;
+    source_label?: string | null;
+    section_points_by_type?: Record<string, number> | null;
+    use_llm_parser?: boolean;
+    auto_complete_solutions?: boolean;
+  },
+): Promise<ProblemSetPaperImportResponse> {
+  const form = new FormData();
+  form.append("file", payload.file);
+  form.append("title", payload.title);
+  if (payload.duration_minutes != null) {
+    form.append("duration_minutes", String(payload.duration_minutes));
+  }
+  if (payload.year != null) {
+    form.append("year", String(payload.year));
+  }
+  if (payload.source_priority) {
+    form.append("source_priority", payload.source_priority);
+  }
+  if (payload.source_label) {
+    form.append("source_label", payload.source_label);
+  }
+  if (payload.section_points_by_type) {
+    form.append("section_points_json", JSON.stringify(payload.section_points_by_type));
+  }
+  form.append("use_llm_parser", String(payload.use_llm_parser ?? true));
+  form.append("auto_complete_solutions", String(payload.auto_complete_solutions ?? true));
+
+  const res = await apiFetch(`/problem-sets/${setId}/papers/import-file`, {
+    method: "POST",
+    body: form,
+    includeJsonContentType: false,
+    timeoutMs: 180_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
 }
 
 export async function forkProblemSet(
