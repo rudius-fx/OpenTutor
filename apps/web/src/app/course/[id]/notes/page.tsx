@@ -8,8 +8,13 @@ export default function NotesPage() {
   const t = useT();
   return (
     <CourseSubpageShell fallbackTitle={t("course.notes")} logTag="Notes">
-      {({ courseId, aiActionsEnabled }) => (
-        <NotesSection courseId={courseId} aiActionsEnabled={aiActionsEnabled} />
+      {({ courseId, aiActionsEnabled, isGuest, canEditCourse }) => (
+        <NotesSection
+          courseId={courseId}
+          aiActionsEnabled={aiActionsEnabled}
+          isGuest={isGuest}
+          canEditCourse={canEditCourse}
+        />
       )}
     </CourseSubpageShell>
   );

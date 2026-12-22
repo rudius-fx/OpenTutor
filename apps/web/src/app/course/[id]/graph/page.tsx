@@ -42,7 +42,15 @@ const RETENTION_OPTIONS: Array<{ value: number | null; labelKey?: string; label?
 
 const CARDS_PER_CONCEPT_OPTIONS = [1, 2, 3] as const;
 
-function CourseConceptWorkspace({ courseId, isGuest = false }: { courseId: string; isGuest?: boolean }) {
+function CourseConceptWorkspace({
+  courseId,
+  isGuest = false,
+  canEditCourse = true,
+}: {
+  courseId: string;
+  isGuest?: boolean;
+  canEditCourse?: boolean;
+}) {
   const t = useT();
   const courses = useCourseStore((s) => s.courses);
   const fetchCourses = useCourseStore((s) => s.fetchCourses);
@@ -344,7 +352,7 @@ function CourseConceptWorkspace({ courseId, isGuest = false }: { courseId: strin
                   .replace("{unextracted}", String(metrics.unextracted_content_nodes))}
               </span>
             )}
-            {!isGuest && (
+            {canEditCourse && (
               <button
                 type="button"
                 onClick={() => void handleExtract()}
@@ -369,8 +377,8 @@ function CourseConceptWorkspace({ courseId, isGuest = false }: { courseId: strin
           </div>
         </div>
 
-        {/* 本课复习策略栏（概念驱动开关 + 本课目标保持率，不含硬时长预算；访客隐藏） */}
-        {!isGuest && (
+        {/* 本课复习策略栏（仅课程所有者可修改课程元数据） */}
+        {canEditCourse && (
           <div className="flex flex-wrap items-center gap-4 border-t border-border/60 pt-3 text-xs">
           <label className="inline-flex items-center gap-2 cursor-pointer select-none">
             <input
@@ -586,7 +594,7 @@ function CourseConceptWorkspace({ courseId, isGuest = false }: { courseId: strin
                 </div>
               </div>
 
-              {!isGuest && (selectedConcept.flashcard_count ?? 0) === 0 && (
+              {canEditCourse && (selectedConcept.flashcard_count ?? 0) === 0 && (
                 <button
                   type="button"
                   disabled={syncingConceptCards}
@@ -695,7 +703,8 @@ function CourseConceptWorkspace({ courseId, isGuest = false }: { courseId: strin
                 </div>
               </div>
 
-              {/* 改名 / 合并 / 删除 */}
+              {/* 改名 / 合并 / 删除（仅课程所有者） */}
+              {canEditCourse && (
               <div className="space-y-2 border-t border-border/60 pt-3">
                 <h4 className="text-[11px] font-medium text-muted-foreground">
                   {t("concepts.drawer.manage")}
@@ -759,6 +768,7 @@ function CourseConceptWorkspace({ courseId, isGuest = false }: { courseId: strin
                   {t("concepts.drawer.delete")}
                 </button>
               </div>
+              )}
                 </>
               )}
             </>
@@ -773,7 +783,13 @@ export default function GraphPage() {
   const t = useT();
   return (
     <CourseSubpageShell fallbackTitle={t("course.knowledgeGraph")} logTag="Graph">
-      {({ courseId, isGuest }) => <CourseConceptWorkspace courseId={courseId} isGuest={isGuest} />}
+      {({ courseId, isGuest, canEditCourse }) => (
+        <CourseConceptWorkspace
+          courseId={courseId}
+          isGuest={isGuest}
+          canEditCourse={canEditCourse}
+        />
+      )}
     </CourseSubpageShell>
   );
 }

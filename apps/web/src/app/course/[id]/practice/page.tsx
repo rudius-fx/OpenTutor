@@ -27,11 +27,12 @@ export default function PracticePage() {
 
   return (
     <CourseSubpageShell fallbackTitle={t("course.practice")} logTag="Practice">
-      {({ courseId, aiActionsEnabled }) => (
+      {({ courseId, aiActionsEnabled, canEditCourse }) => (
         <PracticeSection
           courseId={courseId}
           showReview
           aiActionsEnabled={aiActionsEnabled}
+          canEditCourse={canEditCourse}
           defaultTab={tab}
           initialProblemId={initialProblemId}
           quizDifficultyHint={quizDifficultyHint}

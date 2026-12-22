@@ -70,7 +70,11 @@ export function useUnitData(courseId: string, nodeId: string) {
       .catch((e) => console.error("[Unit] health check failed:", e));
   }, []);
 
-  const course = activeCourse ?? courses.find((c) => c.id === courseId) ?? null;
+  const course =
+    (activeCourse?.id === courseId ? activeCourse : null) ??
+    courses.find((c) => c.id === courseId) ??
+    null;
+  const canEditCourse = Boolean(course && course.is_owner !== false);
   const node = useMemo(() => findNodeById(contentTree, nodeId), [contentTree, nodeId]);
   const nodePath = useMemo(() => findPathToNode(contentTree, nodeId), [contentTree, nodeId]);
   const parentNode = nodePath.length > 1 ? nodePath[nodePath.length - 2] : null;
@@ -185,6 +189,7 @@ export function useUnitData(courseId: string, nodeId: string) {
     lectorEnabled,
     loadingSignals,
     aiActionsEnabled,
+    canEditCourse,
     errorPatterns,
     masterySummary,
     errorTrend,
