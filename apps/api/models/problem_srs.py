@@ -46,6 +46,8 @@ class ProblemSRS(Base):
         UniqueConstraint("user_id", "problem_id", name="uq_problem_srs_user_problem"),
         # Hot path: "what is due for this user in this course".
         Index("ix_problem_srs_user_course_due", "user_id", "course_id", "next_review_at"),
+        # Hot path: "what is due for this user in this standalone problem set".
+        Index("ix_problem_srs_user_set_due", "user_id", "problem_set_id", "next_review_at"),
         # Secondary: global due list across courses (today queue).
         Index("ix_problem_srs_user_due", "user_id", "next_review_at"),
     )
@@ -57,9 +59,12 @@ class ProblemSRS(Base):
     problem_id: Mapped[uuid.UUID] = mapped_column(
         CompatUUID, ForeignKey("practice_problems.id", ondelete="CASCADE"), nullable=False
     )
-    # Denormalised for queue queries; keeps the "today queue" a single-table scan.
-    course_id: Mapped[uuid.UUID] = mapped_column(
-        CompatUUID, ForeignKey("courses.id", ondelete="CASCADE"), nullable=False
+    # Denormalised for queue queries; nullable for standalone Workshop practice.
+    course_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        CompatUUID, ForeignKey("courses.id", ondelete="SET NULL"), nullable=True
+    )
+    problem_set_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        CompatUUID, ForeignKey("problem_sets.id", ondelete="SET NULL"), nullable=True
     )
 
     # --- FSRS 4.5 state (naming mirrors learning_progress for consistency) ---

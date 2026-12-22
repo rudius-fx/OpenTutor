@@ -33,8 +33,9 @@ REVISION_HISTORY = (
     "sqlite_20261217_02",
     "sqlite_20261219_01",
     "sqlite_20261222_01",
+    "sqlite_20261222_02",
 )
-REVISION = "sqlite_20261222_02"
+REVISION = "sqlite_20261222_03"
 KNOWN_REVISIONS = (*REVISION_HISTORY, REVISION)
 VERSION_TABLE = "opentutor_schema_version"
 
@@ -609,6 +610,292 @@ def _backfill_v0430_byok(connection) -> None:
         )
 
 
+def _compute_exam_paper_total_points(sections: list) -> float:
+    total = 0.0
+    for sec in sections:
+        if not isinstance(sec, dict):
+            continue
+        pids = sec.get("problem_ids")
+        q_cnt = len(pids) if isinstance(pids, list) else 0
+        try:
+            pts = float(sec.get("points_per_question", 1.0) or 1.0)
+        except (ValueError, TypeError):
+            pts = 1.0
+        total += q_cnt * pts
+    return round(total, 2)
+
+
+def _backfill_v0440_problem_sets(connection) -> None:
+    """v0.44.0 幂等无损回填：将存量课程题库与作者试卷镜像迁入 ProblemSet 底座。
+
+    语义铁律：
+    1. 每门既有课程生成或复用 1 个默认 ProblemSet + CourseProblemSet(is_default=1)，
+       原公开课（guest_public / internal_public）自动沿用可见性且 guest_public 默认精选；
+    2. 100% 回填 practice_problems / problem_srs / wrong_answers 的 problem_set_id；
+    3. 显式不回填课程级 quiz_rounds.problem_set_id，避免删课 ON DELETE SET NULL 时与工坊唯一索引冲突；
+    4. 既有作者 GeneratedAsset(asset_type='exam_paper') 镜像迁入 problem_set_sections(section_type='paper')
+       并保留原资产行确保 /api/exams/* 100% 向后兼容。
+    """
+    inspector = sa.inspect(connection)
+    tables = set(inspector.get_table_names())
+    if not ({"courses", "users", "problem_sets", "course_problem_sets"} <= tables):
+        return
+
+    now_str = _format_sqlite_utc(datetime.now(timezone.utc))
+    default_set_by_course: dict[str, str] = {}
+
+    # 1. 为每门既有课程幂等创建或复用默认 ProblemSet + CourseProblemSet(is_default=1)
+    existing_defaults = connection.execute(
+        sa.text(
+            "SELECT course_id, problem_set_id FROM course_problem_sets "
+            "WHERE is_default = 1"
+        )
+    ).fetchall()
+    for raw_cid, raw_psid in existing_defaults:
+        cid = _norm_uuid(raw_cid) or (str(raw_cid) if raw_cid else None)
+        psid = _norm_uuid(raw_psid) or (str(raw_psid) if raw_psid else None)
+        if cid and psid:
+            default_set_by_course[cid] = psid
+
+    course_rows = connection.execute(
+        sa.text(
+            "SELECT c.id, c.user_id, c.name, c.description, c.visibility, c.metadata "
+            "FROM courses c "
+            "INNER JOIN users u ON u.id = c.user_id"
+        )
+    ).fetchall()
+
+    for raw_cid, raw_uid, name, desc, raw_vis, raw_meta in course_rows:
+        cid = _norm_uuid(raw_cid) or (str(raw_cid) if raw_cid else None)
+        uid = _norm_uuid(raw_uid) or (str(raw_uid) if raw_uid else None)
+        if not (cid and uid):
+            continue
+        if cid in default_set_by_course:
+            continue
+
+        meta = _parse_json_dict(raw_meta) or {}
+        vis = str(raw_vis or "private").strip().lower()
+        if vis not in ("private", "internal_public", "guest_public"):
+            vis = "private"
+        if vis == "private" and meta.get("guest_accessible") is True:
+            vis = "guest_public"
+
+        ps_id = str(uuid.uuid4())
+        is_featured = 1 if vis == "guest_public" else 0
+        ps_meta = json.dumps({"migrated_from_course_id": cid}, ensure_ascii=False)
+        title = (str(name).strip() if name else "") or "Untitled Problem Set"
+        connection.execute(
+            sa.text(
+                "INSERT INTO problem_sets ("
+                "id, owner_id, title, description, organization_mode, visibility, "
+                "is_featured, is_course_default, tags, metadata, is_archived, created_at, updated_at"
+                ") VALUES ("
+                ":id, :owner_id, :title, :description, 'flat', :visibility, "
+                ":is_featured, 1, NULL, :metadata, 0, :now, :now"
+                ")"
+            ),
+            {
+                "id": ps_id,
+                "owner_id": uid,
+                "title": title[:200],
+                "description": desc,
+                "visibility": vis,
+                "is_featured": is_featured,
+                "metadata": ps_meta,
+                "now": now_str,
+            },
+        )
+        connection.execute(
+            sa.text(
+                "INSERT OR IGNORE INTO course_problem_sets ("
+                "id, course_id, problem_set_id, sort_order, is_default, created_at"
+                ") VALUES (:id, :cid, :ps_id, 0, 1, :now)"
+            ),
+            {"id": str(uuid.uuid4()), "cid": cid, "ps_id": ps_id, "now": now_str},
+        )
+        default_set_by_course[cid] = ps_id
+
+    # 2. 回填 practice_problems.problem_set_id（含极端孤立题兜底）
+    if "practice_problems" in tables:
+        for cid, ps_id in default_set_by_course.items():
+            connection.execute(
+                sa.text(
+                    "UPDATE practice_problems SET problem_set_id = :ps_id "
+                    "WHERE problem_set_id IS NULL AND course_id = :cid"
+                ),
+                {"ps_id": ps_id, "cid": cid},
+            )
+        orphan_count = int(
+            connection.execute(
+                sa.text("SELECT COUNT(*) FROM practice_problems WHERE problem_set_id IS NULL")
+            ).scalar_one()
+        )
+        if orphan_count > 0:
+            fallback_user = connection.execute(
+                sa.text(
+                    "SELECT id FROM users "
+                    "WHERE LOWER(COALESCE(email, '')) != 'guest@opentutor.local' "
+                    "ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, created_at ASC "
+                    "LIMIT 1"
+                )
+            ).scalar_one_or_none()
+            if fallback_user is None:
+                fallback_user = connection.execute(
+                    sa.text("SELECT id FROM users ORDER BY created_at ASC LIMIT 1")
+                ).scalar_one_or_none()
+            if fallback_user is not None:
+                fb_uid = _norm_uuid(fallback_user) or str(fallback_user)
+                fb_ps_id = str(uuid.uuid4())
+                connection.execute(
+                    sa.text(
+                        "INSERT INTO problem_sets ("
+                        "id, owner_id, title, description, organization_mode, visibility, "
+                        "is_featured, is_course_default, tags, metadata, is_archived, created_at, updated_at"
+                        ") VALUES ("
+                        ":id, :owner_id, :title, NULL, 'flat', 'private', "
+                        "0, 0, NULL, :metadata, 0, :now, :now"
+                        ")"
+                    ),
+                    {
+                        "id": fb_ps_id,
+                        "owner_id": fb_uid,
+                        "title": "未归属历史题集",
+                        "metadata": json.dumps({"fallback_orphan_set": True}, ensure_ascii=False),
+                        "now": now_str,
+                    },
+                )
+                connection.execute(
+                    sa.text(
+                        "UPDATE practice_problems SET problem_set_id = :ps_id "
+                        "WHERE problem_set_id IS NULL"
+                    ),
+                    {"ps_id": fb_ps_id},
+                )
+
+    # 3. 回填 problem_srs.problem_set_id 与 wrong_answers.problem_set_id（显式不回填课程级 quiz_rounds）
+    if {"problem_srs", "practice_problems"} <= tables:
+        connection.execute(
+            sa.text(
+                "UPDATE problem_srs "
+                "SET problem_set_id = ("
+                "  SELECT p.problem_set_id FROM practice_problems p WHERE p.id = problem_srs.problem_id"
+                ") "
+                "WHERE problem_set_id IS NULL"
+            )
+        )
+        for cid, ps_id in default_set_by_course.items():
+            connection.execute(
+                sa.text(
+                    "UPDATE problem_srs SET problem_set_id = :ps_id "
+                    "WHERE problem_set_id IS NULL AND course_id = :cid"
+                ),
+                {"ps_id": ps_id, "cid": cid},
+            )
+
+    if {"wrong_answers", "practice_problems"} <= tables:
+        connection.execute(
+            sa.text(
+                "UPDATE wrong_answers "
+                "SET problem_set_id = ("
+                "  SELECT p.problem_set_id FROM practice_problems p WHERE p.id = wrong_answers.problem_id"
+                ") "
+                "WHERE problem_set_id IS NULL"
+            )
+        )
+        for cid, ps_id in default_set_by_course.items():
+            connection.execute(
+                sa.text(
+                    "UPDATE wrong_answers SET problem_set_id = :ps_id "
+                    "WHERE problem_set_id IS NULL AND course_id = :cid"
+                ),
+                {"ps_id": ps_id, "cid": cid},
+            )
+
+    # 4. 镜像迁移既有作者 GeneratedAsset(asset_type='exam_paper') 至 problem_set_sections(section_type='paper')
+    if {"generated_assets", "problem_set_sections"} <= tables:
+        existing_paper_rows = connection.execute(
+            sa.text(
+                "SELECT problem_set_id, order_index, paper_config "
+                "FROM problem_set_sections WHERE section_type = 'paper'"
+            )
+        ).fetchall()
+        migrated_legacy_ids_by_set: dict[str, set[str]] = {}
+        max_order_by_set: dict[str, int] = {}
+        for raw_psid, ord_idx, raw_cfg in existing_paper_rows:
+            psid = _norm_uuid(raw_psid) or (str(raw_psid) if raw_psid else None)
+            if not psid:
+                continue
+            max_order_by_set[psid] = max(max_order_by_set.get(psid, -1), int(ord_idx or 0))
+            cfg = _parse_json_dict(raw_cfg) or {}
+            legacy_id = cfg.get("legacy_asset_id")
+            if legacy_id:
+                migrated_legacy_ids_by_set.setdefault(psid, set()).add(str(legacy_id))
+
+        paper_assets = connection.execute(
+            sa.text(
+                "SELECT a.id, a.course_id, a.title, a.content, a.metadata "
+                "FROM generated_assets a "
+                "INNER JOIN courses c ON c.id = a.course_id AND a.user_id = c.user_id "
+                "WHERE a.asset_type = 'exam_paper' AND a.is_archived = 0 "
+                "ORDER BY a.created_at ASC, a.id ASC"
+            )
+        ).fetchall()
+        for raw_aid, raw_cid, title, raw_content, raw_meta in paper_assets:
+            aid = _norm_uuid(raw_aid) or (str(raw_aid) if raw_aid else None)
+            cid = _norm_uuid(raw_cid) or (str(raw_cid) if raw_cid else None)
+            if not (aid and cid):
+                continue
+            ps_id = default_set_by_course.get(cid)
+            if not ps_id:
+                continue
+            existing_ids = migrated_legacy_ids_by_set.setdefault(ps_id, set())
+            if aid in existing_ids:
+                continue
+
+            content = _parse_json_dict(raw_content) or {}
+            meta = _parse_json_dict(raw_meta) or {}
+            sections = content.get("sections") if isinstance(content.get("sections"), list) else []
+            raw_total_pts = meta.get("total_points")
+            if raw_total_pts is None:
+                total_points = _compute_exam_paper_total_points(sections)
+            else:
+                try:
+                    total_points = round(float(raw_total_pts), 2)
+                except (ValueError, TypeError):
+                    total_points = _compute_exam_paper_total_points(sections)
+
+            paper_cfg = {
+                "duration_minutes": content.get("duration_minutes"),
+                "total_points": total_points,
+                "source_label": meta.get("source_label"),
+                "origin": meta.get("origin") or "manual",
+                "legacy_asset_id": aid,
+                "sections": sections,
+            }
+            next_order = max_order_by_set.get(ps_id, -1) + 1
+            max_order_by_set[ps_id] = next_order
+            sec_title = (str(title).strip() if title else "") or "Exam Paper"
+            connection.execute(
+                sa.text(
+                    "INSERT INTO problem_set_sections ("
+                    "id, problem_set_id, parent_id, section_type, title, description, "
+                    "order_index, paper_config, created_at, updated_at"
+                    ") VALUES ("
+                    ":id, :ps_id, NULL, 'paper', :title, NULL, :ord, :cfg, :now, :now"
+                    ")"
+                ),
+                {
+                    "id": str(uuid.uuid4()),
+                    "ps_id": ps_id,
+                    "title": sec_title[:200],
+                    "ord": next_order,
+                    "cfg": json.dumps(paper_cfg, ensure_ascii=False),
+                    "now": now_str,
+                },
+            )
+            existing_ids.add(aid)
+
+
 def upgrade_schema(connection):
     """Upgrade inside a caller-owned write transaction with FK checks disabled."""
     missing, rebuild, indexes = schema_changes(connection)
@@ -636,6 +923,7 @@ def upgrade_schema(connection):
             index.create(connection)
     _backfill_v0420_multi_user(connection)
     _backfill_v0430_byok(connection)
+    _backfill_v0440_problem_sets(connection)
     if connection.exec_driver_sql("PRAGMA foreign_key_check").first() is not None:
         raise RuntimeError(
             "SQLite upgrade found orphaned references; "

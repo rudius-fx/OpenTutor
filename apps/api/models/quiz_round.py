@@ -23,13 +23,22 @@ class QuizRound(Base):
     __tablename__ = "quiz_rounds"
     __table_args__ = (
         Index("ix_quiz_round_user_course_status", "user_id", "course_id", "status"),
+        Index("ix_quiz_round_user_set_status", "user_id", "problem_set_id", "status"),
         Index(
             "uq_quiz_round_active_user_course_kind",
             "user_id",
             "course_id",
             "kind",
             unique=True,
-            sqlite_where=sa.text("status = 'in_progress'"),
+            sqlite_where=sa.text("status = 'in_progress' AND course_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_quiz_round_active_user_set_kind",
+            "user_id",
+            "problem_set_id",
+            "kind",
+            unique=True,
+            sqlite_where=sa.text("status = 'in_progress' AND course_id IS NULL AND problem_set_id IS NOT NULL"),
         ),
     )
 
@@ -37,8 +46,14 @@ class QuizRound(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         CompatUUID, ForeignKey("users.id", ondelete="CASCADE")
     )
-    course_id: Mapped[uuid.UUID] = mapped_column(
-        CompatUUID, ForeignKey("courses.id", ondelete="CASCADE")
+    course_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        CompatUUID, ForeignKey("courses.id", ondelete="SET NULL"), nullable=True
+    )
+    problem_set_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        CompatUUID, ForeignKey("problem_sets.id", ondelete="SET NULL"), nullable=True
+    )
+    section_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        CompatUUID, ForeignKey("problem_set_sections.id", ondelete="SET NULL"), nullable=True
     )
     content_node_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         CompatUUID, ForeignKey("course_content_tree.id", ondelete="SET NULL"), nullable=True
