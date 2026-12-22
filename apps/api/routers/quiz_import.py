@@ -322,6 +322,8 @@ async def reconcile_chapters(
         user_id=user.id,
         mode=req.mode,
         use_llm=req.use_llm,
+        problem_ids=req.problem_ids,
+        override_manual=req.override_manual,
     )
     await db.commit()
     return ReconcileChaptersResponse(**report)

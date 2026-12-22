@@ -15,6 +15,7 @@ from services.auth.dependency import get_current_user
 from services.auth.guest import is_guest_user
 from services.course_access import get_course_for_read_or_404, get_course_or_404
 from services.knowledge.problem_concept_aligner import align_course_problems_to_concepts
+from services.practice.problem_repo import batch_update_problems
 from services.practice.question_bank import (
     build_question_bank_practice_set,
     create_course_source_label,
@@ -30,6 +31,13 @@ router = APIRouter()
 
 class CreateSourceLabelRequest(BaseModel):
     label: str = Field(..., min_length=1, max_length=80)
+
+
+class BatchUpdateBankProblemsRequest(BaseModel):
+    problem_ids: list[uuid.UUID] = Field(..., min_length=1, max_length=200)
+    content_node_id: uuid.UUID | None = None
+    source_priority: SourcePriority | None = None
+    source_label: str | None = Field(default=None, max_length=80)
 
 
 class PullForConceptRequest(BaseModel):
@@ -113,6 +121,7 @@ async def question_bank_list(
     course_id: uuid.UUID,
     content_node_id: uuid.UUID | None = Query(default=None),
     include_descendants: bool = Query(default=True),
+    unassigned_chapter_only: bool = Query(default=False),
     concept: str | None = Query(default=None, max_length=200),
     question_type: str | None = Query(default=None, max_length=30),
     difficulty_layer: int | None = Query(default=None, ge=1, le=3),
@@ -139,6 +148,7 @@ async def question_bank_list(
         course_id=course_id,
         content_node_id=content_node_id,
         include_descendants=include_descendants,
+        unassigned_chapter_only=unassigned_chapter_only,
         concept=concept,
         question_type=question_type,
         difficulty_layer=difficulty_layer,
@@ -153,6 +163,31 @@ async def question_bank_list(
         offset=offset,
         is_guest=is_guest_user(user),
     )
+
+
+@router.post(
+    "/{course_id}/batch-update",
+    summary="Batch update chapter, source priority, or source label for selected problems",
+)
+async def question_bank_batch_update(
+    course_id: uuid.UUID,
+    body: BatchUpdateBankProblemsRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    course = await get_course_or_404(db, course_id, user_id=user.id)
+    outcome = await batch_update_problems(
+        db,
+        course=course,
+        problem_ids=body.problem_ids,
+        fields_set=body.model_fields_set,
+        content_node_id=body.content_node_id,
+        source_priority=body.source_priority,
+        source_label=body.source_label,
+    )
+    if outcome["updated_count"] > 0:
+        await db.commit()
+    return outcome
 
 
 @router.post(

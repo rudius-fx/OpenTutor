@@ -191,6 +191,7 @@ async def list_question_bank(
     course_id: uuid.UUID,
     content_node_id: uuid.UUID | None = None,
     include_descendants: bool = True,
+    unassigned_chapter_only: bool = False,
     concept: str | None = None,
     question_type: str | None = None,
     difficulty_layer: int | None = None,
@@ -219,11 +220,26 @@ async def list_question_bank(
     if difficulty_layer is not None:
         stmt = stmt.where(PracticeProblem.difficulty_layer == difficulty_layer)
 
-    allowed_node_ids = await resolve_allowed_node_ids(
-        db, course_id, content_node_id, include_descendants=include_descendants,
-    )
-    if allowed_node_ids is not None:
-        stmt = stmt.where(PracticeProblem.content_node_id.in_(list(allowed_node_ids)))
+    if content_node_id is not None and unassigned_chapter_only:
+        raise ValidationError("Cannot combine content_node_id and unassigned_chapter_only filters.")
+
+    if unassigned_chapter_only:
+        active_nodes_subq = select(CourseContentTree.id).where(
+            CourseContentTree.course_id == course_id,
+            CourseContentTree.retired_at.is_(None),
+        )
+        stmt = stmt.where(
+            or_(
+                PracticeProblem.content_node_id.is_(None),
+                PracticeProblem.content_node_id.notin_(active_nodes_subq),
+            )
+        )
+    else:
+        allowed_node_ids = await resolve_allowed_node_ids(
+            db, course_id, content_node_id, include_descendants=include_descendants,
+        )
+        if allowed_node_ids is not None:
+            stmt = stmt.where(PracticeProblem.content_node_id.in_(list(allowed_node_ids)))
 
     problems = list((await db.execute(stmt)).scalars().all())
     problem_ids = [p.id for p in problems]
@@ -238,7 +254,8 @@ async def list_question_bank(
     chapter_rows = (
         await db.execute(
             select(CourseContentTree.id, CourseContentTree.title).where(
-                CourseContentTree.course_id == course_id
+                CourseContentTree.course_id == course_id,
+                CourseContentTree.retired_at.is_(None),
             )
         )
     ).all()
@@ -710,7 +727,8 @@ async def build_question_bank_practice_set(
     chapter_rows = (
         await db.execute(
             select(CourseContentTree.id, CourseContentTree.title).where(
-                CourseContentTree.course_id == course_id
+                CourseContentTree.course_id == course_id,
+                CourseContentTree.retired_at.is_(None),
             )
         )
     ).all()
