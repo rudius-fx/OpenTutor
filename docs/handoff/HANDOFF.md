@@ -3,9 +3,9 @@
 > **写给谁**：接手这个仓库的下一个人 / 下一个 AI。
 > **阅读顺序**：本文 → `docs/archive/PRD.md`（上游原意）→ `apps/api/services/progress/tracker.py`（第一刀改动所在）。
 > **不在本文的东西**：部署发版 → `docs/ops/DEPLOY.md`；三层信息架构 → `docs/design/INFORMATION-ARCHITECTURE.md`；规则 vs LLM 边界 → `docs/design/rule-vs-llm-boundary.md`；
-> 概念驱动调度 → `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；历史快照与逐提交证据 → `docs/plans/HANDOFF-archive-2026-12.md`；
+> 概念驱动调度 → `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；多用户三期演进决策 → `docs/decisions/DECISIONS-2026-12-22.md`；历史快照与逐提交证据 → `docs/plans/HANDOFF-archive-2026-12.md`；
 > 所有文档的时效台账 → `docs/README.md`。
-> **最后核对 2026-12-19**：M1a–M1d（`v0.10.0`–`v0.13.0`）、三层信息架构与 LOOM 合并（`v0.14.0`–`v0.14.2`）、独立题库模块（`v0.15.0`）、模拟考试与考后一键重排（`v0.16.0`）、试卷模板/试卷库/仿真考场（`v0.17.0`–`v0.17.1`）、D17 闪卡按知识点配（`v0.18.0`）、D7 高风险同步待审卡片与右侧抽屉（`v0.19.0`–`v0.19.7`）、访客免密访问与开放课程（`v0.20.0`）、题库页多维组合练习模式（`v0.21.0`–`v0.21.1`）、P3 前后端统一题型注册表（`v0.22.0`）、P2 评分模型与结构化 Rubric 判分（`v0.23.0`）、题库异步解析任务与默认中文（`v0.23.1`–`v0.23.5`）、P6 输入扩展（`v0.24.0`）、P7 掌握度口径统一与出题硬约束（`v0.25.0`）、P5 本地代码练习插件与执行结果回填（`v0.26.0`），以及 **P8 全站中文化收尾、实机水合/题库编码工具条修复与文档同步（`v0.27.0`）** 已全部落地。
+> **最后核对 2026-12-22**：`v0.10.0`–`v0.27.0`（M1a–M1d、三层 IA/LOOM 转正、独立题库与模拟考、P2–P8 核心路线图）全部上线；`v0.31.0`–`v0.40.2` 落地了统一多文件导入中心（MinerU OCR、LLM-first 解析与语义配对、LLM 异常暂停与解析诊断日志、题型收口、访客本地存储、双层可调并发与预览去重、大纲课程章节匹配）；**`v0.41.0` 已落地题库页完整批量管理（全课/定向章节匹配、批量移章节/改优先级/打标签、未归属筛选）并完成多用户三期决策沉淀**。
 
 ## 0. 一句话现状
 
@@ -14,8 +14,8 @@
 ```
 能跑通：上传/导入 → 出题 → 答题 → FSRS 排期 → 统计 → 今日队列（首页第一屏）
 已修好：题目级 FSRS（problem_srs），4 道题 = 4 条独立记忆状态
-已接通：GET /api/today 读双轨 + 概念驱动调度 M1a–M1d + 三层 IA/LOOM 合并 + 独立题库（/course/[id]/bank）与多维组合练习 + 模拟考试与试卷库（/course/[id]/exam）+ 闪卡按知识点配（D17）+ 高风险同步待审（D7）+ 访客免密访问（v0.20.0）+ 统一题型注册表（P3）+ 结构化 Rubric 与计算题（P2）+ Excel/Anki/识图输入扩展（P6）+ 无证据掌握度 null 与出题约束（P7）+ 本地代码练习插件与结果回填（P5）+ 全站中文化收尾（P8）
-剩余：仅扩展项 X1（多用户 BYOK，单用户搁置）与少量运维部署债（见 ops/DEPLOY.md §0.1）
+已接通：GET /api/today 读双轨 + 概念驱动调度 M1a–M1d（全局开关维持 False）+ 三层 IA/LOOM 合并 + 独立题库（/course/[id]/bank）完整批量管理与多维组合练习 + 模拟考试与试卷库（/course/[id]/exam）+ 统一多文件导入中心（MinerU OCR / LLM-first / 高并发 / 预览去重 / 诊断日志）+ 访客本地存储隔离 + 统一题型与结构化 Rubric 判分 + 本地代码练习插件
+剩余：多用户两期演进（v0.42.0 多用户核心与公开课独立进度 → v0.43.0 个人 BYOK 与分人用量治理，详见 decisions/DECISIONS-2026-12-22.md）与少量运维部署债（见 ops/DEPLOY.md §0.1）
 ```
 
 ## 1. 仓库关系（先搞清楚，否则一定推错地方）
@@ -86,7 +86,7 @@
 
 ### 3.4 LLM 配置是**进程级全局**，不支持多用户
 
-`services/llm/local_config.py` 直接写 `apps/api/.env`（`set_key`）、改全局 `settings`、重置全局 `llm_router._registry`；`routers/preferences_llm.py` 里连写四行 `_ = user  # for single-user setups`。→ 目前是「**一台机器一个 API key**」；多用户 BYOK 要新增 `user_llm_credential` 表 + `get_registry_for(user_id)`（§5 X1）。
+`services/llm/local_config.py` 直接写 `apps/api/.env`（`set_key`）、改全局 `settings`、重置全局 `llm_router._registry`；`routers/preferences_llm.py` 里连写四行 `_ = user  # for single-user setups`。→ 目前仍是「**一台机器一个 API key**」；已于 2026-12-22 拍板分两期改造（见 `docs/decisions/DECISIONS-2026-12-22.md`：`v0.42.0` 多用户底座 → `v0.43.0` 个人加密 BYOK 与分人用量统计）。
 
 ## 4. 已完成：题目级 FSRS、今日队列、登录页
 
@@ -179,7 +179,10 @@ cd <repo root> && apps/api/.venv/Scripts/python.exe -m pytest tests -q --no-cov
 
 **P8（✅ 已于 v0.27.0 完成）中文化（M8）**：✅ `en.json` / `zh.json` 达 **2044/2044** 零缺失，默认语言切换中文；✅ 清理全局壳层/toast、首页、`/analytics`、错题本、模拟考、遗忘预测、认知误区、搜索弹窗与课程子页壳硬编码英文并统一术语（「模板」「可检索性」「闪卡」「服务商 / API Key」）；✅ 顺手修复实机验收发现的 `useAuthRole` 访客水合报错（#418）与题库练习模式 `BankPracticeRunner` 接入 `LocalCodingToolbar`。
 
-**X1（3–5 天，扩展项）LLM 多用户 BYOK**：见 §3.4。**只给自己用就永久搁置。**
+**多用户三期演进（决策已锁定，见 `docs/decisions/DECISIONS-2026-12-22.md`）**：
+- **Milestone 1（✅ 已于 `v0.41.0` 完成）**：题库页完整批量管理（顶栏全课智能匹配章节、未归属章节筛选、选中 5 项批量管理与分片容错）+ 台账文档同步与多用户决策沉淀。
+- **Milestone 2（⏳ 待开工，`v0.42.0`）**：多用户核心底座 —— 显式 `users.role` 与多管理员防锁死守卫、三档可配注册（默认 `invite_only` 邀请码）、管理员用户管理与改密、课程三档可见性（`private` / `internal_public` / `guest_public`）、公开课实时同步与独立云端学习进度（含新增用户级闪卡 FSRS 表与公开课个人私有章节笔记）。
+- **Milestone 3（⏳ 待开工，`v0.43.0`）**：个人加密 BYOK（LLM + MinerU）、管理员按用户授权共享默认 AI 开关、`contextvars` 集中采集 LLM 调用至 `usage_events`（区分 `personal` / `shared`）与管理员分人用量看板。
 
 **部署债**：已迁到 `docs/ops/DEPLOY.md` §0.1（线上版本、进程托管、发版顺序、欠账清单）。
 
