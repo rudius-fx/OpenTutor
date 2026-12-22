@@ -6,6 +6,7 @@ import { ttlCache } from "@/lib/cache";
 import { useCourseStore } from "@/store/course";
 import {
   decodeRoleFromAccessToken,
+  refreshAuthRole,
   resetAuthRoleCache,
   useAuthRole,
 } from "./use-auth-role";
@@ -107,5 +108,42 @@ describe("useAuthRole (v0.42.0 3-role & silent single-user probe)", () => {
     expect(clearTokens).toHaveBeenCalled();
     expect(invalidateSpy).toHaveBeenCalled();
     expect(resetCoursesSpy).toHaveBeenCalled();
+  });
+
+  it("keeps aiAvailable undefined when user is null and broadcasts updates on refreshAuthRole", async () => {
+    vi.mocked(getAccessToken).mockReturnValue(makeJwt({ sub: "user-1", role: "user" }));
+    vi.mocked(getCurrentUser).mockResolvedValueOnce({
+      id: "user-1",
+      email: "u@example.com",
+      name: "Learner",
+      is_active: true,
+      role: "user",
+      allow_shared_ai: false,
+      has_personal_llm: false,
+      ai_available: false,
+    });
+
+    const { result } = renderHook(() => useAuthRole());
+    expect(result.current.aiAvailable).toBeUndefined();
+
+    await waitFor(() => expect(result.current.aiAvailable).toBe(false));
+
+    vi.mocked(getCurrentUser).mockResolvedValueOnce({
+      id: "user-1",
+      email: "u@example.com",
+      name: "Learner",
+      is_active: true,
+      role: "user",
+      allow_shared_ai: false,
+      has_personal_llm: true,
+      ai_available: true,
+    });
+
+    await act(async () => {
+      await refreshAuthRole();
+    });
+
+    await waitFor(() => expect(result.current.aiAvailable).toBe(true));
+    expect(result.current.hasPersonalLlm).toBe(true);
   });
 });
