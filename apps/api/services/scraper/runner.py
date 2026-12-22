@@ -43,6 +43,11 @@ async def run_scrape_refresh(db: AsyncSession) -> dict:
 
     scraped, skipped, failed = 0, 0, 0
 
+    from services.llm.context import bind_user_llm_context_by_id
+    from services.task_center import resolve_task_session_factory
+
+    db_factory = resolve_task_session_factory(db)
+
     for source in sources:
         if source.last_scraped_at:
             next_due = source.last_scraped_at + timedelta(hours=source.interval_hours)
@@ -50,7 +55,13 @@ async def run_scrape_refresh(db: AsyncSession) -> dict:
                 skipped += 1
                 continue
         try:
-            changed = await _scrape_single(db, source, now)
+            async with bind_user_llm_context_by_id(
+                db_factory,
+                source.user_id,
+                course_id=source.course_id,
+                call_source="scheduler:scrape_refresh",
+            ):
+                changed = await _scrape_single(db, source, now)
             if source.last_status in {"failed", "auth_expired"}:
                 failed += 1
             elif changed:

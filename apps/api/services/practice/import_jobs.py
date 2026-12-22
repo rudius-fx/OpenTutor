@@ -197,6 +197,81 @@ async def _run_import_job(
     image_payload: dict[str, str] | None = None,
     pre_warnings: list[str] | None = None,
     center_task_id: uuid.UUID | None = None,
+    user_id: uuid.UUID | None = None,
+) -> None:
+    from services.llm.context import bind_user_llm_context_by_id
+
+    if user_id is not None:
+        async with bind_user_llm_context_by_id(
+            session_factory,
+            user_id,
+            course_id=course_id,
+            call_source="quiz_import",
+        ):
+            await _run_import_job_impl(
+                job_id,
+                session_factory=session_factory,
+                course_id=course_id,
+                items=items,
+                raw_text=raw_text,
+                input_format=input_format,
+                content_node_id=content_node_id,
+                assignment_mode=assignment_mode,
+                skip_duplicates=skip_duplicates,
+                check_coverage=check_coverage,
+                use_llm_parser=use_llm_parser,
+                auto_complete_solutions=auto_complete_solutions,
+                source_priority=source_priority,
+                source_label=source_label,
+                filename=filename,
+                image_payload=image_payload,
+                pre_warnings=pre_warnings,
+                center_task_id=center_task_id,
+            )
+        return
+
+    await _run_import_job_impl(
+        job_id,
+        session_factory=session_factory,
+        course_id=course_id,
+        items=items,
+        raw_text=raw_text,
+        input_format=input_format,
+        content_node_id=content_node_id,
+        assignment_mode=assignment_mode,
+        skip_duplicates=skip_duplicates,
+        check_coverage=check_coverage,
+        use_llm_parser=use_llm_parser,
+        auto_complete_solutions=auto_complete_solutions,
+        source_priority=source_priority,
+        source_label=source_label,
+        filename=filename,
+        image_payload=image_payload,
+        pre_warnings=pre_warnings,
+        center_task_id=center_task_id,
+    )
+
+
+async def _run_import_job_impl(
+    job_id: uuid.UUID,
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    course_id: uuid.UUID,
+    items: list[dict[str, Any]] | None,
+    raw_text: str | None,
+    input_format: str,
+    content_node_id: uuid.UUID | None,
+    assignment_mode: Literal["auto", "fixed"],
+    skip_duplicates: bool,
+    check_coverage: bool,
+    use_llm_parser: bool,
+    auto_complete_solutions: bool,
+    source_priority: str,
+    source_label: str | None,
+    filename: str | None,
+    image_payload: dict[str, str] | None = None,
+    pre_warnings: list[str] | None = None,
+    center_task_id: uuid.UUID | None = None,
 ) -> None:
     write_lock = asyncio.Lock()
 
@@ -463,6 +538,7 @@ async def create_import_job(
                 image_payload=image_payload,
                 pre_warnings=pre_warnings,
                 center_task_id=center_task.id,
+                user_id=user_id,
             )
         )
     )
@@ -471,6 +547,75 @@ async def create_import_job(
 
 
 async def _run_scanned_pdf_import_job(
+    job_id: uuid.UUID,
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    course_id: uuid.UUID,
+    file_path: Path,
+    filename: str,
+    page_start: int,
+    page_end: int,
+    max_pages: int | None,
+    content_node_id: uuid.UUID | None,
+    assignment_mode: Literal["auto", "fixed"],
+    skip_duplicates: bool,
+    check_coverage: bool,
+    auto_complete_solutions: bool,
+    source_priority: str,
+    source_label: str | None,
+    center_task_id: uuid.UUID | None = None,
+    user_id: uuid.UUID | None = None,
+) -> None:
+    from services.llm.context import bind_user_llm_context_by_id
+
+    if user_id is not None:
+        async with bind_user_llm_context_by_id(
+            session_factory,
+            user_id,
+            course_id=course_id,
+            call_source="quiz_import_scanned_pdf",
+        ):
+            await _run_scanned_pdf_import_job_impl(
+                job_id,
+                session_factory=session_factory,
+                course_id=course_id,
+                file_path=file_path,
+                filename=filename,
+                page_start=page_start,
+                page_end=page_end,
+                max_pages=max_pages,
+                content_node_id=content_node_id,
+                assignment_mode=assignment_mode,
+                skip_duplicates=skip_duplicates,
+                check_coverage=check_coverage,
+                auto_complete_solutions=auto_complete_solutions,
+                source_priority=source_priority,
+                source_label=source_label,
+                center_task_id=center_task_id,
+            )
+        return
+
+    await _run_scanned_pdf_import_job_impl(
+        job_id,
+        session_factory=session_factory,
+        course_id=course_id,
+        file_path=file_path,
+        filename=filename,
+        page_start=page_start,
+        page_end=page_end,
+        max_pages=max_pages,
+        content_node_id=content_node_id,
+        assignment_mode=assignment_mode,
+        skip_duplicates=skip_duplicates,
+        check_coverage=check_coverage,
+        auto_complete_solutions=auto_complete_solutions,
+        source_priority=source_priority,
+        source_label=source_label,
+        center_task_id=center_task_id,
+    )
+
+
+async def _run_scanned_pdf_import_job_impl(
     job_id: uuid.UUID,
     *,
     session_factory: async_sessionmaker[AsyncSession],
@@ -843,6 +988,7 @@ async def create_source_import_job(
                         source_priority=source_priority,
                         source_label=source_label,
                         center_task_id=center_task.id,
+                        user_id=user_id,
                     )
                 )
             )

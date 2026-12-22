@@ -178,12 +178,13 @@ async def extract_deadlines_llm(
     Used for relative dates like "Week 5 Friday" and complex formatting.
     Best-effort — failures return empty list without blocking the pipeline.
     """
+    from libs.exceptions import LLMUnavailableError
     from services.llm.router import get_llm_client
     from services.ingestion.content_trimmer import trim_for_llm
 
     try:
         client = get_llm_client("fast")
-    except (RuntimeError, ValueError, ConnectionError) as e:
+    except (LLMUnavailableError, RuntimeError, ValueError, ConnectionError) as e:
         logger.warning("LLM client unavailable for deadline extraction: %s", e)
         return []
 

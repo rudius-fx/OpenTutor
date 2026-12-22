@@ -655,6 +655,52 @@ async def _run_unified_import_job(
     options: dict[str, Any],
     resume_checkpoint: dict[str, Any] | None = None,
     use_llm_override: bool | None = None,
+    user_id: uuid.UUID | None = None,
+) -> None:
+    """在后台统一导入协程入口按 user_id 绑定 LLM/MinerU 凭据上下文。"""
+    from services.llm.context import bind_user_llm_context_by_id
+
+    if user_id is not None:
+        async with bind_user_llm_context_by_id(
+            session_factory,
+            user_id,
+            course_id=course_id,
+            call_source="unified_import",
+        ):
+            await _run_unified_import_job_impl(
+                job_id,
+                session_factory=session_factory,
+                course_id=course_id,
+                center_task_id=center_task_id,
+                resolved_sources=resolved_sources,
+                options=options,
+                resume_checkpoint=resume_checkpoint,
+                use_llm_override=use_llm_override,
+            )
+        return
+
+    await _run_unified_import_job_impl(
+        job_id,
+        session_factory=session_factory,
+        course_id=course_id,
+        center_task_id=center_task_id,
+        resolved_sources=resolved_sources,
+        options=options,
+        resume_checkpoint=resume_checkpoint,
+        use_llm_override=use_llm_override,
+    )
+
+
+async def _run_unified_import_job_impl(
+    job_id: uuid.UUID,
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    course_id: uuid.UUID,
+    center_task_id: uuid.UUID,
+    resolved_sources: list[dict[str, Any]],
+    options: dict[str, Any],
+    resume_checkpoint: dict[str, Any] | None = None,
+    use_llm_override: bool | None = None,
 ) -> None:
     total_steps = len(resolved_sources) + 2
     cp = resume_checkpoint if isinstance(resume_checkpoint, dict) else {}
@@ -1800,6 +1846,7 @@ async def create_unified_import_job(
                 center_task_id=center_task.id,
                 resolved_sources=resolved_sources,
                 options=normalized_options,
+                user_id=user_id,
             )
         )
     )
@@ -2246,6 +2293,7 @@ async def resume_unified_import_job(
                     options=options,
                     resume_checkpoint=checkpoint,
                     use_llm_override=(mode == "retry_llm"),
+                    user_id=user_id,
                 )
             )
         )

@@ -161,6 +161,8 @@ Document (first 2000 chars):
 
 async def classify_content(content: str) -> str:
     """LLM-only fallback classification for non-trivial content."""
+    from libs.exceptions import LLMUnavailableError
+
     try:
         from services.ingestion.content_trimmer import trim_for_llm
 
@@ -183,6 +185,9 @@ async def classify_content(content: str) -> str:
         for cat in valid_categories:
             if cat in result:
                 return cat
+        return "other"
+    except LLMUnavailableError:
+        logger.debug("LLM classification skipped (no AI credentials); defaulting to 'other'")
         return "other"
     except (ConnectionError, TimeoutError) as e:
         logger.warning("LLM classification network error: %s", e)
