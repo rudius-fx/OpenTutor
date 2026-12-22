@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 
 from routers import (
+    admin,
     agenda,
     auth,
     block_routes,
@@ -81,6 +82,7 @@ def register_routers(app: FastAPI) -> None:
     # 503 and `GET /api/auth/status` still works, which is what lets the login
     # page tell "auth is off" apart from "this build has no auth at all".
     _include_router(app, auth.router, prefix="/api/auth", tags=["auth"])
+    _include_router(app, admin.router, prefix="/api/admin", tags=["admin"])
 
     for router, prefix, tags in CORE_ROUTERS:
         _include_router(app, router, prefix=prefix, tags=tags)

@@ -18,6 +18,9 @@ class Course(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(CompatUUID, ForeignKey("users.id", ondelete="CASCADE"))
     name: Mapped[str] = mapped_column(String(200))
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    visibility: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="private", server_default="private"
+    )
     metadata_: Mapped[Optional[dict]] = mapped_column("metadata", CompatJSONB, nullable=True)
 
     # v3: Scene system — Course serves as Project

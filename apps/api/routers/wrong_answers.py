@@ -26,10 +26,10 @@ from schemas.wrong_answer import (
 )
 from services.auth.dependency import get_current_user
 from services.content.subtree import resolve_allowed_node_ids
-from services.course_access import get_course_or_404
+from services.course_access import get_course_for_read_or_404
 from services.diagnosis.derive import derive_diagnostic
 from services.practice.grading import grade_problem_answer
-from libs.exceptions import NotFoundError
+from libs.exceptions import NotFoundError, PermissionDeniedError
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ async def list_wrong_answers(
     db: AsyncSession = Depends(get_db),
 ):
     """List wrong answers for a course, optionally filtered by chapter subtree."""
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     allowed_node_ids: set[uuid.UUID] | None = None
     if content_node_id is not None:
         allowed_node_ids = await resolve_allowed_node_ids(
@@ -130,6 +130,7 @@ async def retry_wrong_answer(
         raise NotFoundError("Wrong answer")
 
     wa, problem = row
+    course = await get_course_for_read_or_404(db, problem.course_id, user=user)
     grade_outcome = await grade_problem_answer(
         problem,
         body.user_answer,
@@ -158,7 +159,8 @@ async def retry_wrong_answer(
     )
     from services.practice.source_policy import promote_staging_problem_if_needed
 
-    promote_staging_problem_if_needed(problem)
+    if course.user_id == user.id:
+        promote_staging_problem_if_needed(problem)
 
     wa.review_count += 1
     wa.last_reviewed_at = now
@@ -238,6 +240,9 @@ async def derive_question(
         raise NotFoundError("Wrong answer")
 
     wa, problem = row
+    course = await get_course_for_read_or_404(db, problem.course_id, user=user)
+    if course.user_id != user.id:
+        raise PermissionDeniedError("Only the course owner can generate derived problems for this course.")
 
     # Check for existing diagnostic pair first
     existing_diag_result = await db.execute(
@@ -306,6 +311,7 @@ async def diagnose_from_pair(
     wa = wa_result.scalar_one_or_none()
     if not wa:
         raise NotFoundError("Wrong answer")
+    await get_course_for_read_or_404(db, wa.course_id, user=user)
 
     if wa.diagnosis:
         return {
@@ -386,7 +392,7 @@ async def wrong_answer_stats(
     db: AsyncSession = Depends(get_db),
 ):
     """Get wrong answer statistics for a course (or chapter subtree)."""
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     allowed_node_ids: set[uuid.UUID] | None = None
     if content_node_id is not None:
         allowed_node_ids = await resolve_allowed_node_ids(

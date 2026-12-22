@@ -122,6 +122,7 @@ async def test_status_is_served_even_with_auth_disabled(api):
         "has_accounts": False,
         "needs_bootstrap": False,
         "guest_enabled": False,
+        "registration_mode": "invite_only",
     }
 
 
@@ -147,6 +148,7 @@ async def test_fresh_database_reports_no_owner_yet(api, auth_on):
         "has_accounts": False,
         "needs_bootstrap": False,
         "guest_enabled": False,
+        "registration_mode": "invite_only",
     }
 
 
@@ -167,6 +169,7 @@ async def test_register_creates_the_first_account_on_an_empty_database(api, auth
         "has_accounts": True,
         "needs_bootstrap": False,
         "guest_enabled": False,
+        "registration_mode": "invite_only",
     }
 
 
@@ -214,8 +217,20 @@ async def test_the_token_from_an_adopted_account_opens_the_existing_course(api, 
 async def test_registration_closes_after_the_first_account(api, auth_on):
     assert (await _register(api)).status_code == 201
 
-    second = await _register(api, email="someone-else@example.com")
+    # 默认注册模式为 invite_only：缺少邀请码返回 422
+    no_code = await _register(api, email="someone-else@example.com")
+    assert no_code.status_code == 422
+    assert len(await _users(api)) == 1
 
+    # 管理员切至 closed 后返回 403 + registration_closed
+    token = (await _login(api)).json()["access_token"]
+    upd = await api.client.put(
+        "/api/admin/registration-settings",
+        json={"registration_mode": "closed"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert upd.status_code == 200
+    second = await _register(api, email="someone-else@example.com")
     assert second.status_code == 403
     assert second.json()["code"] == "registration_closed"
     assert len(await _users(api)) == 1

@@ -25,19 +25,21 @@ export default function ProfilePage() {
       mainClassName="flex-1 max-w-5xl mx-auto w-full px-4 py-6 space-y-6"
       logTag="Profile"
     >
-      {({ courseId, course }) => (
+      {({ courseId, course, canEditCourse }) => (
         <>
-          <section className="rounded-2xl bg-card card-shadow p-5">
-            <h2 className="text-sm font-semibold text-foreground mb-1">{t("mode.title")}</h2>
-            <p className="text-xs text-muted-foreground mb-3">{t("mode.description")}</p>
-            <ModeSelector />
-          </section>
+          {canEditCourse && (
+            <section className="rounded-2xl bg-card card-shadow p-5">
+              <h2 className="text-sm font-semibold text-foreground mb-1">{t("mode.title")}</h2>
+              <p className="text-xs text-muted-foreground mb-3">{t("mode.description")}</p>
+              <ModeSelector />
+            </section>
+          )}
 
           <div className="rounded-2xl bg-card card-shadow overflow-hidden min-h-[380px]">
             <AnalyticsSection courseId={courseId} defaultTab={tab} />
           </div>
 
-          {course && (
+          {canEditCourse && course && (
             <section className="rounded-2xl border border-destructive/30 bg-card p-5 space-y-3">
               <h2 className="text-sm font-semibold text-destructive">{t("course.dangerZone")}</h2>
               <p className="text-xs text-muted-foreground">

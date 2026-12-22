@@ -92,10 +92,12 @@ function flattenTree(nodes: ContentNode[], depth = 0): Array<{ id: string; label
 function QuestionBankWorkspace({
   courseId,
   isGuest = false,
+  canEditCourse = true,
   aiActionsEnabled = true,
 }: {
   courseId: string;
   isGuest?: boolean;
+  canEditCourse?: boolean;
   aiActionsEnabled?: boolean;
 }) {
   const t = useT();
@@ -154,7 +156,7 @@ function QuestionBankWorkspace({
   }, [pathname, router]);
 
   useEffect(() => {
-    if (isGuest) return;
+    if (!canEditCourse) return;
     const onOpenImportJob = (e: Event) => {
       const detail = (e as CustomEvent<OpenImportJobEventDetail>).detail;
       if (detail?.courseId === courseId && detail.jobId) {
@@ -164,7 +166,7 @@ function QuestionBankWorkspace({
     };
     window.addEventListener(OPEN_IMPORT_JOB_EVENT, onOpenImportJob);
     return () => window.removeEventListener(OPEN_IMPORT_JOB_EVENT, onOpenImportJob);
-  }, [courseId, isGuest]);
+  }, [courseId, canEditCourse]);
   const [practiceItems, setPracticeItems] = useState<QuestionBankItem[] | null>(null);
 
   useEffect(() => {
@@ -674,7 +676,7 @@ function QuestionBankWorkspace({
       {/* 批量维护与 D16 取题工具条 */}
       <div className="rounded-2xl border border-border bg-card p-4 card-shadow space-y-3">
         <div className="flex flex-wrap items-center gap-2 justify-between">
-          {!isGuest ? (
+          {canEditCourse ? (
             <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -766,9 +768,13 @@ function QuestionBankWorkspace({
                 className="inline-flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-xs font-medium text-brand-foreground hover:opacity-90 disabled:opacity-40"
               >
                 <Play className="size-3.5" />
-                {t("bank.practice.modeBtn")}
+                {selectedIds.size > 0
+                  ? t("bank.practice.modeBtnSelected").replace("{count}", String(selectedIds.size))
+                  : t("bank.practice.modeBtn")}
               </button>
-              <span className="text-xs text-muted-foreground">{t("guest.readOnlyHint")}</span>
+              <span className="text-xs text-muted-foreground">
+                {isGuest ? t("guest.readOnlyHint") : t("publicCourse.bankReadOnlyHint")}
+              </span>
             </div>
           )}
 
@@ -866,7 +872,7 @@ function QuestionBankWorkspace({
             value={sourceLabelFilter}
             onChange={setSourceLabelFilter}
             onLabelsUpdated={setSourceLabels}
-            allowCreate={!isGuest}
+            allowCreate={canEditCourse}
             ariaLabel={t("bank.sourceLabelTitle")}
             triggerTestId="bank-filter-label-combobox"
             emptyOptionLabel={t("bank.filter.allSourceLabels")}
@@ -941,7 +947,7 @@ function QuestionBankWorkspace({
       </div>
 
       {/* 选中题目批量管理栏（仅课程所有者可见） */}
-      {!isGuest && selectedIds.size > 0 && (
+      {canEditCourse && selectedIds.size > 0 && (
         <div
           data-testid="bank-batch-action-bar"
           className="rounded-2xl border border-brand/30 bg-brand/5 p-3.5 card-shadow space-y-2.5 text-xs"
@@ -1259,13 +1265,13 @@ function QuestionBankWorkspace({
         problemId={detailProblemId}
         chapters={contentTree}
         sourceLabels={sourceLabels}
-        readOnly={isGuest}
+        readOnly={!canEditCourse}
         onSourceLabelsUpdated={setSourceLabels}
         onClose={() => setDetailProblemId(null)}
         onUpdated={refreshAll}
       />
 
-      {!isGuest && (
+      {canEditCourse && (
         <>
           <ConceptPullDialog
             open={pullOpen}
@@ -1329,10 +1335,11 @@ export default function QuestionBankPage() {
   const t = useT();
   return (
     <CourseSubpageShell fallbackTitle={t("nav.questionBank")} logTag="QuestionBank">
-      {({ courseId, isGuest, aiActionsEnabled }) => (
+      {({ courseId, isGuest, canEditCourse, aiActionsEnabled }) => (
         <QuestionBankWorkspace
           courseId={courseId}
           isGuest={isGuest}
+          canEditCourse={canEditCourse}
           aiActionsEnabled={aiActionsEnabled}
         />
       )}

@@ -226,6 +226,42 @@ async def get_active_card_or_404(
     return asset, content, raw_cards, card
 
 
+async def get_readable_active_card_or_404(
+    db: AsyncSession,
+    *,
+    batch_id: uuid.UUID,
+    card_index: int,
+    user,
+) -> tuple[GeneratedAsset, dict, list, dict]:
+    """按课程三档可见性解析可读未归档单卡（按 version DESC, updated_at DESC 取最新活跃批次）。"""
+    from services.course_access import get_course_for_read_or_404
+
+    result = await db.execute(
+        select(GeneratedAsset)
+        .where(
+            or_(GeneratedAsset.batch_id == batch_id, GeneratedAsset.id == batch_id),
+            GeneratedAsset.asset_type.in_(FLASHCARD_ASSET_TYPES),
+            GeneratedAsset.is_archived.is_(False),
+        )
+        .order_by(GeneratedAsset.version.desc(), GeneratedAsset.updated_at.desc())
+        .limit(1)
+    )
+    asset = result.scalar_one_or_none()
+    if asset is None or asset.course_id is None:
+        raise NotFoundError("Flashcard batch", batch_id)
+    course = await get_course_for_read_or_404(db, asset.course_id, user=user)
+    if asset.user_id != course.user_id:
+        raise NotFoundError("Flashcard batch", batch_id)
+
+    content, raw_cards = extract_asset_content_and_cards(asset)
+    if not (0 <= card_index < len(raw_cards)):
+        raise NotFoundError("Flashcard", f"{batch_id}:{card_index}")
+    card = raw_cards[card_index]
+    if not isinstance(card, dict) or card.get("is_archived") is True:
+        raise NotFoundError("Flashcard", f"{batch_id}:{card_index}")
+    return asset, content, raw_cards, card
+
+
 def _write_cards_copy(asset: GeneratedAsset, content: dict, cards_copy: list) -> None:
     """用不可变拷贝替换资产 cards 并显式标记 JSON 列已修改。"""
     asset.content = {**content, "cards": cards_copy}

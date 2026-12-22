@@ -2,7 +2,16 @@ import { apiFetch } from "./fetch";
 import { request } from "./client";
 import type { AuthTokens } from "@/lib/auth-session";
 
-export type UserRole = "owner" | "guest";
+export type UserRole = "admin" | "user" | "guest";
+export type RegistrationMode = "closed" | "invite_only" | "open";
+
+export interface AuthStatus {
+  auth_enabled: boolean;
+  has_accounts: boolean;
+  needs_bootstrap: boolean;
+  guest_enabled: boolean;
+  registration_mode: RegistrationMode;
+}
 
 export interface CurrentUserInfo {
   id: string;
@@ -16,8 +25,24 @@ export interface GuestSettings {
   enabled: boolean;
 }
 
-export async function getCurrentUser(): Promise<CurrentUserInfo> {
-  return request("/auth/me");
+export async function getCurrentUser(options?: {
+  recoverAuth?: boolean;
+  silent?: boolean;
+}): Promise<CurrentUserInfo> {
+  return request("/auth/me", options);
+}
+
+export async function changePassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<{ status: string }> {
+  return request("/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify({
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
+  });
 }
 
 export async function guestLogin(): Promise<AuthTokens> {

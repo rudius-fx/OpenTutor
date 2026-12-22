@@ -25,6 +25,7 @@ import { toast } from "sonner";
 interface ReviewViewProps {
   courseId: string;
   aiActionsEnabled?: boolean;
+  canEditCourse?: boolean;
   contentNodeId?: string;
   includeDescendants?: boolean;
 }
@@ -32,6 +33,7 @@ interface ReviewViewProps {
 export function ReviewView({
   courseId,
   aiActionsEnabled = true,
+  canEditCourse = true,
   contentNodeId,
   includeDescendants = true,
 }: ReviewViewProps) {
@@ -243,6 +245,7 @@ export function ReviewView({
             markingId={markingId}
             derivingId={derivingId}
             aiActionsEnabled={aiActionsEnabled}
+            canDerive={canEditCourse}
             onMarkMastered={handleMarkMastered}
             onDerive={handleDerive}
             onDiagnosticAnswer={handleDiagnosticAnswer}

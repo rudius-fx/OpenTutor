@@ -49,7 +49,7 @@ import {
 
 export function useDashboardData() {
   const router = useRouter();
-  const { isGuest, roleReady = true, exitGuestMode } = useAuthRole();
+  const { isAdmin = false, isGuest, roleReady = true, exitGuestMode } = useAuthRole();
   const t = useT();
   const tf = useTF();
   const tRef = useRef(t);
@@ -271,7 +271,7 @@ export function useDashboardData() {
           }
 
           const currentMode = getCourseMode(course);
-          if (!currentMode) continue;
+          if (!currentMode || course.is_owner === false) continue;
           const progress =
             currentMode === "course_following" || currentMode === "self_paced"
               ? await getCourseProgress(course.id).catch(() => null)
@@ -329,6 +329,8 @@ export function useDashboardData() {
   };
 
   const applyModeRecommendation = async (item: ModeRecommendation) => {
+    const targetCourse = courses.find((c) => c.id === item.courseId);
+    if (targetCourse && targetCourse.is_owner === false) return;
     setActingModeCourses((prev) => new Set(prev).add(item.courseId));
     try {
       const layout = buildLayoutFromMode(item.suggestedMode);
@@ -359,7 +361,7 @@ export function useDashboardData() {
   };
 
   return {
-    router, t, tf, isGuest, roleReady, exitGuestMode, courses, loading, error, health,
+    router, t, tf, isAdmin, isGuest, roleReady, exitGuestMode, courses, loading, error, health,
     reviewSummaries, notifications, pendingTasks, actingTasks,
     modeRecommendations, actingModeCourses, upcomingDeadlines,
     dailyDigest, knowledgeDensity, weeklyReport, masteryOverview,

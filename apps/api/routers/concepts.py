@@ -49,8 +49,10 @@ async def list_concepts(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_for_read_or_404(db, course_id, user=user)
-    return await list_course_concepts_with_metrics(db, course_id=course_id, user_id=user.id)
+    course = await get_course_for_read_or_404(db, course_id, user=user)
+    return await list_course_concepts_with_metrics(
+        db, course_id=course_id, user_id=user.id, course_owner_id=course.user_id
+    )
 
 
 @router.post("/{course_id}/concepts/extract", summary="Run incremental concept extraction")
@@ -145,7 +147,7 @@ async def concept_srs_action(
 ):
     from services.loom_mastery import apply_concept_srs_action
 
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     result = await apply_concept_srs_action(
         db,
         user_id=user.id,

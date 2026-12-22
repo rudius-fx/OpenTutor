@@ -43,6 +43,7 @@ import { toast } from "sonner";
 interface FlashcardViewProps {
   courseId: string;
   aiActionsEnabled?: boolean;
+  canEditCourse?: boolean;
   contentNodeId?: string;
   includeDescendants?: boolean;
 }
@@ -55,6 +56,7 @@ function cardRefKey(batchId?: string, cardIndex?: number): string | null {
 export function FlashcardView({
   courseId,
   aiActionsEnabled = true,
+  canEditCourse = true,
   contentNodeId,
   includeDescendants = true,
 }: FlashcardViewProps) {
@@ -593,6 +595,7 @@ export function FlashcardView({
       >
         {t("flashcard.chapter.unassignedFilter")}
       </button>
+      {canEditCourse ? (
       <div className="ml-auto flex items-center gap-1">
         <input
           ref={apkgInputRef}
@@ -629,6 +632,7 @@ export function FlashcardView({
           {t("quiz.chapter.reconcileAction")}
         </Button>
       </div>
+      ) : null}
     </div>
   ) : null;
 
@@ -681,7 +685,8 @@ export function FlashcardView({
               <p className="text-xs text-muted-foreground max-w-xs">
                 {contentNodeId ? t("flashcard.emptyChapter") : t("flashcard.empty")}
               </p>
-              {!aiActionsEnabled ? <AiFeatureBlocked compact className="mt-3 w-full max-w-sm text-left" /> : null}
+              {canEditCourse && !aiActionsEnabled ? <AiFeatureBlocked compact className="mt-3 w-full max-w-sm text-left" /> : null}
+              {canEditCourse ? (
               <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
                 {hasScopedConcepts ? (
                   <Button
@@ -703,6 +708,7 @@ export function FlashcardView({
                   {generateLabel}
                 </Button>
               </div>
+              ) : null}
             </>
           )}
         </div>
@@ -718,12 +724,12 @@ export function FlashcardView({
           {t("flashcard.allDone").replace("{reviewed}", String(reviewed)).replace("{total}", String(cards.length))}
         </p>
         <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
-          {aiActionsEnabled ? (
+          {canEditCourse && aiActionsEnabled ? (
             <Button size="sm" onClick={() => void handleGenerate()}>
               + {generateShortLabel}
             </Button>
           ) : null}
-          {hasPersistedCards ? (
+          {canEditCourse && hasPersistedCards ? (
             <Button size="sm" variant="outline" onClick={() => setManageOpen(true)}>
               {t("flashcard.manage.action")}
             </Button>
@@ -775,7 +781,7 @@ export function FlashcardView({
           ) : null}
         </div>
         <div className="flex items-center gap-1">
-          {cardCanMutate ? (
+          {canEditCourse && cardCanMutate ? (
             <>
               <button
                 type="button"
@@ -806,7 +812,7 @@ export function FlashcardView({
               </button>
             </>
           ) : null}
-          {hasPersistedCards ? (
+          {canEditCourse && hasPersistedCards ? (
             <button
               type="button"
               onClick={() => setManageOpen(true)}
@@ -819,7 +825,7 @@ export function FlashcardView({
               <ListChecks className="size-3.5" />
             </button>
           ) : null}
-          {saveFailed || hasDraftCards ? (
+          {canEditCourse && (saveFailed || hasDraftCards) ? (
             <Button
               size="sm"
               variant="outline"
@@ -829,7 +835,7 @@ export function FlashcardView({
               {retryingSave ? "..." : t("flashcard.retrySave")}
             </Button>
           ) : null}
-          {hasScopedConcepts ? (
+          {canEditCourse && hasScopedConcepts ? (
             <Button
               size="sm"
               variant="outline"
@@ -842,7 +848,7 @@ export function FlashcardView({
               {conceptSyncButtonLabel}
             </Button>
           ) : null}
-          {aiActionsEnabled ? (
+          {canEditCourse && aiActionsEnabled ? (
             <Button
               size="sm"
               variant="ghost"

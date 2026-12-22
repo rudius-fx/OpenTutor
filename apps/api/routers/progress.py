@@ -13,6 +13,7 @@ from models.practice import PracticeProblem
 from models.progress import LearningProgress
 from models.user import User
 from services.auth.dependency import get_current_user
+from services.course_access import get_course_for_read_or_404, list_readable_courses
 from services.progress.analytics import has_progress_evidence
 
 from routers.progress_analytics import router as analytics_router
@@ -35,6 +36,7 @@ async def get_course_progress(
     db: AsyncSession = Depends(get_db),
 ):
     """Get learning progress overview for a course."""
+    await get_course_for_read_or_404(db, course_id, user=user)
     from services.progress.analytics import get_course_progress as get_course_progress_summary
 
     return await get_course_progress_summary(db, user.id, course_id)
@@ -45,11 +47,42 @@ async def get_learning_overview(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Aggregate cross-course learning analytics for the current user."""
-    course_result = await db.execute(
-        select(Course).where(Course.user_id == user.id).order_by(Course.created_at.desc())
-    )
-    courses = course_result.scalars().all()
+    """Aggregate cross-course learning analytics for the current user (own + active public courses)."""
+    from models.problem_srs import ProblemSRS
+
+    readable = await list_readable_courses(db, user=user)
+    # 自有课直接纳入；公开课仅纳入当前用户已产生学习记录的课程
+    own_ids = {c.id for c in readable if c.user_id == user.id}
+    public_ids = [c.id for c in readable if c.user_id != user.id]
+    active_public_ids: set[uuid.UUID] = set()
+    if public_ids:
+        lp_cids = (
+            await db.execute(
+                select(LearningProgress.course_id).where(
+                    LearningProgress.user_id == user.id,
+                    LearningProgress.course_id.in_(public_ids),
+                )
+            )
+        ).scalars().all()
+        srs_cids = (
+            await db.execute(
+                select(ProblemSRS.course_id).where(
+                    ProblemSRS.user_id == user.id,
+                    ProblemSRS.course_id.in_(public_ids),
+                )
+            )
+        ).scalars().all()
+        wa_cids = (
+            await db.execute(
+                select(WrongAnswer.course_id).where(
+                    WrongAnswer.user_id == user.id,
+                    WrongAnswer.course_id.in_(public_ids),
+                )
+            )
+        ).scalars().all()
+        active_public_ids = set(lp_cids) | set(srs_cids) | set(wa_cids)
+
+    courses = [c for c in readable if c.id in own_ids or c.id in active_public_ids]
     course_ids = [course.id for course in courses]
     if not course_ids:
         return {

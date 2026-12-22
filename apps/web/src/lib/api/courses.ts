@@ -39,11 +39,16 @@ export interface CourseMetadata {
   [key: string]: unknown;
 }
 
+export type CourseVisibility = "private" | "internal_public" | "guest_public";
+
 export interface Course {
   id: string;
   name: string;
   description: string | null;
   metadata?: CourseMetadata | null;
+  visibility?: CourseVisibility;
+  is_owner?: boolean;
+  owner_name?: string | null;
   created_at: string;
   updated_at?: string | null;
   file_count?: number;
@@ -98,6 +103,10 @@ export async function listCourseOverview(): Promise<CourseOverviewCard[]> {
   return request("/courses/overview");
 }
 
+export async function getCourse(courseId: string): Promise<Course> {
+  return request(`/courses/${courseId}`);
+}
+
 export async function getHealthStatus(): Promise<HealthStatus> {
   return request("/health");
 }
@@ -106,10 +115,11 @@ export async function createCourse(
   name: string,
   description?: string,
   metadata?: CourseMetadata,
+  visibility?: CourseVisibility,
 ): Promise<Course> {
   return request("/courses/", {
     method: "POST",
-    body: JSON.stringify({ name, description, metadata }),
+    body: JSON.stringify({ name, description, metadata, visibility }),
   });
 }
 
@@ -140,6 +150,7 @@ export async function updateCourse(
     name?: string;
     description?: string;
     metadata?: CourseMetadata;
+    visibility?: CourseVisibility;
   },
 ): Promise<Course> {
   return request(`/courses/${courseId}`, {

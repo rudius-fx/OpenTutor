@@ -7,6 +7,7 @@ import { create } from "zustand";
 import {
   Course,
   CourseMetadata,
+  CourseVisibility,
   ContentNode,
   IngestionJobSummary,
   listCourseOverview,
@@ -53,7 +54,14 @@ interface CourseState {
 
   fetchCourses: () => Promise<void>;
   setActiveCourse: (course: Course | null) => void;
-  addCourse: (name: string, description?: string, metadata?: CourseMetadata) => Promise<Course>;
+  upsertCourse: (course: Course) => void;
+  resetCourses: () => void;
+  addCourse: (
+    name: string,
+    description?: string,
+    metadata?: CourseMetadata,
+    visibility?: CourseVisibility,
+  ) => Promise<Course>;
   fetchContentTree: (courseId: string) => Promise<string | null>;
   fetchIngestionJobs: (courseId: string) => Promise<void>;
 }
@@ -102,8 +110,43 @@ export const useCourseStore = create<CourseState>((set) => ({
     });
   },
 
-  addCourse: async (name, description, metadata) => {
-    const course = await createCourse(name, description, metadata);
+  upsertCourse: (course) => {
+    ttlCache.invalidate(COURSES_CACHE_KEY);
+    set((s) => {
+      const exists = s.courses.some((item) => item.id === course.id);
+      const nextCourses = exists
+        ? s.courses.map((item) => (item.id === course.id ? { ...item, ...course } : item))
+        : [course, ...s.courses];
+      return {
+        courses: nextCourses,
+        activeCourse:
+          s.activeCourse?.id === course.id
+            ? { ...s.activeCourse, ...course }
+            : s.activeCourse,
+      };
+    });
+  },
+
+  resetCourses: () => {
+    ttlCache.invalidate(COURSES_CACHE_KEY);
+    contentTreeRequestIds.clear();
+    ingestionJobRequestIds.clear();
+    set({
+      courses: [],
+      activeCourse: null,
+      contentTree: EMPTY_CONTENT_TREE,
+      contentTrees: {},
+      ingestionJobs: EMPTY_INGESTION_JOBS,
+      ingestionJobsByCourse: {},
+      loading: false,
+      error: null,
+      contentError: null,
+      jobsError: null,
+    });
+  },
+
+  addCourse: async (name, description, metadata, visibility) => {
+    const course = await createCourse(name, description, metadata, visibility);
     ttlCache.invalidate(COURSES_CACHE_KEY);
     set((s) => ({ courses: [course, ...s.courses], error: null }));
     return course;

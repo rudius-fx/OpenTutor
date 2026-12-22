@@ -367,8 +367,8 @@ async def fetch_exam_templates(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, course_id, user_id=user.id)
-    items = await list_exam_templates(db, user_id=user.id, course_id=course_id)
+    course = await get_course_for_read_or_404(db, course_id, user=user)
+    items = await list_exam_templates(db, user_id=course.user_id, course_id=course_id)
     return [ExamTemplateResponse(**it) for it in items]
 
 
@@ -554,7 +554,7 @@ async def preview_exam(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     req = body or ExamFilterRequest()
     res = await preview_exam_pool(
         db,
@@ -582,7 +582,7 @@ async def start_exam(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     req = body or ExamStartRequest()
     detail = await start_exam_round(
         db,

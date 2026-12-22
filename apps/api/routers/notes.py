@@ -16,7 +16,14 @@ from database import get_db
 from models.content import CourseContentTree
 from models.user import User
 from services.auth.dependency import get_current_user
+from services.auth.roles import require_non_guest
 from services.course_access import get_course_for_read_or_404, get_course_or_404
+from services.notes.personal_notes import (
+    delete_personal_chapter_note,
+    get_personal_chapter_note,
+    list_personal_chapter_notes,
+    upsert_personal_chapter_note,
+)
 from services.llm.readiness import ensure_llm_ready
 from services.parser.notes import restructure_notes
 from services.preference.engine import resolve_preferences
@@ -178,3 +185,79 @@ async def list_generated_notes(
         course_id=course_id,
         asset_type="notes",
     )
+
+
+class PersonalChapterNoteUpdateRequest(BaseModel):
+    markdown: str = ""
+
+
+@router.get(
+    "/personal/{course_id}",
+    summary="List current user's personal chapter notes in a course",
+)
+async def list_my_personal_notes(
+    course_id: uuid.UUID,
+    user: User = Depends(require_non_guest),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_for_read_or_404(db, course_id, user=user)
+    items = await list_personal_chapter_notes(db, user_id=user.id, course_id=course_id)
+    return {"course_id": str(course_id), "items": items}
+
+
+@router.get(
+    "/personal/{course_id}/by-node/{node_id}",
+    summary="Get current user's personal note for a chapter node",
+)
+async def get_my_personal_note_for_node(
+    course_id: uuid.UUID,
+    node_id: uuid.UUID,
+    user: User = Depends(require_non_guest),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_for_read_or_404(db, course_id, user=user)
+    return await get_personal_chapter_note(
+        db, user_id=user.id, course_id=course_id, node_id=node_id
+    )
+
+
+@router.put(
+    "/personal/{course_id}/by-node/{node_id}",
+    summary="Create or update current user's personal note for a chapter node",
+)
+async def save_my_personal_note_for_node(
+    course_id: uuid.UUID,
+    node_id: uuid.UUID,
+    body: PersonalChapterNoteUpdateRequest,
+    user: User = Depends(require_non_guest),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_for_read_or_404(db, course_id, user=user)
+    res = await upsert_personal_chapter_note(
+        db,
+        user_id=user.id,
+        course_id=course_id,
+        node_id=node_id,
+        markdown=body.markdown,
+    )
+    await db.commit()
+    return res
+
+
+@router.delete(
+    "/personal/{course_id}/by-node/{node_id}",
+    summary="Delete current user's personal note for a chapter node",
+)
+async def remove_my_personal_note_for_node(
+    course_id: uuid.UUID,
+    node_id: uuid.UUID,
+    user: User = Depends(require_non_guest),
+    db: AsyncSession = Depends(get_db),
+):
+    await get_course_for_read_or_404(db, course_id, user=user)
+    res = await delete_personal_chapter_note(
+        db, user_id=user.id, course_id=course_id, node_id=node_id
+    )
+    if res["deleted"]:
+        await db.commit()
+    return res

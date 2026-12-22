@@ -58,6 +58,7 @@ export default function CourseExamPage() {
   const [error, setError] = useState<string | null>(null);
 
   const loading = Boolean(courseId) && resolvedCourseId !== courseId;
+  const canEditCourse = !isGuest && Boolean(course && course.is_owner !== false);
 
   const refreshAll = useCallback(
     async (cid: string) => {
@@ -200,7 +201,7 @@ export default function CourseExamPage() {
                 {t("exam.guestLocalNotice")}
               </div>
             )}
-            {/* 四标签切换栏：访客模式仅保留试卷库与往次记录 */}
+            {/* 标签切换栏：访客仅试卷库与记录；公开课学习者含试卷库/自由组卷/云端记录；作者含全部 4 标签 */}
             <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-border/60 bg-muted/30 p-1.5">
               {(
                 isGuest
@@ -208,12 +209,18 @@ export default function CourseExamPage() {
                       ["papers", t("exam.tabPapers"), FileText, papers.length],
                       ["history", t("exam.tabHistory"), History, history.length],
                     ] as const)
-                  : ([
-                      ["papers", t("exam.tabPapers"), FileText, papers.length],
-                      ["templates", t("exam.tabTemplates"), LayoutTemplate, templates.length],
-                      ["free", t("exam.tabFreeForm"), Sparkles, null],
-                      ["history", t("exam.tabHistory"), History, history.length],
-                    ] as const)
+                  : !canEditCourse
+                    ? ([
+                        ["papers", t("exam.tabPapers"), FileText, papers.length],
+                        ["free", t("exam.tabFreeForm"), Sparkles, null],
+                        ["history", t("exam.tabHistory"), History, history.length],
+                      ] as const)
+                    : ([
+                        ["papers", t("exam.tabPapers"), FileText, papers.length],
+                        ["templates", t("exam.tabTemplates"), LayoutTemplate, templates.length],
+                        ["free", t("exam.tabFreeForm"), Sparkles, null],
+                        ["history", t("exam.tabHistory"), History, history.length],
+                      ] as const)
               ).map(([key, label, Icon, badge]) => (
                 <button
                   key={key}
@@ -241,7 +248,8 @@ export default function CourseExamPage() {
                 courseId={courseId}
                 papers={papers}
                 sourceLabels={sourceLabels}
-                readOnly={isGuest}
+                isGuest={isGuest}
+                readOnly={!canEditCourse}
                 onSourceLabelsUpdated={setSourceLabels}
                 onPapersChanged={() => void refreshAll(courseId)}
                 onExamStarted={(round) => {
@@ -251,7 +259,7 @@ export default function CourseExamPage() {
               />
             )}
 
-            {!isGuest && tab === "templates" && (
+            {canEditCourse && tab === "templates" && (
               <TemplateManager
                 courseId={courseId}
                 templates={templates}
@@ -271,6 +279,7 @@ export default function CourseExamPage() {
                 courseId={courseId}
                 course={course}
                 history={history}
+                canEditCourse={canEditCourse}
                 onCourseUpdated={setCourse}
                 onExamStarted={(round) => {
                   setSelectedReport(null);

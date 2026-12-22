@@ -19,6 +19,7 @@ from schemas.preference import (
     OllamaModelEntry,
 )
 from services.auth.dependency import get_current_user
+from services.auth.roles import require_admin, require_jwt_admin
 from services.llm.local_config import get_llm_runtime_config, get_ollama_models, test_llm_connection
 
 logger = logging.getLogger(__name__)
@@ -26,43 +27,43 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.get("/runtime/llm", response_model=LlmRuntimeConfigResponse, summary="Get LLM runtime config", description="Read the current local LLM runtime configuration.")
-async def get_runtime_llm_config(user: User = Depends(get_current_user)):
-    """Read the current local LLM runtime configuration for single-user setups."""
+@router.get("/runtime/llm", response_model=LlmRuntimeConfigResponse, summary="Get LLM runtime config", description="Read the current global LLM runtime configuration (admin only).")
+async def get_runtime_llm_config(user: User = Depends(require_admin)):
+    """Read the current global LLM runtime configuration."""
     _ = user
-    return get_llm_runtime_config()
+    return get_llm_runtime_config(allow_admin=True)
 
 
-@router.put("/runtime/llm", response_model=LlmRuntimeConfigResponse, summary="Update LLM runtime config", description="Persist local LLM runtime config and reload the provider registry.")
+@router.put("/runtime/llm", response_model=LlmRuntimeConfigResponse, summary="Update LLM runtime config", description="Persist global LLM runtime config and reload the provider registry (admin only).")
 async def set_runtime_llm_config(
     body: LlmRuntimeConfigUpdate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_jwt_admin),
 ):
-    """Persist local LLM runtime config and reload provider registry."""
+    """Persist global LLM runtime config and reload provider registry."""
     _ = user
     from services.llm.local_config import update_llm_runtime_config
-    return update_llm_runtime_config(body.model_dump(exclude_none=True))
+    return update_llm_runtime_config(body.model_dump(exclude_none=True), allow_admin=True)
 
 
-@router.post("/runtime/llm/test", response_model=LlmConnectionTestResponse, summary="Test LLM connection", description="Test an LLM provider connection using a draft or saved API key.")
+@router.post("/runtime/llm/test", response_model=LlmConnectionTestResponse, summary="Test LLM connection", description="Test an LLM provider connection using a draft or saved API key (admin only).")
 async def test_runtime_llm_config(
     body: LlmConnectionTestRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_admin),
 ):
     """Test a provider connection using a draft or saved API key."""
     _ = user
     try:
-        return await test_llm_connection(body.provider, body.model, body.api_key)
+        return await test_llm_connection(body.provider, body.model, body.api_key, allow_admin=True)
     except ValueError as exc:
         raise ValidationError(message=str(exc)) from exc
     except (ConnectionError, OSError, TimeoutError) as exc:
         raise ExternalServiceError(service="LLM", message=str(exc)) from exc
 
 
-@router.get("/runtime/ollama/models", response_model=list[OllamaModelEntry], summary="List Ollama models", description="Return models available on a running Ollama instance.")
+@router.get("/runtime/ollama/models", response_model=list[OllamaModelEntry], summary="List Ollama models", description="Return models available on a running Ollama instance (admin only).")
 async def list_ollama_models(
     base_url: str | None = None,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_admin),
 ):
     """List models available on a running Ollama instance."""
     _ = user

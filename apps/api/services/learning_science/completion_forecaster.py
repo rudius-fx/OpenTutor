@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 async def forecast_completion(
     db: AsyncSession,
     course_id: uuid.UUID,
+    *,
+    user_id: uuid.UUID | None = None,
 ) -> dict:
     """Forecast course completion date based on learning velocity.
 
@@ -42,7 +44,7 @@ async def forecast_completion(
             "confidence": "high" | "medium" | "low",
         }
     """
-    velocity = await compute_velocity(db, course_id, window_days=14)
+    velocity = await compute_velocity(db, course_id, user_id=user_id, window_days=14)
     total = velocity["concepts_total"]
     mastered = velocity["concepts_mastered"]
     remaining = total - mastered
@@ -65,14 +67,17 @@ async def forecast_completion(
         }
 
     # Average mastery gap for unmastered concepts
-    result = await db.execute(
+    gap_stmt = (
         select(func.avg(ConceptMastery.mastery_score))
         .join(KnowledgeNode, ConceptMastery.knowledge_node_id == KnowledgeNode.id)
         .where(
-            KnowledgeNode.course_id == str(course_id),
+            KnowledgeNode.course_id == course_id,
             ConceptMastery.mastery_score < MASTERY_THRESHOLD,
         )
     )
+    if user_id is not None:
+        gap_stmt = gap_stmt.where(ConceptMastery.user_id == user_id)
+    result = await db.execute(gap_stmt)
     avg_unmastered = float(result.scalar() or 0.0)
     avg_gap = MASTERY_THRESHOLD - avg_unmastered
 

@@ -25,9 +25,8 @@ from services.progress.tracker import apply_problem_fsrs_review
 ProblemSrsAction = Literal["easy", "suspend", "resume"]
 
 
-def _is_problem_suspended(problem: PracticeProblem) -> bool:
-    meta = problem.problem_metadata
-    return isinstance(meta, dict) and meta.get("review_suspended") is True
+def _is_problem_suspended(srs: ProblemSRS | None) -> bool:
+    return bool(srs is not None and getattr(srs, "review_suspended", False))
 
 
 async def _load_problem_srs(
@@ -115,12 +114,10 @@ async def apply_problem_srs_action(
             and (now_dt - as_utc(existing_srs.last_reviewed_at)) < timedelta(days=1)
         )
 
-        # 无论是否同日，点击 Easy 均解除暂停标记并将该题未掌握错题标记为已掌握
-        if _is_problem_suspended(problem):
-            meta = dict(problem.problem_metadata or {})
-            meta.pop("review_suspended", None)
-            meta.pop("suspended_at", None)
-            problem.problem_metadata = meta
+        # 无论是否同日，点击 Easy 均在当前用户 ProblemSRS 上解除暂停并将未掌握错题标为已掌握（不写共享题库 metadata）
+        if _is_problem_suspended(existing_srs):
+            assert existing_srs is not None
+            existing_srs.review_suspended = False
 
         await db.execute(
             update(WrongAnswer)
@@ -163,6 +160,8 @@ async def apply_problem_srs_action(
         )
         await _maybe_sync_primary_concept_easy(db, user_id=user_id, problem=problem, now=now_dt)
         updated_srs = await _load_problem_srs(db, user_id=user_id, problem_id=problem.id)
+        if updated_srs is not None and updated_srs.review_suspended:
+            updated_srs.review_suspended = False
         return {
             "problem_id": problem.id,
             "action": "easy",
@@ -182,11 +181,18 @@ async def apply_problem_srs_action(
         }
 
     if action == "suspend":
-        meta = dict(problem.problem_metadata or {})
-        meta["review_suspended"] = True
-        meta["suspended_at"] = now_dt.isoformat()
-        problem.problem_metadata = meta
         existing_srs = await _load_problem_srs(db, user_id=user_id, problem_id=problem.id)
+        if existing_srs is None:
+            existing_srs = ProblemSRS(
+                user_id=user_id,
+                problem_id=problem.id,
+                course_id=problem.course_id,
+                review_suspended=True,
+            )
+            db.add(existing_srs)
+            await db.flush()
+        else:
+            existing_srs.review_suspended = True
         return {
             "problem_id": problem.id,
             "action": "suspend",
@@ -194,23 +200,17 @@ async def apply_problem_srs_action(
             "skipped_same_day": False,
             "next_review_at": (
                 as_utc(existing_srs.next_review_at)
-                if existing_srs is not None and existing_srs.next_review_at
+                if existing_srs.next_review_at
                 else None
             ),
-            "fsrs_stability": (
-                round(existing_srs.fsrs_stability or 0.0, 3)
-                if existing_srs is not None
-                else None
-            ),
-            "fsrs_state": existing_srs.fsrs_state if existing_srs is not None else None,
+            "fsrs_stability": round(existing_srs.fsrs_stability or 0.0, 3),
+            "fsrs_state": existing_srs.fsrs_state,
         }
 
     # action == "resume"
-    meta = dict(problem.problem_metadata or {})
-    meta.pop("review_suspended", None)
-    meta.pop("suspended_at", None)
-    problem.problem_metadata = meta
     existing_srs = await _load_problem_srs(db, user_id=user_id, problem_id=problem.id)
+    if existing_srs is not None and existing_srs.review_suspended:
+        existing_srs.review_suspended = False
     return {
         "problem_id": problem.id,
         "action": "resume",

@@ -1,19 +1,19 @@
 "use client";
 
 /**
- * Who is signed in, and the way out.
+ * Who is signed in, self password change, and the way out.
  *
- * Renders nothing when there is no account: on an instance running with
- * authentication off there is nothing to sign out of, and an "Account" heading
- * over an empty email would be noise.
+ * Renders nothing when there is no account (e.g. AUTH_ENABLED=false local mode).
  */
 
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { getGuestSettings, updateGuestSettings } from "@/lib/api";
+import { changePassword, type UserRole } from "@/lib/api";
 import { apiFetch } from "@/lib/api/fetch";
 import { clearTokens } from "@/lib/auth-session";
+import { ttlCache } from "@/lib/cache";
+import { useCourseStore } from "@/store/course";
 import { resetAuthRoleCache } from "@/hooks/use-auth-role";
 import { useT } from "@/lib/i18n-context";
 
@@ -21,38 +21,29 @@ interface Account {
   id: string;
   email: string | null;
   name: string;
-  role?: "owner" | "guest";
+  role?: UserRole;
 }
 
 export function AccountSection() {
   const t = useT();
   const [account, setAccount] = useState<Account | null>(null);
-  const [guestEnabled, setGuestEnabled] = useState(false);
-  const [guestLoading, setGuestLoading] = useState(false);
-  const [guestSaving, setGuestSaving] = useState(false);
+  const [showPasswordForm, setShowPasswordForm] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [changingPassword, setChangingPassword] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
 
     void (async () => {
       try {
-        const res = await apiFetch("/auth/me");
+        const res = await apiFetch("/auth/me", { recoverAuth: false });
         if (!res.ok) return;
         const body = (await res.json()) as Account;
         if (!cancelled) setAccount(body);
-        if (body.role !== "guest") {
-          setGuestLoading(true);
-          try {
-            const gs = await getGuestSettings();
-            if (!cancelled) setGuestEnabled(Boolean(gs.enabled));
-          } catch {
-            // Ignore when auth is disabled or endpoint unavailable
-          } finally {
-            if (!cancelled) setGuestLoading(false);
-          }
-        }
       } catch {
-        // No account endpoint, or no session: the section simply stays hidden.
+        // No account endpoint, or no session: section stays hidden.
       }
     })();
 
@@ -61,34 +52,51 @@ export function AccountSection() {
     };
   }, []);
 
-  const toggleGuestAccess = useCallback(async () => {
-    if (guestSaving) return;
-    const next = !guestEnabled;
-    setGuestSaving(true);
-    try {
-      const updated = await updateGuestSettings(next);
-      setGuestEnabled(Boolean(updated.enabled));
-      toast.success(
-        updated.enabled
-          ? t("settings.guestAccessEnabledToast")
-          : t("settings.guestAccessDisabledToast"),
-      );
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("settings.guestAccessUpdateFailed"));
-    } finally {
-      setGuestSaving(false);
-    }
-  }, [guestEnabled, guestSaving, t]);
-
   const signOut = useCallback(() => {
     clearTokens();
+    ttlCache.invalidateAll();
+    useCourseStore.getState().resetCourses();
     resetAuthRoleCache();
-    // A hard navigation, not a router push: every cached page and in-flight
-    // request belongs to the old session and must not survive it.
     window.location.assign("/login");
   }, []);
 
+  const handleChangePassword = useCallback(
+    async (event: React.FormEvent) => {
+      event.preventDefault();
+      if (changingPassword) return;
+      if (newPassword.length < 8) {
+        toast.error(t("auth.passwordHint"));
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        toast.error(t("settings.passwordMismatch"));
+        return;
+      }
+      setChangingPassword(true);
+      try {
+        await changePassword(currentPassword, newPassword);
+        toast.success(t("settings.passwordChangedToast"));
+        setCurrentPassword("");
+        setNewPassword("");
+        setConfirmPassword("");
+        setShowPasswordForm(false);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : t("settings.passwordChangeFailed"));
+      } finally {
+        setChangingPassword(false);
+      }
+    },
+    [changingPassword, confirmPassword, currentPassword, newPassword, t],
+  );
+
   if (!account?.email) return null;
+
+  const roleLabel =
+    account.role === "admin"
+      ? t("settings.roleAdmin")
+      : account.role === "guest"
+        ? t("settings.roleGuest")
+        : t("settings.roleUser");
 
   return (
     <section data-testid="settings-account">
@@ -97,12 +105,21 @@ export function AccountSection() {
         <p className="text-sm text-muted-foreground">{t("settings.accountDescription")}</p>
       </div>
 
-      <div className="space-y-3 rounded-md border border-border p-3">
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <div className="space-y-3 rounded-md border border-border p-4">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="text-xs uppercase tracking-wide text-muted-foreground">
             {t("settings.accountEmail")}
           </span>
           <span className="text-sm text-foreground">{account.email}</span>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+              account.role === "admin"
+                ? "bg-brand/15 text-brand"
+                : "bg-muted text-muted-foreground"
+            }`}
+          >
+            {roleLabel}
+          </span>
         </div>
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <span className="text-xs uppercase tracking-wide text-muted-foreground">
@@ -110,30 +127,73 @@ export function AccountSection() {
           </span>
           <span className="text-sm text-foreground">{account.name}</span>
         </div>
-        <Button variant="outline" size="sm" onClick={signOut}>
-          {t("settings.signOut")}
-        </Button>
 
-        {account.role !== "guest" && (
-          <div className="mt-4 flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="space-y-0.5">
-              <div className="text-sm font-medium text-foreground">
-                {t("settings.guestAccessTitle")}
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {t("settings.guestAccessDescription")}
-              </p>
-            </div>
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <Button variant="outline" size="sm" onClick={signOut}>
+            {t("settings.signOut")}
+          </Button>
+          {account.role !== "guest" && (
             <Button
               type="button"
-              variant={guestEnabled ? "default" : "outline"}
+              variant="outline"
               size="sm"
-              disabled={guestLoading || guestSaving}
-              onClick={() => void toggleGuestAccess()}
+              onClick={() => setShowPasswordForm((prev) => !prev)}
             >
-              {guestEnabled ? t("settings.guestAccessOn") : t("settings.guestAccessOff")}
+              {t("settings.changePassword")}
             </Button>
-          </div>
+          )}
+        </div>
+
+        {showPasswordForm && account.role !== "guest" && (
+          <form
+            className="mt-3 space-y-2.5 border-t border-border pt-3"
+            onSubmit={(e) => void handleChangePassword(e)}
+          >
+            <div className="grid gap-2 sm:grid-cols-3">
+              <input
+                type="password"
+                required
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder={t("settings.currentPasswordPlaceholder")}
+                autoComplete="current-password"
+                className="h-9 rounded-md border border-border bg-background px-2.5 text-sm text-foreground outline-none focus:border-brand"
+              />
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder={t("settings.newPasswordPlaceholder")}
+                autoComplete="new-password"
+                className="h-9 rounded-md border border-border bg-background px-2.5 text-sm text-foreground outline-none focus:border-brand"
+              />
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder={t("settings.confirmPasswordPlaceholder")}
+                autoComplete="new-password"
+                className="h-9 rounded-md border border-border bg-background px-2.5 text-sm text-foreground outline-none focus:border-brand"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <Button type="submit" size="sm" disabled={changingPassword}>
+                {changingPassword ? t("auth.submitting") : t("settings.savePassword")}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setShowPasswordForm(false)}
+              >
+                {t("common.cancel")}
+              </Button>
+            </div>
+          </form>
         )}
       </div>
     </section>

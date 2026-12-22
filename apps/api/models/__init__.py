@@ -7,6 +7,9 @@ from models.preference import UserPreference, PreferenceSignal
 from models.practice import PracticeProblem, PracticeResult
 from models.quiz_round import QuizRound, QuizRoundItem
 from models.problem_srs import ProblemSRS
+from models.user_flashcard_srs import UserFlashcardSRS
+from models.system_setting import SystemSetting
+from models.invite_code import InviteCode
 from models.device_token import DevicePairingCode, DeviceToken
 from models.memory import ConversationMemory
 from models.ingestion import IngestionJob, StudySession, Assignment, WrongAnswer
@@ -41,6 +44,9 @@ __all__ = [
     "QuizRound",
     "QuizRoundItem",
     "ProblemSRS",
+    "UserFlashcardSRS",
+    "SystemSetting",
+    "InviteCode",
     "DevicePairingCode",
     "DeviceToken",
     "ConversationMemory",

@@ -204,13 +204,17 @@ async def _get_or_create_mastery(
     return mastery
 
 
-def _is_problem_eligible_for_concept(problem: PracticeProblem) -> bool:
+def _is_problem_eligible_for_concept(
+    problem: PracticeProblem,
+    *,
+    is_suspended: bool = False,
+) -> bool:
     if problem.is_archived:
+        return False
+    if is_suspended:
         return False
     meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
     if not is_daily_eligible_priority(problem.source, meta):
-        return False
-    if meta.get("review_suspended") is True:
         return False
     coverage = extract_note_coverage(meta)
     if coverage is not None and coverage.get("status") == "out_of_scope":
@@ -261,9 +265,26 @@ async def classify_problem_evidence_mode(
         )
     ).scalars().all()
 
+    all_course_pids = [p.id for p in course_problems]
+    srs_by_pid: dict[uuid.UUID, ProblemSRS] = {}
+    if all_course_pids:
+        all_srs_rows = (
+            await db.execute(
+                select(ProblemSRS).where(
+                    ProblemSRS.user_id == user_id,
+                    ProblemSRS.problem_id.in_(all_course_pids),
+                )
+            )
+        ).scalars().all()
+        srs_by_pid = {row.problem_id: row for row in all_srs_rows}
+
     concept_problem_ids: list[uuid.UUID] = []
     for candidate in course_problems:
-        if not _is_problem_eligible_for_concept(candidate):
+        cand_srs = srs_by_pid.get(candidate.id)
+        if not _is_problem_eligible_for_concept(
+            candidate,
+            is_suspended=bool(cand_srs is not None and cand_srs.review_suspended),
+        ):
             continue
         cand_kps = extract_problem_concept_names(candidate.knowledge_points)
         if any(canonicalize_concept_name(k) == primary_canon for k in cand_kps):
@@ -286,15 +307,6 @@ async def classify_problem_evidence_mode(
         return "repeat"
 
     # 检查概念下是否有其他非冷却题
-    srs_rows = (
-        await db.execute(
-            select(ProblemSRS).where(
-                ProblemSRS.user_id == user_id,
-                ProblemSRS.problem_id.in_(concept_problem_ids),
-            )
-        )
-    ).scalars().all()
-    srs_by_pid = {row.problem_id: row for row in srs_rows}
     for pid in concept_problem_ids:
         row = srs_by_pid.get(pid)
         if row is None or row.next_review_at is None or as_utc(row.next_review_at) <= now_dt:

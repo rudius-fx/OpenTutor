@@ -19,6 +19,7 @@ from models.content import CourseContentTree
 from models.course import Course
 from models.generated_asset import GeneratedAsset
 from models.user import User
+from models.user_flashcard_srs import UserFlashcardSRS
 from routers.flashcards import router as flashcards_router
 from routers.today import router as today_router
 from services.auth.dependency import get_current_user
@@ -316,7 +317,7 @@ async def test_patch_delete_batch_archive_and_preserve_indices_across_today_and_
     today_indices = [item["card_index"] for item in today_data["due"] if item["kind"] == "card"]
     assert today_indices == [0, 2]
 
-    # 用原下标 2 评分仍精准写入 DB 的 cards[2]["fsrs"]！
+    # 用原下标 2 评分精准写入用户级 UserFlashcardSRS，且不污染共享 GeneratedAsset JSON！
     review_ok = await client.post(
         "/api/flashcards/review",
         json={"card": due_cards[1], "rating": 3, "batch_id": str(batch), "card_index": 2},
@@ -325,7 +326,17 @@ async def test_patch_delete_batch_archive_and_preserve_indices_across_today_and_
     async with session_factory() as db:
         saved = (await db.execute(select(GeneratedAsset).where(GeneratedAsset.batch_id == batch))).scalar_one()
         assert saved.content["cards"][1]["is_archived"] is True
-        assert saved.content["cards"][2]["fsrs"]["reps"] == 1
+        assert "fsrs" not in saved.content["cards"][2]
+        user_srs = (
+            await db.execute(
+                select(UserFlashcardSRS).where(
+                    UserFlashcardSRS.user_id == flashcard_mgmt_env["owner_id"],
+                    UserFlashcardSRS.batch_id == batch,
+                    UserFlashcardSRS.card_index == 2,
+                )
+            )
+        ).scalar_one()
+        assert user_srs.fsrs_reps == 1
 
     # 跨用户不可编辑/删除
     flashcard_mgmt_env["set_user"](flashcard_mgmt_env["other_user_id"])

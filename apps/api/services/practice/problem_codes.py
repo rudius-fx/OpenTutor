@@ -102,17 +102,14 @@ def _generate_candidate_code() -> str:
     return f"{_CODE_PREFIX}{suffix}"
 
 
-async def _code_exists_for_user(
+async def _code_exists_globally(
     db: AsyncSession,
     *,
-    user_id: uuid.UUID,
     code: str,
 ) -> bool:
     stmt = (
         select(PracticeProblem.problem_metadata)
-        .join(Course, PracticeProblem.course_id == Course.id)
         .where(
-            Course.user_id == user_id,
             PracticeProblem.is_archived.is_(False),
             PracticeProblem.problem_metadata.isnot(None),
             cast(PracticeProblem.problem_metadata, Text).contains(code),
@@ -130,8 +127,12 @@ async def ensure_problem_code(
     *,
     user_id: uuid.UUID,
     problem: PracticeProblem,
+    allow_create: bool = True,
 ) -> tuple[str, bool]:
-    """为编程题惰性分配不可枚举短码，返回 ``(code, created)``。"""
+    """为编程题惰性分配全局唯一不可枚举短码，返回 ``(code, created)``。"""
+    from libs.exceptions import PermissionDeniedError
+
+    _ = user_id
     if normalize_question_type(problem.question_type) != "coding":
         raise ValidationError("Problem codes are only supported for coding questions.")
 
@@ -140,9 +141,12 @@ async def ensure_problem_code(
     if existing and _CODE_PATTERN.match(existing):
         return existing, False
 
+    if not allow_create:
+        raise PermissionDeniedError("Only the course owner can allocate a new problem code.")
+
     for _ in range(10):
         candidate = _generate_candidate_code()
-        if not await _code_exists_for_user(db, user_id=user_id, code=candidate):
+        if not await _code_exists_globally(db, code=candidate):
             problem.problem_metadata = {**meta, "problem_code": candidate}
             return candidate, True
 
@@ -152,26 +156,33 @@ async def ensure_problem_code(
 async def resolve_problem_by_code(
     db: AsyncSession,
     *,
-    user_id: uuid.UUID,
+    user_id: uuid.UUID | None = None,
+    user: Any | None = None,
     raw_code: str,
 ) -> tuple[PracticeProblem, str]:
-    """按题码解析当前用户拥有的未归档题目，返回 ``(problem, course_name)``。"""
+    """按题码解析当前用户有读权限的未归档题目，返回 ``(problem, course_name)``。"""
+    from services.course_access import can_read_course
+
     normalized = normalize_problem_code(raw_code)
     stmt = (
-        select(PracticeProblem, Course.name)
+        select(PracticeProblem, Course)
         .join(Course, PracticeProblem.course_id == Course.id)
         .where(
-            Course.user_id == user_id,
             PracticeProblem.is_archived.is_(False),
             PracticeProblem.problem_metadata.isnot(None),
             cast(PracticeProblem.problem_metadata, Text).contains(normalized),
         )
     )
     rows = (await db.execute(stmt)).all()
-    for problem, course_name in rows:
+    for problem, course in rows:
         meta = problem.problem_metadata
-        if isinstance(meta, dict) and str(meta.get("problem_code") or "").upper() == normalized:
-            return problem, course_name
+        if not (isinstance(meta, dict) and str(meta.get("problem_code") or "").upper() == normalized):
+            continue
+        if user is not None:
+            if can_read_course(course, user):
+                return problem, course.name
+        elif user_id is not None and course.user_id == user_id:
+            return problem, course.name
     raise NotFoundError(resource="problem_code", resource_id=normalized)
 
 

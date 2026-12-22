@@ -74,6 +74,7 @@ export default function UnitPage() {
     lectorEnabled,
     loadingSignals,
     aiActionsEnabled,
+    canEditCourse,
     errorPatterns,
     difficultyRec,
     quizModeHint,
@@ -337,6 +338,7 @@ export default function UnitPage() {
                   effectiveDifficulty={effectiveDifficulty}
                   quizModeHint={quizModeHint}
                   aiActionsEnabled={aiActionsEnabled}
+                  canEditCourse={canEditCourse}
                   generatingQuiz={generatingQuiz}
                   focusNewestTrigger={focusNewestTrigger}
                   onGenerateQuiz={handleGenerateQuiz}

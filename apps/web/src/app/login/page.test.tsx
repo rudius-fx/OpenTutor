@@ -67,6 +67,7 @@ function status(body: {
   has_accounts: boolean;
   needs_bootstrap: boolean;
   guest_enabled?: boolean;
+  registration_mode?: "closed" | "invite_only" | "open";
 }) {
   return jsonResponse(body);
 }
@@ -229,5 +230,43 @@ describe("LoginPage — submitting", () => {
       "/auth/guest",
       expect.objectContaining({ method: "POST", recoverAuth: false }),
     );
+  });
+
+  it("supports invite-only registration tab and submits invite_code", async () => {
+    mockApiFetch
+      .mockResolvedValueOnce(status({ ...HAS_OWNER, registration_mode: "invite_only" }))
+      .mockResolvedValueOnce(jsonResponse({ id: "u2", email: "bob@example.com", name: "Bob", role: "user" }, 201))
+      .mockResolvedValueOnce(jsonResponse({ access_token: "bob-a", refresh_token: "bob-r" }));
+
+    render(<LoginPage />);
+    const registerTab = await screen.findByRole("button", { name: "auth.tabRegister" });
+    fireEvent.click(registerTab);
+
+    const inviteInput = await screen.findByLabelText("auth.inviteCode");
+    fireEvent.change(inviteInput, { target: { value: "OT-ABCD-1234" } });
+    fillCredentials("bob@example.com", "password1234");
+    fireEvent.click(screen.getByRole("button", { name: "auth.registerAction" }));
+
+    await waitFor(() =>
+      expect(saveTokens).toHaveBeenCalledWith({ access_token: "bob-a", refresh_token: "bob-r" }),
+    );
+    const registerCall = mockApiFetch.mock.calls.find(([path]) => path === "/auth/register");
+    expect(registerCall).toBeDefined();
+    expect(JSON.parse(String(registerCall?.[1]?.body))).toEqual(
+      expect.objectContaining({
+        email: "bob@example.com",
+        invite_code: "OT-ABCD-1234",
+      }),
+    );
+  });
+
+  it("hides registration tab and displays closed notice when registration_mode is closed", async () => {
+    mockApiFetch.mockResolvedValueOnce(status({ ...HAS_OWNER, registration_mode: "closed" }));
+
+    render(<LoginPage />);
+    await screen.findByRole("button", { name: "Sign in" });
+
+    expect(screen.queryByRole("button", { name: "auth.tabRegister" })).not.toBeInTheDocument();
+    expect(screen.getByText("auth.registrationClosedNotice")).toBeInTheDocument();
   });
 });

@@ -17,7 +17,7 @@ from models.course import Course
 from models.study_goal import StudyGoal
 from models.user import User
 from services.auth.dependency import get_current_user
-from services.course_access import get_course_or_404
+from services.course_access import get_course_for_read_or_404
 from services.practice.problem_repo import list_active_problems
 
 router = APIRouter()
@@ -82,7 +82,7 @@ async def export_anki(
     db: AsyncSession = Depends(get_db),
 ):
     """Export practice problems as Anki-compatible tab-separated file."""
-    course = await get_course_or_404(db, course_id, user_id=user.id)
+    course = await get_course_for_read_or_404(db, course_id, user=user)
 
     problems = await list_active_problems(
         db,
@@ -127,7 +127,7 @@ async def export_calendar(
     db: AsyncSession = Depends(get_db),
 ):
     """Export study goal deadlines as ICS calendar file."""
-    course = await get_course_or_404(db, course_id, user_id=user.id)
+    course = await get_course_for_read_or_404(db, course_id, user=user)
     query = (
         select(StudyGoal)
         .where(

@@ -61,6 +61,32 @@ async def get_owned_problem_or_404(
     return problem
 
 
+async def get_problem_for_read_or_404(
+    db: AsyncSession,
+    problem_id: uuid.UUID,
+    *,
+    user,
+    include_archived: bool = False,
+) -> tuple[PracticeProblem, Course]:
+    """按课程三档可见性查询单道可读练习题，返回 ``(problem, course)``，无权访问统一抛 404。"""
+    from services.course_access import can_read_course
+
+    stmt = (
+        select(PracticeProblem, Course)
+        .join(Course, PracticeProblem.course_id == Course.id)
+        .where(PracticeProblem.id == problem_id)
+    )
+    if not include_archived:
+        stmt = stmt.where(PracticeProblem.is_archived.is_(False))
+    row = (await db.execute(stmt)).first()
+    if row is None:
+        raise NotFoundError("Problem", problem_id)
+    problem, course = row
+    if not can_read_course(course, user):
+        raise NotFoundError("Problem", problem_id)
+    return problem, course
+
+
 async def list_active_problems(
     db: AsyncSession,
     course_id: uuid.UUID,
