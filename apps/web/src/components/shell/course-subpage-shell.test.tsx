@@ -17,12 +17,25 @@ const mockStoreState = {
   setActiveCourse: mockSetActiveCourse,
 };
 
+const mockReplace = vi.fn();
+
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "course-new" }),
+  useRouter: () => ({ replace: mockReplace, push: vi.fn() }),
 }));
 
 vi.mock("@/lib/i18n-context", () => ({
   useT: () => (key: string) => key,
+}));
+
+vi.mock("@/hooks/use-auth-role", () => ({
+  useAuthRole: () => ({
+    role: "admin",
+    isAdmin: true,
+    isGuest: false,
+    roleReady: true,
+    userId: "u-1",
+  }),
 }));
 
 vi.mock("@/store/course", () => ({

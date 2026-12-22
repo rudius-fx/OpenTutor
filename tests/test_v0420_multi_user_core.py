@@ -258,10 +258,25 @@ async def test_sqlite_upgrade_from_20261219_backfills_roles_visibility_fsrs_and_
             assert admin_user.role == "admin"
             assert guest_user.role == "guest"
 
+            from models.problem_set import CourseProblemSet, ProblemSet
+
             pub_course = (await db.execute(select(Course).where(Course.id == uuid.UUID(pub_course_id)))).scalar_one()
             priv_course = (await db.execute(select(Course).where(Course.id == uuid.UUID(priv_course_id)))).scalar_one()
-            assert pub_course.visibility == "guest_public"
+            # v0.45.0 公共课程退役：旧公开课收敛为 private，其默认题集继承 guest_public + is_featured=True
+            assert pub_course.visibility == "private"
             assert priv_course.visibility == "private"
+            pub_default_ps = (
+                await db.execute(
+                    select(ProblemSet)
+                    .join(CourseProblemSet, CourseProblemSet.problem_set_id == ProblemSet.id)
+                    .where(
+                        CourseProblemSet.course_id == uuid.UUID(pub_course_id),
+                        CourseProblemSet.is_default.is_(True),
+                    )
+                )
+            ).scalar_one()
+            assert pub_default_ps.visibility == "guest_public"
+            assert pub_default_ps.is_featured is True
 
             # 验证闪卡 FSRS 回填且 v2 优先，并验证 SQLAlchemy WHERE due_at <= :horizon 命中！
             horizon = datetime.now(timezone.utc)
@@ -466,6 +481,9 @@ async def test_three_tier_registration_invite_codes_and_admin_governance(api):
 
 @pytest.mark.asyncio
 async def test_public_course_visibility_cloud_learning_and_zero_shared_pollution(api):
+    """v0.45.0：课程严格私有隔离；跨用户共享通过题目工坊与课程挂载完成，且保持个人云端数据零污染。"""
+    from models.problem_set import CourseProblemSet
+
     client = api.client
     admin_headers, admin_id = await _bootstrap_admin(client)
 
@@ -483,45 +501,54 @@ async def test_public_course_visibility_cloud_learning_and_zero_shared_pollution
     user_b_id = reg_b.json()["id"]
     b_headers = await _login_headers(client, USER_B_EMAIL, USER_B_PASS)
 
-    # 普通用户尝试创建 guest_public 课程被 403 拒绝；可创建 internal_public
-    b_guest_pub = await client.post(
-        "/api/courses/",
-        json={"name": "Illegal Guest Course", "visibility": "guest_public"},
-        headers=b_headers,
-    )
-    assert b_guest_pub.status_code == 403
+    # v0.45.0 任何角色尝试创建非 private 课程均被 422 拒绝
+    assert (
+        await client.post(
+            "/api/courses/",
+            json={"name": "Illegal Guest Course", "visibility": "guest_public"},
+            headers=b_headers,
+        )
+    ).status_code == 422
+    assert (
+        await client.post(
+            "/api/courses/",
+            json={"name": "Illegal Internal Course", "visibility": "internal_public"},
+            headers=admin_headers,
+        )
+    ).status_code == 422
 
-    # 管理员创建 1 门 internal_public 课程与 1 门 private 课程
-    pub_c = (
-        await client.post(
-            "/api/courses/",
-            json={"name": "Shared Networking", "visibility": "internal_public"},
-            headers=admin_headers,
-        )
+    # 管理员创建 1 门私有课，并将其默认题集公开发布为 internal_public；User B 创建自己的私有课并挂载该题集
+    admin_c = (
+        await client.post("/api/courses/", json={"name": "Admin Networking"}, headers=admin_headers)
     ).json()
-    priv_c = (
-        await client.post(
-            "/api/courses/",
-            json={"name": "Admin Secret Course", "visibility": "private"},
-            headers=admin_headers,
-        )
+    b_c = (
+        await client.post("/api/courses/", json={"name": "Learner B Networking"}, headers=b_headers)
     ).json()
-    pub_cid = uuid.UUID(pub_c["id"])
-    priv_cid = uuid.UUID(priv_c["id"])
+    admin_cid = uuid.UUID(admin_c["id"])
+    b_cid = uuid.UUID(b_c["id"])
     admin_uuid = uuid.UUID(admin_id)
     user_b_uuid = uuid.UUID(user_b_id)
 
-    # 种子数据：章节、题目（含 staging 状态）、闪卡批次、概念
+    # 种子数据：管理员课程章节、题目（staging 状态）、闪卡批次、概念
     node_id = uuid.uuid4()
     prob_id = uuid.uuid4()
     batch_id = uuid.uuid4()
     concept_id = uuid.uuid4()
     async with api.factory() as db:
+        admin_cps = (
+            await db.execute(
+                select(CourseProblemSet).where(
+                    CourseProblemSet.course_id == admin_cid,
+                    CourseProblemSet.is_default.is_(True),
+                )
+            )
+        ).scalar_one()
+        admin_ps_id = admin_cps.problem_set_id
         db.add_all(
             [
                 CourseContentTree(
                     id=node_id,
-                    course_id=pub_cid,
+                    course_id=admin_cid,
                     title="Ch1 TCP/IP",
                     content="TCP uses 3-way handshake.",
                     level=1,
@@ -529,13 +556,14 @@ async def test_public_course_visibility_cloud_learning_and_zero_shared_pollution
                 ),
                 KnowledgeNode(
                     id=concept_id,
-                    course_id=pub_cid,
+                    course_id=admin_cid,
                     name="TCP Handshake",
                     description="3-way handshake",
                 ),
                 PracticeProblem(
                     id=prob_id,
-                    course_id=pub_cid,
+                    course_id=admin_cid,
+                    problem_set_id=admin_ps_id,
                     content_node_id=node_id,
                     question_type="mc",
                     question="How many steps in TCP handshake?",
@@ -550,7 +578,7 @@ async def test_public_course_visibility_cloud_learning_and_zero_shared_pollution
                 GeneratedAsset(
                     id=uuid.uuid4(),
                     user_id=admin_uuid,
-                    course_id=pub_cid,
+                    course_id=admin_cid,
                     asset_type="flashcards",
                     title="Net Deck",
                     batch_id=batch_id,
@@ -571,74 +599,75 @@ async def test_public_course_visibility_cloud_learning_and_zero_shared_pollution
         )
         await db.commit()
 
-    # User B 可见公开课（is_owner=False, owner_name="Site Admin"），不可见私有课
-    ov_b = (await client.get("/api/courses/overview", headers=b_headers)).json()
-    assert [c["id"] for c in ov_b] == [str(pub_cid)]
-    assert ov_b[0]["is_owner"] is False
-    assert ov_b[0]["owner_name"] == "Site Admin"
-    assert (await client.get(f"/api/courses/{priv_cid}", headers=b_headers)).status_code == 404
+    # 管理员将默认题集设为 internal_public
+    pub_ps_res = await client.patch(
+        f"/api/problem-sets/{admin_ps_id}",
+        json={"visibility": "internal_public"},
+        headers=admin_headers,
+    )
+    assert pub_ps_res.status_code == 200
 
-    # 1. User B 在公开课答错题 -> 云端记录属于 User B，不写穿作者题库 staging 状态
+    # User B 只能看见自己的私有课，完全不可见管理员课程（404）
+    ov_b = (await client.get("/api/courses/overview", headers=b_headers)).json()
+    assert [c["id"] for c in ov_b] == [str(b_cid)]
+    assert (await client.get(f"/api/courses/{admin_cid}", headers=b_headers)).status_code == 404
+
+    # User B 将管理员的公开题集挂载到自己的私有课程
+    mount_res = await client.post(
+        f"/api/courses/{b_cid}/problem-sets",
+        json={"problem_set_id": str(admin_ps_id)},
+        headers=b_headers,
+    )
+    assert mount_res.status_code == 200, mount_res.text
+
+    # 1. User B 在自己课程中答错挂载题 -> 云端记录属于 User B 与 b_cid，绝不写穿管理员题库 staging 状态
     sub_b = await client.post(
         "/api/quiz/submit",
-        json={"problem_id": str(prob_id), "user_answer": "A"},
+        json={"problem_id": str(prob_id), "user_answer": "A", "context": "course", "course_id": str(b_cid)},
         headers=b_headers,
     )
     assert sub_b.status_code == 200, sub_b.text
     assert sub_b.json()["is_correct"] is False
 
-    # 2. User B 挂起题目 SRS -> 仅写入 User B 的 ProblemSRS.review_suspended，不写作者 JSON，也不影响 Admin
+    # 2. User B 挂起题目 SRS -> 仅写入 User B 的 ProblemSRS.review_suspended，不写作者 JSON
     susp_b = await client.post(
         f"/api/quiz/problems/{prob_id}/srs-action",
-        json={"action": "suspend"},
+        json={"action": "suspend", "context": "course", "course_id": str(b_cid)},
         headers=b_headers,
     )
     assert susp_b.status_code == 200, susp_b.text
     assert susp_b.json()["review_suspended"] is True
 
-    # 3. User B 复习公开课闪卡，且恶意伪造 body.card.course_id 为 Admin 私有课 ID -> 服务端必须锁死 target_asset.course_id
+    # 3. 管理员在自己课程复习闪卡，恶意伪造 body.card.course_id 为 b_cid -> 服务端锁死 target_asset.course_id=admin_cid
     rev_card = await client.post(
         "/api/flashcards/review",
         json={
-            "card": {"front": "TCP?", "back": "Transmission Control Protocol", "course_id": str(priv_cid)},
+            "card": {"front": "TCP?", "back": "Transmission Control Protocol", "course_id": str(b_cid)},
             "rating": 3,
             "batch_id": str(batch_id),
             "card_index": 0,
         },
-        headers=b_headers,
+        headers=admin_headers,
     )
     assert rev_card.status_code == 200, rev_card.text
 
-    # 4. User B 读写个人私有章节笔记（Admin 不可见）
+    # 4. 管理员读写个人笔记，User B 无权访问管理员私有课的个人笔记（404）
     put_note = await client.put(
-        f"/api/notes/personal/{pub_cid}/by-node/{node_id}",
+        f"/api/notes/personal/{admin_cid}/by-node/{node_id}",
         json={"markdown": "# My TCP Notes\nRemember SYN-ACK!"},
-        headers=b_headers,
-    )
-    assert put_note.status_code == 200 and put_note.json()["exists"] is True
-
-    admin_personal = await client.get(
-        f"/api/notes/personal/{pub_cid}/by-node/{node_id}",
         headers=admin_headers,
     )
-    assert admin_personal.status_code == 200 and admin_personal.json()["exists"] is False
+    assert put_note.status_code == 200 and put_note.json()["exists"] is True
+    assert (
+        await client.get(f"/api/notes/personal/{admin_cid}/by-node/{node_id}", headers=b_headers)
+    ).status_code == 404
 
-    # 5. User B 可拉取公开课的 /today、progress、velocity、forecast、memory-timeline、错题本，但 /wrong-answers/{id}/derive 返 403
+    # 5. User B 可拉取自己课程的 /today、progress、错题本，且重做错题不污染管理员原题
     assert (await client.get("/api/today", headers=b_headers)).status_code == 200
-    assert (await client.get(f"/api/progress/courses/{pub_cid}", headers=b_headers)).status_code == 200
-    assert (await client.get(f"/api/progress/courses/{pub_cid}/velocity", headers=b_headers)).status_code == 200
-    assert (await client.get(f"/api/progress/courses/{pub_cid}/forecast", headers=b_headers)).status_code == 200
-    assert (await client.get("/api/progress/memory-timeline", headers=b_headers)).status_code == 200
+    assert (await client.get(f"/api/progress/courses/{b_cid}", headers=b_headers)).status_code == 200
 
-    wa_b = (await client.get(f"/api/wrong-answers/{pub_cid}", headers=b_headers)).json()
+    wa_b = (await client.get(f"/api/wrong-answers/{b_cid}", headers=b_headers)).json()
     assert len(wa_b) == 1
-    derive_forbidden = await client.post(
-        f"/api/wrong-answers/{wa_b[0]['id']}/derive",
-        headers=b_headers,
-    )
-    assert derive_forbidden.status_code == 403
-
-    # 非作者可正常重做自己错题（/retry 返回 200 且不污染作者 staging 状态）
     retry_b = await client.post(
         f"/api/wrong-answers/{wa_b[0]['id']}/retry",
         json={"user_answer": "B"},
@@ -656,22 +685,22 @@ async def test_public_course_visibility_cloud_learning_and_zero_shared_pollution
         deck_row = (await db.execute(select(GeneratedAsset).where(GeneratedAsset.batch_id == batch_id))).scalar_one()
         assert "fsrs" not in deck_row.content["cards"][0]
 
-        b_fc_srs = (
+        admin_fc_srs = (
             await db.execute(
                 select(UserFlashcardSRS).where(
-                    UserFlashcardSRS.user_id == user_b_uuid,
+                    UserFlashcardSRS.user_id == admin_uuid,
                     UserFlashcardSRS.batch_id == batch_id,
                     UserFlashcardSRS.card_index == 0,
                 )
             )
         ).scalar_one()
-        assert b_fc_srs.course_id == pub_cid  # 未被伪造的 priv_cid 污染
-        assert b_fc_srs.fsrs_reps == 1
+        assert admin_fc_srs.course_id == admin_cid  # 未被伪造的 b_cid 污染
+        assert admin_fc_srs.fsrs_reps == 1
 
-        # 7. Chat Agent 写工具阻断非作者 User B
+        # 7. Chat Agent 写工具阻断非作者上下文
         ctx_non_owner = AgentContext(
             user_id=user_b_uuid,
-            course_id=pub_cid,
+            course_id=admin_cid,
             user_message="generate quiz",
         )
         ctx_non_owner.metadata["is_course_owner"] = False

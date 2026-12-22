@@ -22,6 +22,7 @@ vi.mock("@/lib/api", () => ({
   getFeatureFlags: mocks.flags,
   getReviewSession: mocks.review,
   listNotifications: vi.fn().mockResolvedValue({ notifications: [] }),
+  listProblemSets: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   listAgentTasks: mocks.listTasks,
   listStudyGoals: mocks.listGoals,
   getCourseProgress: vi.fn().mockResolvedValue(null),

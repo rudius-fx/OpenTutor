@@ -78,9 +78,11 @@ vi.mock("@/lib/api", () => ({
   createSourceLabel: vi.fn(),
   getQuestionBankSummary: vi.fn(),
   listCourseConcepts: vi.fn(),
+  listCourseProblemSets: vi.fn().mockResolvedValue([]),
   listQuestionBank: vi.fn(),
   listSourceLabels: vi.fn(),
   reconcileCourseChapters: vi.fn(),
+  setCourseProblemsVisibility: vi.fn(),
 }));
 
 vi.mock("@/components/shared/markdown-renderer", () => ({
@@ -101,6 +103,14 @@ vi.mock("./_components/bank-practice-setup-dialog", () => ({
 
 vi.mock("./_components/concept-pull-dialog", () => ({
   ConceptPullDialog: () => null,
+}));
+
+vi.mock("./_components/mounted-sets-drawer", () => ({
+  MountedSetsDrawer: () => null,
+}));
+
+vi.mock("./_components/section-mapping-modal", () => ({
+  SectionMappingModal: () => null,
 }));
 
 vi.mock("@/components/sections/practice/quiz-import-dialog", () => ({
@@ -391,7 +401,7 @@ describe("QuestionBankPage v0.41.0 batch management", () => {
     expect(screen.queryByTestId("bank-batch-action-bar")).not.toBeInTheDocument();
   });
 
-  it("hides course edit buttons for signed-in non-owner on public course while allowing selected practice", async () => {
+  it("hides course edit buttons when read-only while allowing selected practice", async () => {
     mockShellState = { courseId: "course-1", isGuest: false, canEditCourse: false, aiActionsEnabled: true };
 
     render(<QuestionBankPage />);
@@ -399,7 +409,7 @@ describe("QuestionBankPage v0.41.0 batch management", () => {
 
     expect(screen.queryByTestId("bank-unified-import-btn")).not.toBeInTheDocument();
     expect(screen.queryByTestId("bank-reconcile-chapters-btn")).not.toBeInTheDocument();
-    expect(screen.getByText("publicCourse.bankReadOnlyHint")).toBeInTheDocument();
+    expect(screen.getByText("guest.readOnlyHint")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("bank-select-all-checkbox"));
     expect(screen.getByTestId("bank-selected-count")).toBeInTheDocument();
