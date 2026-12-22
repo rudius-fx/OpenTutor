@@ -27,6 +27,7 @@ export default function DashboardPage() {
   const { locale } = useLocale();
   const {
     router, t, tf, isAdmin, isGuest, roleReady, exitGuestMode, courses, loading, error, health,
+    featuredSets, featuredSetsLoading,
     reviewSummaries, notifications, pendingTasks, actingTasks,
     modeRecommendations, actingModeCourses, upcomingDeadlines,
     dailyDigest, knowledgeDensity, weeklyReport, masteryOverview,
@@ -36,17 +37,17 @@ export default function DashboardPage() {
 
   const [showAnalytics, setShowAnalytics] = useState(false);
 
-  // P9: 访客访问首页直达题库工坊，且提前返回轻量占位避免闪现旧版课程首页
+  // P9: 访客访问首页直达题库工坊；角色未就绪前首帧短路，避免闪现课程首页外壳
   useEffect(() => {
     if (roleReady && isGuest) {
       router.replace("/sets");
     }
   }, [isGuest, roleReady, router]);
 
-  if (roleReady && isGuest) {
+  if (!roleReady || isGuest) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center text-sm text-muted-foreground">
-        {t("workshop.redirectingGuest")}
+        {isGuest ? t("workshop.redirectingGuest") : t("common.loading")}
       </div>
     );
   }
@@ -76,20 +77,7 @@ export default function DashboardPage() {
 
         <main className="flex-1 overflow-y-auto scrollbar-thin">
           <div className="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6 md:px-10 md:py-8">
-            {isAdmin && !isGuest && <RuntimeAlert health={health} />}
-
-            {isGuest && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
-                <span>{t("guest.homeBanner")}</span>
-                <button
-                  type="button"
-                  onClick={exitGuestMode}
-                  className="rounded-full border border-amber-500/40 px-3 py-1 text-xs font-medium hover:bg-amber-500/20 transition-colors"
-                >
-                  {t("guest.exitMode")}
-                </button>
-              </div>
-            )}
+            {isAdmin && <RuntimeAlert health={health} />}
 
             {error && (
               <div className="rounded-2xl bg-destructive/5 px-5 py-4 text-sm text-destructive card-shadow">
@@ -101,45 +89,42 @@ export default function DashboardPage() {
             <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
               <div className="flex flex-col gap-1.5">
                 <h1 className="text-2xl font-bold tracking-tight text-foreground">
-                  {isGuest ? t("guest.homeTitle") : t("today.pageTitle")}
+                  {t("today.pageTitle")}
                 </h1>
                 <p className="text-sm text-muted-foreground">
-                  {isGuest ? t("guest.homeSubtitle") : t("today.pageSubtitle")}
+                  {t("today.pageSubtitle")}
                 </p>
               </div>
-              {!isGuest && (
-                <button
-                  type="button"
-                  onClick={() => router.push("/new")}
-                  className="h-10 px-6 bg-brand text-brand-foreground rounded-full text-sm font-medium hover:opacity-90 transition-all hover:shadow-md shrink-0 self-start sm:self-auto"
-                >
-                  + {t("dashboard.create")}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => router.push("/new")}
+                className="h-10 px-6 bg-brand text-brand-foreground rounded-full text-sm font-medium hover:opacity-90 transition-all hover:shadow-md shrink-0 self-start sm:self-auto"
+              >
+                + {t("dashboard.create")}
+              </button>
             </div>
 
             {/* Landing surface (D6): what is due right now, before any dashboard data. */}
-            {roleReady && !isGuest && <TodayQueueSection />}
+            <TodayQueueSection />
 
-            {/* Course Spaces brought directly into the first viewport */}
+            {/* Course Spaces or P9 Light-User Workshop Discovery */}
             {loading && <CourseCardsSkeleton />}
             {courses.length > 0 && (
               <CourseSpacesSection
                 courses={courses}
                 locale={locale}
-                isGuest={isGuest}
                 onNavigate={navigate}
                 t={t}
               />
             )}
             {!loading && courses.length === 0 && (
-              isGuest ? (
-                <div className="rounded-2xl border border-border/60 bg-card p-8 text-center text-sm text-muted-foreground">
-                  {t("guest.noPublicCourses")}
-                </div>
-              ) : (
-                <DashboardEmptyState onNavigate={navigate} t={t} />
-              )
+              <DashboardEmptyState
+                featuredSets={featuredSets}
+                featuredLoading={featuredSetsLoading}
+                onNavigate={navigate}
+                t={t}
+                tf={tf}
+              />
             )}
 
             {/* Actionable alerts — only render when non-empty */}

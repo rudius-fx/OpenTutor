@@ -9,7 +9,7 @@ export interface UploadedSourcePdfInfo {
 
 export interface UploadedSourceInfo {
   source_id: string;
-  course_id: string;
+  course_id: string | null;
   filename: string;
   ext: string;
   size_bytes: number;
@@ -32,10 +32,13 @@ export interface ChunkedUploadProgress {
 }
 
 export async function listUploadedSources(
-  courseId: string,
+  courseId?: string | null,
   limit = 30,
 ): Promise<UploadedSourceInfo[]> {
-  const params = new URLSearchParams({ course_id: courseId, limit: String(limit) });
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (courseId) {
+    params.set("course_id", courseId);
+  }
   return request(`/uploads/sources?${params.toString()}`);
 }
 
@@ -49,7 +52,7 @@ export async function deleteUploadSession(
  * 4MB 分片上传大文件：规避反代 413 限制，支持单片重试与实时进度回调。
  */
 export async function uploadFileChunked(
-  courseId: string,
+  courseId: string | null,
   file: File,
   options?: {
     onProgress?: (progress: ChunkedUploadProgress) => void;
@@ -59,7 +62,7 @@ export async function uploadFileChunked(
   const initRes = await apiFetch("/uploads/sessions", {
     method: "POST",
     body: JSON.stringify({
-      course_id: courseId,
+      course_id: courseId ?? null,
       filename: file.name,
       total_size: file.size,
       content_type: file.type || null,

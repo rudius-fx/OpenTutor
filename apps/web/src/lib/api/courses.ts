@@ -115,11 +115,10 @@ export async function createCourse(
   name: string,
   description?: string,
   metadata?: CourseMetadata,
-  visibility?: CourseVisibility,
 ): Promise<Course> {
   return request("/courses/", {
     method: "POST",
-    body: JSON.stringify({ name, description, metadata, visibility }),
+    body: JSON.stringify({ name, description, metadata }),
   });
 }
 
@@ -150,11 +149,140 @@ export async function updateCourse(
     name?: string;
     description?: string;
     metadata?: CourseMetadata;
-    visibility?: CourseVisibility;
   },
 ): Promise<Course> {
   return request(`/courses/${courseId}`, {
     method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+// ── Course Mounted Problem Sets (v0.45.0) ──
+
+export interface MountedProblemSetSectionSummary {
+  id: string;
+  parent_id: string | null;
+  section_type: "chapter" | "paper" | string;
+  title: string;
+  description: string | null;
+  order_index: number;
+  problem_count: number;
+  paper_config?: Record<string, unknown> | null;
+  mapped_content_node_id: string | null;
+}
+
+export interface MountedProblemSetItem {
+  mount_id: string;
+  problem_set_id: string;
+  title: string;
+  description: string | null;
+  organization_mode: "flat" | "workbook" | "past_papers" | string;
+  visibility: "private" | "internal_public" | "guest_public" | string;
+  is_default: boolean;
+  sort_order: number;
+  is_owner: boolean;
+  can_edit: boolean;
+  owner_name: string | null;
+  is_unavailable: boolean;
+  active_problem_count: number;
+  hidden_problem_count: number;
+  mapped_problem_count: number;
+  section_count: number;
+  chapter_section_count: number;
+  paper_section_count: number;
+  sections: MountedProblemSetSectionSummary[];
+  mounted_at: string | null;
+}
+
+export interface ForkProblemSetResult {
+  problem_set_id: string;
+  title: string;
+  organization_mode: string;
+  visibility: string;
+  source_problem_set_id: string;
+  copied_sections: number;
+  copied_problems: number;
+  migrated_bindings: number;
+  replaced_old_mount: boolean;
+  mount: MountedProblemSetItem | null;
+}
+
+export interface InitChaptersFromSetResult {
+  problem_set_id: string;
+  created_nodes: number;
+  reused_nodes: number;
+  mapped_problems: number;
+}
+
+export interface MapSectionsToChaptersResult {
+  problem_set_id: string;
+  section_count: number;
+  updated_count: number;
+}
+
+export async function listCourseProblemSets(courseId: string): Promise<MountedProblemSetItem[]> {
+  return request(`/courses/${courseId}/problem-sets`);
+}
+
+export async function mountProblemSetToCourse(
+  courseId: string,
+  problemSetId: string,
+): Promise<MountedProblemSetItem> {
+  return request(`/courses/${courseId}/problem-sets`, {
+    method: "POST",
+    body: JSON.stringify({ problem_set_id: problemSetId }),
+  });
+}
+
+export async function unmountProblemSetFromCourse(
+  courseId: string,
+  problemSetId: string,
+): Promise<{ status: string; course_id: string; problem_set_id: string }> {
+  return request(`/courses/${courseId}/problem-sets/${problemSetId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function reorderCourseProblemSets(
+  courseId: string,
+  problemSetIds: string[],
+): Promise<MountedProblemSetItem[]> {
+  return request(`/courses/${courseId}/problem-sets/reorder`, {
+    method: "PATCH",
+    body: JSON.stringify({ problem_set_ids: problemSetIds }),
+  });
+}
+
+export async function forkCourseProblemSet(
+  courseId: string,
+  problemSetId: string,
+  payload?: { title?: string; replace_mount?: boolean },
+): Promise<ForkProblemSetResult> {
+  return request(`/courses/${courseId}/problem-sets/${problemSetId}/fork`, {
+    method: "POST",
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+export async function initCourseChaptersFromProblemSet(
+  courseId: string,
+  problemSetId: string,
+): Promise<InitChaptersFromSetResult> {
+  return request(`/courses/${courseId}/problem-sets/${problemSetId}/init-chapters`, {
+    method: "POST",
+  });
+}
+
+export async function mapProblemSetSectionsToCourseChapters(
+  courseId: string,
+  problemSetId: string,
+  payload: {
+    mappings: Array<{ section_id: string; content_node_id: string | null }>;
+    overwrite_existing?: boolean;
+  },
+): Promise<MapSectionsToChaptersResult> {
+  return request(`/courses/${courseId}/problem-sets/${problemSetId}/map-sections`, {
+    method: "POST",
     body: JSON.stringify(payload),
   });
 }

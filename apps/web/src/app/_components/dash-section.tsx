@@ -28,35 +28,45 @@ export function DashSection({
   icon: Icon,
   children,
   badge,
+  action,
 }: {
   title: string;
   icon: typeof Sparkles;
   children: React.ReactNode;
   badge?: number;
+  action?: React.ReactNode;
 }) {
   const [collapsed, setCollapsed] = useState(false);
   return (
     <section className="rounded-2xl bg-card card-shadow overflow-hidden animate-slide-up">
-      <button
-        type="button"
-        onClick={() => setCollapsed((v) => !v)}
-        className="w-full flex items-center gap-2.5 px-5 py-3.5 text-left hover:bg-muted/30 transition-colors"
-      >
-        <div className="size-7 rounded-lg bg-brand-muted flex items-center justify-center shrink-0">
-          <Icon className="size-3.5 text-brand" />
-        </div>
-        <span className="text-sm font-semibold text-foreground flex-1">{title}</span>
-        {badge != null && badge > 0 && (
-          <span className="text-[11px] font-medium bg-brand-muted text-brand px-2.5 py-0.5 rounded-full tabular-nums">
-            {badge}
-          </span>
-        )}
-        <span className={`text-muted-foreground transition-transform duration-200 ${collapsed ? "" : "rotate-180"}`}>
+      <div className="w-full flex items-center gap-2 px-5 py-3.5">
+        <button
+          type="button"
+          onClick={() => setCollapsed((v) => !v)}
+          className="flex items-center gap-2.5 flex-1 min-w-0 text-left hover:opacity-80 transition-opacity"
+        >
+          <div className="size-7 rounded-lg bg-brand-muted flex items-center justify-center shrink-0">
+            <Icon className="size-3.5 text-brand" />
+          </div>
+          <span className="text-sm font-semibold text-foreground flex-1 truncate">{title}</span>
+          {badge != null && badge > 0 && (
+            <span className="text-[11px] font-medium bg-brand-muted text-brand px-2.5 py-0.5 rounded-full tabular-nums">
+              {badge}
+            </span>
+          )}
+        </button>
+        {action && <div className="shrink-0">{action}</div>}
+        <button
+          type="button"
+          onClick={() => setCollapsed((v) => !v)}
+          aria-label={title}
+          className={`p-1 text-muted-foreground hover:text-foreground transition-transform duration-200 ${collapsed ? "" : "rotate-180"}`}
+        >
           <svg className="size-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
             <path d="M19 9l-7 7-7-7" />
           </svg>
-        </span>
-      </button>
+        </button>
+      </div>
       <div
         className={`grid transition-all duration-300 ease-out ${collapsed ? "grid-rows-[0fr]" : "grid-rows-[1fr]"}`}
       >

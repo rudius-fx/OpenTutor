@@ -360,17 +360,17 @@ export function useQuizSession({
       const inActiveRound = Boolean(
         activeRound && activeRound.items.some((item) => item.problem_id === problemId),
       );
-      const res = executionEvidence
-        ? await submitAnswer(
-            problemId,
-            option,
-            answerTimeMs,
-            inActiveRound && activeRound ? activeRound.id : undefined,
-            { executionEvidence },
-          )
-        : inActiveRound && activeRound
-          ? await submitAnswer(problemId, option, answerTimeMs, activeRound.id)
-          : await submitAnswer(problemId, option, answerTimeMs);
+      const submitOpts = {
+        ...(executionEvidence ? { executionEvidence } : {}),
+        ...(courseId ? { context: "course" as const, courseId } : {}),
+      };
+      const res = await submitAnswer(
+        problemId,
+        option,
+        answerTimeMs,
+        inActiveRound && activeRound ? activeRound.id : undefined,
+        submitOpts,
+      );
       setResult(res);
       if (res.explanation) {
         setProblems((prev) =>

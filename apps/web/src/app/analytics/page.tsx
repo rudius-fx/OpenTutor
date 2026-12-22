@@ -1,8 +1,9 @@
 "use client";
 
-import { useT } from "@/lib/i18n-context";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { useAuthRole } from "@/hooks/use-auth-role";
+import { useT } from "@/lib/i18n-context";
 import {
   getLearningOverview,
   getGlobalTrends,
@@ -25,6 +26,7 @@ import { CourseSummaries } from "./course-summaries";
 export default function AnalyticsPage() {
   const t = useT();
   const router = useRouter();
+  const { isGuest, roleReady = true } = useAuthRole();
   const [overview, setOverview] = useState<LearningOverview | null>(null);
   const [trends, setTrends] = useState<LearningTrends | null>(null);
   const [memStats, setMemStats] = useState<MemoryStats | null>(null);
@@ -32,6 +34,13 @@ export default function AnalyticsPage() {
   const [consolidating, setConsolidating] = useState(false);
 
   useEffect(() => {
+    if (roleReady && isGuest) {
+      router.replace("/sets");
+    }
+  }, [isGuest, roleReady, router]);
+
+  useEffect(() => {
+    if (!roleReady || isGuest) return;
     let cancelled = false;
 
     Promise.allSettled([getLearningOverview(), getGlobalTrends(30), getMemoryStats()])
@@ -56,7 +65,15 @@ export default function AnalyticsPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isGuest, roleReady]);
+
+  if (!roleReady || isGuest) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <span className="text-muted-foreground animate-pulse">{t("common.loading")}</span>
+      </div>
+    );
+  }
 
   const handleConsolidate = async () => {
     setConsolidating(true);

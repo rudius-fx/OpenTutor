@@ -28,11 +28,12 @@ export function useCourseData(courseId: string) {
   const fetchIngestionJobs = useCourseStore((s) => s.fetchIngestionJobs);
 
   useEffect(() => {
+    if (!roleReady || isGuest) return;
     if (courses.length === 0 && !fetchedListRef.current) {
       fetchedListRef.current = true;
       void fetchCourses();
     }
-  }, [courses.length, fetchCourses]);
+  }, [courses.length, fetchCourses, isGuest, roleReady]);
 
   // 严格校验 activeCourse.id === courseId，避免跨课导航短暂串课
   const course =
@@ -45,9 +46,9 @@ export function useCourseData(courseId: string) {
     if (matched) setActiveCourse(matched);
   }, [courseId, courses, setActiveCourse]);
 
-  // 列表加载完毕但仍未命中（如直达 URL 或新公开课程）时兜底请求单门课程详情
+  // 列表加载完毕但仍未命中（如直达 URL）时兜底请求单门课程详情
   useEffect(() => {
-    if (!roleReady || course !== null || loading || fallbackDoneId === courseId) return;
+    if (!roleReady || isGuest || course !== null || loading || fallbackDoneId === courseId) return;
     let cancelled = false;
     getCourse(courseId)
       .then((fetched) => {
@@ -64,15 +65,15 @@ export function useCourseData(courseId: string) {
     return () => {
       cancelled = true;
     };
-  }, [course, courseId, fallbackDoneId, loading, roleReady, setActiveCourse, upsertCourse]);
+  }, [course, courseId, fallbackDoneId, isGuest, loading, roleReady, setActiveCourse, upsertCourse]);
 
   const isOwner = !isGuest && Boolean(course && course.is_owner !== false);
   const canEditCourse = isOwner;
 
   useEffect(() => {
-    if (!roleReady || course === null) return;
+    if (!roleReady || isGuest || course === null) return;
     void fetchContentTree(courseId);
-  }, [course, courseId, fetchContentTree, roleReady]);
+  }, [course, courseId, fetchContentTree, isGuest, roleReady]);
 
   useEffect(() => {
     if (roleReady && course !== null && canEditCourse) {

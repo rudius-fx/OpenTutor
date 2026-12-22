@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useCallback, useEffect, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowRight,
   BookOpen,
@@ -14,6 +14,7 @@ import {
   Search,
   Sparkles,
   Star,
+  Upload,
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -31,12 +32,29 @@ import { useCourseStore } from "@/store/course";
 import { useT, useTF } from "@/lib/i18n-context";
 import { DashboardSidebar } from "@/app/_components/dashboard-sidebar";
 import { Button } from "@/components/ui/button";
+import {
+  OPEN_IMPORT_JOB_EVENT,
+  type OpenImportJobEventDetail,
+} from "@/components/shell/task-center-drawer";
+import { UnifiedImportDialog } from "@/components/import-center/unified-import-dialog";
 import { SetFormModal } from "./_components/set-form-modal";
 
 const MODE_FILTERS = ["all", "flat", "workbook", "past_papers"] as const;
 
+function WorkshopSearchParamsSync({ onDetectJobId }: { onDetectJobId: (jobId: string) => void }) {
+  const searchParams = useSearchParams();
+  const jobParam = searchParams.get("importJob");
+  useEffect(() => {
+    if (jobParam) {
+      onDetectJobId(jobParam);
+    }
+  }, [jobParam, onDetectJobId]);
+  return null;
+}
+
 export default function ProblemSetsWorkshopPage() {
   const router = useRouter();
+  const pathname = usePathname();
   const t = useT();
   const tf = useTF();
   const { isAdmin, isGuest, roleReady, exitGuestMode } = useAuthRole();
@@ -52,7 +70,40 @@ export default function ProblemSetsWorkshopPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importJobId, setImportJobId] = useState<string | null>(null);
   const [actingId, setActingId] = useState<string | null>(null);
+
+  const handleDetectImportJob = useCallback(
+    (jobId: string) => {
+      if (isGuest) return;
+      setImportJobId(jobId);
+      setImportOpen(true);
+    },
+    [isGuest],
+  );
+
+  const clearImportJobQueryParam = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has("importJob")) return;
+    params.delete("importJob");
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }, [pathname, router]);
+
+  useEffect(() => {
+    if (isGuest) return;
+    const onOpenImportJob = (e: Event) => {
+      const detail = (e as CustomEvent<OpenImportJobEventDetail>).detail;
+      if (detail?.jobId && !detail.courseId && !detail.problemSetId) {
+        setImportJobId(detail.jobId);
+        setImportOpen(true);
+      }
+    };
+    window.addEventListener(OPEN_IMPORT_JOB_EVENT, onOpenImportJob);
+    return () => window.removeEventListener(OPEN_IMPORT_JOB_EVENT, onOpenImportJob);
+  }, [isGuest]);
 
   useEffect(() => {
     void getHealthStatus().then(setHealth).catch(() => {});
@@ -179,14 +230,29 @@ export default function ProblemSetsWorkshopPage() {
                 <p className="text-sm text-muted-foreground">{t("workshop.subtitle")}</p>
               </div>
               {!isGuest && (
-                <Button
-                  type="button"
-                  onClick={() => setCreateOpen(true)}
-                  className="rounded-full gap-1.5 self-start sm:self-auto"
-                >
-                  <Plus className="size-4" />
-                  {t("workshop.createBtn")}
-                </Button>
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    data-testid="workshop-import-new-set-btn"
+                    onClick={() => {
+                      setImportJobId(null);
+                      setImportOpen(true);
+                    }}
+                    className="rounded-full gap-1.5"
+                  >
+                    <Upload className="size-4" />
+                    {t("workshop.importNewSetBtn")}
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => setCreateOpen(true)}
+                    className="rounded-full gap-1.5"
+                  >
+                    <Plus className="size-4" />
+                    {t("workshop.createBtn")}
+                  </Button>
+                </div>
               )}
             </div>
 
@@ -429,6 +495,32 @@ export default function ProblemSetsWorkshopPage() {
           onClose={() => setCreateOpen(false)}
           onSubmit={(payload) => handleCreate(payload as ProblemSetCreatePayload)}
         />
+      )}
+
+      {!isGuest && (
+        <>
+          <Suspense fallback={null}>
+            <WorkshopSearchParamsSync onDetectJobId={handleDetectImportJob} />
+          </Suspense>
+          <UnifiedImportDialog
+            open={importOpen}
+            courseId={null}
+            defaultTargetMode="new_set"
+            initialJobId={importJobId}
+            aiActionsEnabled={health ? health.llm_available : true}
+            onOpenChange={(next) => {
+              setImportOpen(next);
+              if (!next) {
+                setImportJobId(null);
+                clearImportJobQueryParam();
+              }
+            }}
+            onApplied={async () => {
+              setScope("mine");
+              await loadSets();
+            }}
+          />
+        </>
       )}
     </div>
   );

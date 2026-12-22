@@ -2,13 +2,15 @@
 
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Eye, EyeOff, Pause, Pencil, Play, Plus, Save, Trash2, X } from "lucide-react";
+import { Eye, EyeOff, GitFork, Pause, Pencil, Play, Plus, Save, Trash2, X } from "lucide-react";
 import {
   applyProblemSrsAction,
   archiveProblem,
   getProblemDetail,
+  updateCourseProblemBinding,
   updateProblem,
   type ContentNode,
+  type QuestionBankItem,
   type QuizProblemDetail,
   type SourceLabelItem,
   type SourcePriority,
@@ -45,9 +47,11 @@ const PRIORITY_OPTIONS: SourcePriority[] = [
 interface BankDetailDrawerProps {
   courseId: string;
   problemId: string | null;
+  bankItem?: QuestionBankItem | null;
   chapters: ContentNode[];
   sourceLabels: SourceLabelItem[];
   readOnly?: boolean;
+  onOpenMountedSets?: () => void;
   onSourceLabelsUpdated: (labels: SourceLabelItem[]) => void;
   onClose: () => void;
   onUpdated: () => void;
@@ -56,9 +60,11 @@ interface BankDetailDrawerProps {
 export function BankDetailDrawer({
   courseId,
   problemId,
+  bankItem = null,
   chapters,
   sourceLabels,
   readOnly = false,
+  onOpenMountedSets,
   onSourceLabelsUpdated,
   onClose,
   onUpdated,
@@ -81,7 +87,17 @@ export function BankDetailDrawer({
   const [sourcePriority, setSourcePriority] = useState<SourcePriority>("exercise");
   const [sourceLabel, setSourceLabel] = useState<string>("");
   const [contentNodeId, setContentNodeId] = useState<string>("");
+  const [initialContentNodeId, setInitialContentNodeId] = useState<string>("");
+  const [localHidden, setLocalHidden] = useState<boolean>(false);
   const [kpInput, setKpInput] = useState("");
+
+  const isExternal = Boolean(bankItem?.is_external);
+  const canEditOriginal = !readOnly && (bankItem ? bankItem.can_edit !== false : true);
+  const canEditCourseBinding = !readOnly;
+
+  useEffect(() => {
+    setLocalHidden(Boolean(bankItem?.is_hidden));
+  }, [bankItem?.id, bankItem?.is_hidden]);
 
   useEffect(() => {
     if (!problemId) return;
@@ -103,7 +119,9 @@ export function BankDetailDrawer({
         setDifficultyLayer(res.difficulty_layer ?? 2);
         setSourcePriority(res.source_priority ?? "exercise");
         setSourceLabel(res.source_label ?? "");
-        setContentNodeId(res.content_node_id ?? "");
+        const resolvedChapter = bankItem?.content_node_id ?? res.content_node_id ?? "";
+        setContentNodeId(resolvedChapter);
+        setInitialContentNodeId(resolvedChapter);
         setKpInput((res.knowledge_points ?? []).join("、"));
       })
       .catch((err) => {
@@ -117,7 +135,7 @@ export function BankDetailDrawer({
     return () => {
       cancelled = true;
     };
-  }, [problemId, t]);
+  }, [problemId, bankItem?.content_node_id, t]);
 
   if (!problemId) return null;
 
@@ -154,40 +172,70 @@ export function BankDetailDrawer({
     if (!detail) return;
     setSaving(true);
     try {
-      const kps = kpInput
-        .split(/[,，;；、]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const optionsPayload: Record<string, string> | undefined = supportsOptions
-        ? Object.fromEntries(
-            optionEntries
-              .map((o) => [o.key.trim(), o.value.trim()] as const)
-              .filter(([k]) => Boolean(k)),
-          )
-        : undefined;
-      const updated = await updateProblem(detail.id, {
-        question: question.trim(),
-        ...(optionsPayload !== undefined ? { options: optionsPayload } : {}),
-        ...(revealAnswer
-          ? {
-              correct_answer: correctAnswer,
-              explanation: explanation,
-            }
-          : {}),
-        difficulty_layer: difficultyLayer,
-        source_priority: sourcePriority,
-        source_label: sourceLabel.trim() || null,
-        content_node_id: contentNodeId || null,
-        knowledge_points: kps,
-      });
-      setDetail(updated);
-      setOptionEntries(
-        Object.entries(updated.options ?? {})
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([key, value]) => ({ key, value: String(value ?? "") })),
-      );
+      const chapterChanged = contentNodeId !== initialContentNodeId;
+      if (canEditOriginal) {
+        const kps = kpInput
+          .split(/[,，;；、]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const optionsPayload: Record<string, string> | undefined = supportsOptions
+          ? Object.fromEntries(
+              optionEntries
+                .map((o) => [o.key.trim(), o.value.trim()] as const)
+                .filter(([k]) => Boolean(k)),
+            )
+          : undefined;
+        const updated = await updateProblem(detail.id, {
+          question: question.trim(),
+          ...(optionsPayload !== undefined ? { options: optionsPayload } : {}),
+          ...(revealAnswer
+            ? {
+                correct_answer: correctAnswer,
+                explanation: explanation,
+              }
+            : {}),
+          difficulty_layer: difficultyLayer,
+          source_priority: sourcePriority,
+          source_label: sourceLabel.trim() || null,
+          ...(!isExternal ? { content_node_id: contentNodeId || null } : {}),
+          knowledge_points: kps,
+        });
+        setDetail(updated);
+        setOptionEntries(
+          Object.entries(updated.options ?? {})
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([key, value]) => ({ key, value: String(value ?? "") })),
+        );
+      }
+      if (canEditCourseBinding && (chapterChanged || !canEditOriginal)) {
+        await updateCourseProblemBinding(courseId, detail.id, {
+          content_node_id: contentNodeId || null,
+          clear_content_node: !contentNodeId,
+        });
+        setInitialContentNodeId(contentNodeId);
+      }
       setIsEditing(false);
       toast.success(t("bank.detail.saved"));
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("bank.detail.saveFailed"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleHideInCourse = async () => {
+    if (!detail || !canEditCourseBinding) return;
+    setSaving(true);
+    try {
+      const nextHidden = !localHidden;
+      await updateCourseProblemBinding(courseId, detail.id, {
+        is_hidden: nextHidden,
+      });
+      setLocalHidden(nextHidden);
+      toast.success(
+        nextHidden ? t("bank.detail.hiddenInCourseToast") : t("bank.detail.unhiddenInCourseToast"),
+      );
       onUpdated();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("bank.detail.saveFailed"));
@@ -201,7 +249,10 @@ export function BankDetailDrawer({
     setSaving(true);
     try {
       const nextAction = detail.review_suspended ? "resume" : "suspend";
-      await applyProblemSrsAction(detail.id, nextAction);
+      await applyProblemSrsAction(detail.id, nextAction, {
+        context: "course",
+        courseId,
+      });
       setDetail({ ...detail, review_suspended: !detail.review_suspended });
       toast.success(
         detail.review_suspended ? t("quiz.srs.resumeSuccess") : t("today.runner.suspendSuccess"),
@@ -237,7 +288,7 @@ export function BankDetailDrawer({
       <div className="flex items-center justify-between border-b border-border px-5 py-3.5 shrink-0 gap-2">
         <h3 className="text-sm font-semibold text-foreground">{t("bank.detail.title")}</h3>
         <div className="flex items-center gap-1.5">
-          {!readOnly && detail && !loading && (
+          {canEditOriginal && detail && !loading && (
             <button
               type="button"
               data-testid="bank-detail-toggle-edit"
@@ -264,9 +315,32 @@ export function BankDetailDrawer({
           <div className="py-12 text-center text-muted-foreground">{t("today.loading")}</div>
         ) : (
           <>
+            {isExternal && !canEditOriginal && (
+              <div
+                data-testid="bank-detail-external-readonly-banner"
+                className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 space-y-2 text-[11px] text-amber-800 dark:text-amber-200"
+              >
+                <p>
+                  {t("bank.detail.externalReadOnlyBanner").replace(
+                    "{title}",
+                    bankItem?.problem_set_title || t("courseMount.untitledSet"),
+                  )}
+                </p>
+                {onOpenMountedSets && (
+                  <button
+                    type="button"
+                    onClick={onOpenMountedSets}
+                    className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-background/80 px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-background"
+                  >
+                    <GitFork className="size-3" />
+                    {t("bank.detail.manageMountedSetsBtn")}
+                  </button>
+                )}
+              </div>
+            )}
             <div className="space-y-1.5">
               <label className="font-medium text-foreground block">{t("bank.detail.question")}</label>
-              {isEditing && !readOnly ? (
+              {isEditing && canEditOriginal ? (
                 <textarea
                   value={question}
                   onChange={(e) => setQuestion(e.target.value)}
@@ -284,7 +358,7 @@ export function BankDetailDrawer({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-foreground block">{t("bank.detail.options")}</span>
-                  {isEditing && !readOnly && (
+                  {isEditing && canEditOriginal && (
                     <button
                       type="button"
                       data-testid="bank-detail-add-option"
@@ -296,7 +370,7 @@ export function BankDetailDrawer({
                     </button>
                   )}
                 </div>
-                {isEditing && !readOnly ? (
+                {isEditing && canEditOriginal ? (
                   <div className="space-y-2 rounded-xl border border-border/70 bg-muted/20 p-3">
                     {optionEntries.map((opt, idx) => (
                       <div key={`${opt.key}-${idx}`} className="flex items-center gap-2">
@@ -355,7 +429,7 @@ export function BankDetailDrawer({
                 <p className="text-[11px] text-muted-foreground">
                   {t("bank.detail.hiddenHint")}
                 </p>
-              ) : isEditing && !readOnly ? (
+              ) : isEditing && canEditOriginal ? (
                 <div className="space-y-3">
                   <div className="space-y-1">
                     <label className="text-[11px] text-muted-foreground block">
@@ -416,8 +490,9 @@ export function BankDetailDrawer({
                 <label className="font-medium text-foreground block">{t("bank.filter.difficulty")}</label>
                 <select
                   value={difficultyLayer}
+                  disabled={!canEditOriginal}
                   onChange={(e) => setDifficultyLayer(Number(e.target.value))}
-                  className="w-full rounded-xl border border-border bg-background px-2.5 py-2 text-xs"
+                  className="w-full rounded-xl border border-border bg-background px-2.5 py-2 text-xs disabled:opacity-60"
                 >
                   <option value={1}>{t("bank.difficulty.1")}</option>
                   <option value={2}>{t("bank.difficulty.2")}</option>
@@ -428,8 +503,9 @@ export function BankDetailDrawer({
                 <label className="font-medium text-foreground block">{t("bank.filter.priority")}</label>
                 <select
                   value={sourcePriority}
+                  disabled={!canEditOriginal}
                   onChange={(e) => setSourcePriority(e.target.value as SourcePriority)}
-                  className="w-full rounded-xl border border-border bg-background px-2.5 py-2 text-xs"
+                  className="w-full rounded-xl border border-border bg-background px-2.5 py-2 text-xs disabled:opacity-60"
                 >
                   {PRIORITY_OPTIONS.map((p) => (
                     <option key={p} value={p}>
@@ -449,17 +525,20 @@ export function BankDetailDrawer({
                 value={sourceLabel}
                 onChange={setSourceLabel}
                 onLabelsUpdated={onSourceLabelsUpdated}
-                allowCreate
+                allowCreate={canEditOriginal}
+                disabled={!canEditOriginal}
               />
             </div>
 
-            {/* 归属章节 */}
+            {/* 归属章节（课程内绑定，对外部挂载题同样生效） */}
             <div className="space-y-1">
               <label className="font-medium text-foreground block">{t("bank.filter.chapter")}</label>
               <select
                 value={contentNodeId}
+                disabled={!canEditCourseBinding}
                 onChange={(e) => setContentNodeId(e.target.value)}
-                className="w-full rounded-xl border border-border bg-background px-2.5 py-2 text-xs"
+                data-testid="bank-detail-chapter-select"
+                className="w-full rounded-xl border border-border bg-background px-2.5 py-2 text-xs disabled:opacity-60"
               >
                 <option value="">{t("concepts.noChapter")}</option>
                 {flatChapters.map((ch) => (
@@ -476,33 +555,48 @@ export function BankDetailDrawer({
               <input
                 type="text"
                 value={kpInput}
+                disabled={!canEditOriginal}
                 onChange={(e) => setKpInput(e.target.value)}
                 placeholder={t("bank.detail.conceptsPlaceholder")}
-                className="w-full rounded-xl border border-border bg-background px-2.5 py-2 text-xs"
+                className="w-full rounded-xl border border-border bg-background px-2.5 py-2 text-xs disabled:opacity-60"
               />
             </div>
 
             {/* 状态操作 */}
-            {!readOnly && (
-              <div className="flex items-center justify-between pt-2 border-t border-border/60">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void handleToggleSuspend()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-muted"
-                >
-                  {detail.review_suspended ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
-                  {detail.review_suspended ? t("quiz.srs.resumeAction") : t("today.runner.suspendAction")}
-                </button>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void handleArchive()}
-                  className="inline-flex items-center gap-1 text-xs text-destructive hover:underline"
-                >
-                  <Trash2 className="size-3.5" />
-                  {t("bank.detail.archive")}
-                </button>
+            {canEditCourseBinding && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleToggleSuspend()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-muted"
+                  >
+                    {detail.review_suspended ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
+                    {detail.review_suspended ? t("quiz.srs.resumeAction") : t("today.runner.suspendAction")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleToggleHideInCourse()}
+                    data-testid="bank-detail-toggle-hide"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-muted"
+                  >
+                    {localHidden ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />}
+                    {localHidden ? t("bank.detail.unhideInCourse") : t("bank.detail.hideInCourse")}
+                  </button>
+                </div>
+                {canEditOriginal && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleArchive()}
+                    className="inline-flex items-center gap-1 text-xs text-destructive hover:underline"
+                  >
+                    <Trash2 className="size-3.5" />
+                    {t("bank.detail.archive")}
+                  </button>
+                )}
               </div>
             )}
           </>
@@ -517,15 +611,20 @@ export function BankDetailDrawer({
         >
           {t("bank.detail.close")}
         </button>
-        {!readOnly && (
+        {canEditCourseBinding && (
           <button
             type="button"
-            disabled={saving || loading || !detail}
+            disabled={
+              saving ||
+              loading ||
+              !detail ||
+              (!canEditOriginal && contentNodeId === initialContentNodeId)
+            }
             onClick={() => void handleSave()}
             className="inline-flex items-center gap-1.5 h-9 rounded-full bg-brand px-5 text-xs font-medium text-brand-foreground hover:opacity-90 disabled:opacity-40"
           >
             <Save className="size-3.5" />
-            {t("bank.detail.save")}
+            {canEditOriginal ? t("bank.detail.save") : t("bank.detail.saveChapterBinding")}
           </button>
         )}
       </div>

@@ -159,7 +159,9 @@ export default function LoginPage() {
     setError(null);
     try {
       const tokens = (await postJson("/auth/guest", {})) as AuthTokens;
-      finish(tokens, "/sets");
+      const requested = safeNextPath("/sets");
+      const guestTarget = requested === "/sets" || requested.startsWith("/sets/") ? requested : "/sets";
+      finish(tokens, guestTarget);
     } catch (err) {
       const failure = err as Error;
       setError(failure.message || t("auth.failed"));

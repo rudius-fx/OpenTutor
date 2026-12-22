@@ -12,6 +12,7 @@ import {
   type ChatAction,
 } from "@/lib/api";
 import { useT } from "@/lib/i18n-context";
+import { useAuthRole } from "@/hooks/use-auth-role";
 import { useChatStore } from "@/store/chat";
 
 const CHAT_ACTION_TYPES: ChatAction["action"][] = [
@@ -55,12 +56,14 @@ function timeAgo(iso: string | null): string {
 export function NotificationBell() {
   const router = useRouter();
   const t = useT();
+  const { isGuest, roleReady } = useAuthRole();
   const [open, setOpen] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
 
   const fetchNotifications = useCallback(async () => {
+    if (!roleReady || isGuest) return;
     try {
       const data = await listNotifications({ limit: 20 });
       setNotifications(data.notifications);
@@ -68,10 +71,11 @@ export function NotificationBell() {
     } catch {
       // Silently fail — notifications are non-critical
     }
-  }, []);
+  }, [isGuest, roleReady]);
 
-  // Poll every 60s + fetch on mount
+  // Poll every 60s + fetch on mount (gated on authenticated non-guest role)
   useEffect(() => {
+    if (!roleReady || isGuest) return;
     const kickoff = setTimeout(() => {
       void fetchNotifications();
     }, 0);
@@ -82,7 +86,7 @@ export function NotificationBell() {
       clearTimeout(kickoff);
       clearInterval(interval);
     };
-  }, [fetchNotifications]);
+  }, [fetchNotifications, isGuest, roleReady]);
 
   // Close on outside click
   useEffect(() => {

@@ -6,8 +6,11 @@ import { toast } from "sonner";
 import {
   CheckCircle2,
   Database,
+  Eye,
+  EyeOff,
   FolderSync,
   Layers,
+  Library,
   Play,
   RefreshCw,
   Sparkles,
@@ -24,11 +27,14 @@ import {
   batchUpdateQuestionBankProblems,
   getQuestionBankSummary,
   listCourseConcepts,
+  listCourseProblemSets,
   listQuestionBank,
   listSourceLabels,
   reconcileCourseChapters,
+  setCourseProblemsVisibility,
   type ContentNode,
   type CourseConceptItem,
+  type MountedProblemSetItem,
   type QuestionBankItem,
   type QuestionBankSummary,
   type SourceLabelItem,
@@ -51,6 +57,8 @@ import { BankDetailDrawer } from "./_components/bank-detail-drawer";
 import { BankPracticeRunner } from "./_components/bank-practice-runner";
 import { BankPracticeSetupDialog } from "./_components/bank-practice-setup-dialog";
 import { ConceptPullDialog } from "./_components/concept-pull-dialog";
+import { MountedSetsDrawer } from "./_components/mounted-sets-drawer";
+import { SectionMappingModal } from "./_components/section-mapping-modal";
 import { QuizImportDialog } from "@/components/sections/practice/quiz-import-dialog";
 import { UnifiedImportDialog } from "@/components/import-center/unified-import-dialog";
 
@@ -111,12 +119,15 @@ function QuestionBankWorkspace({
   const [total, setTotal] = useState(0);
   const [concepts, setConcepts] = useState<CourseConceptItem[]>([]);
   const [sourceLabels, setSourceLabels] = useState<SourceLabelItem[]>([]);
+  const [mountedSets, setMountedSets] = useState<MountedProblemSetItem[]>([]);
   const [sourceLabelFilter, setSourceLabelFilter] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState(false);
 
   // 组合筛选状态
   const [chapterId, setChapterId] = useState("");
+  const [problemSetFilter, setProblemSetFilter] = useState("");
+  const [hiddenFilter, setHiddenFilter] = useState<"active" | "include" | "only">("active");
   const [conceptFilter, setConceptFilter] = useState("");
   const [questionType, setQuestionType] = useState("all");
   const [difficulty, setDifficulty] = useState<string>("all");
@@ -135,6 +146,8 @@ function QuestionBankWorkspace({
   const [batchPriorityValue, setBatchPriorityValue] = useState<"" | SourcePriority>("");
   const [batchSourceLabel, setBatchSourceLabel] = useState("");
   const [detailProblemId, setDetailProblemId] = useState<string | null>(null);
+  const [mountedDrawerOpen, setMountedDrawerOpen] = useState(false);
+  const [mappingSet, setMappingSet] = useState<MountedProblemSetItem | null>(null);
   const [pullOpen, setPullOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [unifiedImportOpen, setUnifiedImportOpen] = useState(false);
@@ -175,14 +188,16 @@ function QuestionBankWorkspace({
 
   const loadMeta = useCallback(async () => {
     try {
-      const [sumRes, conceptRes, labelRes] = await Promise.all([
+      const [sumRes, conceptRes, labelRes, mountedRes] = await Promise.all([
         getQuestionBankSummary(courseId),
         listCourseConcepts(courseId).catch(() => ({ concepts: [] as CourseConceptItem[] })),
         listSourceLabels(courseId).catch(() => ({ course_id: courseId, labels: [] as SourceLabelItem[] })),
+        listCourseProblemSets(courseId).catch(() => [] as MountedProblemSetItem[]),
       ]);
       setSummary(sumRes);
       setConcepts(conceptRes.concepts ?? []);
       setSourceLabels(labelRes.labels ?? []);
+      setMountedSets(mountedRes ?? []);
     } catch {
       // ignore
     }
@@ -208,6 +223,9 @@ function QuestionBankWorkspace({
       contentNodeId: effectiveChapterId || undefined,
       includeDescendants: true,
       unassignedChapterOnly: chapterId === UNASSIGNED_CHAPTER_SENTINEL,
+      problemSetId: problemSetFilter || undefined,
+      includeHidden: hiddenFilter !== "active",
+      hiddenOnly: hiddenFilter === "only",
       concept: conceptFilter || undefined,
       questionType: questionType === "all" ? undefined : questionType,
       difficultyLayer: difficulty === "all" ? undefined : Number(difficulty),
@@ -222,6 +240,8 @@ function QuestionBankWorkspace({
     [
       effectiveChapterId,
       chapterId,
+      problemSetFilter,
+      hiddenFilter,
       conceptFilter,
       questionType,
       difficulty,
@@ -438,6 +458,7 @@ function QuestionBankWorkspace({
     setActing(true);
     let completedBatches = 0;
     let totalUpdated = 0;
+    let skippedExternal = 0;
     try {
       const ids = [...selectedIds];
       for (let i = 0; i < ids.length; i += DB_BATCH_CHUNK_SIZE) {
@@ -446,10 +467,16 @@ function QuestionBankWorkspace({
           source_priority: batchPriorityValue,
         });
         totalUpdated += res.updated_count;
+        skippedExternal += res.skipped_external_count ?? 0;
         completedBatches += 1;
       }
       resetBatchDrafts();
-      toast.success(t("bank.batch.priorityDone").replace("{count}", String(totalUpdated)));
+      const baseMsg = t("bank.batch.priorityDone").replace("{count}", String(totalUpdated));
+      toast.success(
+        skippedExternal > 0
+          ? `${baseMsg} ${t("bank.batch.skippedExternalHint").replace("{count}", String(skippedExternal))}`
+          : baseMsg,
+      );
     } catch (err) {
       toast.error(formatPartialBatchError(completedBatches, totalUpdated, err));
     } finally {
@@ -466,6 +493,7 @@ function QuestionBankWorkspace({
     setActing(true);
     let completedBatches = 0;
     let totalUpdated = 0;
+    let skippedExternal = 0;
     const targetLabel = mode === "clear" ? null : trimmed;
     try {
       const ids = [...selectedIds];
@@ -475,20 +503,56 @@ function QuestionBankWorkspace({
           source_label: targetLabel,
         });
         totalUpdated += res.updated_count;
+        skippedExternal += res.skipped_external_count ?? 0;
         completedBatches += 1;
       }
       resetBatchDrafts();
-      if (mode === "clear") {
-        toast.success(t("bank.batch.labelClearedDone").replace("{count}", String(totalUpdated)));
-      } else {
-        toast.success(
-          t("bank.batch.labelDone")
-            .replace("{count}", String(totalUpdated))
-            .replace("{label}", trimmed),
-        );
-      }
+      const baseMsg =
+        mode === "clear"
+          ? t("bank.batch.labelClearedDone").replace("{count}", String(totalUpdated))
+          : t("bank.batch.labelDone")
+              .replace("{count}", String(totalUpdated))
+              .replace("{label}", trimmed);
+      toast.success(
+        skippedExternal > 0
+          ? `${baseMsg} ${t("bank.batch.skippedExternalHint").replace("{count}", String(skippedExternal))}`
+          : baseMsg,
+      );
     } catch (err) {
       toast.error(formatPartialBatchError(completedBatches, totalUpdated, err));
+    } finally {
+      if (completedBatches > 0) {
+        refreshAll();
+      }
+      setActing(false);
+    }
+  };
+
+  const handleBatchSetHidden = async (isHidden: boolean) => {
+    if (selectedIds.size === 0) return;
+    setActing(true);
+    let completedBatches = 0;
+    let totalAffected = 0;
+    try {
+      const ids = [...selectedIds];
+      for (let i = 0; i < ids.length; i += DB_BATCH_CHUNK_SIZE) {
+        const res = await setCourseProblemsVisibility(
+          courseId,
+          ids.slice(i, i + DB_BATCH_CHUNK_SIZE),
+          isHidden,
+        );
+        totalAffected += res.updated_count;
+        completedBatches += 1;
+      }
+      resetBatchDrafts();
+      toast.success(
+        t(isHidden ? "bank.batch.hideDone" : "bank.batch.unhideDone").replace(
+          "{count}",
+          String(totalAffected),
+        ),
+      );
+    } catch (err) {
+      toast.error(formatPartialBatchError(completedBatches, totalAffected, err));
     } finally {
       if (completedBatches > 0) {
         refreshAll();
@@ -637,11 +701,6 @@ function QuestionBankWorkspace({
 
   return (
     <div className="space-y-4" data-testid="question-bank-workspace">
-      {isGuest && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-3.5 py-2 text-xs text-muted-foreground">
-          {t("bank.guestLocalNotice")}
-        </div>
-      )}
       {/* 顶部概览卡片 */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="rounded-2xl border border-border bg-card p-4 card-shadow">
@@ -689,6 +748,16 @@ function QuestionBankWorkspace({
               {selectedIds.size > 0
                 ? t("bank.practice.modeBtnSelected").replace("{count}", String(selectedIds.size))
                 : t("bank.practice.modeBtn")}
+            </button>
+            <button
+              type="button"
+              disabled={acting}
+              onClick={() => setMountedDrawerOpen(true)}
+              data-testid="bank-mounted-sets-btn"
+              className="inline-flex items-center gap-1.5 rounded-full border border-border px-3.5 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-40"
+            >
+              <Library className="size-3.5 text-brand" />
+              {t("courseMount.manageBtn").replace("{count}", String(mountedSets.length))}
             </button>
             <button
               type="button"
@@ -773,7 +842,7 @@ function QuestionBankWorkspace({
                   : t("bank.practice.modeBtn")}
               </button>
               <span className="text-xs text-muted-foreground">
-                {isGuest ? t("guest.readOnlyHint") : t("publicCourse.bankReadOnlyHint")}
+                {t("guest.readOnlyHint")}
               </span>
             </div>
           )}
@@ -880,6 +949,39 @@ function QuestionBankWorkspace({
             className="min-w-[160px]"
           />
 
+          {mountedSets.length > 0 && (
+            <select
+              value={problemSetFilter}
+              onChange={(e) => setProblemSetFilter(e.target.value)}
+              aria-label={t("bank.filter.problemSet")}
+              data-testid="bank-problem-set-filter"
+              className="rounded-xl border border-border bg-background px-2.5 py-1.5"
+            >
+              <option value="">{t("bank.filter.allProblemSets")}</option>
+              {mountedSets
+                .filter((m) => !m.is_unavailable)
+                .map((m) => (
+                  <option key={m.problem_set_id} value={m.problem_set_id}>
+                    {m.title || t("courseMount.untitledSet")} ({m.active_problem_count})
+                  </option>
+                ))}
+            </select>
+          )}
+
+          <select
+            value={hiddenFilter}
+            onChange={(e) => setHiddenFilter(e.target.value as "active" | "include" | "only")}
+            aria-label={t("bank.filter.hiddenState")}
+            data-testid="bank-hidden-filter"
+            className="rounded-xl border border-border bg-background px-2.5 py-1.5"
+          >
+            <option value="active">{t("bank.filter.hiddenActive")}</option>
+            <option value="include">
+              {t("bank.filter.hiddenInclude").replace("{count}", String(summary?.hidden_count ?? 0))}
+            </option>
+            <option value="only">{t("bank.filter.hiddenOnly")}</option>
+          </select>
+
           <select
             value={sortBy}
             onChange={(e) =>
@@ -975,16 +1077,38 @@ function QuestionBankWorkspace({
                 {t("bank.batch.aiMatchChapters")}
               </button>
             </div>
-            <button
-              type="button"
-              disabled={acting}
-              onClick={() => void handleBatchArchive()}
-              data-testid="bank-batch-archive-btn"
-              className="inline-flex items-center gap-1.5 rounded-full border border-destructive/40 bg-background px-3 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-40"
-            >
-              <Trash2 className="size-3.5" />
-              {t("bank.actions.archiveSelected").replace("{count}", String(selectedIds.size))}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={acting}
+                onClick={() => void handleBatchSetHidden(true)}
+                data-testid="bank-batch-hide-btn"
+                className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1 text-foreground hover:bg-muted disabled:opacity-40"
+              >
+                <EyeOff className="size-3.5" />
+                {t("bank.batch.hideInCourse")}
+              </button>
+              <button
+                type="button"
+                disabled={acting}
+                onClick={() => void handleBatchSetHidden(false)}
+                data-testid="bank-batch-unhide-btn"
+                className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1 text-foreground hover:bg-muted disabled:opacity-40"
+              >
+                <Eye className="size-3.5" />
+                {t("bank.batch.unhideInCourse")}
+              </button>
+              <button
+                type="button"
+                disabled={acting}
+                onClick={() => void handleBatchArchive()}
+                data-testid="bank-batch-archive-btn"
+                className="inline-flex items-center gap-1.5 rounded-full border border-destructive/40 bg-background px-3 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-40"
+              >
+                <Trash2 className="size-3.5" />
+                {t("bank.actions.archiveSelected").replace("{count}", String(selectedIds.size))}
+              </button>
+            </div>
           </div>
 
           <div className="grid gap-2 lg:grid-cols-3">
@@ -1162,7 +1286,9 @@ function QuestionBankWorkspace({
               return (
                 <li
                   key={item.id}
-                  className="px-4 py-3 flex items-start gap-3 hover:bg-muted/30 transition-colors"
+                  className={`px-4 py-3 flex items-start gap-3 hover:bg-muted/30 transition-colors ${
+                    item.is_hidden ? "opacity-60" : ""
+                  }`}
                 >
                   <input
                     type="checkbox"
@@ -1208,6 +1334,22 @@ function QuestionBankWorkspace({
                       {item.bank_status === "staging" && (
                         <span className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
                           {t("bank.badge.staging")}
+                        </span>
+                      )}
+                      {item.is_external && item.problem_set_title && (
+                        <span
+                          data-testid="bank-item-external-set"
+                          className="rounded-full bg-indigo-50 dark:bg-indigo-900/25 px-2 py-0.5 text-indigo-700 dark:text-indigo-300"
+                        >
+                          {item.problem_set_title}
+                        </span>
+                      )}
+                      {item.is_hidden && (
+                        <span
+                          data-testid="bank-item-hidden-badge"
+                          className="rounded-full bg-amber-500/15 px-2 py-0.5 text-amber-700 dark:text-amber-300"
+                        >
+                          {t("bank.badge.hiddenInCourse")}
                         </span>
                       )}
                       {item.source_label && (
@@ -1263,9 +1405,14 @@ function QuestionBankWorkspace({
       <BankDetailDrawer
         courseId={courseId}
         problemId={detailProblemId}
+        bankItem={items.find((i) => i.id === detailProblemId) ?? null}
         chapters={contentTree}
         sourceLabels={sourceLabels}
         readOnly={!canEditCourse}
+        onOpenMountedSets={() => {
+          setDetailProblemId(null);
+          setMountedDrawerOpen(true);
+        }}
         onSourceLabelsUpdated={setSourceLabels}
         onClose={() => setDetailProblemId(null)}
         onUpdated={refreshAll}
@@ -1273,6 +1420,33 @@ function QuestionBankWorkspace({
 
       {canEditCourse && (
         <>
+          <MountedSetsDrawer
+            open={mountedDrawerOpen}
+            courseId={courseId}
+            mountedSets={mountedSets}
+            onClose={() => setMountedDrawerOpen(false)}
+            onRefresh={async () => {
+              await fetchContentTree(courseId);
+              refreshAll();
+            }}
+            onOpenSectionMapping={(mounted) => {
+              setMountedDrawerOpen(false);
+              setMappingSet(mounted);
+            }}
+          />
+          <SectionMappingModal
+            open={Boolean(mappingSet)}
+            courseId={courseId}
+            mountedSet={mappingSet}
+            contentTree={contentTree}
+            onOpenChange={(next) => {
+              if (!next) setMappingSet(null);
+            }}
+            onApplied={async () => {
+              await fetchContentTree(courseId);
+              refreshAll();
+            }}
+          />
           <ConceptPullDialog
             open={pullOpen}
             courseId={courseId}

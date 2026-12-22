@@ -18,8 +18,11 @@ export interface ImportCenterConfig {
   max_llm_concurrency: number;
 }
 
+export type UnifiedImportTargetMode = "course_default" | "new_set" | "existing_set";
+
 export interface UnifiedImportCreatePayload {
-  course_id: string;
+  course_id?: string | null;
+  target_problem_set_id?: string | null;
   sources: UnifiedImportSourceSpec[];
   extract_outline?: boolean;
   extract_problems?: boolean;
@@ -44,6 +47,15 @@ export interface UnifiedImportApplyPayload {
   auto_complete_solutions?: boolean | null;
   source_priority?: SourcePriority | null;
   source_label?: string | null;
+  target_mode?: UnifiedImportTargetMode;
+  target_problem_set_id?: string | null;
+  target_section_id?: string | null;
+  new_set_title?: string | null;
+  new_set_description?: string | null;
+  new_set_organization_mode?: "flat" | "workbook" | "past_papers";
+  new_set_visibility?: "private" | "internal_public" | "guest_public";
+  create_sections_from_chapters?: boolean;
+  mount_to_course?: boolean;
 }
 
 export interface ChapterAlignmentItem {
@@ -138,6 +150,10 @@ export interface UnifiedImportApplyResult {
   problems_created: number;
   problems_skipped_duplicates: number;
   flashcards_created: number;
+  problem_set_id?: string | null;
+  problem_set_title?: string | null;
+  sections_created?: number;
+  mounted_to_course?: boolean;
 }
 
 export interface UnifiedImportPauseInfo {
@@ -177,7 +193,8 @@ export interface UnifiedImportDiagnosticLog {
 
 export interface UnifiedImportJobResponse {
   job_id: string;
-  course_id: string;
+  course_id: string | null;
+  target_problem_set_id?: string | null;
   center_task_id?: string | null;
   status: "running" | "paused" | "ready_for_review" | "applying" | "applied" | "failed" | "cancelled";
   phase: string;

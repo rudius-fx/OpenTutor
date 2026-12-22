@@ -6,10 +6,16 @@ import { Badge } from "@/components/ui/badge";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { useT } from "@/lib/i18n-context";
 import { getQuestionTypeLabel } from "@/lib/question-types";
-import { isSuspiciousChapterExplosion, type UnifiedImportJobResponse } from "@/lib/api";
+import {
+  isSuspiciousChapterExplosion,
+  type ProblemSetSummary,
+  type UnifiedImportJobResponse,
+  type UnifiedImportTargetMode,
+} from "@/lib/api";
 
 interface UnifiedImportReviewPanelProps {
   job: UnifiedImportJobResponse;
+  hasCourseContext?: boolean;
   applyChapters: boolean;
   onApplyChaptersChange: (val: boolean) => void;
   createNewChapters: boolean;
@@ -20,11 +26,29 @@ interface UnifiedImportReviewPanelProps {
   onApplyProblemsChange: (val: boolean) => void;
   applyFlashcards: boolean;
   onApplyFlashcardsChange: (val: boolean) => void;
+  targetMode?: UnifiedImportTargetMode;
+  onTargetModeChange?: (mode: UnifiedImportTargetMode) => void;
+  selectedTargetSetId?: string;
+  onSelectedTargetSetIdChange?: (id: string) => void;
+  targetProblemSetTitle?: string | null;
+  editableSets?: ProblemSetSummary[];
+  newSetTitle?: string;
+  onNewSetTitleChange?: (val: string) => void;
+  newSetOrgMode?: "flat" | "workbook" | "past_papers";
+  onNewSetOrgModeChange?: (val: "flat" | "workbook" | "past_papers") => void;
+  newSetVisibility?: "private" | "internal_public" | "guest_public";
+  onNewSetVisibilityChange?: (val: "private" | "internal_public" | "guest_public") => void;
+  createSectionsFromChapters?: boolean;
+  onCreateSectionsFromChaptersChange?: (val: boolean) => void;
+  mountToCourse?: boolean;
+  onMountToCourseChange?: (val: boolean) => void;
+  isAdmin?: boolean;
   disabled?: boolean;
 }
 
 export function UnifiedImportReviewPanel({
   job,
+  hasCourseContext = true,
   applyChapters,
   onApplyChaptersChange,
   createNewChapters,
@@ -35,6 +59,23 @@ export function UnifiedImportReviewPanel({
   onApplyProblemsChange,
   applyFlashcards,
   onApplyFlashcardsChange,
+  targetMode = "course_default",
+  onTargetModeChange,
+  selectedTargetSetId = "",
+  onSelectedTargetSetIdChange,
+  targetProblemSetTitle = null,
+  editableSets = [],
+  newSetTitle = "",
+  onNewSetTitleChange,
+  newSetOrgMode = "flat",
+  onNewSetOrgModeChange,
+  newSetVisibility = "private",
+  onNewSetVisibilityChange,
+  createSectionsFromChapters = false,
+  onCreateSectionsFromChaptersChange,
+  mountToCourse = true,
+  onMountToCourseChange,
+  isAdmin = false,
   disabled = false,
 }: UnifiedImportReviewPanelProps) {
   const t = useT();
@@ -121,8 +162,175 @@ export function UnifiedImportReviewPanel({
         ) : null}
       </div>
 
-      {/* 章节目录对齐预览 */}
-      {chapterPlan && chapterPlan.items.length > 0 ? (
+      {/* v0.45.0 入库目标选择卡片（支持课程默认题集 / 新建独立题集 / 追加到已有可编辑题集） */}
+      {onTargetModeChange ? (
+        <div
+          data-testid="unified-import-target-card"
+          className="rounded-xl border border-brand/30 bg-brand-muted/20 p-3 space-y-2.5 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-foreground flex items-center gap-1.5">
+              <Layers className="size-3.5 text-brand" />
+              {t("importCenter.targetModeTitle")}
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {hasCourseContext ? (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="import-target-mode-course-default"
+                  onClick={() => onTargetModeChange("course_default")}
+                  className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                    targetMode === "course_default"
+                      ? "border-brand bg-brand text-brand-foreground"
+                      : "border-border bg-background text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {t("importCenter.targetModeCourseDefault")}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="import-target-mode-new-set"
+                onClick={() => onTargetModeChange("new_set")}
+                className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                  targetMode === "new_set"
+                    ? "border-brand bg-brand text-brand-foreground"
+                    : "border-border bg-background text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {t("importCenter.targetModeNewSet")}
+              </button>
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="import-target-mode-existing-set"
+                onClick={() => onTargetModeChange("existing_set")}
+                className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                  targetMode === "existing_set"
+                    ? "border-brand bg-brand text-brand-foreground"
+                    : "border-border bg-background text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {t("importCenter.targetModeExistingSet")}
+              </button>
+            </div>
+          </div>
+
+          {targetMode === "new_set" ? (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+              <label className="space-y-1 sm:col-span-3">
+                <span className="text-[11px] text-muted-foreground">
+                  {t("importCenter.newSetTitleLabel")}
+                </span>
+                <input
+                  type="text"
+                  disabled={disabled}
+                  value={newSetTitle}
+                  onChange={(e) => onNewSetTitleChange?.(e.target.value)}
+                  placeholder={t("importCenter.newSetTitlePlaceholder")}
+                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs outline-none focus:border-brand"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-muted-foreground">
+                  {t("workshop.orgModeLabel")}
+                </span>
+                <select
+                  disabled={disabled}
+                  value={newSetOrgMode}
+                  onChange={(e) =>
+                    onNewSetOrgModeChange?.(e.target.value as "flat" | "workbook" | "past_papers")
+                  }
+                  className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs"
+                >
+                  <option value="flat">{t("workshop.mode.flat")}</option>
+                  <option value="workbook">{t("workshop.mode.workbook")}</option>
+                  <option value="past_papers">{t("workshop.mode.past_papers")}</option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-muted-foreground">
+                  {t("workshop.visibilityLabel")}
+                </span>
+                <select
+                  disabled={disabled}
+                  value={newSetVisibility}
+                  onChange={(e) =>
+                    onNewSetVisibilityChange?.(
+                      e.target.value as "private" | "internal_public" | "guest_public",
+                    )
+                  }
+                  className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs"
+                >
+                  <option value="private">{t("visibility.private")}</option>
+                  <option value="internal_public">{t("visibility.internalPublic")}</option>
+                  {isAdmin ? (
+                    <option value="guest_public">{t("visibility.guestPublic")}</option>
+                  ) : null}
+                </select>
+              </label>
+            </div>
+          ) : null}
+
+          {targetMode === "existing_set" ? (
+            <div className="space-y-1 pt-1">
+              <span className="text-[11px] text-muted-foreground">
+                {t("importCenter.selectTargetSetLabel")}
+              </span>
+              <select
+                disabled={disabled}
+                value={selectedTargetSetId}
+                onChange={(e) => onSelectedTargetSetIdChange?.(e.target.value)}
+                className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+              >
+                <option value="">{t("importCenter.selectTargetSetPlaceholder")}</option>
+                {selectedTargetSetId &&
+                targetProblemSetTitle &&
+                !editableSets.some((s) => s.id === selectedTargetSetId) ? (
+                  <option value={selectedTargetSetId}>{targetProblemSetTitle}</option>
+                ) : null}
+                {editableSets.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
+          {targetMode !== "course_default" ? (
+            <div className="flex flex-wrap items-center gap-4 text-[11px] text-muted-foreground pt-0.5">
+              {chapterPlan && chapterPlan.items.length > 0 ? (
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={createSectionsFromChapters}
+                    disabled={disabled}
+                    onChange={(e) => onCreateSectionsFromChaptersChange?.(e.target.checked)}
+                  />
+                  {t("importCenter.createSectionsFromChaptersToggle")}
+                </label>
+              ) : null}
+              {hasCourseContext ? (
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mountToCourse}
+                    disabled={disabled}
+                    onChange={(e) => onMountToCourseChange?.(e.target.checked)}
+                  />
+                  {t("importCenter.mountToCourseToggle")}
+                </label>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* 章节目录对齐预览（仅课程上下文展示） */}
+      {hasCourseContext && chapterPlan && chapterPlan.items.length > 0 ? (
         <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-foreground flex items-center gap-1.5">

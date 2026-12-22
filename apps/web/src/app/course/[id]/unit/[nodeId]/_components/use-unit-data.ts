@@ -26,7 +26,7 @@ import {
 } from "./unit-utils";
 
 export function useUnitData(courseId: string, nodeId: string) {
-  const { isGuest, aiAvailable } = useAuthRole();
+  const { isGuest, roleReady = true, aiAvailable } = useAuthRole();
   const { courses, fetchCourses, activeCourse, setActiveCourse, fetchContentTree } = useCourseStore();
   const contentTree = useCourseStore((s) => s.contentTrees[courseId] ?? EMPTY_CONTENT_TREE);
   const contentTreeLoaded = useCourseStore((s) => Object.prototype.hasOwnProperty.call(s.contentTrees, courseId));
@@ -48,8 +48,9 @@ export function useUnitData(courseId: string, nodeId: string) {
   const aiActionsEnabled = !isGuest && (aiAvailable ?? healthReady);
 
   useEffect(() => {
+    if (!roleReady || isGuest) return;
     if (courses.length === 0) void fetchCourses();
-  }, [courses.length, fetchCourses]);
+  }, [courses.length, fetchCourses, isGuest, roleReady]);
 
   useEffect(() => {
     const course = courses.find((c) => c.id === courseId);
@@ -57,8 +58,9 @@ export function useUnitData(courseId: string, nodeId: string) {
   }, [courseId, courses, setActiveCourse]);
 
   useEffect(() => {
+    if (!roleReady || isGuest) return;
     if (!contentTreeLoaded) void fetchContentTree(courseId);
-  }, [courseId, contentTreeLoaded, fetchContentTree]);
+  }, [courseId, contentTreeLoaded, fetchContentTree, isGuest, roleReady]);
 
   useEffect(() => {
     setSelectedNodeId(nodeId);
@@ -102,7 +104,7 @@ export function useUnitData(courseId: string, nodeId: string) {
   const focusTerms = useMemo(() => (node ? buildFocusTerms(node) : []), [node]);
 
   useEffect(() => {
-    if (!node) return;
+    if (!roleReady || isGuest || !node) return;
 
     // v0.14.0: 严格按选中章节（含子章节）过滤本章错题，不再回退到全课程错题
     listWrongAnswers(courseId, { contentNodeId: nodeId, includeDescendants: true })
@@ -144,7 +146,7 @@ export function useUnitData(courseId: string, nodeId: string) {
         setReviewItems([]);
       })
       .finally(() => setLoadedSignalsKey(signalsKey));
-  }, [courseId, focusTerms, node, nodeId, signalsKey]);
+  }, [courseId, focusTerms, isGuest, node, nodeId, roleReady, signalsKey]);
 
   const loadingSignals = Boolean(node) && loadedSignalsKey !== signalsKey;
 
