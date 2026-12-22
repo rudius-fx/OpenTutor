@@ -32,6 +32,7 @@
 | `design/CONCEPT-SCHEDULING-DESIGN.md` (319 行) | 本地 12-11 | **现行** | 保留 | 暂不拆 | 概念调度 v2：§0 纠错、§1 四轨真相表、§3 分期 M1a–M1d、§8/§9 前置规格。装着"设计+实施计划+验收"三种东西，等 M1a 落地后再拆 |
 | `design/CODE-PRACTICE-PLUGIN.md` (163 行) | 本地 12-08 | **已实现（v0.26.0）** | 保留 | 否 | 方案 D 题码协议、`execution_evidence` 并置判分、零依赖 CLI `tools/otp_cli/otp.py` 与 Web 粘贴结果回填已上线 |
 | `design/rule-vs-llm-boundary.md` (38 行) | 本地 12-11 | **现行** | 保留 | 否 | 从 HANDOFF §12 抽出：哪些点走「规则快速路径 + LLM 语义层」、哪些必须永久保留确定性规则 |
+| `decisions/DECISIONS-2026-12-22-PROBLEM-SETS.md` | 本地 12-22 | **现行** | 保留 | 否 | P1–P9：题目集工坊（ProblemSet Workshop）与课程解耦三期架构决策（`v0.44.0`–`v0.46.0`），含数据模型蓝图与存量迁移策略 |
 | `decisions/DECISIONS-2026-12-22.md` | 本地 12-22 | **现行** | 保留 | 否 | M1–M8：2026-12-22 八分支多用户与三期路线（`v0.41.0`–`v0.43.0`）已拍板决策，含线上事实核对表 |
 | `decisions/DECISIONS-2026-12-11.md` (158 行) | 本地 | **现行** | 保留 | 否 | D1–D23，冲突时以它为准；已含 §0 事实纠错清单 |
 | `decisions/architecture-decisions.md` (246 行) | 上游 | **现行**（已加注） | 保留 | 否 | 顶部加了「本 fork 状态注记」：ADR-003 LOOM 已于 `v0.14.0` 合并转正（`ENABLE_EXPERIMENTAL_LOOM=True`），ADR-004 LECTOR 等其余 5 个开关默认 `False` |
