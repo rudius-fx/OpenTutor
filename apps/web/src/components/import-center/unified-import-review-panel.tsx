@@ -92,6 +92,18 @@ export function UnifiedImportReviewPanel({
         <Badge variant="outline">
           {t("importCenter.summaryProblems").replace("{count}", String(job.problem_count))}
         </Badge>
+        {(job.preview_duplicates_skipped ?? 0) > 0 ? (
+          <Badge
+            variant="outline"
+            data-testid="unified-import-preview-duplicates-badge"
+            className="text-muted-foreground"
+          >
+            {t("importCenter.summaryDuplicatesSkipped").replace(
+              "{count}",
+              String(job.preview_duplicates_skipped ?? 0),
+            )}
+          </Badge>
+        ) : null}
         {job.flashcard_count > 0 ? (
           <Badge variant="outline">
             <Layers className="size-3 mr-1" />

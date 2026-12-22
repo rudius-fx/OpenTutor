@@ -23,6 +23,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import resolve_import_llm_concurrency
 from libs.exceptions import ValidationError
 from models.content import CourseContentTree, INFO_CATEGORIES
 from models.practice import PracticeProblem
@@ -376,13 +377,18 @@ async def _evaluate_batch_with_llm(
     knowledge_nodes: Sequence[CourseContentTree],
     *,
     checked_at: str,
+    max_concurrency: int | None = None,
+    semaphore: asyncio.Semaphore | None = None,
 ) -> dict[uuid.UUID, dict[str, Any]] | None:
-    """用真实 LLM 对一批题目做语义覆盖核对；LLM 不可用或异常返回 None 触发降级。"""
+    """用真实 LLM 并发分批做语义覆盖核对；单批超时/异常仅该批回退离线，绝不作废其他成功批次。"""
     try:
         client = get_llm_client()
     except Exception:
         return None
-    if getattr(client, "provider_name", None) == "mock":
+    if (
+        getattr(client, "provider_name", None) == "mock"
+        or client.__class__.__name__.startswith("Mock")
+    ):
         return None
 
     notes_context, ref_map = _build_notes_context(problems, knowledge_nodes)
@@ -391,11 +397,18 @@ async def _evaluate_batch_with_llm(
 
     from libs.text_utils import parse_llm_json
 
-    results: dict[uuid.UUID, dict[str, Any]] = {}
-    problem_by_str_id = {str(p.id): p for p in problems}
+    sem = (
+        semaphore
+        if semaphore is not None
+        else asyncio.Semaphore(resolve_import_llm_concurrency(max_concurrency))
+    )
+    batches = [
+        problems[start : start + _LLM_COVERAGE_BATCH_SIZE]
+        for start in range(0, len(problems), _LLM_COVERAGE_BATCH_SIZE)
+    ]
 
-    for start in range(0, len(problems), _LLM_COVERAGE_BATCH_SIZE):
-        batch = problems[start : start + _LLM_COVERAGE_BATCH_SIZE]
+    async def _run_batch(batch: Sequence[PracticeProblem]) -> dict[uuid.UUID, dict[str, Any]]:
+        batch_problem_by_str_id = {str(p.id): p for p in batch}
         problems_payload = [
             {
                 "problem_id": str(p.id),
@@ -413,13 +426,14 @@ async def _evaluate_batch_with_llm(
         )
 
         try:
-            raw, _ = await asyncio.wait_for(
-                client.chat(_LLM_COVERAGE_PROMPT, user_msg),
-                timeout=_LLM_COVERAGE_TIMEOUT_SECONDS,
-            )
+            async with sem:
+                raw, _ = await asyncio.wait_for(
+                    client.chat(_LLM_COVERAGE_PROMPT, user_msg),
+                    timeout=_LLM_COVERAGE_TIMEOUT_SECONDS,
+                )
         except Exception as exc:
-            logger.warning("Semantic note coverage LLM call failed (%s), falling back to rules", type(exc).__name__)
-            return None
+            logger.warning("Semantic note coverage LLM call failed (%s), falling back to rules for batch", type(exc).__name__)
+            return {}
 
         parsed = parse_llm_json(raw) if isinstance(raw, str) else None
         if isinstance(parsed, dict):
@@ -428,14 +442,15 @@ async def _evaluate_batch_with_llm(
                     parsed = parsed[key]
                     break
         if not isinstance(parsed, list):
-            logger.warning("Semantic note coverage returned non-list payload, falling back to rules")
-            return None
+            logger.warning("Semantic note coverage returned non-list payload, falling back to rules for batch")
+            return {}
 
+        batch_results: dict[uuid.UUID, dict[str, Any]] = {}
         for entry in parsed:
             if not isinstance(entry, dict):
                 continue
             pid_str = str(entry.get("problem_id") or "").strip()
-            prob = problem_by_str_id.get(pid_str)
+            prob = batch_problem_by_str_id.get(pid_str)
             if prob is None:
                 continue
 
@@ -478,7 +493,7 @@ async def _evaluate_batch_with_llm(
 
             reason = str(entry.get("reason") or "").strip()[:160] or None
 
-            results[prob.id] = {
+            batch_results[prob.id] = {
                 "status": status,
                 "matched_node_ids": matched_ids[:10],
                 "matched_node_titles": matched_titles[:10],
@@ -488,7 +503,21 @@ async def _evaluate_batch_with_llm(
                 "user_confirmed_at": None,
                 "note": reason,
             }
+        return batch_results
 
+    tasks = [asyncio.create_task(_run_batch(batch)) for batch in batches]
+    try:
+        batch_maps = await asyncio.gather(*tasks)
+    except BaseException:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+    results: dict[uuid.UUID, dict[str, Any]] = {}
+    for bmap in batch_maps:
+        results.update(bmap)
     return results
 
 
@@ -498,18 +527,23 @@ async def evaluate_problems_note_coverage(
     *,
     use_llm: bool = True,
     checked_at: str | None = None,
+    max_concurrency: int | None = None,
+    semaphore: asyncio.Semaphore | None = None,
 ) -> dict[uuid.UUID, dict[str, Any]]:
-    """批量评估一组题目相对课程知识节点的覆盖情况（默认 LLM 语义优先，离线平滑兜底）。"""
+    """批量评估一组题目相对课程知识节点的覆盖情况（空正文目录短路零 LLM，有正文时并发 LLM 语义优先）。"""
     timestamp = checked_at or _utcnow_iso()
     if not problems:
         return {}
 
+    has_note_body = any(bool((node.content or "").strip()) for node in knowledge_nodes)
     llm_results: dict[uuid.UUID, dict[str, Any]] | None = None
-    if use_llm and knowledge_nodes:
+    if use_llm and knowledge_nodes and has_note_body:
         llm_results = await _evaluate_batch_with_llm(
             problems,
             knowledge_nodes,
             checked_at=timestamp,
+            max_concurrency=max_concurrency,
+            semaphore=semaphore,
         )
 
     final: dict[uuid.UUID, dict[str, Any]] = {}

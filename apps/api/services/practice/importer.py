@@ -17,6 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -1152,7 +1153,7 @@ def _format_dedupe_block(
     return "\n".join(lines)
 
 
-async def _llm_adjudicate_duplicate(
+async def _llm_adjudicate_duplicate_with_status(
     *,
     item_question_type: str | None,
     item_question: str | None,
@@ -1161,28 +1162,21 @@ async def _llm_adjudicate_duplicate(
     candidates: list[dict[str, Any]],
     semaphore: asyncio.Semaphore | None = None,
     client: Any | None = None,
-) -> int | None:
-    """Let an LLM decide whether an unmatched item is one of the near candidates.
-
-    ``candidates`` is a short list (already the most-similar ones) of dicts with
-    ``question_type`` / ``question`` / ``options`` / ``correct_answer``.
-    Returns the 0-based index of the candidate judged to be the same question,
-    or None when the LLM says "different", cannot be reached, or answers
-    anything unexpected (fail open towards importing the item as new).
-    """
+) -> tuple[int | None, bool]:
+    """带状态返回的灰区去重 LLM 裁决：严格区分「明确判定不重复 (None, True)」与「调用失败/不可用 fail-open (None, False)」。"""
     if not candidates:
-        return None
+        return None, True
     if client is None:
         try:
             client = get_llm_client("fast")
         except Exception:
             logger.warning("LLM dedupe adjudication unavailable (no client)")
-            return None
+            return None, False
     if (
         getattr(client, "provider_name", None) == "mock"
         or client.__class__.__name__.startswith("Mock")
     ):
-        return None
+        return None, False
 
     from libs.text_utils import parse_llm_json
 
@@ -1222,21 +1216,51 @@ async def _llm_adjudicate_duplicate(
             )
     except Exception as exc:  # noqa: BLE001 - any failure means "cannot adjudicate"
         logger.warning("LLM dedupe adjudication call failed: %s", type(exc).__name__)
-        return None
+        return None, False
 
     parsed = parse_llm_json(raw) if isinstance(raw, str) else None
     if not isinstance(parsed, dict) or not isinstance(parsed.get("duplicate"), bool):
-        return None
+        return None, False
     if not parsed["duplicate"]:
-        return None
+        return None, True
     raw_index = parsed.get("match_index")
     try:
         match_index = int(raw_index)
     except (TypeError, ValueError):
-        return None
+        return None, False
     if isinstance(raw_index, bool) or not (1 <= match_index <= len(candidates)):
-        return None
-    return match_index - 1
+        return None, False
+    return match_index - 1, True
+
+
+async def _llm_adjudicate_duplicate(
+    *,
+    item_question_type: str | None,
+    item_question: str | None,
+    item_options: Any,
+    item_correct_answer: str | None,
+    candidates: list[dict[str, Any]],
+    semaphore: asyncio.Semaphore | None = None,
+    client: Any | None = None,
+) -> int | None:
+    """Let an LLM decide whether an unmatched item is one of the near candidates.
+
+    ``candidates`` is a short list (already the most-similar ones) of dicts with
+    ``question_type`` / ``question`` / ``options`` / ``correct_answer``.
+    Returns the 0-based index of the candidate judged to be the same question,
+    or None when the LLM says "different", cannot be reached, or answers
+    anything unexpected (fail open towards importing the item as new).
+    """
+    idx, _ok = await _llm_adjudicate_duplicate_with_status(
+        item_question_type=item_question_type,
+        item_question=item_question,
+        item_options=item_options,
+        item_correct_answer=item_correct_answer,
+        candidates=candidates,
+        semaphore=semaphore,
+        client=client,
+    )
+    return idx
 
 
 _DEFAULT_LLM_ADJUDICATE_DUPLICATE = _llm_adjudicate_duplicate
@@ -1396,20 +1420,31 @@ def _detect_format(raw_text: str, requested_format: str) -> str:
 
 @dataclass(frozen=True)
 class _ExistingDedupeSnapshot:
-    """课程既有未归档题目的只读去重快照，供波次并发干跑阶段零 DB 会话共享。"""
+    """课程既有未归档题目的只读去重快照，供波次并发干跑与入库复用。"""
 
     keys: frozenset[str]
     by_key: Mapping[str, uuid.UUID]
     similarity_ids: tuple[uuid.UUID, ...]
     similarity_candidates: tuple[Any, ...]
     similarity_raw: tuple[dict[str, Any], ...]
+    content_fingerprint: str = ""
+
+
+@dataclass(frozen=True)
+class CandidateDedupeResult:
+    """预览阶段跨文件 + 对库预去重结果（保留原始元数据并附带下标映射）。"""
+
+    items: list[dict[str, Any]]
+    skipped_duplicates: int
+    llm_adjudicated: bool
+    old_to_new_index: dict[int, int]
 
 
 async def load_existing_dedupe_snapshot(
     db: AsyncSession,
     course_id: uuid.UUID,
 ) -> _ExistingDedupeSnapshot:
-    """在单次短只读查询中加载课程既有题目去重快照，供多 span 并发干跑复用。"""
+    """在单次短只读查询中加载课程既有题目去重快照与内容指纹，供多 span 干跑与 apply 复用。"""
     from services.practice.question_similarity import DedupeCandidate
 
     existing_rows = (
@@ -1433,7 +1468,22 @@ async def load_existing_dedupe_snapshot(
     sim_ids: list[uuid.UUID] = []
     sim_cands: list[Any] = []
     sim_raw: list[dict[str, Any]] = []
+    fp_rows: list[tuple[str, str, str, str, str]] = []
     for pid, q_type, q_text, q_options, q_answer in existing_rows:
+        opts_canon = (
+            json.dumps(q_options, sort_keys=True, ensure_ascii=False)
+            if q_options is not None
+            else ""
+        )
+        fp_rows.append(
+            (
+                str(pid),
+                str(q_type or ""),
+                str(q_text or ""),
+                opts_canon,
+                str(q_answer or ""),
+            )
+        )
         if not q_text:
             continue
         k = _build_safe_dedupe_key(q_text)
@@ -1458,12 +1508,385 @@ async def load_existing_dedupe_snapshot(
             }
         )
 
+    fp_rows.sort(key=lambda r: r[0])
+    digest = hashlib.sha256()
+    for row_tuple in fp_rows:
+        digest.update(json.dumps(row_tuple, ensure_ascii=False).encode("utf-8"))
+        digest.update(b"\n")
+
     return _ExistingDedupeSnapshot(
         keys=frozenset(keys),
         by_key=MappingProxyType(by_key),
         similarity_ids=tuple(sim_ids),
         similarity_candidates=tuple(sim_cands),
         similarity_raw=tuple(sim_raw),
+        content_fingerprint=digest.hexdigest(),
+    )
+
+
+def _merge_complementary_problem_fields(
+    target: dict[str, Any],
+    duplicate: dict[str, Any],
+) -> None:
+    """将后到重复题携带的互补元数据非破坏性地补齐到保留项（绝不覆写 target 已有非空字段）。"""
+    for field_name in ("chapter_hint", "sub_group", "section_type"):
+        if not str(target.get(field_name) or "").strip():
+            dup_val = duplicate.get(field_name)
+            if dup_val is not None and str(dup_val).strip():
+                target[field_name] = dup_val
+
+    target_qno = str(target.get("question_no") or "").strip()
+    dup_qno = str(duplicate.get("question_no") or "").strip()
+    if (not target_qno or bool(target.get("_question_no_inferred"))) and dup_qno and not bool(
+        duplicate.get("_question_no_inferred")
+    ):
+        target["question_no"] = dup_qno
+        target.pop("_question_no_inferred", None)
+
+    target_opts = normalize_question_options(target.get("options"))
+    if not target_opts:
+        dup_opts = normalize_question_options(duplicate.get("options"))
+        if dup_opts:
+            target["options"] = dup_opts
+            target_opts = dup_opts
+
+    target_ans = str(target.get("correct_answer") or "").strip()
+    dup_ans = str(duplicate.get("correct_answer") or "").strip()
+    if not target_ans and dup_ans:
+        target_qtype = _canonical_question_type(
+            target.get("question_type"),
+            options=target_opts,
+            answer=None,
+            question=str(target.get("question") or ""),
+        )
+        can_copy_answer = True
+        if target_qtype == "mc" and target_opts:
+            norm_mc = normalize_mc_answer(dup_ans, target_opts)
+            can_copy_answer = norm_mc is not None and norm_mc in target_opts
+        elif target_qtype == "select_all" and target_opts:
+            can_copy_answer = bool(normalize_select_all_answer(dup_ans, target_opts, min_labels=1))
+        if can_copy_answer:
+            target["correct_answer"] = dup_ans
+            if not target.get("_qa_match_strategy") and duplicate.get("_qa_match_strategy"):
+                target["_qa_match_strategy"] = duplicate["_qa_match_strategy"]
+
+    if not str(target.get("explanation") or "").strip():
+        dup_exp = str(duplicate.get("explanation") or "").strip()
+        if dup_exp:
+            target["explanation"] = dup_exp
+
+    target_kps = target.get("knowledge_points")
+    dup_kps = duplicate.get("knowledge_points")
+    if (not isinstance(target_kps, list) or not target_kps) and isinstance(dup_kps, list) and dup_kps:
+        target["knowledge_points"] = list(dup_kps)
+
+
+async def deduplicate_candidate_problems(
+    items: list[dict[str, Any]],
+    *,
+    existing_snapshot: _ExistingDedupeSnapshot | None = None,
+    skip_llm_dedupe: bool = False,
+    llm_concurrency: int | None = None,
+    llm_semaphore: asyncio.Semaphore | None = None,
+) -> CandidateDedupeResult:
+    """对多文件汇总后的候选题目字典执行跨文件 + 对库预去重，保留全部元数据并做互补字段合并。"""
+    if not items:
+        return CandidateDedupeResult(
+            items=[],
+            skipped_duplicates=0,
+            llm_adjudicated=not skip_llm_dedupe,
+            old_to_new_index={},
+        )
+
+    from services.practice.question_similarity import (
+        DedupeCandidate,
+        LLM_ADJUDICATION_FLOOR,
+        LLM_ADJUDICATION_TOP_K,
+        find_similar_index,
+        top_similar_candidates,
+    )
+
+    existing_keys: frozenset[str] = existing_snapshot.keys if existing_snapshot is not None else frozenset()
+    existing_similarity_candidates: list[Any] = (
+        list(existing_snapshot.similarity_candidates) if existing_snapshot is not None else []
+    )
+    existing_similarity_raw: list[dict[str, Any]] = (
+        list(existing_snapshot.similarity_raw) if existing_snapshot is not None else []
+    )
+
+    # Step 1：确定性精确键 + 高相似度预筛（空题干防护 + 题型/选项非破坏性视图归一）
+    survivors: list[dict[str, Any]] = []
+    survivor_views: list[dict[str, Any]] = []
+    survivor_cands: list[Any] = []
+    survivor_orig_indices: list[int] = []
+    aliases_by_sidx: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    seen_survivor_by_key: dict[str, int] = {}
+    skipped_duplicates = 0
+
+    for orig_idx, raw_entry in enumerate(items):
+        entry = dict(raw_entry)
+        q_text = str(entry.get("question") or "").strip()
+        dedupe_key = _build_safe_dedupe_key(q_text) if q_text else ""
+
+        if dedupe_key:
+            if dedupe_key in existing_keys:
+                skipped_duplicates += 1
+                continue
+            if dedupe_key in seen_survivor_by_key:
+                skipped_duplicates += 1
+                target_sidx = seen_survivor_by_key[dedupe_key]
+                aliases_by_sidx.setdefault(target_sidx, []).append((orig_idx, entry))
+                continue
+
+        norm_opts = normalize_question_options(entry.get("options"))
+        raw_ans = entry.get("correct_answer")
+        ans_str = str(raw_ans).strip() if raw_ans is not None and str(raw_ans).strip() else None
+        norm_qtype = _canonical_question_type(
+            entry.get("question_type"),
+            options=norm_opts,
+            answer=ans_str,
+            question=q_text,
+        )
+        candidate = DedupeCandidate.build(
+            question_type=norm_qtype,
+            question=q_text,
+            options=norm_opts,
+            correct_answer=ans_str,
+        )
+        if find_similar_index(candidate, existing_similarity_candidates) is not None:
+            skipped_duplicates += 1
+            continue
+        similar_survivor = find_similar_index(candidate, survivor_cands)
+        if similar_survivor is not None:
+            skipped_duplicates += 1
+            aliases_by_sidx.setdefault(similar_survivor, []).append((orig_idx, entry))
+            continue
+
+        s_idx = len(survivors)
+        survivors.append(entry)
+        survivor_views.append(
+            {
+                "question_type": norm_qtype,
+                "question": q_text,
+                "options": norm_opts,
+                "correct_answer": ans_str,
+            }
+        )
+        survivor_cands.append(candidate)
+        survivor_orig_indices.append(orig_idx)
+        if dedupe_key:
+            seen_survivor_by_key[dedupe_key] = s_idx
+
+    # Step 2：并发灰区预判（严格追踪每次裁决 ok 状态，任何超时/异常/坏 JSON 均置 all_llm_calls_ok=False）
+    n_existing = len(existing_similarity_candidates)
+    near_by_sidx: dict[int, list[tuple[int, float]]] = {}
+    pass2_picked: dict[int, int | None] = {}
+    dedupe_sem = (
+        llm_semaphore
+        if llm_semaphore is not None
+        else asyncio.Semaphore(resolve_import_llm_concurrency(llm_concurrency))
+    )
+    fast_client: Any | None = None
+    can_llm_adjudicate = False
+    all_llm_calls_ok = True
+    use_default_adjudicator = _llm_adjudicate_duplicate is _DEFAULT_LLM_ADJUDICATE_DUPLICATE
+
+    async def _adjudicate_checked(
+        view: dict[str, Any],
+        cand_views: list[dict[str, Any]],
+    ) -> tuple[int | None, bool]:
+        if use_default_adjudicator:
+            return await _llm_adjudicate_duplicate_with_status(
+                item_question_type=view["question_type"],
+                item_question=view["question"],
+                item_options=view["options"],
+                item_correct_answer=view["correct_answer"],
+                candidates=cand_views,
+                semaphore=dedupe_sem,
+                client=fast_client,
+            )
+        try:
+            res = await _llm_adjudicate_duplicate(
+                item_question_type=view["question_type"],
+                item_question=view["question"],
+                item_options=view["options"],
+                item_correct_answer=view["correct_answer"],
+                candidates=cand_views,
+                semaphore=dedupe_sem,
+                client=fast_client,
+            )
+            return res, True
+        except Exception:
+            return None, False
+
+    if not skip_llm_dedupe and survivors:
+        for s_idx, cand in enumerate(survivor_cands):
+            static_pool = existing_similarity_candidates + survivor_cands[:s_idx]
+            near = top_similar_candidates(
+                cand,
+                static_pool,
+                limit=LLM_ADJUDICATION_TOP_K,
+                floor=LLM_ADJUDICATION_FLOOR,
+            )
+            if near:
+                near_by_sidx[s_idx] = near
+
+        if near_by_sidx:
+            if use_default_adjudicator:
+                try:
+                    cand_client = get_llm_client("fast")
+                    if not (
+                        getattr(cand_client, "provider_name", None) == "mock"
+                        or cand_client.__class__.__name__.startswith("Mock")
+                    ):
+                        fast_client = cand_client
+                        can_llm_adjudicate = True
+                except Exception:
+                    logger.warning("LLM preview dedupe adjudication unavailable (no client)")
+            else:
+                can_llm_adjudicate = True
+
+        if can_llm_adjudicate and near_by_sidx:
+            async def _adjudicate_one(
+                target_sidx: int,
+                near_list: list[tuple[int, float]],
+            ) -> tuple[int, int | None, bool]:
+                cand_views = [
+                    existing_similarity_raw[pool_index]
+                    if pool_index < n_existing
+                    else survivor_views[pool_index - n_existing]
+                    for pool_index, _score in near_list
+                ]
+                res_idx, ok = await _adjudicate_checked(survivor_views[target_sidx], cand_views)
+                return target_sidx, res_idx, ok
+
+            adjudicate_tasks = [
+                asyncio.create_task(_adjudicate_one(s_idx, near_list))
+                for s_idx, near_list in near_by_sidx.items()
+            ]
+            try:
+                outcomes = await asyncio.gather(*adjudicate_tasks)
+            except BaseException:
+                for t in adjudicate_tasks:
+                    if not t.done():
+                        t.cancel()
+                await asyncio.gather(*adjudicate_tasks, return_exceptions=True)
+                raise
+            for target_sidx, res_idx, ok in outcomes:
+                pass2_picked[target_sidx] = res_idx
+                if not ok:
+                    all_llm_calls_ok = False
+
+    # Step 3：严格按序决议 + 规范身份比对复核 + 互补字段合并 + 下标映射
+    accepted: list[dict[str, Any]] = []
+    accepted_views: list[dict[str, Any]] = []
+    accepted_cands: list[Any] = []
+    accepted_by_sidx: dict[int, int] = {}
+    old_to_new_index: dict[int, int] = {}
+
+    for s_idx, entry in enumerate(survivors):
+        cand = survivor_cands[s_idx]
+        near = near_by_sidx.get(s_idx)
+        resolved_pool_index: int | None = None
+        from_fresh = False
+
+        if near and can_llm_adjudicate:
+            picked = pass2_picked.get(s_idx)
+            has_discarded_in_near = any(
+                pool_index >= n_existing and (pool_index - n_existing) not in accepted_by_sidx
+                for pool_index, _score in near
+            )
+            if has_discarded_in_near:
+                pass2_surviving_canon: list[tuple[str, int]] = []
+                for pool_index, _score in near:
+                    if pool_index < n_existing:
+                        pass2_surviving_canon.append(("existing", pool_index))
+                    else:
+                        prev_sidx = pool_index - n_existing
+                        if prev_sidx in accepted_by_sidx:
+                            pass2_surviving_canon.append(("accepted", accepted_by_sidx[prev_sidx]))
+
+                live_pool = existing_similarity_candidates + accepted_cands
+                fresh_near = top_similar_candidates(
+                    cand,
+                    live_pool,
+                    limit=LLM_ADJUDICATION_TOP_K,
+                    floor=LLM_ADJUDICATION_FLOOR,
+                )
+                fresh_canon: list[tuple[str, int]] = [
+                    ("existing", pool_index)
+                    if pool_index < n_existing
+                    else ("accepted", pool_index - n_existing)
+                    for pool_index, _score in fresh_near
+                ]
+
+                picked_discarded = False
+                if picked is not None and 0 <= picked < len(near):
+                    orig_pool_index = near[picked][0]
+                    if (
+                        orig_pool_index >= n_existing
+                        and (orig_pool_index - n_existing) not in accepted_by_sidx
+                    ):
+                        picked_discarded = True
+
+                if picked_discarded or fresh_canon != pass2_surviving_canon:
+                    from_fresh = True
+                    if fresh_near:
+                        fresh_views = [
+                            existing_similarity_raw[pool_index]
+                            if pool_index < n_existing
+                            else accepted_views[pool_index - n_existing]
+                            for pool_index, _score in fresh_near
+                        ]
+                        fresh_picked, fresh_ok = await _adjudicate_checked(
+                            survivor_views[s_idx],
+                            fresh_views,
+                        )
+                        if not fresh_ok:
+                            all_llm_calls_ok = False
+                        if fresh_picked is not None and 0 <= fresh_picked < len(fresh_near):
+                            resolved_pool_index = fresh_near[fresh_picked][0]
+                else:
+                    if picked is not None and 0 <= picked < len(near):
+                        resolved_pool_index = near[picked][0]
+            else:
+                if picked is not None and 0 <= picked < len(near):
+                    resolved_pool_index = near[picked][0]
+
+        if resolved_pool_index is not None:
+            skipped_duplicates += 1
+            if resolved_pool_index < n_existing:
+                # 命中 DB 已有题：当前 survivor 及其挂载别名均丢弃，不记入 old_to_new_index
+                continue
+            acc_pos = (
+                resolved_pool_index - n_existing
+                if from_fresh
+                else accepted_by_sidx[resolved_pool_index - n_existing]
+            )
+            _merge_complementary_problem_fields(accepted[acc_pos], entry)
+            old_to_new_index[survivor_orig_indices[s_idx]] = acc_pos
+            for alias_orig_idx, alias_item in aliases_by_sidx.get(s_idx, ()):
+                _merge_complementary_problem_fields(accepted[acc_pos], alias_item)
+                old_to_new_index[alias_orig_idx] = acc_pos
+        else:
+            acc_pos = len(accepted)
+            accepted.append(entry)
+            accepted_views.append(survivor_views[s_idx])
+            accepted_cands.append(cand)
+            accepted_by_sidx[s_idx] = acc_pos
+            old_to_new_index[survivor_orig_indices[s_idx]] = acc_pos
+            for alias_orig_idx, alias_item in aliases_by_sidx.get(s_idx, ()):
+                _merge_complementary_problem_fields(accepted[acc_pos], alias_item)
+                old_to_new_index[alias_orig_idx] = acc_pos
+
+    llm_adjudicated = (not skip_llm_dedupe) and (
+        (not near_by_sidx) or (can_llm_adjudicate and all_llm_calls_ok)
+    )
+    return CandidateDedupeResult(
+        items=accepted,
+        skipped_duplicates=skipped_duplicates,
+        llm_adjudicated=llm_adjudicated,
+        old_to_new_index=old_to_new_index,
     )
 
 
@@ -2271,6 +2694,8 @@ async def import_practice_problems(
             knowledge_nodes,
             use_llm=True,
             checked_at=now_iso,
+            max_concurrency=llm_concurrency,
+            semaphore=llm_semaphore,
         )
         for problem in created_problems:
             cov = coverage_map[problem.id]
@@ -2299,7 +2724,13 @@ async def import_practice_problems(
             for p in created_problems
             if p.id in auto_assign_problem_ids
         ]
-        matched_map = await match_items_to_chapters(assignable, knowledge_nodes, use_llm=True)
+        matched_map = await match_items_to_chapters(
+            assignable,
+            knowledge_nodes,
+            use_llm=True,
+            max_concurrency=llm_concurrency,
+            semaphore=llm_semaphore,
+        )
         for problem in created_problems:
             if problem.id in auto_assign_problem_ids:
                 problem.content_node_id = matched_map.get(str(problem.id))
