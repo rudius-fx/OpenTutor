@@ -32,8 +32,9 @@ REVISION_HISTORY = (
     "sqlite_20261217_01",
     "sqlite_20261217_02",
     "sqlite_20261219_01",
+    "sqlite_20261222_01",
 )
-REVISION = "sqlite_20261222_01"
+REVISION = "sqlite_20261222_02"
 KNOWN_REVISIONS = (*REVISION_HISTORY, REVISION)
 VERSION_TABLE = "opentutor_schema_version"
 
@@ -591,6 +592,23 @@ def _backfill_v0420_multi_user(connection) -> None:
             )
 
 
+def _backfill_v0430_byok(connection) -> None:
+    """v0.43.0 幂等数据回填：为既有管理员开启 allow_shared_ai，普通用户与访客保持关闭。"""
+    inspector = sa.inspect(connection)
+    tables = set(inspector.get_table_names())
+    if "users" not in tables:
+        return
+    cols = {c["name"] for c in inspector.get_columns("users")}
+    if {"role", "allow_shared_ai"} <= cols:
+        connection.execute(
+            sa.text(
+                "UPDATE users SET allow_shared_ai = 1 "
+                "WHERE role = 'admin' "
+                "AND LOWER(COALESCE(email, '')) != 'guest@opentutor.local'"
+            )
+        )
+
+
 def upgrade_schema(connection):
     """Upgrade inside a caller-owned write transaction with FK checks disabled."""
     missing, rebuild, indexes = schema_changes(connection)
@@ -617,6 +635,7 @@ def upgrade_schema(connection):
             index.drop(connection, checkfirst=True)
             index.create(connection)
     _backfill_v0420_multi_user(connection)
+    _backfill_v0430_byok(connection)
     if connection.exec_driver_sql("PRAGMA foreign_key_check").first() is not None:
         raise RuntimeError(
             "SQLite upgrade found orphaned references; "
