@@ -37,9 +37,9 @@ export OPENTUTOR_WEB_PORT=3003
 
 | 项 | 值 |
 |---|---|
-| 线上代码 | **`v0.43.0`**（多用户三期全部收官：个人加密 BYOK LLM/MinerU、管理员按用户共享 AI 授权、`contextvars` 全链路凭据注入与分人用量看板已上线；`main` 与线上保持同步） |
+| 线上代码 | **`v0.43.1`**（多用户三期收官 + 课程 404 空态、设置页访客首帧守卫与水合修复；`main` 与线上保持同步） |
 | 数据库 Schema | SQLite revision **`sqlite_20261222_02`**（`migration_required=false`；新增 `users.allow_shared_ai`、`user_ai_credentials` 表与 `ix_usage_events_user_created` 复合索引，部署前已手工备份至 `/root/backups/`） |
-| 判定依据 | 线上 `/api/health`：`schema=ready`、`migration_current_revisions=["sqlite_20261222_02"]`、`auth_enabled=true`、`llm_status=ready`（deepseek）、`local_beta_ready=true` |
+| 判定依据 | 线上 `/api/health`：`schema=ready`、`migration_current_revisions=["sqlite_20261222_02"]`、`deployment_mode=multi_user`、`auth_enabled=true`、`llm_status=ready`（deepseek）、`local_beta_ready=true` |
 | ⚠️ 版本号陷阱 | `/api/health` 里的 `version: 0.1.0` 是代码里的常量，**不代表发版 tag**，别拿它对版本 |
 | 进程托管 | 宝塔项目 33（Node :3003）/ 34（Python :8008），运行用户 **`www`**；重启见 §3.2 |
 | 代码目录属主 | **`dsh:dsh`**，`/home/dsh` 是 **711**，`apps/api/.env` 必须保持 **`www:www 600`**。构建前如有目录属主漂移需先 `chown -R dsh:dsh`（不可递归覆盖 `.env`） |

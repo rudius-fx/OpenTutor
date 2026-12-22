@@ -52,7 +52,9 @@ export function RuntimeStatusSection({
                 {t("settings.deployment")}:{" "}
                 {health.deployment_mode === "single_user"
                   ? t("settings.singleUser")
-                  : health.deployment_mode}
+                  : health.deployment_mode === "multi_user"
+                    ? t("settings.multiUser")
+                    : health.deployment_mode}
               </Badge>
               <Badge variant="outline">
                 {t("settings.authMode")}:{" "}
@@ -225,6 +227,8 @@ export function RuntimeStatusSection({
               ) : null}
             </div>
           </>
+        ) : healthLoading ? (
+          <div className="h-16 rounded-md bg-muted/40 animate-pulse" />
         ) : (
           <p className="text-sm text-muted-foreground">
             {t("settings.runtimeUnavailable")}
