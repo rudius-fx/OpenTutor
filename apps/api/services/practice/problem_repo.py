@@ -7,6 +7,7 @@
 import re
 import uuid
 from collections.abc import Sequence
+from typing import Any
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +32,7 @@ from services.practice.source_policy import (
     is_daily_eligible_priority,
     normalize_source_label,
     problem_coverage_status,
+    register_course_source_label,
 )
 
 
@@ -176,6 +178,93 @@ async def batch_archive_problems(
         problem.is_archived = True
         archived_ids.append(str(problem.id))
     return archived_ids
+
+
+async def batch_update_problems(
+    db: AsyncSession,
+    *,
+    course: Course,
+    problem_ids: Sequence[uuid.UUID],
+    fields_set: set[str],
+    content_node_id: uuid.UUID | None = None,
+    source_priority: str | None = None,
+    source_label: str | None = None,
+) -> dict[str, Any]:
+    """批量更新课程内活跃练习题的章节归属、来源优先级与出处标签（不提交事务）。"""
+    raw_ids = list(problem_ids)
+    if not raw_ids or len(raw_ids) > 200:
+        raise ValidationError("problem_ids must contain between 1 and 200 items.")
+    unique_ids = list(dict.fromkeys(raw_ids))
+
+    updatable_fields = fields_set & {"content_node_id", "source_priority", "source_label"}
+    if not updatable_fields:
+        raise ValidationError(
+            "At least one of content_node_id, source_priority, or source_label must be provided."
+        )
+
+    if "source_priority" in fields_set and source_priority not in VALID_SOURCE_PRIORITIES:
+        raise ValidationError(f"Invalid source_priority '{source_priority}'.")
+
+    if "content_node_id" in fields_set and content_node_id is not None:
+        node_result = await db.execute(
+            select(CourseContentTree.id).where(
+                CourseContentTree.id == content_node_id,
+                CourseContentTree.course_id == course.id,
+                CourseContentTree.retired_at.is_(None),
+            )
+        )
+        if node_result.scalar_one_or_none() is None:
+            raise ValidationError("Target content_node_id does not belong to this course.")
+
+    cleaned_label = normalize_source_label(source_label) if "source_label" in fields_set else None
+
+    result = await db.execute(
+        select(PracticeProblem).where(
+            PracticeProblem.course_id == course.id,
+            PracticeProblem.id.in_(unique_ids),
+            PracticeProblem.is_archived.is_(False),
+            PracticeProblem.is_diagnostic.is_(False),
+        )
+    )
+    by_id = {problem.id: problem for problem in result.scalars().all()}
+
+    updated_ids: list[str] = []
+    for pid in unique_ids:
+        problem = by_id.get(pid)
+        if problem is None:
+            continue
+
+        meta = dict(problem.problem_metadata or {})
+        if "content_node_id" in fields_set:
+            if content_node_id is None:
+                problem.content_node_id = None
+                meta["chapter_assignment_source"] = "auto"
+            else:
+                problem.content_node_id = content_node_id
+                meta["chapter_assignment_source"] = "manual"
+
+        if "source_priority" in fields_set:
+            meta["source_priority"] = source_priority
+
+        if "source_label" in fields_set:
+            if cleaned_label:
+                meta["source_label"] = cleaned_label
+            else:
+                meta.pop("source_label", None)
+
+        problem.problem_metadata = meta
+        if getattr(problem, "source_owner", None) == "ai":
+            problem.source_owner = "ai+user_edited"
+        updated_ids.append(str(pid))
+
+    if "source_label" in fields_set and cleaned_label and updated_ids:
+        register_course_source_label(course, cleaned_label)
+
+    return {
+        "updated_count": len(updated_ids),
+        "updated_ids": updated_ids,
+        "skipped_count": len(unique_ids) - len(updated_ids),
+    }
 
 
 async def update_problem_fields(
