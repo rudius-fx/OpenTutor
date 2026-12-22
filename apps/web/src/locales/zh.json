@@ -2116,6 +2116,7 @@
   "importCenter.summarySources": "{count} 个文件",
   "importCenter.summaryChapters": "章节：{matched} 复用 / {created} 新建",
   "importCenter.summaryProblems": "题目：{count} 道",
+  "importCenter.summaryDuplicatesSkipped": "已去重：{count} 道",
   "importCenter.summaryFlashcards": "闪卡：{count} 张",
   "importCenter.chapterAlignmentTitle": "章节目录对齐预览",
   "importCenter.applyChaptersToggle": "应用章节对齐",
