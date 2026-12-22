@@ -275,7 +275,7 @@ async def test_sqlite_upgrade_from_20261222_01_backfills_allow_shared_ai_and_ind
         await upgrade_sqlite(engine)
         async with engine.connect() as sa_conn:
             rev = await sa_conn.run_sync(current_revision)
-            assert rev == REVISION == "sqlite_20261222_02"
+            assert rev == REVISION
     finally:
         await engine.dispose()
 
