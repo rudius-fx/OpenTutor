@@ -70,9 +70,9 @@ export function useCourseData(courseId: string) {
   const canEditCourse = isOwner;
 
   useEffect(() => {
-    if (!roleReady) return;
+    if (!roleReady || course === null) return;
     void fetchContentTree(courseId);
-  }, [courseId, fetchContentTree, roleReady]);
+  }, [course, courseId, fetchContentTree, roleReady]);
 
   useEffect(() => {
     if (roleReady && course !== null && canEditCourse) {

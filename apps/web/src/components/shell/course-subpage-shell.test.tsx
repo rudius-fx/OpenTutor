@@ -5,6 +5,7 @@ import { CourseSubpageShell } from "./course-subpage-shell";
 const mockFetchCourses = vi.fn();
 const mockSetActiveCourse = vi.fn();
 const mockGetHealthStatus = vi.fn();
+const mockGetCourse = vi.fn();
 
 const mockStoreState = {
   activeCourse: { id: "course-old", name: "Old Course" },
@@ -20,12 +21,17 @@ vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "course-new" }),
 }));
 
+vi.mock("@/lib/i18n-context", () => ({
+  useT: () => (key: string) => key,
+}));
+
 vi.mock("@/store/course", () => ({
   useCourseStore: () => mockStoreState,
 }));
 
 vi.mock("@/lib/api", () => ({
   getHealthStatus: () => mockGetHealthStatus(),
+  getCourse: (...args: unknown[]) => mockGetCourse(...args),
 }));
 
 vi.mock("@/components/shell/workspace-header", () => ({
@@ -84,5 +90,26 @@ describe("CourseSubpageShell", () => {
     await waitFor(() => {
       expect(screen.getByTestId("ai-flag").textContent).toBe("false");
     });
+  });
+
+  it("renders not-found empty state when course lookup fails with 404", async () => {
+    const prevCourses = mockStoreState.courses;
+    mockStoreState.courses = [];
+    mockGetCourse.mockRejectedValueOnce(new Error("Course not found"));
+
+    try {
+      render(
+        <CourseSubpageShell fallbackTitle="Fallback Title">
+          {() => <div data-testid="should-not-render" />}
+        </CourseSubpageShell>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("course-not-found")).toBeInTheDocument();
+      });
+      expect(screen.queryByTestId("should-not-render")).not.toBeInTheDocument();
+    } finally {
+      mockStoreState.courses = prevCourses;
+    }
   });
 });

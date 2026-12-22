@@ -355,6 +355,7 @@
   "settings.status.mockFallbackDesc": "当前没有真实 LLM，应用正在使用本地 mock 响应运行。",
   "settings.deployment": "部署模式",
   "settings.singleUser": "单用户",
+  "settings.multiUser": "多用户",
   "settings.authMode": "认证方式",
   "settings.authLocalOwner": "本地 owner 绑定",
   "settings.authJwt": "JWT 已启用",
@@ -1886,8 +1887,8 @@
   "guest.entryExamDesc": "选择试卷开始仿真模拟考，并查看成绩单与自评分。",
   "guest.entryGraphDesc": "浏览本课概念知识图谱与原文锚点。",
   "guest.readOnlyHint": "访客只读视图",
-  "guest.settingsRestrictedTitle": "仅管理员可访问设置",
-  "guest.settingsRestrictedDesc": "访客账号无权修改系统设置，如需管理请退出访客模式并登录管理员账号。",
+  "guest.settingsRestrictedTitle": "访客无法访问设置",
+  "guest.settingsRestrictedDesc": "访客账号仅可只读浏览公开课程与参与模拟考；如需配置个人 AI 凭据或管理账号，请退出访客模式并登录正式账号。",
   "guest.coursePublicLabel": "已对访客开放",
   "guest.coursePrivateLabel": "仅自己可见",
   "guest.coursePublicTooltip": "当前对访客开放，点击关闭访客访问",
@@ -2369,5 +2370,8 @@
   "admin.usageColTokens": "Token",
   "admin.usageColSharedCost": "共享费用",
   "admin.usageColPersonalCost": "个人费用",
-  "admin.usageColTotalCost": "总费用"
+  "admin.usageColTotalCost": "总费用",
+  "course.notFoundTitle": "课程不存在或无权访问",
+  "course.notFoundDesc": "该课程可能已被删除，或仅对课程作者本人可见。",
+  "course.backToHome": "返回首页"
 }

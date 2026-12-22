@@ -49,6 +49,36 @@ function CourseSkeletonView({ courseId }: { courseId: string }) {
   );
 }
 
+function CourseNotFoundView({ courseId }: { courseId: string }) {
+  const t = useT();
+  return (
+    <div className="min-h-screen bg-background flex flex-col">
+      <WorkspaceHeader courseName={t("course.defaultTitle")} courseId={courseId} />
+      <main
+        data-testid="course-not-found"
+        className="flex-1 flex items-center justify-center p-6"
+      >
+        <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-center space-y-4">
+          <h1 className="text-lg font-semibold text-foreground">
+            {t("course.notFoundTitle")}
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            {t("course.notFoundDesc")}
+          </p>
+          <div className="pt-1">
+            <Link
+              href="/"
+              className="inline-flex items-center justify-center rounded-full bg-brand px-4 py-2 text-sm font-medium text-brand-foreground hover:opacity-90 transition-opacity"
+            >
+              {t("course.backToHome")}
+            </Link>
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+}
+
 function GuestCourseView({
   courseId,
   course,
@@ -447,6 +477,10 @@ export default function CoursePage() {
 
   if (!roleReady || (course === null && !courseResolved)) {
     return <CourseSkeletonView courseId={courseId} />;
+  }
+
+  if (course === null) {
+    return <CourseNotFoundView courseId={courseId} />;
   }
 
   if (isGuest) {

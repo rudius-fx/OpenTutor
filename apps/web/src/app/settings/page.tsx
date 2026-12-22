@@ -38,7 +38,7 @@ export default function SettingsPage() {
   const { isAdmin = false, isGuest, roleReady = true, exitGuestMode } = useAuthRole();
 
   const [health, setHealth] = useState<HealthStatus | null>(null);
-  const [healthLoading, setHealthLoading] = useState(false);
+  const [healthLoading, setHealthLoading] = useState(true);
   const [runtimeConfig, setRuntimeConfig] = useState<LlmRuntimeConfig | null>(null);
   const [runtimeLoading, setRuntimeLoading] = useState(false);
   const [savingRuntime, setSavingRuntime] = useState(false);
@@ -96,6 +96,17 @@ export default function SettingsPage() {
     if (!roleReady || isGuest || !isAdmin) return;
     void loadRuntimeConfig();
   }, [isAdmin, isGuest, roleReady, loadRuntimeConfig]);
+
+  if (!roleReady) {
+    return (
+      <div
+        data-testid="settings-loading"
+        className="flex min-h-screen items-center justify-center bg-background p-6"
+      >
+        <p className="text-sm text-muted-foreground">{t("common.loading")}</p>
+      </div>
+    );
+  }
 
   if (isGuest) {
     return (
