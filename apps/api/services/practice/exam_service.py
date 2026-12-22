@@ -181,7 +181,12 @@ async def _load_candidate_exam_problems(
     unanswered_only: bool = False,
 ) -> list[PracticeProblem]:
     """按多条件加载可用于模拟考试的正式可判题目列表。"""
-    stmt = select(PracticeProblem).where(
+    from services.practice.problem_repo import (
+        effective_content_node_expr,
+        left_join_course_binding,
+    )
+
+    stmt = left_join_course_binding(select(PracticeProblem), course_id).where(
         course_visible_problem_filter(course_id),
         PracticeProblem.is_archived.is_(False),
         PracticeProblem.is_diagnostic.is_(False),
@@ -197,7 +202,7 @@ async def _load_candidate_exam_problems(
                 allowed_nodes.update(subtree)
         if not allowed_nodes:
             return []
-        stmt = stmt.where(PracticeProblem.content_node_id.in_(allowed_nodes))
+        stmt = stmt.where(effective_content_node_expr(course_id).in_(list(allowed_nodes)))
 
     if question_types:
         qtypes = [qt.strip() for qt in question_types if qt and qt.strip()]
@@ -361,7 +366,25 @@ async def _serialize_active_exam(
         )
     ).all()
 
-    node_ids = {p.content_node_id for _, p in rows if p.content_node_id is not None}
+    from services.practice.problem_repo import (
+        effective_problem_content_node_id,
+        load_course_problem_bindings,
+    )
+
+    bindings_by_pid = (
+        await load_course_problem_bindings(db, round_obj.course_id, [p.id for _, p in rows])
+        if round_obj.course_id is not None
+        else {}
+    )
+    eff_node_by_pid = {
+        p.id: (
+            effective_problem_content_node_id(round_obj.course_id, p, bindings_by_pid.get(p.id))
+            if round_obj.course_id is not None
+            else None
+        )
+        for _, p in rows
+    }
+    node_ids = {nid for nid in eff_node_by_pid.values() if nid is not None}
     chapter_titles = (
         await _load_chapter_titles(db, round_obj.course_id, node_ids)
         if round_obj.course_id is not None
@@ -429,8 +452,8 @@ async def _serialize_active_exam(
             "source_priority": problem_source_priority(prob.source, prob.problem_metadata),
             "source_label": problem_source_label(prob.problem_metadata),
             "knowledge_points": extract_problem_concept_names(prob.knowledge_points),
-            "content_node_id": prob.content_node_id,
-            "chapter_title": chapter_titles.get(prob.content_node_id) if prob.content_node_id else None,
+            "content_node_id": eff_node_by_pid.get(prob.id),
+            "chapter_title": chapter_titles.get(eff_node_by_pid[prob.id]) if eff_node_by_pid.get(prob.id) else None,
             "section_id": sec_by_pid[prob.id][0] if prob.id in sec_by_pid else None,
             "section_title": sec_by_pid[prob.id][1] if prob.id in sec_by_pid else None,
             "max_points": sec_by_pid[prob.id][2] if prob.id in sec_by_pid else None,
@@ -994,6 +1017,17 @@ async def submit_exam_round(
         effective_course_id = None
         effective_set_id = round_obj.problem_set_id
 
+    # 批量加载各题所属 ProblemSet.owner_id，按单题归属判定 is_owner，避免课程模考外部挂载题误篡改他人题库
+    ps_ids = {prob.problem_set_id for _, prob in live_rows if prob.problem_set_id is not None}
+    ps_owner_by_id: dict[uuid.UUID, uuid.UUID] = {}
+    if ps_ids:
+        ps_owner_rows = (
+            await db.execute(
+                select(ProblemSet.id, ProblemSet.owner_id).where(ProblemSet.id.in_(list(ps_ids)))
+            )
+        ).all()
+        ps_owner_by_id = {ps_id: owner_id for ps_id, owner_id in ps_owner_rows}
+
     manual_problem_ids: list[str] = []
     for item, prob in live_rows:
         user_ans, is_correct, _, outcome = graded_by_pid.get(prob.id, ("", False, [], None))
@@ -1022,6 +1056,11 @@ async def submit_exam_round(
             db.add(pr)
             continue
 
+        problem_is_owner = (
+            ps_owner_by_id.get(prob.problem_set_id) == user_id
+            if prob.problem_set_id is not None
+            else round_is_owner
+        )
         _, effect_warnings = await apply_problem_attempt_effects(
             db,
             user_id=user_id,
@@ -1033,9 +1072,9 @@ async def submit_exam_round(
             error_detail=None,
             agent_name="exam_service",
             emit_analytics=True,
-            is_owner=round_is_owner,
+            is_owner=problem_is_owner,
             effective_course_id=effective_course_id,
-            problem_set_id=effective_set_id or prob.problem_set_id,
+            problem_set_id=prob.problem_set_id or effective_set_id,
         )
         for warning in effect_warnings:
             if warning not in all_warnings:
@@ -1247,7 +1286,7 @@ async def _build_paper_exam_snapshot(
         (
             await db.execute(
                 select(PracticeProblem).where(
-                    PracticeProblem.course_id == course_id,
+                    course_visible_problem_filter(course_id),
                     PracticeProblem.id.in_(list(dict.fromkeys(all_pids))),
                     PracticeProblem.is_archived.is_(False),
                 )

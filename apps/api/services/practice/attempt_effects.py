@@ -59,7 +59,9 @@ async def apply_problem_attempt_effects(
     # 必须在 db.add(practice_result) / db.add(wa) / update_quiz_result 之前只读判定证据模式
     # 仅课程上下文需要判定概念证据模式，独立题目集上下文直接用 "fresh"
     concept_evidence_mode = (
-        await classify_problem_evidence_mode(db, user_id=user_id, problem=problem)
+        await classify_problem_evidence_mode(
+            db, user_id=user_id, problem=problem, course_id=resolved_course_id
+        )
         if (resolved_course_id is not None and kp_list)
         else "fresh"
     )
@@ -88,14 +90,18 @@ async def apply_problem_attempt_effects(
         db.add(wa)
 
     try:
+        from services.practice.problem_repo import resolve_effective_content_node_id
         from services.progress.tracker import apply_problem_fsrs_review, update_quiz_result
 
         if resolved_course_id is not None:
+            effective_node_id = await resolve_effective_content_node_id(
+                db, resolved_course_id, problem
+            )
             await update_quiz_result(
                 db,
                 user_id,
                 resolved_course_id,
-                problem.content_node_id,
+                effective_node_id,
                 is_correct=is_correct,
                 error_category=error_category,
                 problem_id=problem.id,
@@ -123,6 +129,7 @@ async def apply_problem_attempt_effects(
                 problem=problem,
                 is_correct=is_correct,
                 evidence_mode=concept_evidence_mode,
+                course_id=resolved_course_id,
             )
         except (SQLAlchemyError, ValueError, KeyError, TypeError):
             logger.exception("Concept mastery update failed for problem %s", problem.id)

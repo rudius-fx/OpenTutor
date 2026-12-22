@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Literal
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
@@ -198,11 +198,48 @@ async def collect_concept_queue_entries(
         if node.content_node_id is not None:
             anchor_nodes_by_kn.setdefault(node.id, set()).add(node.content_node_id)
 
-    # 2. 一次性查询目标课程所有未归档题目、冷却态 ProblemSRS、未掌握 WrongAnswer
+    # 2. 一次性查询目标课程所有未归档可见题目（含已挂载题集 + 实时可读性 + 排除单题隐藏）、冷却态 ProblemSRS、未掌握 WrongAnswer
+    from models.problem_set import CourseProblemBinding, CourseProblemSet, ProblemSet
+    from services.practice.problem_repo import effective_problem_content_node_id
+
+    mount_rows = (
+        await db.execute(
+            select(CourseProblemSet.course_id, CourseProblemSet.problem_set_id)
+            .join(ProblemSet, ProblemSet.id == CourseProblemSet.problem_set_id)
+            .where(
+                CourseProblemSet.course_id.in_(course_ids),
+                ProblemSet.is_archived.is_(False),
+                or_(
+                    ProblemSet.owner_id == user_id,
+                    ProblemSet.visibility.in_(("internal_public", "guest_public")),
+                ),
+            )
+        )
+    ).all()
+    courses_by_set: dict[uuid.UUID, list[uuid.UUID]] = {}
+    mounted_set_ids: set[uuid.UUID] = set()
+    for m_cid, m_psid in mount_rows:
+        mounted_set_ids.add(m_psid)
+        courses_by_set.setdefault(m_psid, []).append(m_cid)
+
+    binding_rows = (
+        await db.execute(
+            select(CourseProblemBinding).where(CourseProblemBinding.course_id.in_(course_ids))
+        )
+    ).scalars().all()
+    binding_by_pair: dict[tuple[uuid.UUID, uuid.UUID], CourseProblemBinding] = {
+        (b.course_id, b.problem_id): b for b in binding_rows
+    }
+
+    prob_filters = [
+        and_(PracticeProblem.course_id.in_(course_ids), PracticeProblem.problem_set_id.is_(None))
+    ]
+    if mounted_set_ids:
+        prob_filters.append(PracticeProblem.problem_set_id.in_(list(mounted_set_ids)))
     problems = (
         await db.execute(
             select(PracticeProblem).where(
-                PracticeProblem.course_id.in_(course_ids),
+                or_(*prob_filters),
                 PracticeProblem.is_archived.is_(False),
             )
         )
@@ -233,7 +270,7 @@ async def collect_concept_queue_entries(
         ).scalars().all()
         unmastered_wa_pids = set(wa_rows)
 
-    # 3. 建立 (course_id, canonical_concept) -> eligible problems 与 (course_id, content_node_id) 兜底映射
+    # 3. 建立 (course_id, canonical_concept) -> eligible problems 与 (course_id, effective_content_node_id) 兜底映射
     known_canonicals_by_course: dict[uuid.UUID, set[str]] = {}
     for node in nodes:
         canon = node.canonical_name or canonicalize_concept_name(node.name)
@@ -257,19 +294,30 @@ async def collect_concept_queue_entries(
             selection.out_of_scope_excluded += 1
             continue
 
+        target_cids: list[uuid.UUID] = []
+        if p.problem_set_id is not None and p.problem_set_id in courses_by_set:
+            target_cids = list(courses_by_set[p.problem_set_id])
+        elif p.course_id is not None and p.course_id in course_by_id:
+            target_cids = [p.course_id]
+
         kps = extract_problem_concept_names(p.knowledge_points)
-        matched_any_concept = False
-        course_canons = known_canonicals_by_course.get(p.course_id, set())
-        for kp in kps:
-            canon = canonicalize_concept_name(kp)
-            if canon:
-                problems_by_canon.setdefault((p.course_id, canon), []).append(p)
-                if canon in course_canons:
-                    matched_any_concept = True
-        if not kps and p.content_node_id is not None:
-            problems_by_cnode.setdefault((p.course_id, p.content_node_id), []).append(p)
-        if not matched_any_concept and (not kps or p.content_node_id is None):
-            selection.problems_without_concept += 1
+        for cid in target_cids:
+            binding = binding_by_pair.get((cid, p.id))
+            if binding is not None and binding.is_hidden:
+                continue
+            eff_nid = effective_problem_content_node_id(cid, p, binding)
+            matched_any_concept = False
+            course_canons = known_canonicals_by_course.get(cid, set())
+            for kp in kps:
+                canon = canonicalize_concept_name(kp)
+                if canon:
+                    problems_by_canon.setdefault((cid, canon), []).append(p)
+                    if canon in course_canons:
+                        matched_any_concept = True
+            if not kps and eff_nid is not None:
+                problems_by_cnode.setdefault((cid, eff_nid), []).append(p)
+            if not matched_any_concept and (not kps or eff_nid is None):
+                selection.problems_without_concept += 1
 
     # 4. 筛选 due / upcoming 概念并按优先级排序
     due_or_upcoming: list[tuple[ConceptMastery, KnowledgeNode, Course, date, Literal["due", "upcoming"], bool, int]] = []

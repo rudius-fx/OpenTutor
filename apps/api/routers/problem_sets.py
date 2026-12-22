@@ -23,6 +23,7 @@ from schemas.problem_set import (
     ProblemSetCreateRequest,
     ProblemSetDetailResponse,
     ProblemSetExamStartRequest,
+    ProblemSetForkRequest,
     ProblemSetListResponse,
     ProblemSetPracticeRequest,
     ProblemSetPreferenceRequest,
@@ -156,6 +157,28 @@ async def remove_problem_set(
     await delete_problem_set(db, problem_set_id=set_id, user=user)
     await db.commit()
     return {"status": "archived", "id": str(set_id)}
+
+
+@router.post("/{set_id}/fork")
+async def post_fork_problem_set(
+    set_id: uuid.UUID,
+    body: ProblemSetForkRequest | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    from services.problem_sets.mounting import fork_problem_set
+
+    payload = body or ProblemSetForkRequest()
+    result = await fork_problem_set(
+        db,
+        source_problem_set_id=set_id,
+        user=user,
+        title=payload.title,
+        mount_course_id=payload.mount_course_id,
+        replace_mount=payload.replace_mount,
+    )
+    await db.commit()
+    return result
 
 
 @router.post("/{set_id}/sections", response_model=ProblemSetSectionResponse)

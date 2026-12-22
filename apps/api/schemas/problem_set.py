@@ -178,3 +178,32 @@ class ProblemSetExamStartRequest(BaseModel):
 
 class WrongAnswerMasterRequest(BaseModel):
     mastered: bool = True
+
+
+class CourseProblemSetMountRequest(BaseModel):
+    problem_set_id: uuid.UUID
+
+
+class CourseProblemSetReorderRequest(BaseModel):
+    problem_set_ids: list[uuid.UUID] = Field(..., min_length=1, max_length=200)
+
+
+class ProblemSetForkRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    mount_course_id: uuid.UUID | None = None
+    replace_mount: bool = False
+
+
+class CourseProblemSetForkRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    replace_mount: bool = True
+
+
+class SectionChapterMappingItem(BaseModel):
+    section_id: uuid.UUID
+    content_node_id: uuid.UUID | None = None
+
+
+class CourseSectionMappingRequest(BaseModel):
+    mappings: list[SectionChapterMappingItem] = Field(..., min_length=1, max_length=500)
+    overwrite_existing: bool = True

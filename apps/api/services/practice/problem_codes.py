@@ -183,14 +183,16 @@ async def resolve_problem_by_code(
             continue
         scope_name = (course.name if course is not None else None) or (ps.title if ps is not None else "Problem Set")
         if user is not None:
-            if (ps is not None and can_read_problem_set(ps, user)) or (
-                course is not None and can_read_course(course, user)
-            ):
+            if ps is not None:
+                if can_read_problem_set(ps, user):
+                    return problem, scope_name
+            elif course is not None and can_read_course(course, user):
                 return problem, scope_name
         elif user_id is not None:
-            if (ps is not None and ps.owner_id == user_id) or (
-                course is not None and course.user_id == user_id
-            ):
+            if ps is not None:
+                if not ps.is_archived and ps.owner_id == user_id:
+                    return problem, scope_name
+            elif course is not None and course.user_id == user_id:
                 return problem, scope_name
     raise NotFoundError(resource="problem_code", resource_id=normalized)
 

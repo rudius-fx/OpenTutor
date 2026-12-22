@@ -606,17 +606,32 @@ async def reconcile_course_chapters(
     all_existing_node_id_strs = {str(node.id) for node in all_nodes}
     knowledge_nodes = [node for node in all_nodes if _is_valid_knowledge_node(node)]
 
-    problems_stmt = select(PracticeProblem).where(
-        PracticeProblem.course_id == course_id,
-        PracticeProblem.is_archived.is_(False),
-        PracticeProblem.is_diagnostic.is_(False),
+    from models.problem_set import ProblemSet
+    from services.practice.problem_repo import (
+        course_visible_problem_filter,
+        effective_problem_content_node_id,
+        load_course_problem_bindings,
+        set_course_problem_chapter,
+    )
+
+    problems_stmt = (
+        select(PracticeProblem, ProblemSet)
+        .outerjoin(ProblemSet, PracticeProblem.problem_set_id == ProblemSet.id)
+        .where(
+            course_visible_problem_filter(course_id),
+            PracticeProblem.is_archived.is_(False),
+            PracticeProblem.is_diagnostic.is_(False),
+        )
     )
     if target_problem_ids is not None:
         problems_stmt = problems_stmt.where(PracticeProblem.id.in_(target_problem_ids))
     problems_result = await db.execute(
         problems_stmt.order_by(PracticeProblem.order_index, PracticeProblem.created_at)
     )
-    problems = list(problems_result.scalars().all())
+    problem_pairs = list(problems_result.all())
+    problems = [p for p, _ps in problem_pairs]
+    ps_by_pid = {p.id: ps for p, ps in problem_pairs}
+    bindings_by_pid = await load_course_problem_bindings(db, course_id, [p.id for p in problems])
 
     flashcard_batches = (
         []
@@ -633,8 +648,9 @@ async def reconcile_course_chapters(
     for problem in problems:
         meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
         assign_source = meta.get("chapter_assignment_source")
-        has_valid = problem.content_node_id is not None and problem.content_node_id in all_existing_node_ids
-        is_stale = problem.content_node_id is not None and problem.content_node_id not in all_existing_node_ids
+        eff_nid = effective_problem_content_node_id(course_id, problem, bindings_by_pid.get(problem.id))
+        has_valid = eff_nid is not None and eff_nid in all_existing_node_ids
+        is_stale = eff_nid is not None and eff_nid not in all_existing_node_ids
 
         if has_valid:
             if mode == "unassigned_only" or (assign_source == "manual" and not override_manual):
@@ -720,16 +736,26 @@ async def reconcile_course_chapters(
         else {}
     )
 
-    # 阶段 3：短事务回写
+    # 阶段 3：短事务回写（外部挂载题只写 CourseProblemBinding，不篡改原作者题目）
     problems_assigned = 0
     problems_still_unassigned = 0
     for problem, is_stale, was_valid in problem_candidates:
+        ps = ps_by_pid.get(problem.id)
+        can_edit_prob = (
+            (ps.owner_id == user_id and not ps.is_archived)
+            if ps is not None
+            else (problem.course_id == course_id)
+        )
         new_node_id = matched_map.get(f"p:{problem.id}")
         if new_node_id is not None:
-            problem.content_node_id = new_node_id
-            new_meta = dict(problem.problem_metadata or {})
-            new_meta["chapter_assignment_source"] = "auto"
-            problem.problem_metadata = new_meta
+            await set_course_problem_chapter(
+                db,
+                course_id=course_id,
+                problem=problem,
+                content_node_id=new_node_id,
+                user_can_edit_problem=can_edit_prob,
+                assignment_source="auto",
+            )
             problems_assigned += 1
         else:
             if target_problem_ids is not None and was_valid and not is_stale:
@@ -737,10 +763,14 @@ async def reconcile_course_chapters(
                 problems_unchanged += 1
             else:
                 if is_stale or was_valid:
-                    problem.content_node_id = None
-                    new_meta = dict(problem.problem_metadata or {})
-                    new_meta["chapter_assignment_source"] = "auto"
-                    problem.problem_metadata = new_meta
+                    await set_course_problem_chapter(
+                        db,
+                        course_id=course_id,
+                        problem=problem,
+                        content_node_id=None,
+                        user_can_edit_problem=can_edit_prob,
+                        assignment_source="auto",
+                    )
                 problems_still_unassigned += 1
 
     cards_by_batch: dict[uuid.UUID, list[tuple[Any, int, dict[str, Any], bool, bool]]] = {}

@@ -15,7 +15,14 @@ from services.auth.dependency import get_current_user
 from services.auth.guest import is_guest_user
 from services.course_access import get_course_for_read_or_404, get_course_or_404
 from services.knowledge.problem_concept_aligner import align_course_problems_to_concepts
-from services.practice.problem_repo import batch_update_problems
+from services.practice.problem_repo import (
+    batch_update_problems,
+    course_visible_problem_filter,
+    set_course_problem_chapter,
+    set_course_problems_hidden,
+    upsert_course_problem_binding,
+)
+from services.problem_sets.access import can_edit_problem_set
 from services.practice.question_bank import (
     build_question_bank_practice_set,
     create_course_source_label,
@@ -36,8 +43,20 @@ class CreateSourceLabelRequest(BaseModel):
 class BatchUpdateBankProblemsRequest(BaseModel):
     problem_ids: list[uuid.UUID] = Field(..., min_length=1, max_length=200)
     content_node_id: uuid.UUID | None = None
+    clear_content_node: bool = False
     source_priority: SourcePriority | None = None
     source_label: str | None = Field(default=None, max_length=80)
+
+
+class CourseProblemsVisibilityRequest(BaseModel):
+    problem_ids: list[uuid.UUID] = Field(..., min_length=1, max_length=200)
+    is_hidden: bool
+
+
+class CourseProblemBindingUpdateRequest(BaseModel):
+    content_node_id: uuid.UUID | None = None
+    clear_content_node: bool = False
+    is_hidden: bool | None = None
 
 
 class PullForConceptRequest(BaseModel):
@@ -49,6 +68,7 @@ class PullForConceptRequest(BaseModel):
 
 
 class BankPracticeSetRequest(BaseModel):
+    problem_set_id: uuid.UUID | None = None
     content_node_ids: list[uuid.UUID] | None = Field(default=None, max_length=200)
     include_descendants: bool = True
     concepts: list[str] | None = Field(default=None, max_length=200)
@@ -119,6 +139,9 @@ async def question_bank_summary(
 )
 async def question_bank_list(
     course_id: uuid.UUID,
+    problem_set_id: uuid.UUID | None = Query(default=None),
+    include_hidden: bool = Query(default=False),
+    hidden_only: bool = Query(default=False),
     content_node_id: uuid.UUID | None = Query(default=None),
     include_descendants: bool = Query(default=True),
     unassigned_chapter_only: bool = Query(default=False),
@@ -146,6 +169,9 @@ async def question_bank_list(
         db,
         user_id=user.id,
         course_id=course_id,
+        problem_set_id=problem_set_id,
+        include_hidden=include_hidden or hidden_only,
+        hidden_only=hidden_only,
         content_node_id=content_node_id,
         include_descendants=include_descendants,
         unassigned_chapter_only=unassigned_chapter_only,
@@ -162,6 +188,7 @@ async def question_bank_list(
         limit=limit,
         offset=offset,
         is_guest=is_guest_user(user),
+        user=user,
     )
 
 
@@ -180,14 +207,134 @@ async def question_bank_batch_update(
         db,
         course=course,
         problem_ids=body.problem_ids,
-        fields_set=body.model_fields_set,
+        fields_set=set(body.model_fields_set),
         content_node_id=body.content_node_id,
+        clear_content_node=body.clear_content_node,
         source_priority=body.source_priority,
         source_label=body.source_label,
+        user=user,
     )
     if outcome["updated_count"] > 0:
         await db.commit()
     return outcome
+
+
+@router.post(
+    "/{course_id}/visibility",
+    summary="Hide or unhide problems in the current course",
+)
+async def question_bank_set_visibility(
+    course_id: uuid.UUID,
+    body: CourseProblemsVisibilityRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    course = await get_course_or_404(db, course_id, user_id=user.id)
+    outcome = await set_course_problems_hidden(
+        db,
+        course_id=course.id,
+        problem_ids=body.problem_ids,
+        is_hidden=body.is_hidden,
+    )
+    if outcome["updated_count"] > 0:
+        await db.commit()
+    return outcome
+
+
+@router.patch(
+    "/{course_id}/problems/{problem_id}/binding",
+    summary="Update a single problem's chapter binding or hidden state within a course",
+)
+async def question_bank_update_problem_binding(
+    course_id: uuid.UUID,
+    problem_id: uuid.UUID,
+    body: CourseProblemBindingUpdateRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from sqlalchemy import select
+    from libs.exceptions import NotFoundError, ValidationError
+    from models.content import CourseContentTree
+    from models.practice import PracticeProblem
+    from models.problem_set import CourseProblemBinding, ProblemSet
+
+    course = await get_course_or_404(db, course_id, user_id=user.id)
+    row = (
+        await db.execute(
+            select(PracticeProblem, ProblemSet)
+            .outerjoin(ProblemSet, PracticeProblem.problem_set_id == ProblemSet.id)
+            .where(
+                PracticeProblem.id == problem_id,
+                course_visible_problem_filter(course.id, include_hidden=True),
+                PracticeProblem.is_archived.is_(False),
+            )
+        )
+    ).first()
+    if row is None:
+        raise NotFoundError("Problem", problem_id)
+    problem, ps = row
+
+    fields = set(body.model_fields_set)
+    update_chapter = ("content_node_id" in fields) or bool(body.clear_content_node)
+    update_hidden = "is_hidden" in fields and body.is_hidden is not None
+    if not update_chapter and not update_hidden:
+        raise ValidationError("Provide content_node_id, clear_content_node, or is_hidden.")
+
+    target_node_id = None if body.clear_content_node else body.content_node_id
+    if update_chapter and target_node_id is not None:
+        node_ok = (
+            await db.execute(
+                select(CourseContentTree.id).where(
+                    CourseContentTree.id == target_node_id,
+                    CourseContentTree.course_id == course.id,
+                    CourseContentTree.retired_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if node_ok is None:
+            raise ValidationError("Target content_node_id does not belong to this course.")
+
+    if update_chapter:
+        can_edit = (
+            can_edit_problem_set(ps, user)
+            if ps is not None
+            else (problem.course_id == course.id)
+        )
+        await set_course_problem_chapter(
+            db,
+            course_id=course.id,
+            problem=problem,
+            content_node_id=target_node_id,
+            user_can_edit_problem=can_edit,
+        )
+
+    if update_hidden:
+        await upsert_course_problem_binding(
+            db,
+            course_id=course.id,
+            problem_id=problem.id,
+            set_hidden=True,
+            is_hidden=bool(body.is_hidden),
+        )
+
+    await db.commit()
+    binding = (
+        await db.execute(
+            select(CourseProblemBinding).where(
+                CourseProblemBinding.course_id == course.id,
+                CourseProblemBinding.problem_id == problem.id,
+            )
+        )
+    ).scalar_one_or_none()
+    from services.practice.problem_repo import effective_problem_content_node_id
+
+    eff_node = effective_problem_content_node_id(course.id, problem, binding)
+    return {
+        "course_id": str(course.id),
+        "problem_id": str(problem.id),
+        "content_node_id": str(eff_node) if eff_node else None,
+        "is_hidden": bool(binding.is_hidden) if binding is not None else False,
+    }
 
 
 @router.post(
@@ -245,6 +392,7 @@ async def question_bank_practice_set(
         db,
         user_id=user.id,
         course_id=course_id,
+        problem_set_id=body.problem_set_id,
         content_node_ids=body.content_node_ids,
         include_descendants=body.include_descendants,
         concepts=body.concepts,
