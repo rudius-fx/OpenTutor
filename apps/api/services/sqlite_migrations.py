@@ -34,8 +34,9 @@ REVISION_HISTORY = (
     "sqlite_20261219_01",
     "sqlite_20261222_01",
     "sqlite_20261222_02",
+    "sqlite_20261222_03",
 )
-REVISION = "sqlite_20261222_03"
+REVISION = "sqlite_20261222_04"
 KNOWN_REVISIONS = (*REVISION_HISTORY, REVISION)
 VERSION_TABLE = "opentutor_schema_version"
 
@@ -896,6 +897,111 @@ def _backfill_v0440_problem_sets(connection) -> None:
             existing_ids.add(aid)
 
 
+def _retire_public_courses_v0450(connection) -> None:
+    """v0.45.0 幂等退役公开课程：所有课程收敛为 private 并清理 metadata.guest_accessible。
+
+    必须在 `_backfill_v0440_problem_sets` 之后执行，确保历史公开课的题库已先升格为公开题目集；
+    对已有未归档默认题集的课程绝不覆写其 problem_sets.visibility / is_featured。
+    """
+    inspector = sa.inspect(connection)
+    tables = set(inspector.get_table_names())
+    if "courses" not in tables:
+        return
+
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+    # 1. 兜底检查：若某课程的 is_default=1 指向已归档的 problem_set，先撤销旧默认标记再补建未归档私有默认题集
+    if {"problem_sets", "course_problem_sets"} <= tables:
+        courses = connection.execute(
+            sa.text("SELECT id, user_id, name, description FROM courses")
+        ).fetchall()
+        for cid, uid, cname, cdesc in courses:
+            active_default = connection.execute(
+                sa.text(
+                    "SELECT cps.id FROM course_problem_sets cps "
+                    "JOIN problem_sets ps ON ps.id = cps.problem_set_id "
+                    "WHERE cps.course_id = :cid AND cps.is_default = 1 AND ps.is_archived = 0 "
+                    "LIMIT 1"
+                ),
+                {"cid": cid},
+            ).fetchone()
+            if active_default is not None:
+                continue
+            # 清除指向已归档题集的旧 is_default 标记，防止同课出现双 is_default=1
+            connection.execute(
+                sa.text(
+                    "UPDATE course_problem_sets SET is_default = 0 "
+                    "WHERE course_id = :cid AND is_default = 1"
+                ),
+                {"cid": cid},
+            )
+            new_ps_id = str(uuid.uuid4())
+            title = (str(cname).strip() if cname else "") or "Untitled Problem Set"
+            connection.execute(
+                sa.text(
+                    "INSERT INTO problem_sets ("
+                    "id, owner_id, title, description, organization_mode, visibility, "
+                    "is_featured, is_course_default, is_archived, metadata, created_at, updated_at"
+                    ") VALUES ("
+                    ":id, :uid, :title, :desc, 'flat', 'private', 0, 1, 0, :meta, :now, :now"
+                    ")"
+                ),
+                {
+                    "id": new_ps_id,
+                    "uid": uid,
+                    "title": title[:200],
+                    "desc": cdesc,
+                    "meta": json.dumps({"default_for_course_id": str(cid)}, ensure_ascii=False),
+                    "now": now_str,
+                },
+            )
+            connection.execute(
+                sa.text(
+                    "INSERT INTO course_problem_sets ("
+                    "id, course_id, problem_set_id, sort_order, is_default, created_at"
+                    ") VALUES (:id, :cid, :ps_id, 0, 1, :now)"
+                ),
+                {
+                    "id": str(uuid.uuid4()),
+                    "cid": cid,
+                    "ps_id": new_ps_id,
+                    "now": now_str,
+                },
+            )
+
+    # 2. 全部课程 visibility 收敛为 private
+    cols = {c["name"] for c in inspector.get_columns("courses")}
+    if "visibility" in cols:
+        connection.execute(
+            sa.text(
+                "UPDATE courses SET visibility = 'private' "
+                "WHERE visibility IS NULL OR visibility != 'private'"
+            )
+        )
+
+    # 3. 清理 courses.metadata 中的 guest_accessible 历史字段
+    if "metadata" in cols:
+        rows = connection.execute(
+            sa.text("SELECT id, metadata FROM courses WHERE metadata IS NOT NULL")
+        ).fetchall()
+        for cid, raw_meta in rows:
+            if not raw_meta:
+                continue
+            try:
+                parsed = json.loads(raw_meta) if isinstance(raw_meta, str) else raw_meta
+            except (TypeError, ValueError):
+                continue
+            if isinstance(parsed, dict) and "guest_accessible" in parsed:
+                parsed.pop("guest_accessible", None)
+                connection.execute(
+                    sa.text("UPDATE courses SET metadata = :meta WHERE id = :cid"),
+                    {
+                        "meta": json.dumps(parsed, ensure_ascii=False) if parsed else None,
+                        "cid": cid,
+                    },
+                )
+
+
 def upgrade_schema(connection):
     """Upgrade inside a caller-owned write transaction with FK checks disabled."""
     missing, rebuild, indexes = schema_changes(connection)
@@ -924,6 +1030,7 @@ def upgrade_schema(connection):
     _backfill_v0420_multi_user(connection)
     _backfill_v0430_byok(connection)
     _backfill_v0440_problem_sets(connection)
+    _retire_public_courses_v0450(connection)
     if connection.exec_driver_sql("PRAGMA foreign_key_check").first() is not None:
         raise RuntimeError(
             "SQLite upgrade found orphaned references; "
