@@ -2688,6 +2688,7 @@ async def import_practice_problems(
 
         created_problems.append(problem)
 
+    has_note_body = any(bool((node.content or "").strip()) for node in knowledge_nodes)
     if check_coverage and created_problems:
         coverage_map = await evaluate_problems_note_coverage(
             created_problems,
@@ -2712,27 +2713,37 @@ async def import_practice_problems(
                 coverage_summary["uncovered"] += 1
                 if problem.id in auto_assign_problem_ids:
                     problem.content_node_id = None
-    elif assignment_mode == "auto" and auto_assign_problem_ids and knowledge_nodes:
-        assignable = [
-            AssignableItem(
-                item_id=str(p.id),
-                kind="problem",
-                text=p.question or "",
-                answer=p.correct_answer,
-                knowledge_points=list(p.knowledge_points or []),
-            )
-            for p in created_problems
-            if p.id in auto_assign_problem_ids
+
+    # 当关闭覆盖核对，或课程仅有无正文的空章节目录（覆盖核对已短路跳过 LLM）时，仍对未归章题目按目录自动分章
+    need_chapter_auto_assign = (
+        assignment_mode == "auto"
+        and bool(auto_assign_problem_ids)
+        and bool(knowledge_nodes)
+        and ((not check_coverage) or (not has_note_body))
+    )
+    if need_chapter_auto_assign:
+        unassigned_for_match = [
+            p for p in created_problems if p.id in auto_assign_problem_ids and p.content_node_id is None
         ]
-        matched_map = await match_items_to_chapters(
-            assignable,
-            knowledge_nodes,
-            use_llm=True,
-            max_concurrency=llm_concurrency,
-            semaphore=llm_semaphore,
-        )
-        for problem in created_problems:
-            if problem.id in auto_assign_problem_ids:
+        if unassigned_for_match:
+            assignable = [
+                AssignableItem(
+                    item_id=str(p.id),
+                    kind="problem",
+                    text=p.question or "",
+                    answer=p.correct_answer,
+                    knowledge_points=list(p.knowledge_points or []),
+                )
+                for p in unassigned_for_match
+            ]
+            matched_map = await match_items_to_chapters(
+                assignable,
+                knowledge_nodes,
+                use_llm=True,
+                max_concurrency=llm_concurrency,
+                semaphore=llm_semaphore,
+            )
+            for problem in unassigned_for_match:
                 problem.content_node_id = matched_map.get(str(problem.id))
 
     for problem in created_problems:

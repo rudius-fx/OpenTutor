@@ -774,3 +774,86 @@ async def test_pipeline_remaps_qa_verification_flagged_samples_into_diagnostic_l
             assert "UDP 告警目标题" in diag_flagged[0]["question"]
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_import_auto_assigns_chapters_when_outline_has_no_note_bodies(tmp_path, monkeypatch):
+    """课程仅有空正文章节目录且 check_coverage=True 时：覆盖核对短路零 LLM，但仍走目录模式自动分章。"""
+    engine, factory = await _make_db_factory(tmp_path, "outline_assign.db")
+    try:
+        async with factory() as db:
+            user = User(name="u-oa", email="u-oa@example.com")
+            db.add(user)
+            await db.flush()
+            course = Course(user_id=user.id, name="net-outline")
+            db.add(course)
+            await db.flush()
+
+            n_phys = CourseContentTree(
+                id=uuid.uuid4(),
+                course_id=course.id,
+                title="三、物理层与数据通信基础",
+                content="",
+                level=0,
+                order_index=0,
+            )
+            n_trans = CourseContentTree(
+                id=uuid.uuid4(),
+                course_id=course.id,
+                title="七、传输层",
+                content="",
+                level=0,
+                order_index=1,
+            )
+            db.add_all([n_phys, n_trans])
+            await db.commit()
+
+            cov_calls = 0
+            assign_prompts: list[str] = []
+
+            class _CovGuardLLM:
+                provider_name = "deepseek"
+
+                async def chat(self, *_a, **_kw):
+                    nonlocal cov_calls
+                    cov_calls += 1
+                    return "[]", {}
+
+            class _OutlineAssignLLM:
+                provider_name = "deepseek"
+
+                async def chat(self, sys_prompt: str, user_msg: str):
+                    assign_prompts.append(sys_prompt)
+                    payload = json.loads(user_msg.split("=== Items to Assign ===\n", 1)[1])
+                    return json.dumps(
+                        [{"item_id": it["item_id"], "node_ref": "N2", "confidence": 0.92} for it in payload]
+                    ), {}
+
+            monkeypatch.setattr(note_coverage, "get_llm_client", lambda *a, **kw: _CovGuardLLM())
+            monkeypatch.setattr(chapter_assignment, "get_llm_client", lambda *a, **kw: _OutlineAssignLLM())
+
+            res = await importer.import_practice_problems(
+                db,
+                course_id=course.id,
+                items=[
+                    {
+                        "question": "TCP 三次握手建立连接时，客户端第一次发送的标志位是什么？",
+                        "question_type": "mc",
+                        "options": {"A": "SYN", "B": "ACK"},
+                        "correct_answer": "A",
+                        "difficulty_layer": 1,
+                    }
+                ],
+                input_format="items",
+                assignment_mode="auto",
+                check_coverage=True,
+                use_llm_parser=False,
+                auto_complete_solutions=False,
+            )
+            assert cov_calls == 0  # 空目录覆盖核对零 LLM
+            assert len(assign_prompts) == 1
+            assert "titles only, without full note bodies yet" in assign_prompts[0]
+            assert res.created_count == 1
+            assert res.created_problems[0].content_node_id == n_trans.id
+    finally:
+        await engine.dispose()
