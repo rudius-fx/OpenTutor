@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends
 from libs.exceptions import ExternalServiceError, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from database import get_db
 from models.user import User
 from schemas.preference import (
     LlmConnectionTestRequest,
@@ -17,10 +18,18 @@ from schemas.preference import (
     NLPreferenceRequest,
     NLPreferenceResult,
     OllamaModelEntry,
+    PersonalAiConfigResponse,
+    PersonalAiConfigUpdate,
+    PersonalAiTestRequest,
 )
 from services.auth.dependency import get_current_user
-from services.auth.roles import require_admin, require_jwt_admin
+from services.auth.roles import require_admin, require_jwt_admin, require_jwt_non_guest, require_non_guest
 from services.llm.local_config import get_llm_runtime_config, get_ollama_models, test_llm_connection
+from services.llm.user_credentials import (
+    get_personal_ai_config_payload,
+    test_personal_llm_connection,
+    update_personal_ai_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +84,69 @@ async def list_ollama_models(
     except (httpx.HTTPError, json.JSONDecodeError) as exc:
         logger.warning("Ollama request failed", exc_info=True)
         raise ExternalServiceError(service="Ollama", message=f"Ollama request failed: {exc}") from exc
+
+
+# ── Personal BYOK AI / MinerU Configuration ──
+
+
+@router.get(
+    "/personal/ai",
+    response_model=PersonalAiConfigResponse,
+    summary="Get personal AI/MinerU BYOK config",
+    description="Read the current user's masked personal LLM and MinerU configuration.",
+)
+async def get_personal_ai_config(
+    user: User = Depends(require_non_guest),
+    db: AsyncSession = Depends(get_db),
+):
+    return await get_personal_ai_config_payload(db, user)
+
+
+@router.put(
+    "/personal/ai",
+    response_model=PersonalAiConfigResponse,
+    summary="Update personal AI/MinerU BYOK config",
+    description="Encrypt and save or clear the current user's personal LLM/MinerU credentials.",
+)
+async def set_personal_ai_config(
+    body: PersonalAiConfigUpdate,
+    user: User = Depends(require_jwt_non_guest),
+    db: AsyncSession = Depends(get_db),
+):
+    return await update_personal_ai_config(db, user, body.model_dump(exclude_unset=True))
+
+
+@router.post(
+    "/personal/ai/test",
+    response_model=LlmConnectionTestResponse,
+    summary="Test personal AI connection",
+    description="Test a personal LLM API key (never falls back to global shared keys).",
+)
+async def test_personal_ai_config(
+    body: PersonalAiTestRequest,
+    user: User = Depends(require_non_guest),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await test_personal_llm_connection(
+            db,
+            user,
+            provider=body.provider,
+            model=body.model,
+            api_key=body.api_key,
+            base_url=body.base_url,
+        )
+    except ValidationError:
+        raise
+    except ValueError as exc:
+        raise ValidationError(message=str(exc)) from exc
+    except (ConnectionError, OSError, TimeoutError, httpx.HTTPError) as exc:
+        raise ExternalServiceError(service="LLM", message=str(exc)) from exc
+    except Exception as exc:
+        exc_module = getattr(type(exc), "__module__", "")
+        if "openai" in exc_module or "anthropic" in exc_module:
+            raise ExternalServiceError(service="LLM", message=str(exc)) from exc
+        raise
 
 
 # ── NL Preference Parsing ──

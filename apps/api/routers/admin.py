@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +16,7 @@ from libs.exceptions import NotFoundError, ValidationError
 from models.course import Course
 from models.invite_code import InviteCode
 from models.user import User
+from models.user_ai_credential import UserAICredential
 from services.auth.device_tokens import as_aware_utc
 from services.auth.guest import GUEST_USER_EMAIL, is_guest_user
 from services.auth.password import hash_password
@@ -28,6 +29,8 @@ from services.auth.registration import (
     set_registration_mode,
 )
 from services.auth.roles import get_user_role, require_admin, require_jwt_admin
+from services.llm.usage import get_admin_usage_by_users
+from services.llm.user_credentials import PERSONAL_CLOUD_PROVIDER_SET, invalidate_user_ai_cache
 
 router = APIRouter()
 
@@ -69,6 +72,9 @@ class AdminUserItem(BaseModel):
     name: str
     role: Literal["admin", "user"]
     is_active: bool
+    allow_shared_ai: bool = False
+    has_personal_llm: bool = False
+    has_personal_mineru: bool = False
     created_at: str | None = None
     course_count: int = 0
 
@@ -76,7 +82,23 @@ class AdminUserItem(BaseModel):
 class AdminUserUpdateRequest(BaseModel):
     role: Literal["admin", "user"] | None = None
     is_active: bool | None = None
+    allow_shared_ai: bool | None = None
     name: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+def _credential_flags(cred: UserAICredential | None) -> tuple[bool, bool]:
+    """基于密文记录判定用户是否配置了个人 LLM 与 MinerU（无需解密）。"""
+    if cred is None:
+        return False, False
+    keys = cred.encrypted_provider_keys if isinstance(cred.encrypted_provider_keys, dict) else {}
+    prov = (cred.llm_provider or "").strip().lower()
+    has_llm = (
+        prov in PERSONAL_CLOUD_PROVIDER_SET
+        and bool(keys.get(prov))
+        and (prov != "custom" or bool((cred.llm_base_url or "").strip()))
+    )
+    has_mineru = bool((cred.encrypted_mineru_token or "").strip())
+    return has_llm, has_mineru
 
 
 class AdminResetPasswordRequest(BaseModel):
@@ -179,9 +201,13 @@ async def admin_list_users(
     ).all()
     course_counts = {uid: int(cnt) for uid, cnt in counts_rows}
 
+    cred_rows = (await db.execute(select(UserAICredential))).scalars().all()
+    cred_by_user = {row.user_id: row for row in cred_rows}
+
     out: list[AdminUserItem] = []
     for u in users:
         role_val: Literal["admin", "user"] = "admin" if u.role == "admin" else "user"
+        has_llm, has_mineru = _credential_flags(cred_by_user.get(u.id))
         out.append(
             AdminUserItem(
                 id=str(u.id),
@@ -189,6 +215,9 @@ async def admin_list_users(
                 name=u.name,
                 role=role_val,
                 is_active=bool(u.is_active),
+                allow_shared_ai=(role_val == "admin") or bool(getattr(u, "allow_shared_ai", False)),
+                has_personal_llm=has_llm,
+                has_personal_mineru=has_mineru,
                 created_at=_iso_utc(u.created_at),
                 course_count=course_counts.get(u.id, 0),
             )
@@ -212,12 +241,21 @@ async def admin_update_user(
         raise ValidationError("You cannot disable your own administrator account.")
 
     changed = False
+    ai_cache_dirty = False
     if body.role is not None and body.role != target.role:
         target.role = body.role
+        if body.role == "admin":
+            target.allow_shared_ai = True
         changed = True
+        ai_cache_dirty = True
     if body.is_active is not None and body.is_active != target.is_active:
         target.is_active = body.is_active
         changed = True
+        ai_cache_dirty = True
+    if body.allow_shared_ai is not None and body.allow_shared_ai != bool(getattr(target, "allow_shared_ai", False)):
+        target.allow_shared_ai = body.allow_shared_ai
+        changed = True
+        ai_cache_dirty = True
     if body.name is not None:
         cleaned = body.name.strip()
         if not cleaned:
@@ -247,6 +285,8 @@ async def admin_update_user(
             raise ValidationError("Cannot demote or disable the last active administrator.")
         await db.commit()
         await db.refresh(target)
+        if ai_cache_dirty:
+            invalidate_user_ai_cache(target.id)
 
     course_count = int(
         (
@@ -255,6 +295,10 @@ async def admin_update_user(
             )
         ).scalar_one()
     )
+    cred = (
+        await db.execute(select(UserAICredential).where(UserAICredential.user_id == target.id))
+    ).scalar_one_or_none()
+    has_llm, has_mineru = _credential_flags(cred)
     role_val: Literal["admin", "user"] = "admin" if target.role == "admin" else "user"
     return AdminUserItem(
         id=str(target.id),
@@ -262,9 +306,23 @@ async def admin_update_user(
         name=target.name,
         role=role_val,
         is_active=bool(target.is_active),
+        allow_shared_ai=(role_val == "admin") or bool(getattr(target, "allow_shared_ai", False)),
+        has_personal_llm=has_llm,
+        has_personal_mineru=has_mineru,
         created_at=_iso_utc(target.created_at),
         course_count=course_count,
     )
+
+
+@router.get("/usage/users")
+async def admin_usage_by_users(
+    days: int = Query(30, ge=1, le=365),
+    credential_source: Literal["all", "personal", "shared"] = Query("all"),
+    _admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """管理员分人用量统计看板（支持时间窗与 personal/shared 来源筛选）。"""
+    return await get_admin_usage_by_users(db, days=days, credential_source=credential_source)
 
 
 @router.post("/users/{user_id}/reset-password")

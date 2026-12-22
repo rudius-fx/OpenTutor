@@ -66,6 +66,10 @@ class UserResponse(BaseModel):
     name: str
     role: Literal["admin", "user", "guest"] = "user"
     is_active: bool = True
+    allow_shared_ai: bool = False
+    has_personal_llm: bool = False
+    has_personal_mineru: bool = False
+    ai_available: bool = True
 
     model_config = {"from_attributes": True}
 

@@ -80,6 +80,45 @@ class LlmConnectionTestResponse(BaseModel):
     usage: dict
 
 
+class PersonalLlmProviderStatus(BaseModel):
+    provider: str
+    has_key: bool
+    masked_key: str | None = None
+    default_model: str = "gpt-4o-mini"
+
+
+class PersonalAiConfigResponse(BaseModel):
+    encryption_configured: bool
+    allow_shared_ai: bool
+    effective_source: Literal["personal", "shared", "none"]
+    effective_mineru_source: Literal["personal", "shared", "none"]
+    provider: str | None = None
+    model: str | None = None
+    base_url: str | None = None
+    providers: list[PersonalLlmProviderStatus]
+    has_personal_llm: bool = False
+    mineru_configured: bool = False
+    mineru_masked_token: str | None = None
+    mineru_model_version: str = "vlm"
+    has_personal_mineru: bool = False
+
+
+class PersonalAiConfigUpdate(BaseModel):
+    provider: str | None = Field(default=None, max_length=64)
+    model: str | None = Field(default=None, max_length=128)
+    base_url: str | None = Field(default=None, max_length=500)
+    provider_keys: dict[str, str | None] | None = None
+    mineru_api_token: str | None = Field(default=None, max_length=1024)
+    mineru_model_version: Literal["vlm", "pipeline"] | None = None
+
+
+class PersonalAiTestRequest(BaseModel):
+    provider: str = Field(..., max_length=64)
+    model: str | None = Field(default=None, max_length=128)
+    api_key: str | None = Field(default=None, max_length=512)
+    base_url: str | None = Field(default=None, max_length=500)
+
+
 # ── Signal & memory schemas ──
 
 
