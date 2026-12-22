@@ -607,15 +607,24 @@ export async function reconcileCourseChapters(
   options?: {
     mode?: "unassigned_only" | "reclassify_auto";
     useLlm?: boolean;
+    problemIds?: string[];
+    overrideManual?: boolean;
   },
 ): Promise<ReconcileChaptersResult> {
+  const payload: Record<string, unknown> = {
+    mode: options?.mode ?? "unassigned_only",
+    use_llm: options?.useLlm ?? true,
+  };
+  if (options?.problemIds !== undefined) {
+    payload.problem_ids = options.problemIds;
+  }
+  if (options?.overrideManual !== undefined) {
+    payload.override_manual = options.overrideManual;
+  }
   const res = await apiFetch(`/quiz/${courseId}/reconcile-chapters`, {
     method: "POST",
-    body: JSON.stringify({
-      mode: options?.mode ?? "unassigned_only",
-      use_llm: options?.useLlm ?? true,
-    }),
-    timeoutMs: 90_000,
+    body: JSON.stringify(payload),
+    timeoutMs: 120_000,
   });
   if (!res.ok) {
     throw await parseApiError(res);
