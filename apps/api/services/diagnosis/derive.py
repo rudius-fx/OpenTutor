@@ -136,8 +136,15 @@ async def derive_diagnostic(
         "original_problem_id": str(problem.id),
         "wrong_answer_id": str(wa.id),
     }
+    resolved_set_id = problem.problem_set_id
+    if resolved_set_id is None and problem.course_id is not None:
+        from services.problem_sets.access import ensure_course_default_problem_set_id
+
+        resolved_set_id = await ensure_course_default_problem_set_id(db, problem.course_id)
     new_problem = build_practice_problem(
         course_id=problem.course_id,
+        problem_set_id=resolved_set_id,
+        section_id=problem.section_id,
         content_node_id=problem.content_node_id,
         title=(problem.problem_metadata or {}).get("core_concept", problem.question[:80]),
         question={

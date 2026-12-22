@@ -30,17 +30,26 @@ async def expire_stale_rounds(
     db: AsyncSession,
     *,
     user_id: uuid.UUID,
-    course_id: uuid.UUID,
+    course_id: uuid.UUID | None = None,
+    problem_set_id: uuid.UUID | None = None,
     kind: str | None = None,
     grace_seconds: int = 0,
 ) -> int:
-    """将已超过 expires_at（含可选宽限秒数）的进行中轮次自动收敛为 abandoned。"""
+    """将已超过 expires_at（含可选宽限秒数）的进行中轮次自动收敛为 abandoned（兼容课程与独立题目集）。"""
     stmt = select(QuizRound).where(
         QuizRound.user_id == user_id,
-        QuizRound.course_id == course_id,
         QuizRound.status == "in_progress",
         QuizRound.expires_at.is_not(None),
     )
+    if course_id is not None:
+        stmt = stmt.where(QuizRound.course_id == course_id)
+    elif problem_set_id is not None:
+        stmt = stmt.where(
+            QuizRound.course_id.is_(None),
+            QuizRound.problem_set_id == problem_set_id,
+        )
+    else:
+        return 0
     if kind is not None:
         stmt = stmt.where(QuizRound.kind == kind)
     rows = (await db.execute(stmt)).scalars().all()

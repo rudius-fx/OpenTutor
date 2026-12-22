@@ -84,6 +84,9 @@ async def auto_generate_quiz(
 
         try:
             from services.parser.quiz import extract_questions
+            from services.problem_sets.access import ensure_course_default_problem_set_id
+
+            default_set_id = await ensure_course_default_problem_set_id(db, course_id)
 
             # Only use knowledge content for quiz generation, skip syllabus/info
             result = await db.execute(
@@ -99,7 +102,7 @@ async def auto_generate_quiz(
                 if (node.content and len(node.content) > 100
                         and node.content_category not in INFO_CATEGORIES):
                     node_problems = await extract_questions(
-                        node.content, node.title, course_id, node.id,
+                        node.content, node.title, course_id, node.id, problem_set_id=default_set_id,
                     )
                     problems.extend(node_problems)
                     if len(problems) >= question_count:
@@ -136,12 +139,17 @@ async def _auto_generate_learning_content(
         return
 
     from services.parser.quiz import extract_questions
+    from services.problem_sets.access import ensure_course_default_problem_set_id
+
+    default_set_id = await ensure_course_default_problem_set_id(db, course_id)
 
     for node in eligible[:20]:  # Cap to avoid excessive processing
         try:
             if not node.content or len(node.content) <= 300:
                 continue
-            outcome = await extract_questions(node.content, node.title, course_id, node.id)
+            outcome = await extract_questions(
+                node.content, node.title, course_id, node.id, problem_set_id=default_set_id
+            )
             for problem in outcome.problems[:3]:
                 problem.source = "ai_generated"
                 problem.source_owner = "ai"

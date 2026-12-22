@@ -168,7 +168,8 @@ def _serialize_bank_item(
 
     return {
         "id": str(problem.id),
-        "course_id": str(problem.course_id),
+        "course_id": str(problem.course_id) if problem.course_id else None,
+        "problem_set_id": str(problem.problem_set_id) if problem.problem_set_id else None,
         "content_node_id": str(problem.content_node_id) if problem.content_node_id else None,
         "chapter_title": chapter_titles.get(problem.content_node_id) if problem.content_node_id else None,
         "question_type": normalize_question_type(problem.question_type),
@@ -230,8 +231,10 @@ async def list_question_bank(
     is_guest: bool = False,
 ) -> dict[str, Any]:
     """查询课程独立题库（含组合筛选、单条 GROUP BY 作答统计、D23 零泄露）。"""
+    from services.practice.problem_repo import course_visible_problem_filter
+
     stmt = select(PracticeProblem).where(
-        PracticeProblem.course_id == course_id,
+        course_visible_problem_filter(course_id),
         PracticeProblem.is_archived.is_(False),
         PracticeProblem.is_diagnostic.is_(False),
     )
@@ -369,11 +372,13 @@ async def get_question_bank_summary(
     is_guest: bool = False,
 ) -> dict[str, Any]:
     """返回课程题库概览统计与当前课程 D16 难度结构配置。"""
+    from services.practice.problem_repo import course_visible_problem_filter
+
     problems = list(
         (
             await db.execute(
                 select(PracticeProblem).where(
-                    PracticeProblem.course_id == course.id,
+                    course_visible_problem_filter(course.id),
                     PracticeProblem.is_archived.is_(False),
                     PracticeProblem.is_diagnostic.is_(False),
                 )
@@ -477,11 +482,13 @@ async def pull_problems_for_concept(
     structure = extract_difficulty_structure(course.metadata_)
     target_canon = node.canonical_name or canonicalize_concept_name(node.name)
 
+    from services.practice.problem_repo import course_visible_problem_filter
+
     all_probs = list(
         (
             await db.execute(
                 select(PracticeProblem).where(
-                    PracticeProblem.course_id == course.id,
+                    course_visible_problem_filter(course.id),
                     PracticeProblem.is_archived.is_(False),
                     PracticeProblem.is_diagnostic.is_(False),
                 )
@@ -558,6 +565,9 @@ async def pull_problems_for_concept(
                 excerpts.append(cn_content.strip()[:2000])
         context_excerpt = "\n\n".join(excerpts)[:3000] or (node.description or node.name)
 
+        from services.problem_sets.access import ensure_course_default_problem_set
+
+        default_ps = await ensure_course_default_problem_set(db, course)
         generated_problems, gen_warnings = await generate_concept_questions(
             concept_name=node.name,
             concept_description=node.description,
@@ -566,6 +576,7 @@ async def pull_problems_for_concept(
             content_node_id=node.content_node_id,
             missing_by_difficulty=missing_by_difficulty,
             llm_client=llm_client,
+            problem_set_id=default_ps.id,
         )
         warnings.extend(gen_warnings)
         if generated_problems:
@@ -638,10 +649,12 @@ async def list_course_source_labels(
                 counts.setdefault(key, 0)
 
     # 2. 聚合当前课程未归档、非诊断题目的实际 source_label 题数
+    from services.practice.problem_repo import course_visible_problem_filter
+
     rows = (
         await db.execute(
             select(PracticeProblem.problem_metadata).where(
-                PracticeProblem.course_id == course.id,
+                course_visible_problem_filter(course.id),
                 PracticeProblem.is_archived.is_(False),
                 PracticeProblem.is_diagnostic.is_(False),
             )
@@ -723,8 +736,10 @@ async def build_question_bank_practice_set(
             "items": [],
         }
 
+    from services.practice.problem_repo import course_visible_problem_filter
+
     stmt = select(PracticeProblem).where(
-        PracticeProblem.course_id == course_id,
+        course_visible_problem_filter(course_id),
         PracticeProblem.is_archived.is_(False),
         PracticeProblem.is_diagnostic.is_(False),
     )

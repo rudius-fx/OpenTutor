@@ -24,13 +24,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from libs.datetime_utils import as_utc
 from libs.exceptions import ConflictError, NotFoundError, ValidationError
 from models.content import CourseContentTree
+from models.course import Course
 from models.generated_asset import GeneratedAsset
 from models.ingestion import WrongAnswer
 from models.knowledge_graph import KnowledgeNode
 from models.practice import PracticeProblem, PracticeResult
+from models.problem_set import ProblemSet
 from models.quiz_round import QuizRound, QuizRoundItem
 from models.user import User
 from services.course_access import get_course_for_read_or_404
+from services.practice.problem_repo import course_visible_problem_filter
+from services.problem_sets.access import get_problem_set_for_read_or_404
 from services.content.subtree import resolve_allowed_node_ids
 from services.knowledge.concept_extractor import canonicalize_concept_name
 from services.loom_mastery import (
@@ -71,6 +75,21 @@ logger = logging.getLogger(__name__)
 EXAM_GRACE_SECONDS = 300
 _TIMED_EXAM_MAX_SPAN = timedelta(hours=12)
 _PRIORITY_RANK = {p: idx for idx, p in enumerate(SOURCE_PRIORITY_ORDER)}
+
+
+async def _authorize_exam_round_or_404(
+    db: AsyncSession,
+    round_obj: QuizRound,
+    user: User,
+) -> None:
+    """按轮次作用域校验读权限（兼容课程模考与独立题目集套卷模考）。"""
+    if round_obj.course_id is not None:
+        await get_course_for_read_or_404(db, round_obj.course_id, user=user)
+        return
+    if round_obj.problem_set_id is not None:
+        await get_problem_set_for_read_or_404(db, round_obj.problem_set_id, user)
+        return
+    raise NotFoundError("Exam round not found")
 
 
 def _derive_time_limit_minutes(round_obj: QuizRound) -> int | None:
@@ -163,7 +182,7 @@ async def _load_candidate_exam_problems(
 ) -> list[PracticeProblem]:
     """按多条件加载可用于模拟考试的正式可判题目列表。"""
     stmt = select(PracticeProblem).where(
-        PracticeProblem.course_id == course_id,
+        course_visible_problem_filter(course_id),
         PracticeProblem.is_archived.is_(False),
         PracticeProblem.is_diagnostic.is_(False),
     )
@@ -343,7 +362,11 @@ async def _serialize_active_exam(
     ).all()
 
     node_ids = {p.content_node_id for _, p in rows if p.content_node_id is not None}
-    chapter_titles = await _load_chapter_titles(db, round_obj.course_id, node_ids)
+    chapter_titles = (
+        await _load_chapter_titles(db, round_obj.course_id, node_ids)
+        if round_obj.course_id is not None
+        else {}
+    )
     live_pid_set = {prob.id for _, prob in rows}
 
     # 读取并按当前存活 QuizRoundItem 动态过滤大题快照与总分
@@ -416,11 +439,13 @@ async def _serialize_active_exam(
     ]
 
     raw_paper_id = meta_content.get("paper_id")
-    paper_id = uuid.UUID(str(raw_paper_id)) if raw_paper_id else None
+    paper_id = uuid.UUID(str(raw_paper_id)) if raw_paper_id else round_obj.section_id
 
     return {
         "id": round_obj.id,
         "course_id": round_obj.course_id,
+        "problem_set_id": round_obj.problem_set_id,
+        "section_id": round_obj.section_id,
         "kind": "exam",
         "status": "in_progress",
         "paper_id": paper_id,
@@ -603,6 +628,8 @@ async def _serialize_exam_report(
     return {
         "id": round_obj.id,
         "course_id": round_obj.course_id,
+        "problem_set_id": round_obj.problem_set_id,
+        "section_id": round_obj.section_id,
         "kind": "exam",
         "status": round_obj.status,
         "paper_title": meta_content.get("paper_title"),
@@ -872,7 +899,7 @@ async def submit_exam_round(
     if round_obj is None:
         raise NotFoundError("Exam round not found")
     if user is not None:
-        await get_course_for_read_or_404(db, round_obj.course_id, user=user)
+        await _authorize_exam_round_or_404(db, round_obj, user)
     if round_obj.status != "in_progress":
         raise ConflictError(f"Exam round is already {round_obj.status}.")
 
@@ -945,6 +972,28 @@ async def submit_exam_round(
 
     from services.practice.attempt_effects import apply_problem_attempt_effects
 
+    # 在循环外一次性判定轮次归属与有效课程作用域，避免重复查询与 course_id=NULL 崩溃
+    if round_obj.course_id is not None:
+        course_owner_id = (
+            await db.execute(select(Course.user_id).where(Course.id == round_obj.course_id))
+        ).scalar_one_or_none()
+        round_is_owner = course_owner_id == user_id
+        effective_course_id: uuid.UUID | None = round_obj.course_id
+        effective_set_id: uuid.UUID | None = round_obj.problem_set_id
+    else:
+        ps_owner_id = (
+            (
+                await db.execute(
+                    select(ProblemSet.owner_id).where(ProblemSet.id == round_obj.problem_set_id)
+                )
+            ).scalar_one_or_none()
+            if round_obj.problem_set_id is not None
+            else None
+        )
+        round_is_owner = ps_owner_id == user_id
+        effective_course_id = None
+        effective_set_id = round_obj.problem_set_id
+
     manual_problem_ids: list[str] = []
     for item, prob in live_rows:
         user_ans, is_correct, _, outcome = graded_by_pid.get(prob.id, ("", False, [], None))
@@ -973,10 +1022,6 @@ async def submit_exam_round(
             db.add(pr)
             continue
 
-        course_owner_id = (
-            await db.execute(select(Course.user_id).where(Course.id == round_obj.course_id))
-        ).scalar_one_or_none()
-
         _, effect_warnings = await apply_problem_attempt_effects(
             db,
             user_id=user_id,
@@ -988,7 +1033,9 @@ async def submit_exam_round(
             error_detail=None,
             agent_name="exam_service",
             emit_analytics=True,
-            is_owner=(course_owner_id == user_id),
+            is_owner=round_is_owner,
+            effective_course_id=effective_course_id,
+            problem_set_id=effective_set_id or prob.problem_set_id,
         )
         for warning in effect_warnings:
             if warning not in all_warnings:
@@ -1136,7 +1183,7 @@ async def get_exam_report(
     if round_obj is None:
         raise NotFoundError("Exam round not found")
     if user is not None:
-        await get_course_for_read_or_404(db, round_obj.course_id, user=user)
+        await _authorize_exam_round_or_404(db, round_obj, user)
     if round_obj.status == "in_progress":
         raise ConflictError("Exam report is only available after the exam is submitted or abandoned.")
     return await _serialize_exam_report(db, round_obj)
@@ -1162,7 +1209,7 @@ async def abandon_exam_round(
     if round_obj is None:
         raise NotFoundError("Exam round not found")
     if user is not None:
-        await get_course_for_read_or_404(db, round_obj.course_id, user=user)
+        await _authorize_exam_round_or_404(db, round_obj, user)
     return await abandon_quiz_round(db, user_id=user_id, round_id=round_id)
 
 
@@ -1656,7 +1703,7 @@ async def override_exam_round_scores(
     if round_obj is None:
         raise NotFoundError("Exam round not found")
     if user is not None:
-        await get_course_for_read_or_404(db, round_obj.course_id, user=user)
+        await _authorize_exam_round_or_404(db, round_obj, user)
     if round_obj.status != "completed":
         raise ConflictError("Scores can only be adjusted for completed exam rounds.")
 

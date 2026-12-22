@@ -103,7 +103,9 @@ class ExamRoundActiveResponse(BaseModel):
     """进行中模拟考试响应。"""
 
     id: uuid.UUID
-    course_id: uuid.UUID
+    course_id: uuid.UUID | None = None
+    problem_set_id: uuid.UUID | None = None
+    section_id: uuid.UUID | None = None
     kind: Literal["exam"] = "exam"
     status: Literal["in_progress"] = "in_progress"
     paper_id: uuid.UUID | None = None
@@ -190,7 +192,9 @@ class ExamReportResponse(BaseModel):
     """完整模拟考试成绩单。"""
 
     id: uuid.UUID
-    course_id: uuid.UUID
+    course_id: uuid.UUID | None = None
+    problem_set_id: uuid.UUID | None = None
+    section_id: uuid.UUID | None = None
     kind: Literal["exam"] = "exam"
     status: Literal["completed", "abandoned"]
     paper_title: str | None = None
@@ -219,7 +223,9 @@ class ExamHistoryItem(BaseModel):
     """历史模拟考试摘要。"""
 
     id: uuid.UUID
-    course_id: uuid.UUID
+    course_id: uuid.UUID | None = None
+    problem_set_id: uuid.UUID | None = None
+    section_id: uuid.UUID | None = None
     status: Literal["completed", "abandoned"]
     paper_title: str | None = None
     total_points: float | None = None

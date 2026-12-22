@@ -38,7 +38,7 @@ from schemas.quiz import (
 from services.auth.dependency import get_current_user
 from services.auth.guest import is_guest_user
 from services.auth.roles import require_non_guest
-from services.course_access import get_course_for_read_or_404, get_course_or_404
+from services.course_access import can_read_course, get_course_for_read_or_404, get_course_or_404
 from services.practice.explanation_service import (
     DEFAULT_EXPLANATION_TIMEOUT_SECONDS,
     apply_cached_explanation,
@@ -60,6 +60,7 @@ from services.practice.problem_repo import (
     batch_archive_problems as batch_archive_problems_repo,
     get_owned_problem_or_404,
     get_problem_for_read_or_404,
+    get_problem_with_scope_for_read_or_404,
     list_active_problems,
     update_problem_fields,
 )
@@ -126,6 +127,29 @@ async def _load_suspended_problem_ids(
     return set(rows)
 
 
+async def _resolve_effective_course_id(
+    db: AsyncSession,
+    *,
+    problem: PracticeProblem,
+    course,
+    user: User,
+    context: Literal["course", "problem_set"] | None,
+    explicit_course_id: uuid.UUID | None,
+) -> uuid.UUID | None:
+    """统一解析单题交互的有效课程上下文（工坊上下文恒返回 None，杜绝污染他人课程 ID）。"""
+    if context == "problem_set":
+        return None
+    if explicit_course_id is not None:
+        try:
+            await get_course_for_read_or_404(db, explicit_course_id, user=user)
+            return explicit_course_id
+        except NotFoundError:
+            return None
+    if problem.course_id is not None and course is not None and can_read_course(course, user):
+        return problem.course_id
+    return None
+
+
 @router.get(
     "/problems/{problem_id}",
     response_model=ProblemDetailResponse,
@@ -137,7 +161,7 @@ async def get_problem_detail(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    problem, _course = await get_problem_for_read_or_404(
+    problem, _course, _ps = await get_problem_with_scope_for_read_or_404(
         db, problem_id, user=user, include_archived=False
     )
     resp = ProblemDetailResponse.model_validate(problem)
@@ -166,7 +190,7 @@ async def update_problem(
         fields_set=body.model_fields_set,
         payload=body,
     )
-    if "source_label" in body.model_fields_set and body.source_label:
+    if "source_label" in body.model_fields_set and body.source_label and problem.course_id is not None:
         course = await get_course_or_404(db, problem.course_id, user_id=user.id)
         register_course_source_label(course, body.source_label)
     await db.commit()
@@ -211,10 +235,13 @@ async def generate_problem_explanation(
     db: AsyncSession = Depends(get_db),
 ):
     force = bool(body.force) if body is not None else False
-    problem, course = await get_problem_for_read_or_404(
+    problem, course, problem_set = await get_problem_with_scope_for_read_or_404(
         db, problem_id, user=user, include_archived=False
     )
-    is_owner = course.user_id == user.id
+    is_owner = (
+        (problem_set is not None and problem_set.owner_id == user.id)
+        or (course is not None and course.user_id == user.id)
+    )
     if is_owner:
         outcome = await ensure_problem_explanation(db, problem, force=force)
         if not outcome.cached:
@@ -277,14 +304,24 @@ async def problem_srs_action(
     user: User = Depends(require_non_guest),
     db: AsyncSession = Depends(get_db),
 ):
-    problem, _course = await get_problem_for_read_or_404(
+    problem, course, _ps = await get_problem_with_scope_for_read_or_404(
         db, problem_id, user=user, include_archived=False
+    )
+    effective_course_id = await _resolve_effective_course_id(
+        db,
+        problem=problem,
+        course=course,
+        user=user,
+        context=body.context,
+        explicit_course_id=body.course_id,
     )
     outcome = await apply_problem_srs_action(
         db,
         user_id=user.id,
         problem=problem,
         action=body.action,
+        effective_course_id=effective_course_id,
+        problem_set_id=body.problem_set_id or problem.problem_set_id,
     )
     await db.commit()
     return ProblemSrsActionResponse(**outcome)
@@ -303,14 +340,18 @@ async def get_or_create_problem_code(
 ):
     if is_guest_user(user):
         raise PermissionDeniedError("Guest users cannot access local coding problem codes.")
-    problem, course = await get_problem_for_read_or_404(
+    problem, course, problem_set = await get_problem_with_scope_for_read_or_404(
         db, problem_id, user=user, include_archived=False
+    )
+    is_owner = (
+        (problem_set is not None and problem_set.owner_id == user.id)
+        or (course is not None and course.user_id == user.id)
     )
     code, created = await ensure_problem_code(
         db,
         user_id=user.id,
         problem=problem,
-        allow_create=(course.user_id == user.id),
+        allow_create=is_owner,
     )
     if created:
         await db.commit()
@@ -337,6 +378,7 @@ async def resolve_problem_code(
     return ResolveProblemResponse(
         problem_id=problem.id,
         course_id=problem.course_id,
+        problem_set_id=problem.problem_set_id,
         course_name=course_name,
         code=str(meta.get("problem_code") or code.strip().upper()),
         question_type=problem.question_type,
@@ -481,19 +523,12 @@ async def submit_answer(
 ):
     """Submit an answer to a practice problem."""
     if is_guest_user(user):
-        # 访客零 LLM、零管理员污染专用早返回分支
-        problem = (
-            await db.execute(
-                select(PracticeProblem).where(
-                    PracticeProblem.id == body.problem_id,
-                    PracticeProblem.is_archived.is_(False),
-                    PracticeProblem.is_diagnostic.is_(False),
-                )
-            )
-        ).scalar_one_or_none()
-        if problem is None:
+        # 访客零 LLM、零管理员污染专用早返回分支（同时支持开放课程与 guest_public 独立题集）
+        problem, _course, _ps = await get_problem_with_scope_for_read_or_404(
+            db, body.problem_id, user=user, include_archived=False
+        )
+        if problem.is_diagnostic:
             raise NotFoundError(resource="problem", resource_id=str(body.problem_id))
-        await get_course_for_read_or_404(db, problem.course_id, user=user)
 
         if body.round_id is not None:
             raise ValidationError("Guest accounts cannot submit answers to quiz rounds.")
@@ -521,10 +556,22 @@ async def submit_answer(
             warnings=list(grade_outcome.warnings),
         )
 
-    problem, course = await get_problem_for_read_or_404(
+    problem, course, problem_set = await get_problem_with_scope_for_read_or_404(
         db, body.problem_id, user=user, include_archived=False
     )
-    is_owner = course.user_id == user.id
+    is_owner = (
+        (problem_set is not None and problem_set.owner_id == user.id)
+        or (course is not None and course.user_id == user.id)
+    )
+    effective_course_id = await _resolve_effective_course_id(
+        db,
+        problem=problem,
+        course=course,
+        user=user,
+        context=body.context,
+        explicit_course_id=body.course_id,
+    )
+    effective_set_id = body.problem_set_id or problem.problem_set_id
 
     spec = get_question_type_spec(problem.question_type)
     # An extended response needs a rubric; text equality is not a verdict.
@@ -616,6 +663,8 @@ async def submit_answer(
             agent_name="quiz_router",
             emit_analytics=True,
             is_owner=is_owner,
+            effective_course_id=effective_course_id,
+            problem_set_id=effective_set_id,
         )
         warnings.extend(effect_warnings)
 
@@ -666,24 +715,24 @@ async def submit_answer(
             logger.exception("Unexpected error during auto explanation generation for problem %s", problem.id)
             warnings.append("explanation_generation_failed")
 
-    if is_owner and not is_correct and not is_manual_grade and wa:
+    if is_owner and effective_course_id is not None and not is_correct and not is_manual_grade and wa:
         background_tasks.add_task(_auto_derive_diagnostic, wa.id, user.id)
         # Auto-detect confusion pairs from accumulated wrong answers (writes shared KnowledgeEdge)
-        background_tasks.add_task(_auto_detect_confusion, problem.course_id, user.id)
+        background_tasks.add_task(_auto_detect_confusion, effective_course_id, user.id)
 
     # Detect improvement: correct answer on a previously-wrong problem → effective_review signal
-    if is_correct:
+    if is_correct and effective_course_id is not None:
         background_tasks.add_task(
-            _check_effective_review, problem.id, problem.course_id, user.id
+            _check_effective_review, problem.id, effective_course_id, user.id
         )
 
     # Check prerequisite gaps on wrong answers
     prerequisite_gaps = None
-    if not is_correct and not is_manual_grade and kp_list:
+    if effective_course_id is not None and not is_correct and not is_manual_grade and kp_list:
         try:
             from services.loom_graph import check_prerequisite_gaps
             gaps = await check_prerequisite_gaps(
-                db, user.id, problem.course_id,
+                db, user.id, effective_course_id,
                 failed_concept_names=kp_list,
             )
             if gaps:

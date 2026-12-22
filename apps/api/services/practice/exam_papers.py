@@ -559,6 +559,9 @@ async def _generate_ai_gap_problems(
             c_node_id = None
             attach_tag = False
 
+        from services.problem_sets.access import ensure_course_default_problem_set_id
+
+        default_set_id = await ensure_course_default_problem_set_id(db, course_id)
         probs, gen_warns = await generate_concept_questions(
             concept_name=c_name,
             concept_description=c_desc,
@@ -570,6 +573,7 @@ async def _generate_ai_gap_problems(
             target_question_type=qtype,
             bank_status="in_bank",
             attach_concept_tag=attach_tag,
+            problem_set_id=default_set_id,
         )
         for w in gen_warns:
             if w not in warnings:

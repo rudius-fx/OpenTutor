@@ -110,6 +110,7 @@ async def update_quiz_result(
     is_correct: bool,
     error_category: str | None = None,
     problem_id: uuid.UUID | None = None,
+    problem_set_id: uuid.UUID | None = None,
 ) -> LearningProgress:
     """Update progress based on quiz result.
 
@@ -163,7 +164,14 @@ async def update_quiz_result(
     # FSRS 双轨：先题目级（本 fork 新增，problem_srs），再知识点级（上游原样，learning_progress）。
     # 题目轨是独立函数、自带容错，失败不会影响知识点轨和答题主流程。
     if problem_id is not None:
-        await _apply_problem_fsrs_review(db, user_id, course_id, problem_id, is_correct)
+        await _apply_problem_fsrs_review(
+            db,
+            user_id,
+            course_id,
+            problem_id,
+            is_correct,
+            problem_set_id=problem_set_id,
+        )
     _apply_fsrs_review(progress, is_correct)
 
     if progress.mastery_score >= 0.8 and progress.quiz_attempts >= 3:
@@ -177,12 +185,13 @@ async def update_quiz_result(
 async def _apply_problem_fsrs_review(
     db: AsyncSession,
     user_id: uuid.UUID,
-    course_id: uuid.UUID,
+    course_id: uuid.UUID | None,
     problem_id: uuid.UUID,
     is_correct: bool,
     now: datetime | None = None,
     *,
     rating: int | None = None,
+    problem_set_id: uuid.UUID | None = None,
 ) -> None:
     """题目级 FSRS 复习（本 fork 新增，见 docs/handoff/HANDOFF.md §4 / D12）。
 
@@ -216,6 +225,7 @@ async def _apply_problem_fsrs_review(
                 user_id=user_id,
                 problem_id=problem_id,
                 course_id=course_id,
+                problem_set_id=problem_set_id,
                 fsrs_difficulty=5.0,
                 fsrs_stability=0.0,
                 fsrs_reps=0,
@@ -240,6 +250,12 @@ async def _apply_problem_fsrs_review(
             # anything rather than raising into the caller.
             logger.warning("problem_srs row missing right after upsert (user=%s problem=%s)", user_id, problem_id)
             return
+
+        # 更新时顺手补齐缺失的 problem_set_id，仅在传入非空 course_id 且当前为空时补填，绝不用 None 擦除既有课程归属
+        if problem_set_id is not None and srs.problem_set_id is None:
+            srs.problem_set_id = problem_set_id
+        if course_id is not None and srs.course_id is None:
+            srs.course_id = course_id
 
         problem_card = FSRSCard(
             difficulty=srs.fsrs_difficulty,

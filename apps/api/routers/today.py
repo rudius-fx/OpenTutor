@@ -42,6 +42,7 @@ def _unwrap_param(value: Any) -> Any:
 async def get_today_queue(
     limit: int = Query(200, ge=1, le=1000, description="Maximum number of items/problems to return."),
     course_id: uuid.UUID | None = Query(None, description="Restrict the queue to one course."),
+    problem_set_id: uuid.UUID | None = Query(None, description="Restrict the queue to one standalone problem set."),
     ahead_hours: int = Query(
         0,
         ge=0,
@@ -91,6 +92,7 @@ async def get_today_queue(
         user_id=user.id,
         limit=_unwrap_param(limit),
         course_id=_unwrap_param(course_id),
+        problem_set_id=_unwrap_param(problem_set_id),
         ahead_hours=_unwrap_param(ahead_hours),
         new_cards=_unwrap_param(new_cards),
         sprint=_unwrap_param(sprint),
