@@ -2116,6 +2116,7 @@
   "importCenter.summarySources": "{count} files",
   "importCenter.summaryChapters": "Chapters: {matched} matched / {created} new",
   "importCenter.summaryProblems": "{count} problems",
+  "importCenter.summaryDuplicatesSkipped": "{count} duplicates removed",
   "importCenter.summaryFlashcards": "{count} flashcards",
   "importCenter.chapterAlignmentTitle": "Chapter Alignment Preview",
   "importCenter.applyChaptersToggle": "Apply chapters",

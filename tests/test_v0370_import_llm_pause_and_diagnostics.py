@@ -364,7 +364,7 @@ async def test_pause_and_resume_fallback_rules_tags_degraded_items(db_ctx, monke
         return SimpleNamespace(
             preview_items=[
                 {
-                    "question": "1. 测试题",
+                    "question": "1. 求极限" if "\\lim" in raw_text else "1. 求函数值",
                     "question_type": "mc",
                     "options": {"A": "1", "B": "2"},
                     "correct_answer": "A",

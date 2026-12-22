@@ -25,6 +25,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import resolve_import_llm_concurrency
 from libs.exceptions import ValidationError
 from libs.text_utils import parse_llm_json
 from models.content import CourseContentTree, INFO_CATEGORIES
@@ -391,24 +392,37 @@ def _match_item_offline(
 async def _match_batches_with_llm(
     items: Sequence[AssignableItem],
     knowledge_nodes: Sequence[CourseContentTree],
+    *,
+    max_concurrency: int | None = None,
+    semaphore: asyncio.Semaphore | None = None,
 ) -> dict[str, uuid.UUID | None] | None:
-    """批量调用真实 LLM 做语义章节归属；不可用、Mock 或异常时返回 None 触发兜底。"""
+    """并发分批调用真实 LLM 做语义章节归属；单批异常仅该批回退兜底，不作废其他成功批次。"""
     try:
         client = get_llm_client()
     except Exception:
         return None
-    if getattr(client, "provider_name", None) == "mock":
+    if (
+        getattr(client, "provider_name", None) == "mock"
+        or client.__class__.__name__.startswith("Mock")
+    ):
         return None
 
     notes_context, ref_map = _build_nodes_context(items, knowledge_nodes)
     if not ref_map:
         return None
 
-    results: dict[str, uuid.UUID | None] = {}
-    valid_item_ids = {item.item_id for item in items}
+    sem = (
+        semaphore
+        if semaphore is not None
+        else asyncio.Semaphore(resolve_import_llm_concurrency(max_concurrency))
+    )
+    batches = [
+        items[start : start + _LLM_ASSIGN_BATCH_SIZE]
+        for start in range(0, len(items), _LLM_ASSIGN_BATCH_SIZE)
+    ]
 
-    for start in range(0, len(items), _LLM_ASSIGN_BATCH_SIZE):
-        batch = items[start : start + _LLM_ASSIGN_BATCH_SIZE]
+    async def _run_batch(batch: Sequence[AssignableItem]) -> dict[str, uuid.UUID | None]:
+        batch_item_ids = {item.item_id for item in batch}
         payload = [
             {
                 "item_id": item.item_id,
@@ -426,16 +440,17 @@ async def _match_batches_with_llm(
         )
 
         try:
-            raw, _ = await asyncio.wait_for(
-                client.chat(_LLM_ASSIGN_PROMPT, user_msg),
-                timeout=_LLM_ASSIGN_TIMEOUT_SECONDS,
-            )
+            async with sem:
+                raw, _ = await asyncio.wait_for(
+                    client.chat(_LLM_ASSIGN_PROMPT, user_msg),
+                    timeout=_LLM_ASSIGN_TIMEOUT_SECONDS,
+                )
         except Exception as exc:
             logger.warning(
-                "Chapter assignment LLM call failed (%s), falling back to deterministic rules",
+                "Chapter assignment LLM call failed (%s), falling back to deterministic rules for batch",
                 type(exc).__name__,
             )
-            return None
+            return {}
 
         parsed = parse_llm_json(raw) if isinstance(raw, str) else None
         if isinstance(parsed, dict):
@@ -444,29 +459,44 @@ async def _match_batches_with_llm(
                     parsed = parsed[key]
                     break
         if not isinstance(parsed, list):
-            logger.warning("Chapter assignment LLM returned non-list payload, falling back to rules")
-            return None
+            logger.warning("Chapter assignment LLM returned non-list payload, falling back to rules for batch")
+            return {}
 
+        batch_results: dict[str, uuid.UUID | None] = {}
         for entry in parsed:
             if not isinstance(entry, dict):
                 continue
             item_id = str(entry.get("item_id") or "").strip()
-            if item_id not in valid_item_ids:
+            if item_id not in batch_item_ids:
                 continue
 
             raw_conf = entry.get("confidence")
             if isinstance(raw_conf, (int, float)) and float(raw_conf) < _LLM_MIN_CONFIDENCE:
-                results[item_id] = None
+                batch_results[item_id] = None
                 continue
 
             raw_ref = entry.get("node_ref")
             if raw_ref is None or str(raw_ref).strip() == "":
-                results[item_id] = None
+                batch_results[item_id] = None
                 continue
             ref_key = str(raw_ref).strip().upper()
             node = ref_map.get(ref_key)
-            results[item_id] = node.id if node is not None else None
+            batch_results[item_id] = node.id if node is not None else None
+        return batch_results
 
+    tasks = [asyncio.create_task(_run_batch(batch)) for batch in batches]
+    try:
+        batch_maps = await asyncio.gather(*tasks)
+    except BaseException:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+    results: dict[str, uuid.UUID | None] = {}
+    for bmap in batch_maps:
+        results.update(bmap)
     return results
 
 
@@ -475,6 +505,8 @@ async def match_items_to_chapters(
     knowledge_nodes: Sequence[CourseContentTree],
     *,
     use_llm: bool = True,
+    max_concurrency: int | None = None,
+    semaphore: asyncio.Semaphore | None = None,
 ) -> dict[str, uuid.UUID | None]:
     """将一组题目或闪卡动态匹配到最具体的课程知识章节（未覆盖返回 ``None``）。"""
     if not items:
@@ -486,7 +518,12 @@ async def match_items_to_chapters(
 
     llm_results: dict[str, uuid.UUID | None] | None = None
     if use_llm:
-        llm_results = await _match_batches_with_llm(items, valid_nodes)
+        llm_results = await _match_batches_with_llm(
+            items,
+            valid_nodes,
+            max_concurrency=max_concurrency,
+            semaphore=semaphore,
+        )
 
     parent_ids = {node.parent_id for node in valid_nodes if node.parent_id is not None}
     prepared_nodes: list[tuple[int, CourseContentTree, str, str, str, str]] = []

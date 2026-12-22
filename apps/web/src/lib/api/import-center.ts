@@ -192,6 +192,7 @@ export interface UnifiedImportJobResponse {
   pause_info?: UnifiedImportPauseInfo | null;
   diagnostic_log?: UnifiedImportDiagnosticLog | null;
   problem_count: number;
+  preview_duplicates_skipped?: number;
   problem_previews: UnifiedImportProblemPreview[];
   flashcard_count: number;
   warnings: string[];

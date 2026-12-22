@@ -64,6 +64,7 @@ from services.practice.importer import (
     ImportJobCancelledError,
     MAX_IMPORT_FILE_BYTES,
     SUPPORTED_IMPORT_EXTENSIONS,
+    deduplicate_candidate_problems,
     extract_upload_payload,
     import_practice_problems,
     load_existing_dedupe_snapshot,
@@ -576,6 +577,7 @@ def _serialize_unified_job(asset: GeneratedAsset) -> dict[str, Any]:
         "qa_match_report": c.get("qa_match_report"),
         "qa_verification": c.get("qa_verification"),
         "problem_count": int(c.get("problem_count") or 0),
+        "preview_duplicates_skipped": int(c.get("preview_duplicates_skipped") or 0),
         "problem_previews": c.get("problem_previews") or [],
         "flashcard_count": int(c.get("flashcard_count") or 0),
         "warnings": c.get("warnings") or [],
@@ -721,6 +723,7 @@ async def _run_unified_import_job(
     all_flashcards: list[dict[str, Any]] = [dict(f) for f in (cp.get("all_flashcards") or []) if isinstance(f, dict)]
     sources_summary: list[dict[str, Any]] = [dict(s) for s in (cp.get("sources_summary") or []) if isinstance(s, dict)]
     warnings: list[str] = list(cp.get("warnings") or [])
+    stage2_skipped_duplicates: int = int(cp.get("stage2_skipped_duplicates") or 0)
 
     try:
         if _is_cancelled():
@@ -1033,6 +1036,7 @@ async def _run_unified_import_job(
                                 llm_semaphore=job_llm_sem,
                             )
                         warnings.extend(dry_res.warnings)
+                        stage2_skipped_duplicates += int(getattr(dry_res, "skipped_duplicates", 0) or 0)
                         parsed_items = [dict(it) for it in dry_res.preview_items]
                         tagged = _tag_problems_with_chapter_and_no(parsed_items, "", [])
                         for t_item in tagged:
@@ -1068,6 +1072,7 @@ async def _run_unified_import_job(
                                 llm_semaphore=job_llm_sem,
                             )
                         warnings.extend(dry_res.warnings)
+                        stage2_skipped_duplicates += int(getattr(dry_res, "skipped_duplicates", 0) or 0)
                         parsed_items = [dict(it) for it in dry_res.preview_items]
                         tagged = _tag_problems_with_chapter_and_no(parsed_items, prob_text, chapters_in_file)
                         for t_item in tagged:
@@ -1116,14 +1121,14 @@ async def _run_unified_import_job(
                                 completed_steps,
                             )
 
-                            completed_ok: dict[int, tuple[list[dict[str, Any]], list[str]]] = {}
+                            completed_ok: dict[int, tuple[list[dict[str, Any]], list[str], int]] = {}
                             wave_errors: dict[int, Exception] = {}
-                            task_to_idx: dict[asyncio.Task[tuple[list[dict[str, Any]], list[str]]], int] = {}
+                            task_to_idx: dict[asyncio.Task[tuple[list[dict[str, Any]], list[str], int]], int] = {}
 
                             async def _parse_one_span(
                                 s_idx: int,
                                 sp: Any,
-                            ) -> tuple[list[dict[str, Any]], list[str]]:
+                            ) -> tuple[list[dict[str, Any]], list[str], int]:
                                 async def _on_chunk_progress(
                                     done_c: int,
                                     tot_c: int,
@@ -1190,12 +1195,16 @@ async def _run_unified_import_job(
                                     ) or None
                                     if is_rule_fallback_mode or dry_res.parser_used == "rules_fallback":
                                         t_item["_parsed_by_rule_fallback"] = True
-                                return tagged_span, list(dry_res.warnings)
+                                return (
+                                    tagged_span,
+                                    list(dry_res.warnings),
+                                    int(getattr(dry_res, "skipped_duplicates", 0) or 0),
+                                )
 
-                            pending: set[asyncio.Task[tuple[list[dict[str, Any]], list[str]]]] = set()
+                            pending: set[asyncio.Task[tuple[list[dict[str, Any]], list[str], int]]] = set()
                             for s_idx, sp in wave_slice:
                                 if not sp.text.strip():
-                                    completed_ok[s_idx] = ([], [])
+                                    completed_ok[s_idx] = ([], [], 0)
                                     continue
                                 task_item = asyncio.create_task(_parse_one_span(s_idx, sp))
                                 task_to_idx[task_item] = s_idx
@@ -1205,10 +1214,11 @@ async def _run_unified_import_job(
                             earliest_failed_idx: int | None = None
 
                             def _advance_prefix() -> None:
-                                nonlocal next_prefix_idx, cur_span_index, cur_file_problem_count
+                                nonlocal next_prefix_idx, cur_span_index, cur_file_problem_count, stage2_skipped_duplicates
                                 while next_prefix_idx <= wave_end and next_prefix_idx in completed_ok:
-                                    tagged_span, span_warns = completed_ok.pop(next_prefix_idx)
+                                    tagged_span, span_warns, span_skipped = completed_ok.pop(next_prefix_idx)
                                     warnings.extend(span_warns)
+                                    stage2_skipped_duplicates += span_skipped
                                     all_problems.extend(tagged_span)
                                     cur_file_problem_count += len(tagged_span)
                                     next_prefix_idx += 1
@@ -1384,6 +1394,49 @@ async def _run_unified_import_job(
         if _is_cancelled():
             raise ImportJobCancelledError("Cancelled")
 
+        # ── Stage 3.5：跨文件 + 对库预去重与互补字段合并 ──
+        # 说明：当创建任务时 skip_duplicates=True，分析阶段已预去重的重复题不会保留到 apply(skip_duplicates=False)；
+        # 如需完整保留重复题，应在创建导入任务时关闭 skip_duplicates。
+        preview_duplicates_skipped = stage2_skipped_duplicates
+        preview_dedupe_llm_done = False
+        preview_dedupe_existing_fingerprint: str | None = None
+        if bool(options.get("skip_duplicates", True)) and all_problems:
+            await _progress("正在跨文件去重与合并题目", completed_steps)
+            async with session_factory() as snap_db:
+                preview_snapshot = await load_existing_dedupe_snapshot(snap_db, course_id)
+            dedupe_res = await deduplicate_candidate_problems(
+                all_problems,
+                existing_snapshot=preview_snapshot,
+                skip_llm_dedupe=not use_llm_parser,
+                llm_concurrency=effective_concurrency,
+                llm_semaphore=job_llm_sem,
+            )
+            all_problems = dedupe_res.items
+            preview_duplicates_skipped = stage2_skipped_duplicates + dedupe_res.skipped_duplicates
+            preview_dedupe_llm_done = dedupe_res.llm_adjudicated
+            preview_dedupe_existing_fingerprint = preview_snapshot.content_fingerprint
+
+            # 同步重映射 qa_verification.flagged_samples[].problem_index，防止诊断日志张冠李戴
+            if isinstance(qa_verification, dict) and isinstance(qa_verification.get("flagged_samples"), list):
+                remapped_samples: list[dict[str, Any]] = []
+                seen_new_idxs: set[int] = set()
+                for sample in qa_verification["flagged_samples"]:
+                    if not isinstance(sample, dict):
+                        continue
+                    old_idx = sample.get("problem_index")
+                    if isinstance(old_idx, int) and not isinstance(old_idx, bool):
+                        new_idx = dedupe_res.old_to_new_index.get(old_idx)
+                        if new_idx is None or new_idx in seen_new_idxs:
+                            continue
+                        seen_new_idxs.add(new_idx)
+                        remapped_samples.append({**sample, "problem_index": new_idx})
+                    else:
+                        remapped_samples.append(dict(sample))
+                qa_verification = {**qa_verification, "flagged_samples": remapped_samples}
+
+            if _is_cancelled():
+                raise ImportJobCancelledError("Cancelled")
+
         diagnostic_log = build_import_diagnostic_log(
             all_problems,
             all_answers,
@@ -1423,6 +1476,9 @@ async def _run_unified_import_job(
                 "qa_verification": qa_verification,
                 "diagnostic_log": diagnostic_log,
                 "problem_count": len(all_problems),
+                "preview_duplicates_skipped": preview_duplicates_skipped,
+                "preview_dedupe_llm_done": preview_dedupe_llm_done,
+                "preview_dedupe_existing_fingerprint": preview_dedupe_existing_fingerprint,
                 "problem_previews": problem_previews,
                 "candidate_problems": all_problems,
                 "flashcard_count": len(all_flashcards),
@@ -1438,6 +1494,8 @@ async def _run_unified_import_job(
             )
         if all_problems:
             summary_parts.append(f"题目 {len(all_problems)} 道")
+        if preview_duplicates_skipped > 0:
+            summary_parts.append(f"已去重 {preview_duplicates_skipped} 道")
         if qa_match_report and qa_match_report.get("matched_count"):
             summary_parts.append(f"题答匹配 {qa_match_report['matched_count']} 题")
         if all_flashcards:
@@ -1508,6 +1566,7 @@ async def _run_unified_import_job(
             "all_flashcards": all_flashcards,
             "sources_summary": sources_summary,
             "warnings": _dedupe_warnings(warnings),
+            "stage2_skipped_duplicates": stage2_skipped_duplicates,
             "completed_steps": completed_steps,
         }
         await _update_unified_job(
@@ -1713,6 +1772,7 @@ async def create_unified_import_job(
             "pause_info": None,
             "checkpoint": None,
             "problem_count": 0,
+            "preview_duplicates_skipped": 0,
             "problem_previews": [],
             "candidate_problems": [],
             "flashcard_count": 0,
@@ -1895,6 +1955,18 @@ async def apply_unified_import_job(
                         }
                     )
 
+                apply_snapshot = None
+                can_skip_llm_dedupe = False
+                if eff_skip_dup:
+                    apply_snapshot = await load_existing_dedupe_snapshot(db, course_id)
+                    saved_fp = content.get("preview_dedupe_existing_fingerprint")
+                    can_skip_llm_dedupe = (
+                        bool(content.get("preview_dedupe_llm_done"))
+                        and isinstance(saved_fp, str)
+                        and bool(saved_fp)
+                        and apply_snapshot.content_fingerprint == saved_fp
+                    )
+
                 imp_res = await import_practice_problems(
                     db,
                     course_id=course_id,
@@ -1909,6 +1981,8 @@ async def apply_unified_import_job(
                     allow_missing_answer_override=True,
                     source_priority=eff_priority,
                     source_label=eff_label,
+                    existing_dedupe_snapshot=apply_snapshot,
+                    skip_llm_dedupe=can_skip_llm_dedupe,
                     llm_concurrency=resolve_import_llm_concurrency(orig_opts.get("llm_concurrency")),
                 )
                 problems_created = imp_res.created_count

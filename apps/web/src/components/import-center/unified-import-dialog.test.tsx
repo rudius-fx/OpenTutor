@@ -122,6 +122,7 @@ describe("UnifiedImportDialog", () => {
         ],
       },
       problem_count: 2,
+      preview_duplicates_skipped: 5,
       problem_previews: [
         {
           index: 1,
@@ -149,6 +150,7 @@ describe("UnifiedImportDialog", () => {
       options: {},
       sources_summary: [],
       problem_count: 2,
+      preview_duplicates_skipped: 5,
       problem_previews: [],
       flashcard_count: 0,
       warnings: [],
@@ -185,7 +187,8 @@ describe("UnifiedImportDialog", () => {
     const reorderCheckbox = screen.getByTestId("unified-import-reorder-checkbox") as HTMLInputElement;
     expect(reorderCheckbox.checked).toBe(false);
 
-    // 抽样校验告警卡片应高亮展示
+    // 抽样校验告警卡片与预去重徽章应展示
+    expect(screen.getByTestId("unified-import-preview-duplicates-badge")).toHaveTextContent(/已去重：5 道|5 duplicates removed/);
     expect(screen.getByTestId("unified-import-qa-report")).toBeInTheDocument();
     expect(screen.getByText(/Possible offset/)).toBeInTheDocument();
 
