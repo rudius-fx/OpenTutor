@@ -15,12 +15,14 @@ from datetime import datetime, timedelta, timezone
 import logging
 from pathlib import Path
 import re
+import time
 from typing import Any, Literal
 import uuid
 
 from sqlalchemy import delete as sa_delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from config import resolve_import_llm_concurrency
 from libs.datetime_utils import as_utc
 from libs.exceptions import AppError, ConflictError, LLMUnavailableError, NotFoundError, ValidationError
 from models.content import CourseContentTree
@@ -57,12 +59,14 @@ from services.import_center.qa_matcher import (
     verify_qa_matches_sampled,
 )
 from services.llm.router import get_llm_failure_snapshot, reset_llm_circuit_breakers
+from services.practice import importer as practice_importer
 from services.practice.importer import (
     ImportJobCancelledError,
     MAX_IMPORT_FILE_BYTES,
     SUPPORTED_IMPORT_EXTENSIONS,
     extract_upload_payload,
     import_practice_problems,
+    load_existing_dedupe_snapshot,
 )
 from services.practice.input_parsers import (
     apkg_cards_to_flashcards,
@@ -730,6 +734,8 @@ async def _run_unified_import_job(
         use_llm_parser = base_use_llm if use_llm_override is None else bool(use_llm_override)
         is_rule_fallback_mode = use_llm_override is False and base_use_llm
         reorder_by_file = bool(options.get("reorder_by_file", False))
+        effective_concurrency = resolve_import_llm_concurrency(options.get("llm_concurrency"))
+        job_llm_sem = asyncio.Semaphore(effective_concurrency)
 
         if is_rule_fallback_mode and "user_selected_rule_fallback_after_pause" not in warnings:
             warnings.append("user_selected_rule_fallback_after_pause")
@@ -867,6 +873,8 @@ async def _run_unified_import_job(
                 heading_map = await classify_headings_with_llm(
                     all_raw_headings,
                     raise_on_llm_unavailable=use_llm_parser,
+                    max_concurrency=effective_concurrency,
+                    semaphore=job_llm_sem,
                 )
                 if heading_map is None:
                     warnings.append("llm_heading_classifier_fallback_to_rules")
@@ -977,6 +985,8 @@ async def _run_unified_import_job(
                             on_progress=_on_ans_progress,
                             is_cancelled=_is_cancelled,
                             raise_on_llm_unavailable=use_llm_parser,
+                            max_concurrency=effective_concurrency,
+                            semaphore=job_llm_sem,
                         )
                         warnings.extend(ans_warns)
                     else:
@@ -1018,6 +1028,9 @@ async def _run_unified_import_job(
                                 on_progress=_on_structured_progress,
                                 is_cancelled=_is_cancelled,
                                 raise_on_llm_unavailable=use_llm_parser,
+                                skip_llm_dedupe=True,
+                                llm_concurrency=effective_concurrency,
+                                llm_semaphore=job_llm_sem,
                             )
                         warnings.extend(dry_res.warnings)
                         parsed_items = [dict(it) for it in dry_res.preview_items]
@@ -1050,6 +1063,9 @@ async def _run_unified_import_job(
                                 image_payload=image_payload,
                                 is_cancelled=_is_cancelled,
                                 raise_on_llm_unavailable=use_llm_parser and (direct_items is None),
+                                skip_llm_dedupe=True,
+                                llm_concurrency=effective_concurrency,
+                                llm_semaphore=job_llm_sem,
                             )
                         warnings.extend(dry_res.warnings)
                         parsed_items = [dict(it) for it in dry_res.preview_items]
@@ -1061,40 +1077,83 @@ async def _run_unified_import_job(
                         all_problems.extend(tagged)
                         cur_file_problem_count += len(tagged)
                     else:
-                        # Stage 2：按 (chapter_title, sub_group, section_type, block_text) 语义块逐块解析，0-based 断点续跑
+                        # Stage 2：按 (chapter_title, sub_group, section_type, block_text) 语义块波次并发解析，0-based 精确前缀断点续跑
                         spans = extract_section_spans(prob_text, heading_map=heading_map)
                         total_spans = len(spans)
-                        for span_idx, span in enumerate(spans):
-                            if span_idx < cur_span_index:
-                                continue
-                            cur_span_index = span_idx
+                        skip_dup_opt = bool(options.get("skip_duplicates", True))
+                        existing_snapshot = None
+                        if skip_dup_opt and cur_span_index < total_spans:
+                            async with session_factory() as snap_db:
+                                existing_snapshot = await load_existing_dedupe_snapshot(snap_db, course_id)
+
+                        has_non_empty_span = any(
+                            sp.text.strip() for sp in spans[cur_span_index:]
+                        )
+                        shared_llm_client: Any | None = None
+                        if use_llm_parser and has_non_empty_span:
+                            try:
+                                shared_llm_client = practice_importer.get_llm_client()
+                            except Exception:
+                                # 获取失败交由 _parse_text_with_llm_fallback 按原契约包装为 LLMUnavailableError（含 is_mock_client）
+                                shared_llm_client = None
+
+                        wave_size = max(1, effective_concurrency)
+                        progress_lock = asyncio.Lock()
+                        last_progress_ts = 0.0
+
+                        while cur_span_index < total_spans:
                             if _is_cancelled():
                                 raise ImportJobCancelledError("Cancelled")
-                            if not span.text.strip():
-                                cur_span_index = span_idx + 1
-                                continue
 
-                            async def _on_chunk_progress(
-                                done_c: int,
-                                tot_c: int,
-                                parsed_c: int,
-                                _failed_c: int,
-                                _s_idx: int = span_idx + 1,
-                                _s_tot: int = total_spans,
-                                _fname: str = filename,
-                            ) -> None:
-                                await _progress(
-                                    f"结构化拆题：{_fname}（区块 {_s_idx}/{_s_tot}，分块 {done_c}/{tot_c}）",
-                                    completed_steps,
-                                )
+                            wave_start = cur_span_index
+                            wave_slice = list(
+                                enumerate(spans[wave_start : wave_start + wave_size], start=wave_start)
+                            )
+                            wave_end = wave_slice[-1][0]
 
-                            async with session_factory() as parse_db:
+                            await _progress(
+                                f"结构化拆题：{filename}（区块 {wave_start + 1}-{wave_end + 1}/{total_spans}）",
+                                completed_steps,
+                            )
+
+                            completed_ok: dict[int, tuple[list[dict[str, Any]], list[str]]] = {}
+                            wave_errors: dict[int, Exception] = {}
+                            task_to_idx: dict[asyncio.Task[tuple[list[dict[str, Any]], list[str]]], int] = {}
+
+                            async def _parse_one_span(
+                                s_idx: int,
+                                sp: Any,
+                            ) -> tuple[list[dict[str, Any]], list[str]]:
+                                async def _on_chunk_progress(
+                                    done_c: int,
+                                    tot_c: int,
+                                    parsed_c: int,
+                                    _failed_c: int,
+                                    _s_num: int = s_idx + 1,
+                                    _s_tot: int = total_spans,
+                                    _fname: str = filename,
+                                ) -> None:
+                                    nonlocal last_progress_ts
+                                    # 忽略 done_c == 0 防止高并发下进度回调重排造成倒退
+                                    if done_c == 0 or _is_cancelled():
+                                        return
+                                    async with progress_lock:
+                                        if _is_cancelled():
+                                            return
+                                        now = time.monotonic()
+                                        if (now - last_progress_ts) >= 1.5 or done_c >= tot_c:
+                                            last_progress_ts = now
+                                            await _progress(
+                                                f"结构化拆题：{_fname}（区块 {_s_num}/{_s_tot}，分块 {done_c}/{tot_c}）",
+                                                completed_steps,
+                                            )
+
                                 dry_res = await import_practice_problems(
-                                    parse_db,
+                                    None,
                                     course_id=course_id,
-                                    raw_text=span.text,
+                                    raw_text=sp.text,
                                     input_format="auto",
-                                    skip_duplicates=bool(options.get("skip_duplicates", True)),
+                                    skip_duplicates=skip_dup_opt,
                                     dry_run=True,
                                     check_coverage=False,
                                     use_llm_parser=use_llm_parser,
@@ -1105,31 +1164,120 @@ async def _run_unified_import_job(
                                     on_progress=_on_chunk_progress,
                                     is_cancelled=_is_cancelled,
                                     raise_on_llm_unavailable=use_llm_parser,
+                                    existing_dedupe_snapshot=existing_snapshot,
+                                    skip_llm_dedupe=True,
+                                    llm_concurrency=effective_concurrency,
+                                    llm_semaphore=job_llm_sem,
+                                    llm_client=shared_llm_client,
                                 )
-                            warnings.extend(dry_res.warnings)
-                            span_items = [
-                                dict(it)
-                                for it in dry_res.preview_items
-                                if not _is_noise_problem_item(it)
-                            ]
-                            tagged_span = _tag_problems_with_chapter_and_no(
-                                span_items,
-                                span.text,
-                                [],
-                                default_chapter=span.chapter_title,
-                            )
-                            for t_item in tagged_span:
-                                t_item["chapter_hint"] = span.chapter_title
-                                t_item["sub_group"] = span.sub_group
-                                t_item["_source_role"] = effective_role
-                                t_item["section_type"] = span.section_type or normalize_section_type(
-                                    t_item.get("question_type")
-                                ) or None
-                                if is_rule_fallback_mode or dry_res.parser_used == "rules_fallback":
-                                    t_item["_parsed_by_rule_fallback"] = True
-                            all_problems.extend(tagged_span)
-                            cur_file_problem_count += len(tagged_span)
-                            cur_span_index = span_idx + 1
+                                span_items = [
+                                    dict(it)
+                                    for it in dry_res.preview_items
+                                    if not _is_noise_problem_item(it)
+                                ]
+                                tagged_span = _tag_problems_with_chapter_and_no(
+                                    span_items,
+                                    sp.text,
+                                    [],
+                                    default_chapter=sp.chapter_title,
+                                )
+                                for t_item in tagged_span:
+                                    t_item["chapter_hint"] = sp.chapter_title
+                                    t_item["sub_group"] = sp.sub_group
+                                    t_item["_source_role"] = effective_role
+                                    t_item["section_type"] = sp.section_type or normalize_section_type(
+                                        t_item.get("question_type")
+                                    ) or None
+                                    if is_rule_fallback_mode or dry_res.parser_used == "rules_fallback":
+                                        t_item["_parsed_by_rule_fallback"] = True
+                                return tagged_span, list(dry_res.warnings)
+
+                            pending: set[asyncio.Task[tuple[list[dict[str, Any]], list[str]]]] = set()
+                            for s_idx, sp in wave_slice:
+                                if not sp.text.strip():
+                                    completed_ok[s_idx] = ([], [])
+                                    continue
+                                task_item = asyncio.create_task(_parse_one_span(s_idx, sp))
+                                task_to_idx[task_item] = s_idx
+                                pending.add(task_item)
+
+                            next_prefix_idx = wave_start
+                            earliest_failed_idx: int | None = None
+
+                            def _advance_prefix() -> None:
+                                nonlocal next_prefix_idx, cur_span_index, cur_file_problem_count
+                                while next_prefix_idx <= wave_end and next_prefix_idx in completed_ok:
+                                    tagged_span, span_warns = completed_ok.pop(next_prefix_idx)
+                                    warnings.extend(span_warns)
+                                    all_problems.extend(tagged_span)
+                                    cur_file_problem_count += len(tagged_span)
+                                    next_prefix_idx += 1
+                                    cur_span_index = next_prefix_idx
+
+                            _advance_prefix()
+
+                            try:
+                                while pending:
+                                    done, pending = await asyncio.wait(
+                                        pending,
+                                        return_when=asyncio.FIRST_COMPLETED,
+                                    )
+
+                                    # 先全量扫描 done 集合检查取消（取消优先级严格高于 LLMUnavailableError）
+                                    cancel_exc: BaseException | None = None
+                                    if _is_cancelled():
+                                        cancel_exc = ImportJobCancelledError("Cancelled")
+                                    for t in done:
+                                        if t.cancelled():
+                                            if cancel_exc is None:
+                                                cancel_exc = asyncio.CancelledError()
+                                            continue
+                                        t_exc = t.exception()
+                                        if (
+                                            cancel_exc is None
+                                            and isinstance(t_exc, (ImportJobCancelledError, asyncio.CancelledError))
+                                        ):
+                                            cancel_exc = t_exc
+                                    if cancel_exc is not None:
+                                        raise cancel_exc
+
+                                    for t in done:
+                                        s_idx = task_to_idx[t]
+                                        t_exc = t.exception()
+                                        if t_exc is not None:
+                                            if not isinstance(t_exc, Exception):
+                                                raise t_exc
+                                            wave_errors[s_idx] = t_exc
+                                            if earliest_failed_idx is None or s_idx < earliest_failed_idx:
+                                                earliest_failed_idx = s_idx
+                                        else:
+                                            completed_ok[s_idx] = t.result()
+
+                                    # 即时后置止损：取消并收割所有 idx > earliest_failed_idx 的 pending 任务
+                                    if earliest_failed_idx is not None and pending:
+                                        to_cancel = [t for t in pending if task_to_idx[t] > earliest_failed_idx]
+                                        if to_cancel:
+                                            for t in to_cancel:
+                                                pending.discard(t)
+                                                if not t.done():
+                                                    t.cancel()
+                                            await asyncio.gather(*to_cancel, return_exceptions=True)
+
+                                    _advance_prefix()
+
+                                    if earliest_failed_idx is not None and next_prefix_idx == earliest_failed_idx:
+                                        raise wave_errors[earliest_failed_idx]
+                            finally:
+                                if pending:
+                                    for t in pending:
+                                        if not t.done():
+                                            t.cancel()
+                                    await asyncio.gather(*pending, return_exceptions=True)
+                                    pending.clear()
+
+                            if earliest_failed_idx is not None:
+                                _advance_prefix()
+                                raise wave_errors[earliest_failed_idx]
 
                 sources_summary.append(
                     {
@@ -1228,6 +1376,8 @@ async def _run_unified_import_job(
                     prefer_external_answers=has_external_answer_file,
                     is_cancelled=_is_cancelled,
                     raise_on_llm_unavailable=use_llm_parser,
+                    max_concurrency=effective_concurrency,
+                    semaphore=job_llm_sem,
                 )
             qa_verification = await verify_qa_matches_sampled(matched_pairs, sample_size=8)
 
@@ -1516,6 +1666,11 @@ async def create_unified_import_job(
             }
         )
 
+    normalized_options = dict(options or {})
+    normalized_options["llm_concurrency"] = resolve_import_llm_concurrency(
+        normalized_options.get("llm_concurrency")
+    )
+
     job_id = uuid.uuid4()
     now = datetime.now(timezone.utc)
     title_names = ", ".join(s["filename"] for s in resolved_sources[:2])
@@ -1548,7 +1703,7 @@ async def create_unified_import_job(
             "completed_steps": 0,
             "total_steps": len(resolved_sources) + 2,
             "center_task_id": str(center_task.id),
-            "options": options,
+            "options": normalized_options,
             "resolved_sources": resolved_sources,
             "sources_summary": [],
             "chapter_plan": None,
@@ -1584,7 +1739,7 @@ async def create_unified_import_job(
                 course_id=course_id,
                 center_task_id=center_task.id,
                 resolved_sources=resolved_sources,
-                options=options,
+                options=normalized_options,
             )
         )
     )
@@ -1754,6 +1909,7 @@ async def apply_unified_import_job(
                     allow_missing_answer_override=True,
                     source_priority=eff_priority,
                     source_label=eff_label,
+                    llm_concurrency=resolve_import_llm_concurrency(orig_opts.get("llm_concurrency")),
                 )
                 problems_created = imp_res.created_count
                 problems_skipped = imp_res.skipped_duplicates
@@ -1927,6 +2083,7 @@ async def resume_unified_import_job(
     user_id: uuid.UUID,
     job_id: uuid.UUID,
     mode: Literal["retry_llm", "fallback_rules"],
+    llm_concurrency: int | None = None,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> dict[str, Any]:
     """从 paused 断点续跑统一导入任务（支持重置熔断器继续 LLM 或降级规则解析）。"""
@@ -1973,6 +2130,8 @@ async def resume_unified_import_job(
             reset_llm_circuit_breakers()
 
         options = dict(content.get("options") or {})
+        if llm_concurrency is not None:
+            options["llm_concurrency"] = resolve_import_llm_concurrency(llm_concurrency)
         center_task_id = _parse_optional_uuid(content.get("center_task_id"))
         course_id = row.course_id
         if course_id is None:
@@ -1982,6 +2141,7 @@ async def resume_unified_import_job(
         _CANCELLED_UNIFIED_IDS.discard(job_id)
         row.content = {
             **content,
+            "options": options,
             "status": "running",
             "phase": phase_label,
             "error": None,
