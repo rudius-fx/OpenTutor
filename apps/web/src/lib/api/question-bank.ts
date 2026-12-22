@@ -119,6 +119,7 @@ export async function listQuestionBank(
   params?: {
     contentNodeId?: string;
     includeDescendants?: boolean;
+    unassignedChapterOnly?: boolean;
     concept?: string;
     questionType?: string;
     difficultyLayer?: number;
@@ -137,6 +138,9 @@ export async function listQuestionBank(
   if (params?.contentNodeId) search.set("content_node_id", params.contentNodeId);
   if (params?.includeDescendants !== undefined) {
     search.set("include_descendants", String(params.includeDescendants));
+  }
+  if (params?.unassignedChapterOnly) {
+    search.set("unassigned_chapter_only", "true");
   }
   if (params?.concept) search.set("concept", params.concept);
   if (params?.questionType && params.questionType !== "all") {
@@ -160,6 +164,29 @@ export async function listQuestionBank(
   if (params?.offset != null) search.set("offset", String(params.offset));
   const qs = search.toString();
   return request(`/question-bank/${courseId}${qs ? `?${qs}` : ""}`);
+}
+
+export interface BatchUpdateBankProblemsPayload {
+  problem_ids: string[];
+  content_node_id?: string | null;
+  source_priority?: SourcePriority;
+  source_label?: string | null;
+}
+
+export interface BatchUpdateBankProblemsResponse {
+  updated_count: number;
+  updated_ids: string[];
+  skipped_count: number;
+}
+
+export async function batchUpdateQuestionBankProblems(
+  courseId: string,
+  payload: BatchUpdateBankProblemsPayload,
+): Promise<BatchUpdateBankProblemsResponse> {
+  return request(`/question-bank/${courseId}/batch-update`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function alignQuestionBankConcepts(courseId: string): Promise<AlignConceptsResult> {

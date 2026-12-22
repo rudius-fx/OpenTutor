@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import {
   CheckCircle2,
   Database,
+  FolderSync,
   Layers,
   Play,
   RefreshCw,
@@ -20,10 +21,12 @@ import {
   alignQuestionBankConcepts,
   batchArchiveProblems,
   batchCompleteCourseSolutions,
+  batchUpdateQuestionBankProblems,
   getQuestionBankSummary,
   listCourseConcepts,
   listQuestionBank,
   listSourceLabels,
+  reconcileCourseChapters,
   type ContentNode,
   type CourseConceptItem,
   type QuestionBankItem,
@@ -69,6 +72,11 @@ const PRIORITY_BADGE_STYLE: Record<SourcePriority, string> = {
   exercise: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300",
   ai_generated: "bg-muted text-muted-foreground",
 };
+
+const UNASSIGNED_CHAPTER_SENTINEL = "__unassigned__";
+const CLEAR_CHAPTER_SENTINEL = "__clear__";
+const DB_BATCH_CHUNK_SIZE = 200;
+const AI_RECONCILE_CHUNK_SIZE = 60;
 
 function flattenTree(nodes: ContentNode[], depth = 0): Array<{ id: string; label: string }> {
   const out: Array<{ id: string; label: string }> = [];
@@ -121,6 +129,9 @@ function QuestionBankWorkspace({
   // 选中与抽屉/弹窗/原地练习模式
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [selectingAllFiltered, setSelectingAllFiltered] = useState(false);
+  const [batchChapterValue, setBatchChapterValue] = useState("");
+  const [batchPriorityValue, setBatchPriorityValue] = useState<"" | SourcePriority>("");
+  const [batchSourceLabel, setBatchSourceLabel] = useState("");
   const [detailProblemId, setDetailProblemId] = useState<string | null>(null);
   const [pullOpen, setPullOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
@@ -175,22 +186,57 @@ function QuestionBankWorkspace({
     }
   }, [courseId]);
 
+  const effectiveChapterId =
+    chapterId && chapterId !== UNASSIGNED_CHAPTER_SENTINEL ? chapterId : "";
+
+  const resetBatchDrafts = useCallback(() => {
+    setBatchChapterValue("");
+    setBatchPriorityValue("");
+    setBatchSourceLabel("");
+  }, []);
+
+  useEffect(() => {
+    if (selectedIds.size === 0) {
+      resetBatchDrafts();
+    }
+  }, [selectedIds.size, resetBatchDrafts]);
+
+  const buildListFilterParams = useCallback(
+    () => ({
+      contentNodeId: effectiveChapterId || undefined,
+      includeDescendants: true,
+      unassignedChapterOnly: chapterId === UNASSIGNED_CHAPTER_SENTINEL,
+      concept: conceptFilter || undefined,
+      questionType: questionType === "all" ? undefined : questionType,
+      difficultyLayer: difficulty === "all" ? undefined : Number(difficulty),
+      sourcePriority,
+      sourceLabel: sourceLabelFilter || undefined,
+      unclassifiedOnly: quickFilter === "unclassified",
+      missingSolutionOnly: quickFilter === "missing_solution",
+      includeStaging,
+      q: search.trim() || undefined,
+      sortBy,
+    }),
+    [
+      effectiveChapterId,
+      chapterId,
+      conceptFilter,
+      questionType,
+      difficulty,
+      sourcePriority,
+      sourceLabelFilter,
+      quickFilter,
+      includeStaging,
+      search,
+      sortBy,
+    ],
+  );
+
   const loadList = useCallback(async () => {
     setLoading(true);
     try {
       const res = await listQuestionBank(courseId, {
-        contentNodeId: chapterId || undefined,
-        includeDescendants: true,
-        concept: conceptFilter || undefined,
-        questionType: questionType === "all" ? undefined : questionType,
-        difficultyLayer: difficulty === "all" ? undefined : Number(difficulty),
-        sourcePriority,
-        sourceLabel: sourceLabelFilter || undefined,
-        unclassifiedOnly: quickFilter === "unclassified",
-        missingSolutionOnly: quickFilter === "missing_solution",
-        includeStaging,
-        q: search.trim() || undefined,
-        sortBy,
+        ...buildListFilterParams(),
         limit: 100,
         offset: 0,
       });
@@ -213,21 +259,7 @@ function QuestionBankWorkspace({
     } finally {
       setLoading(false);
     }
-  }, [
-    courseId,
-    chapterId,
-    conceptFilter,
-    questionType,
-    difficulty,
-    sourcePriority,
-    sourceLabelFilter,
-    quickFilter,
-    includeStaging,
-    search,
-    sortBy,
-    isGuest,
-    t,
-  ]);
+  }, [courseId, buildListFilterParams, sortBy, isGuest, t]);
 
   useEffect(() => {
     void loadMeta();
@@ -279,24 +311,213 @@ function QuestionBankWorkspace({
     }
   };
 
-  const handleBatchArchive = async () => {
-    if (selectedIds.size === 0) return;
+  const handleReconcileCourseChapters = async () => {
+    if (chapterOptions.length === 0) return;
     setActing(true);
     try {
-      const ids = [...selectedIds];
-      let totalArchived = 0;
-      // 后端单次 batch-archive 上限 200，超过时自动分批提交
-      for (let i = 0; i < ids.length; i += 200) {
-        const res = await batchArchiveProblems(ids.slice(i, i + 200));
-        totalArchived += res.archived_count;
+      const res = await reconcileCourseChapters(courseId, {
+        mode: "unassigned_only",
+        useLlm: aiActionsEnabled,
+      });
+      if (res.knowledge_node_count === 0) {
+        toast.info(t("bank.actions.reconcileNoKnowledgeNodes"));
+        return;
+      }
+      if (res.problems_assigned === 0 && res.flashcards_assigned === 0) {
+        toast.info(t("bank.actions.reconcileNothingChanged"));
+        return;
       }
       toast.success(
-        t("bank.actions.archivedDone").replace("{count}", String(totalArchived)),
+        t("quiz.chapter.reconcileDone")
+          .replace("{problems}", String(res.problems_assigned))
+          .replace("{cards}", String(res.flashcards_assigned)),
       );
       refreshAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("bank.actions.failed"));
+      toast.error(err instanceof Error ? err.message : t("quiz.chapter.reconcileFailed"));
     } finally {
+      setActing(false);
+    }
+  };
+
+  const formatPartialBatchError = (
+    completedBatches: number,
+    affectedCount: number,
+    err: unknown,
+  ) => {
+    const errMsg = err instanceof Error ? err.message : t("bank.actions.failed");
+    if (completedBatches > 0) {
+      return t("bank.batch.partialFailed")
+        .replace("{batches}", String(completedBatches))
+        .replace("{count}", String(affectedCount))
+        .replace("{error}", errMsg);
+    }
+    return errMsg;
+  };
+
+  const handleBatchApplyChapter = async () => {
+    if (selectedIds.size === 0 || !batchChapterValue) return;
+    setActing(true);
+    let completedBatches = 0;
+    let totalUpdated = 0;
+    const isClear = batchChapterValue === CLEAR_CHAPTER_SENTINEL;
+    const targetNodeId = isClear ? null : batchChapterValue;
+    try {
+      const ids = [...selectedIds];
+      for (let i = 0; i < ids.length; i += DB_BATCH_CHUNK_SIZE) {
+        const res = await batchUpdateQuestionBankProblems(courseId, {
+          problem_ids: ids.slice(i, i + DB_BATCH_CHUNK_SIZE),
+          content_node_id: targetNodeId,
+        });
+        totalUpdated += res.updated_count;
+        completedBatches += 1;
+      }
+      resetBatchDrafts();
+      toast.success(
+        t(isClear ? "bank.batch.chapterClearedDone" : "bank.batch.chapterDone").replace(
+          "{count}",
+          String(totalUpdated),
+        ),
+      );
+    } catch (err) {
+      toast.error(formatPartialBatchError(completedBatches, totalUpdated, err));
+    } finally {
+      if (completedBatches > 0) {
+        refreshAll();
+      }
+      setActing(false);
+    }
+  };
+
+  const handleBatchReconcileChapters = async () => {
+    if (selectedIds.size === 0 || chapterOptions.length === 0) return;
+    setActing(true);
+    let completedBatches = 0;
+    let totalAssigned = 0;
+    let totalUnchanged = 0;
+    let totalUnassigned = 0;
+    try {
+      const ids = [...selectedIds];
+      for (let i = 0; i < ids.length; i += AI_RECONCILE_CHUNK_SIZE) {
+        const res = await reconcileCourseChapters(courseId, {
+          mode: "reclassify_auto",
+          useLlm: aiActionsEnabled,
+          problemIds: ids.slice(i, i + AI_RECONCILE_CHUNK_SIZE),
+          overrideManual: true,
+        });
+        if (res.knowledge_node_count === 0) {
+          toast.info(t("bank.actions.reconcileNoKnowledgeNodes"));
+          return;
+        }
+        totalAssigned += res.problems_assigned;
+        totalUnchanged += res.problems_unchanged;
+        totalUnassigned += res.problems_still_unassigned;
+        completedBatches += 1;
+      }
+      resetBatchDrafts();
+      toast.success(
+        t("bank.batch.aiMatchChaptersDone")
+          .replace("{assigned}", String(totalAssigned))
+          .replace("{unchanged}", String(totalUnchanged))
+          .replace("{unassigned}", String(totalUnassigned)),
+      );
+    } catch (err) {
+      toast.error(formatPartialBatchError(completedBatches, totalAssigned, err));
+    } finally {
+      if (completedBatches > 0) {
+        refreshAll();
+      }
+      setActing(false);
+    }
+  };
+
+  const handleBatchApplyPriority = async () => {
+    if (selectedIds.size === 0 || !batchPriorityValue) return;
+    setActing(true);
+    let completedBatches = 0;
+    let totalUpdated = 0;
+    try {
+      const ids = [...selectedIds];
+      for (let i = 0; i < ids.length; i += DB_BATCH_CHUNK_SIZE) {
+        const res = await batchUpdateQuestionBankProblems(courseId, {
+          problem_ids: ids.slice(i, i + DB_BATCH_CHUNK_SIZE),
+          source_priority: batchPriorityValue,
+        });
+        totalUpdated += res.updated_count;
+        completedBatches += 1;
+      }
+      resetBatchDrafts();
+      toast.success(t("bank.batch.priorityDone").replace("{count}", String(totalUpdated)));
+    } catch (err) {
+      toast.error(formatPartialBatchError(completedBatches, totalUpdated, err));
+    } finally {
+      if (completedBatches > 0) {
+        refreshAll();
+      }
+      setActing(false);
+    }
+  };
+
+  const handleBatchApplySourceLabel = async (mode: "set" | "clear") => {
+    const trimmed = batchSourceLabel.trim();
+    if (selectedIds.size === 0 || (mode === "set" && !trimmed)) return;
+    setActing(true);
+    let completedBatches = 0;
+    let totalUpdated = 0;
+    const targetLabel = mode === "clear" ? null : trimmed;
+    try {
+      const ids = [...selectedIds];
+      for (let i = 0; i < ids.length; i += DB_BATCH_CHUNK_SIZE) {
+        const res = await batchUpdateQuestionBankProblems(courseId, {
+          problem_ids: ids.slice(i, i + DB_BATCH_CHUNK_SIZE),
+          source_label: targetLabel,
+        });
+        totalUpdated += res.updated_count;
+        completedBatches += 1;
+      }
+      resetBatchDrafts();
+      if (mode === "clear") {
+        toast.success(t("bank.batch.labelClearedDone").replace("{count}", String(totalUpdated)));
+      } else {
+        toast.success(
+          t("bank.batch.labelDone")
+            .replace("{count}", String(totalUpdated))
+            .replace("{label}", trimmed),
+        );
+      }
+    } catch (err) {
+      toast.error(formatPartialBatchError(completedBatches, totalUpdated, err));
+    } finally {
+      if (completedBatches > 0) {
+        refreshAll();
+      }
+      setActing(false);
+    }
+  };
+
+  const handleBatchArchive = async () => {
+    if (selectedIds.size === 0) return;
+    setActing(true);
+    let completedBatches = 0;
+    let totalArchived = 0;
+    try {
+      const ids = [...selectedIds];
+      // 后端单次 batch-archive 上限 200，超过时自动分批提交
+      for (let i = 0; i < ids.length; i += DB_BATCH_CHUNK_SIZE) {
+        const res = await batchArchiveProblems(ids.slice(i, i + DB_BATCH_CHUNK_SIZE));
+        totalArchived += res.archived_count;
+        completedBatches += 1;
+      }
+      resetBatchDrafts();
+      toast.success(
+        t("bank.actions.archivedDone").replace("{count}", String(totalArchived)),
+      );
+    } catch (err) {
+      toast.error(formatPartialBatchError(completedBatches, totalArchived, err));
+    } finally {
+      if (completedBatches > 0) {
+        refreshAll();
+      }
       setActing(false);
     }
   };
@@ -334,18 +555,7 @@ function QuestionBankWorkspace({
       let offset = items.length;
       while (offset < total) {
         const res = await listQuestionBank(courseId, {
-          contentNodeId: chapterId || undefined,
-          includeDescendants: true,
-          concept: conceptFilter || undefined,
-          questionType: questionType === "all" ? undefined : questionType,
-          difficultyLayer: difficulty === "all" ? undefined : Number(difficulty),
-          sourcePriority,
-          sourceLabel: sourceLabelFilter || undefined,
-          unclassifiedOnly: quickFilter === "unclassified",
-          missingSolutionOnly: quickFilter === "missing_solution",
-          includeStaging,
-          q: search.trim() || undefined,
-          sortBy,
+          ...buildListFilterParams(),
           limit: 200,
           offset,
         });
@@ -367,7 +577,7 @@ function QuestionBankWorkspace({
 
   const practiceInitialFilters = useMemo(
     () => ({
-      chapterId,
+      chapterId: effectiveChapterId,
       conceptFilter,
       questionType,
       difficulty,
@@ -377,7 +587,7 @@ function QuestionBankWorkspace({
       search,
     }),
     [
-      chapterId,
+      effectiveChapterId,
       conceptFilter,
       questionType,
       difficulty,
@@ -528,17 +738,23 @@ function QuestionBankWorkspace({
               <Tag className="size-3.5" />
               {t("bank.actions.alignConcepts")}
             </button>
-            {selectedIds.size > 0 && (
-              <button
-                type="button"
-                disabled={acting}
-                onClick={() => void handleBatchArchive()}
-                className="inline-flex items-center gap-1.5 rounded-full border border-destructive/40 px-3 py-1.5 text-xs text-destructive hover:bg-destructive/10"
-              >
-                <Trash2 className="size-3.5" />
-                {t("bank.actions.archiveSelected").replace("{count}", String(selectedIds.size))}
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={acting || chapterOptions.length === 0}
+              onClick={() => void handleReconcileCourseChapters()}
+              data-testid="bank-reconcile-chapters-btn"
+              title={
+                chapterOptions.length === 0
+                  ? t("bank.actions.reconcileNoChaptersHint")
+                  : !aiActionsEnabled
+                    ? t("bank.actions.reconcileOfflineHint")
+                    : t("quiz.chapter.reconcileAction")
+              }
+              className="inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs hover:bg-muted disabled:opacity-40"
+            >
+              <FolderSync className="size-3.5" />
+              {t("quiz.chapter.reconcileAction")}
+            </button>
           </div>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
@@ -572,9 +788,13 @@ function QuestionBankWorkspace({
             value={chapterId}
             onChange={(e) => setChapterId(e.target.value)}
             aria-label={t("bank.filter.chapter")}
+            data-testid="bank-chapter-filter"
             className="rounded-xl border border-border bg-background px-2.5 py-1.5"
           >
             <option value="">{t("concepts.allChapters")}</option>
+            <option value={UNASSIGNED_CHAPTER_SENTINEL}>
+              {t("quiz.chapter.unassignedFilter")}
+            </option>
             {chapterOptions.map((ch) => (
               <option key={ch.id} value={ch.id}>
                 {ch.label}
@@ -647,6 +867,8 @@ function QuestionBankWorkspace({
             onChange={setSourceLabelFilter}
             onLabelsUpdated={setSourceLabels}
             allowCreate={!isGuest}
+            ariaLabel={t("bank.sourceLabelTitle")}
+            triggerTestId="bank-filter-label-combobox"
             emptyOptionLabel={t("bank.filter.allSourceLabels")}
             placeholder={t("bank.filter.allSourceLabels")}
             className="min-w-[160px]"
@@ -717,6 +939,143 @@ function QuestionBankWorkspace({
           </label>
         </div>
       </div>
+
+      {/* 选中题目批量管理栏（仅课程所有者可见） */}
+      {!isGuest && selectedIds.size > 0 && (
+        <div
+          data-testid="bank-batch-action-bar"
+          className="rounded-2xl border border-brand/30 bg-brand/5 p-3.5 card-shadow space-y-2.5 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-brand">
+                {t("bank.batch.selectedBarLabel").replace("{count}", String(selectedIds.size))}
+              </span>
+              <button
+                type="button"
+                disabled={acting || chapterOptions.length === 0}
+                onClick={() => void handleBatchReconcileChapters()}
+                data-testid="bank-batch-ai-chapter-btn"
+                title={
+                  chapterOptions.length === 0
+                    ? t("bank.actions.reconcileNoChaptersHint")
+                    : !aiActionsEnabled
+                      ? t("bank.actions.reconcileOfflineHint")
+                      : t("bank.batch.aiMatchChapters")
+                }
+                className="inline-flex items-center gap-1.5 rounded-full border border-brand/40 bg-background px-3 py-1 font-medium text-brand hover:bg-brand/10 disabled:opacity-40"
+              >
+                <FolderSync className="size-3.5" />
+                {t("bank.batch.aiMatchChapters")}
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={acting}
+              onClick={() => void handleBatchArchive()}
+              data-testid="bank-batch-archive-btn"
+              className="inline-flex items-center gap-1.5 rounded-full border border-destructive/40 bg-background px-3 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-40"
+            >
+              <Trash2 className="size-3.5" />
+              {t("bank.actions.archiveSelected").replace("{count}", String(selectedIds.size))}
+            </button>
+          </div>
+
+          <div className="grid gap-2 lg:grid-cols-3">
+            {/* 批量移至指定章节 */}
+            <div className="flex items-center gap-1.5">
+              <select
+                value={batchChapterValue}
+                disabled={acting}
+                onChange={(e) => setBatchChapterValue(e.target.value)}
+                aria-label={t("bank.batch.chapterPlaceholder")}
+                data-testid="bank-batch-chapter-select"
+                className="h-9 flex-1 min-w-0 rounded-lg border border-border bg-background px-2.5 text-xs disabled:opacity-50"
+              >
+                <option value="">{t("bank.batch.chapterPlaceholder")}</option>
+                <option value={CLEAR_CHAPTER_SENTINEL}>{t("bank.batch.clearChapterOption")}</option>
+                {chapterOptions.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={acting || !batchChapterValue}
+                onClick={() => void handleBatchApplyChapter()}
+                data-testid="bank-batch-chapter-apply-btn"
+                className="h-9 shrink-0 rounded-lg border border-border bg-background px-2.5 font-medium hover:bg-muted disabled:opacity-40"
+              >
+                {t("bank.batch.applyChapter")}
+              </button>
+            </div>
+
+            {/* 批量改来源优先级 */}
+            <div className="flex items-center gap-1.5">
+              <select
+                value={batchPriorityValue}
+                disabled={acting}
+                onChange={(e) => setBatchPriorityValue(e.target.value as "" | SourcePriority)}
+                aria-label={t("bank.batch.priorityPlaceholder")}
+                data-testid="bank-batch-priority-select"
+                className="h-9 flex-1 min-w-0 rounded-lg border border-border bg-background px-2.5 text-xs disabled:opacity-50"
+              >
+                <option value="">{t("bank.batch.priorityPlaceholder")}</option>
+                <option value="past_exam">{t("bank.priority.past_exam")}</option>
+                <option value="predicted">{t("bank.priority.predicted")}</option>
+                <option value="mock">{t("bank.priority.mock")}</option>
+                <option value="exercise">{t("bank.priority.exercise")}</option>
+                <option value="ai_generated">{t("bank.priority.ai_generated")}</option>
+              </select>
+              <button
+                type="button"
+                disabled={acting || !batchPriorityValue}
+                onClick={() => void handleBatchApplyPriority()}
+                data-testid="bank-batch-priority-apply-btn"
+                className="h-9 shrink-0 rounded-lg border border-border bg-background px-2.5 font-medium hover:bg-muted disabled:opacity-40"
+              >
+                {t("bank.batch.applyPriority")}
+              </button>
+            </div>
+
+            {/* 批量打/清空出处标签 */}
+            <div className="flex items-center gap-1.5">
+              <SourceLabelCombobox
+                courseId={courseId}
+                labels={sourceLabels}
+                value={batchSourceLabel}
+                onChange={setBatchSourceLabel}
+                onLabelsUpdated={setSourceLabels}
+                allowCreate={true}
+                disabled={acting}
+                ariaLabel={t("bank.batch.labelPlaceholder")}
+                triggerTestId="bank-batch-label-combobox"
+                placeholder={t("bank.batch.labelPlaceholder")}
+                className="flex-1 min-w-0"
+              />
+              <button
+                type="button"
+                disabled={acting || !batchSourceLabel.trim()}
+                onClick={() => void handleBatchApplySourceLabel("set")}
+                data-testid="bank-batch-label-apply-btn"
+                className="h-9 shrink-0 rounded-lg border border-border bg-background px-2.5 font-medium hover:bg-muted disabled:opacity-40"
+              >
+                {t("bank.batch.applyLabel")}
+              </button>
+              <button
+                type="button"
+                disabled={acting}
+                onClick={() => void handleBatchApplySourceLabel("clear")}
+                data-testid="bank-batch-label-clear-btn"
+                className="h-9 shrink-0 rounded-lg border border-border bg-background px-2.5 text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-40"
+              >
+                {t("bank.batch.clearLabel")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 题目列表 */}
       <div className="rounded-2xl border border-border bg-card card-shadow overflow-hidden">
@@ -845,6 +1204,14 @@ function QuestionBankWorkspace({
                           {t("bank.badge.staging")}
                         </span>
                       )}
+                      {item.source_label && (
+                        <span
+                          data-testid="bank-item-source-label"
+                          className="rounded-full bg-emerald-50 dark:bg-emerald-900/20 px-2 py-0.5 text-emerald-700 dark:text-emerald-300"
+                        >
+                          {item.source_label}
+                        </span>
+                      )}
                       {item.knowledge_points.map((kp) => (
                         <span
                           key={kp}
@@ -914,7 +1281,7 @@ function QuestionBankWorkspace({
           <QuizImportDialog
             open={importOpen}
             courseId={courseId}
-            contentNodeId={chapterId || undefined}
+            contentNodeId={effectiveChapterId || undefined}
             onOpenChange={setImportOpen}
             onImported={refreshAll}
           />

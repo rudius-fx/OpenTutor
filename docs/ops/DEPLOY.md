@@ -31,20 +31,20 @@ export OPENTUTOR_API_PORT=8008
 export OPENTUTOR_WEB_PORT=3003
 ```
 
-## 0.1 线上现状与部署债（2026-12-19 核对）
+## 0.1 线上现状与部署债（2026-12-22 核对）
 
 > 这一节原来在 `docs/handoff/HANDOFF.md` §11，2026-12-11 拆出来并合并了两段重复的「部署债」。
 
 | 项 | 值 |
 |---|---|
-| 线上代码 | **`v0.27.0`**（P2–P8 核心路线图全部上线；`main` 与线上保持同步） |
-| 数据库 Schema | SQLite revision **`sqlite_20261219_01`**（`migration_required=false`，含 `problem_srs`、`concept_mastery`、`exam_templates`/`exam_papers`、`PracticeResult` 4 维评分列等全部表与列） |
-| 判定依据 | 线上 `/api/health`（2026-12-19 实测）：`schema=ready`、`migration_current_revisions=["sqlite_20261219_01"]`、`auth_enabled=true`、`llm_status=ready`（deepseek）、`local_beta_ready=true` |
+| 线上代码 | **`v0.41.0`**（统一多文件导入中心、高并发解析、大纲课程章节匹配与题库页完整批量管理已上线；`main` 与线上保持同步） |
+| 数据库 Schema | SQLite revision **`sqlite_20261219_01`**（`migration_required=false`，`v0.27.0`–`v0.41.0` 均无新增 schema 变更；下一轮 `v0.42.0` 多用户将推进新 revision，部署前务必先备份） |
+| 判定依据 | 线上 `/api/health`：`schema=ready`、`migration_current_revisions=["sqlite_20261219_01"]`、`auth_enabled=true`、`llm_status=ready`（deepseek）、`local_beta_ready=true` |
 | ⚠️ 版本号陷阱 | `/api/health` 里的 `version: 0.1.0` 是代码里的常量，**不代表发版 tag**，别拿它对版本 |
 | 进程托管 | 宝塔项目 33（Node :3003）/ 34（Python :8008），运行用户 **`www`**；重启见 §3.2 |
 | 代码目录属主 | **`dsh:dsh`**，`/home/dsh` 是 **711**，`apps/api/.env` 必须保持 **`www:www 600`**。构建前如有目录属主漂移需先 `chown -R dsh:dsh`（不可递归覆盖 `.env`） |
 | 数据库 | `/home/www/.opentutor/data.db`（在 `www` 家目录下，**不在仓库里**；动 schema 发版前必须先备份至 `/root/backups/`） |
-| 已知事故 | 宝塔曾用 **pnpm** 装过依赖：已 `git stash` 收起（`bt-pnpm-drift-*`），面板已切回 **npm** |
+| 已知事故 | 宝塔曾用 **pnpm** 装过依赖：旧 `bt-pnpm-drift-*` 已收起且 2026-12-22 临时 `partial-pull-v0400` stash 已清理，面板已切回 **npm** |
 
 > ℹ️ 当前 `main` 的 `REVISION`（`sqlite_20261219_01`）已与线上对齐，常规发版不触发 schema 迁移。后续若推进新 revision，部署前务必先备份 `/home/www/.opentutor/data.db`。
 

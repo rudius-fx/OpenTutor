@@ -569,15 +569,28 @@ async def reconcile_course_chapters(
     user_id: uuid.UUID | None = None,
     mode: Literal["unassigned_only", "reclassify_auto"] = "unassigned_only",
     use_llm: bool = True,
+    problem_ids: Sequence[uuid.UUID] | None = None,
+    override_manual: bool = False,
 ) -> dict[str, Any]:
     """增量协调课程下所有活跃题目与闪卡的章节归属（不提交事务）。
 
     双铁律：
     - ``mode == "unassigned_only"``：所有原有有效章节严格跳过不动；仅对 ``None`` 或已失效孤儿节点重新匹配；
-    - ``mode == "reclassify_auto"``：跳过用户手动指定（``manual``）的有效章节，其余自动归属条目与孤儿/未归属条目统一重算。
+    - ``mode == "reclassify_auto"``：跳过用户手动指定（``manual``）的有效章节，其余自动归属条目与孤儿/未归属条目统一重算；
+    - 传入 ``problem_ids`` 时进入定向题目批量模式：仅处理目标题目、跳过闪卡，支持显式 ``override_manual=True``；
+      定向模式下未命中时保留原有有效章节，仅清理失效孤儿节点。
     """
     if mode not in {"unassigned_only", "reclassify_auto"}:
         raise ValidationError(f"Unsupported reconcile mode '{mode}'.")
+    if override_manual and problem_ids is None:
+        raise ValidationError("override_manual requires explicit problem_ids.")
+
+    target_problem_ids: list[uuid.UUID] | None = None
+    if problem_ids is not None:
+        raw_ids = list(problem_ids)
+        if not raw_ids or len(raw_ids) > 200:
+            raise ValidationError("problem_ids must contain between 1 and 200 items.")
+        target_problem_ids = list(dict.fromkeys(raw_ids))
 
     # 阶段 1：纯读加载课程树、活跃题目与闪卡，收集候选（无任何写操作）
     nodes_result = await db.execute(
@@ -593,21 +606,26 @@ async def reconcile_course_chapters(
     all_existing_node_id_strs = {str(node.id) for node in all_nodes}
     knowledge_nodes = [node for node in all_nodes if _is_valid_knowledge_node(node)]
 
+    problems_stmt = select(PracticeProblem).where(
+        PracticeProblem.course_id == course_id,
+        PracticeProblem.is_archived.is_(False),
+        PracticeProblem.is_diagnostic.is_(False),
+    )
+    if target_problem_ids is not None:
+        problems_stmt = problems_stmt.where(PracticeProblem.id.in_(target_problem_ids))
     problems_result = await db.execute(
-        select(PracticeProblem)
-        .where(
-            PracticeProblem.course_id == course_id,
-            PracticeProblem.is_archived.is_(False),
-            PracticeProblem.is_diagnostic.is_(False),
-        )
-        .order_by(PracticeProblem.order_index, PracticeProblem.created_at)
+        problems_stmt.order_by(PracticeProblem.order_index, PracticeProblem.created_at)
     )
     problems = list(problems_result.scalars().all())
 
-    flashcard_batches = await list_course_active_flashcard_batches(
-        db,
-        course_id=course_id,
-        user_id=user_id,
+    flashcard_batches = (
+        []
+        if target_problem_ids is not None
+        else await list_course_active_flashcard_batches(
+            db,
+            course_id=course_id,
+            user_id=user_id,
+        )
     )
 
     problems_unchanged = 0
@@ -619,7 +637,7 @@ async def reconcile_course_chapters(
         is_stale = problem.content_node_id is not None and problem.content_node_id not in all_existing_node_ids
 
         if has_valid:
-            if mode == "unassigned_only" or assign_source == "manual":
+            if mode == "unassigned_only" or (assign_source == "manual" and not override_manual):
                 problems_unchanged += 1
                 continue
             problem_candidates.append((problem, False, True))
@@ -714,12 +732,16 @@ async def reconcile_course_chapters(
             problem.problem_metadata = new_meta
             problems_assigned += 1
         else:
-            if is_stale or was_valid:
-                problem.content_node_id = None
-                new_meta = dict(problem.problem_metadata or {})
-                new_meta["chapter_assignment_source"] = "auto"
-                problem.problem_metadata = new_meta
-            problems_still_unassigned += 1
+            if target_problem_ids is not None and was_valid and not is_stale:
+                # 定向重匹配未命中时保留原有效章节，避免因 LLM 异常或拿不准误清空
+                problems_unchanged += 1
+            else:
+                if is_stale or was_valid:
+                    problem.content_node_id = None
+                    new_meta = dict(problem.problem_metadata or {})
+                    new_meta["chapter_assignment_source"] = "auto"
+                    problem.problem_metadata = new_meta
+                problems_still_unassigned += 1
 
     cards_by_batch: dict[uuid.UUID, list[tuple[Any, int, dict[str, Any], bool, bool]]] = {}
     for entry in card_candidates:

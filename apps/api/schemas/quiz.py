@@ -468,6 +468,14 @@ class CheckCoverageResponse(BaseModel):
 class ReconcileChaptersRequest(BaseModel):
     mode: Literal["unassigned_only", "reclassify_auto"] = "unassigned_only"
     use_llm: bool = True
+    problem_ids: list[uuid.UUID] | None = Field(default=None, min_length=1, max_length=200)
+    override_manual: bool = False
+
+    @model_validator(mode="after")
+    def _validate_override_manual(self) -> "ReconcileChaptersRequest":
+        if self.override_manual and self.problem_ids is None:
+            raise ValueError("override_manual requires explicit problem_ids.")
+        return self
 
 
 class ReconcileChaptersResponse(BaseModel):
