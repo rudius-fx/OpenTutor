@@ -2,8 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { BarChart3, BookOpen, ClipboardCheck, Database, GitBranch } from "lucide-react";
+import { useParams, useRouter } from "next/navigation";
 import { useAuthRole } from "@/hooks/use-auth-role";
 import { useWorkspaceStore } from "@/store/workspace";
 import { useCourseStore } from "@/store/course";
@@ -17,7 +16,7 @@ import { ChatDrawer } from "@/components/chat/chat-drawer";
 import { SearchDialog } from "@/components/shared/search-dialog";
 import { NotesDrawer } from "@/components/blocks/notes-drawer";
 import { ErrorBoundary } from "@/components/shared/error-boundary";
-import { useT, useTF } from "@/lib/i18n-context";
+import { useT } from "@/lib/i18n-context";
 import { useCourseData } from "./_components/use-course-data";
 import { useBlockPersistence } from "./_components/use-block-persistence";
 import { useChatActions, useQueueModeSuggestion } from "./_components/use-chat-actions";
@@ -75,267 +74,6 @@ function CourseNotFoundView({ courseId }: { courseId: string }) {
           </div>
         </div>
       </main>
-    </div>
-  );
-}
-
-function GuestCourseView({
-  courseId,
-  course,
-  contentTree,
-}: {
-  courseId: string;
-  course: Course | null;
-  contentTree: ContentNode[];
-}) {
-  const t = useT();
-
-  const cards = [
-    {
-      href: `/course/${courseId}/notes`,
-      icon: BookOpen,
-      title: t("course.notes"),
-      desc: t("guest.entryNotesDesc"),
-    },
-    {
-      href: `/course/${courseId}/bank`,
-      icon: Database,
-      title: t("nav.questionBank"),
-      desc: t("guest.entryBankDesc"),
-    },
-    {
-      href: `/course/${courseId}/exam`,
-      icon: ClipboardCheck,
-      title: t("nav.mockExam"),
-      desc: t("guest.entryExamDesc"),
-    },
-    {
-      href: `/course/${courseId}/graph`,
-      icon: GitBranch,
-      title: t("nav.knowledgeGraph"),
-      desc: t("guest.entryGraphDesc"),
-    },
-  ];
-
-  return (
-    <div className="min-h-screen bg-background flex flex-col">
-      <WorkspaceHeader courseName={course?.name || t("course.defaultTitle")} courseId={courseId} />
-      <main className="flex-1 max-w-5xl mx-auto w-full px-5 py-6 space-y-6">
-        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
-          {t("guest.courseBanner")}
-        </div>
-
-        <section className="space-y-2">
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">
-            {course?.name || t("course.defaultTitle")}
-          </h1>
-          {course?.description && (
-            <p className="text-sm text-muted-foreground">{course.description}</p>
-          )}
-        </section>
-
-        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {cards.map((card) => {
-            const Icon = card.icon;
-            return (
-              <Link
-                key={card.href}
-                href={card.href}
-                className="group flex items-start gap-3 rounded-2xl border border-border/60 bg-card p-5 transition-all hover:border-brand/40 hover:shadow-sm"
-              >
-                <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-brand-muted text-brand">
-                  <Icon className="size-5" />
-                </div>
-                <div className="space-y-1">
-                  <div className="font-semibold text-foreground group-hover:text-brand transition-colors">
-                    {card.title}
-                  </div>
-                  <p className="text-xs text-muted-foreground">{card.desc}</p>
-                </div>
-              </Link>
-            );
-          })}
-        </section>
-
-        {contentTree.length > 0 && (
-          <section className="rounded-2xl border border-border/60 bg-card p-5 space-y-3">
-            <h2 className="text-sm font-semibold text-foreground">{t("guest.chapterOutline")}</h2>
-            <ul className="space-y-1.5 text-sm text-muted-foreground">
-              {contentTree.map((node) => (
-                <li key={node.id} className="flex items-center justify-between gap-2">
-                  <Link
-                    href={`/course/${courseId}/notes`}
-                    className="truncate hover:text-foreground transition-colors"
-                  >
-                    {node.title}
-                  </Link>
-                  {node.children && node.children.length > 0 && (
-                    <span className="text-xs text-muted-foreground/70 shrink-0">
-                      {node.children.length}
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-      </main>
-    </div>
-  );
-}
-
-function PublicCourseView({
-  courseId,
-  course,
-  contentTree,
-  aiActionsEnabled,
-}: {
-  courseId: string;
-  course: Course | null;
-  contentTree: ContentNode[];
-  aiActionsEnabled: boolean;
-}) {
-  const t = useT();
-  const tf = useTF();
-  const [chatOpen, setChatOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const notesDrawerOpen = useWorkspaceStore((s) => s.notesDrawerOpen);
-  const setNotesDrawerOpen = useWorkspaceStore((s) => s.setNotesDrawerOpen);
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
-        e.preventDefault();
-        setSearchOpen((v) => !v);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
-
-  const cards = [
-    {
-      href: `/course/${courseId}/notes`,
-      icon: BookOpen,
-      title: t("course.notes"),
-      desc: t("publicCourse.entryNotesDesc"),
-    },
-    {
-      href: `/course/${courseId}/bank`,
-      icon: Database,
-      title: t("nav.questionBank"),
-      desc: t("publicCourse.entryBankDesc"),
-    },
-    {
-      href: `/course/${courseId}/exam`,
-      icon: ClipboardCheck,
-      title: t("nav.mockExam"),
-      desc: t("publicCourse.entryExamDesc"),
-    },
-    {
-      href: `/course/${courseId}/graph`,
-      icon: GitBranch,
-      title: t("nav.knowledgeGraph"),
-      desc: t("publicCourse.entryGraphDesc"),
-    },
-    {
-      href: `/course/${courseId}/profile`,
-      icon: BarChart3,
-      title: t("nav.learningProfile"),
-      desc: t("publicCourse.entryProfileDesc"),
-    },
-  ];
-
-  return (
-    <div className="min-h-screen bg-background flex flex-col">
-      <WorkspaceHeader courseName={course?.name || t("course.defaultTitle")} courseId={courseId} />
-      <main data-testid="public-course-view" className="flex-1 max-w-5xl mx-auto w-full px-5 py-6 space-y-6">
-        <div className="rounded-2xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-sm text-sky-900 dark:text-sky-200">
-          {course?.owner_name
-            ? tf("publicCourse.bannerWithAuthor", { author: course.owner_name })
-            : t("publicCourse.banner")}
-        </div>
-
-        <section className="space-y-2">
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">
-            {course?.name || t("course.defaultTitle")}
-          </h1>
-          {course?.description && (
-            <p className="text-sm text-muted-foreground">{course.description}</p>
-          )}
-        </section>
-
-        <div id="today" className="scroll-mt-20">
-          <ErrorBoundary section="today-queue">
-            <TodayQueueSection courseId={courseId} />
-          </ErrorBoundary>
-        </div>
-
-        <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {cards.map((card) => {
-            const Icon = card.icon;
-            return (
-              <Link
-                key={card.href}
-                href={card.href}
-                className="group flex items-start gap-3 rounded-2xl border border-border/60 bg-card p-5 transition-all hover:border-brand/40 hover:shadow-sm"
-              >
-                <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-brand-muted text-brand">
-                  <Icon className="size-5" />
-                </div>
-                <div className="space-y-1">
-                  <div className="font-semibold text-foreground group-hover:text-brand transition-colors">
-                    {card.title}
-                  </div>
-                  <p className="text-xs text-muted-foreground">{card.desc}</p>
-                </div>
-              </Link>
-            );
-          })}
-        </section>
-
-        {contentTree.length > 0 && (
-          <section className="rounded-2xl border border-border/60 bg-card p-5 space-y-3">
-            <h2 className="text-sm font-semibold text-foreground">{t("guest.chapterOutline")}</h2>
-            <ul className="space-y-1.5 text-sm text-muted-foreground">
-              {contentTree.map((node) => (
-                <li key={node.id} className="flex items-center justify-between gap-2">
-                  <Link
-                    href={`/course/${courseId}/unit/${node.id}`}
-                    className="truncate hover:text-foreground transition-colors"
-                  >
-                    {node.title}
-                  </Link>
-                  {node.children && node.children.length > 0 && (
-                    <span className="text-xs text-muted-foreground/70 shrink-0">
-                      {node.children.length}
-                    </span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-      </main>
-
-      <ChatFab open={chatOpen} onToggle={() => setChatOpen((v) => !v)} />
-      <ErrorBoundary section="chat">
-        <ChatDrawer
-          courseId={courseId}
-          open={chatOpen}
-          aiActionsEnabled={aiActionsEnabled}
-        />
-      </ErrorBoundary>
-      <ErrorBoundary section="notes-drawer">
-        <NotesDrawer
-          courseId={courseId}
-          open={notesDrawerOpen}
-          onOpenChange={setNotesDrawerOpen}
-          aiActionsEnabled={aiActionsEnabled}
-          canEditCourse={false}
-        />
-      </ErrorBoundary>
-      <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} courseId={courseId} />
     </div>
   );
 }
@@ -461,6 +199,8 @@ function OwnerCourseView({
 
 export default function CoursePage() {
   const params = useParams();
+  const router = useRouter();
+  const t = useT();
   const courseId = params.id as string;
   const { roleReady = true } = useAuthRole();
   const {
@@ -472,30 +212,29 @@ export default function CoursePage() {
     aiActionsEnabled,
     isAdmin,
     isGuest,
-    canEditCourse,
   } = useCourseData(courseId);
 
-  if (!roleReady || (course === null && !courseResolved)) {
+  useEffect(() => {
+    if (roleReady && isGuest) {
+      router.replace("/sets");
+    }
+  }, [isGuest, roleReady, router]);
+
+  // 访客或角色未就绪前首帧短路（不挂载 WorkspaceHeader，彻底杜绝 403）
+  if (!roleReady || isGuest) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center text-sm text-muted-foreground">
+        {isGuest ? t("workshop.redirectingGuest") : t("common.loading")}
+      </div>
+    );
+  }
+
+  if (course === null && !courseResolved) {
     return <CourseSkeletonView courseId={courseId} />;
   }
 
   if (course === null) {
     return <CourseNotFoundView courseId={courseId} />;
-  }
-
-  if (isGuest) {
-    return <GuestCourseView courseId={courseId} course={course} contentTree={contentTree} />;
-  }
-
-  if (!canEditCourse) {
-    return (
-      <PublicCourseView
-        courseId={courseId}
-        course={course}
-        contentTree={contentTree}
-        aiActionsEnabled={aiActionsEnabled}
-      />
-    );
   }
 
   return (

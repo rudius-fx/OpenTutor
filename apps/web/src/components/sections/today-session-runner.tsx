@@ -130,7 +130,7 @@ export function TodaySessionRunner({
         const isStandaloneSet =
           currentItem.source_type === "problem_set" || (!currentItem.course_id && Boolean(currentItem.problem_set_id));
         const submitOpts =
-          executionEvidence || isStandaloneSet
+          executionEvidence || isStandaloneSet || currentItem.course_id
             ? {
                 ...(executionEvidence ? { executionEvidence } : {}),
                 ...(isStandaloneSet
@@ -138,7 +138,12 @@ export function TodaySessionRunner({
                       context: "problem_set" as const,
                       problemSetId: currentItem.problem_set_id ?? undefined,
                     }
-                  : {}),
+                  : currentItem.course_id
+                    ? {
+                        context: "course" as const,
+                        courseId: currentItem.course_id,
+                      }
+                    : {}),
               }
             : undefined;
         const res = submitOpts
@@ -167,7 +172,12 @@ export function TodaySessionRunner({
             context: "problem_set",
             problemSetId: currentItem.problem_set_id ?? undefined,
           })
-        : await runSrsAction(currentItem.problem_id, action);
+        : currentItem.course_id
+          ? await runSrsAction(currentItem.problem_id, action, {
+              context: "course",
+              courseId: currentItem.course_id,
+            })
+          : await runSrsAction(currentItem.problem_id, action);
       if (!res) return;
       if (action === "easy") {
         advance({ completed: 1, correct: 1 });

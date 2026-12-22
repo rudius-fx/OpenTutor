@@ -335,71 +335,51 @@ async def test_guest_toggle_auth_and_instant_revocation(api):
 
 @pytest.mark.asyncio
 async def test_guest_course_isolation_and_strict_bool_metadata(api):
+    """v0.45.0 公共课程退役后：课程接口全面拒绝访客（403），访客仅可通过题目工坊访问 guest_public 题集。"""
     owner_headers, owner_id = await _register_owner(api)
     pub = await _seed_course_bundle(api, owner_id=owner_id, name="Public C", guest_accessible=True)
     priv = await _seed_course_bundle(api, owner_id=owner_id, name="Private OS", guest_accessible=False)
 
-    # metadata.guest_accessible 严格布尔校验（拒绝字符串 "false"）
+    # metadata.guest_accessible 严格拒绝（无论 true 还是字符串 "false" 均返回 422）
     bad_patch = await api.client.patch(
         f"/api/courses/{priv.course.id}",
         json={"metadata": {"guest_accessible": "false"}},
         headers=owner_headers,
     )
     assert bad_patch.status_code == 422
+    pub_patch = await api.client.patch(
+        f"/api/courses/{priv.course.id}",
+        json={"metadata": {"guest_accessible": True}},
+        headers=owner_headers,
+    )
+    assert pub_patch.status_code == 422
 
     guest_tokens = await _enable_guest_and_login(api, owner_headers)
     guest_headers = {"Authorization": guest_tokens["Authorization"]}
 
-    # 仅可见开放课程，且 overview 不泄露 owner 私有字段
-    courses_res = await api.client.get("/api/courses/", headers=guest_headers)
-    assert courses_res.status_code == 200
-    assert [c["id"] for c in courses_res.json()] == [str(pub.course.id)]
-
-    ov_res = await api.client.get("/api/courses/overview", headers=guest_headers)
-    assert ov_res.status_code == 200
-    ov = ov_res.json()
-    assert len(ov) == 1
-    assert ov[0]["id"] == str(pub.course.id)
-    assert ov[0]["file_count"] == 0
-    assert ov[0]["active_goal_count"] == 0
-    assert ov[0]["pending_task_count"] == 0
-    assert ov[0]["pending_approval_count"] == 0
-    assert ov[0]["last_scene_id"] is None
-
-    # 开放课程的只读端点全部 200
-    assert (await api.client.get(f"/api/courses/{pub.course.id}", headers=guest_headers)).status_code == 200
-    assert (await api.client.get(f"/api/courses/{pub.course.id}/content-tree", headers=guest_headers)).status_code == 200
-    assert (await api.client.get(f"/api/courses/{pub.course.id}/concepts", headers=guest_headers)).status_code == 200
-    assert (await api.client.get(f"/api/progress/courses/{pub.course.id}/knowledge-graph", headers=guest_headers)).status_code == 200
-    notes_res = await api.client.get(f"/api/notes/generated/{pub.course.id}", headers=guest_headers)
-    assert notes_res.status_code == 200
-    assert len(notes_res.json()) == 1
-    node_note = await api.client.get(
-        f"/api/notes/generated/{pub.course.id}/by-node/{pub.node.id}",
-        headers=guest_headers,
-    )
-    assert node_note.status_code == 200
-    assert node_note.json()["title"] == "AI Note Ch1"
-    assert (await api.client.get(f"/api/question-bank/{pub.course.id}", headers=guest_headers)).status_code == 200
-    assert (await api.client.get(f"/api/question-bank/{pub.course.id}/summary", headers=guest_headers)).status_code == 200
-    assert (await api.client.get(f"/api/question-bank/{pub.course.id}/source-labels", headers=guest_headers)).status_code == 200
-    assert (await api.client.get(f"/api/exams/{pub.course.id}/papers", headers=guest_headers)).status_code == 200
-    assert (await api.client.get(f"/api/exams/papers/{pub.paper.id}", headers=guest_headers)).status_code == 200
-
-    # 未开放课程全部 404
+    # 即使旧库课程行带有 legacy guest_accessible=True，所有课程/题库/模考/笔记/进度端点一律 403
     for path in (
+        "/api/courses/",
+        "/api/courses/overview",
+        f"/api/courses/{pub.course.id}",
+        f"/api/courses/{pub.course.id}/content-tree",
+        f"/api/courses/{pub.course.id}/concepts",
+        f"/api/progress/courses/{pub.course.id}/knowledge-graph",
+        f"/api/notes/generated/{pub.course.id}",
+        f"/api/question-bank/{pub.course.id}",
+        f"/api/question-bank/{pub.course.id}/summary",
+        f"/api/question-bank/{pub.course.id}/source-labels",
+        f"/api/exams/{pub.course.id}/papers",
+        f"/api/exams/papers/{pub.paper.id}",
         f"/api/courses/{priv.course.id}",
-        f"/api/courses/{priv.course.id}/content-tree",
-        f"/api/courses/{priv.course.id}/concepts",
-        f"/api/progress/courses/{priv.course.id}/knowledge-graph",
-        f"/api/notes/generated/{priv.course.id}",
-        f"/api/question-bank/{priv.course.id}",
-        f"/api/exams/{priv.course.id}/papers",
-        f"/api/exams/papers/{priv.paper.id}",
-        f"/api/quiz/problems/{priv.p_mc.id}",
     ):
         resp = await api.client.get(path, headers=guest_headers)
-        assert resp.status_code == 404, f"Expected 404 for {path}, got {resp.status_code}"
+        assert resp.status_code == 403, f"Expected 403 for {path}, got {resp.status_code}"
+
+    # 私有课程题目对访客不可读（404）
+    assert (await api.client.get(f"/api/quiz/problems/{priv.p_mc.id}", headers=guest_headers)).status_code == 404
+    # 工坊公开发现页仍可正常 200 访问
+    assert (await api.client.get("/api/problem-sets?scope=discover", headers=guest_headers)).status_code == 200
 
 
 @pytest.mark.asyncio
@@ -433,10 +413,107 @@ async def test_guest_fail_closed_route_whitelist(api):
 
 @pytest.mark.asyncio
 async def test_guest_zero_llm_exam_isolation_anti_leak_and_revocation(api, monkeypatch):
+    """访客通过题目工坊 guest_public 真题套卷开考与无状态判分：零 LLM、零写库、撤回立即生效。"""
+    from models.problem_set import ProblemSet, ProblemSetSection
+
     owner_headers, owner_id = await _register_owner(api)
-    pub = await _seed_course_bundle(api, owner_id=owner_id, name="Public C", guest_accessible=True)
     guest_tokens = await _enable_guest_and_login(api, owner_headers)
     guest_headers = {"Authorization": guest_tokens["Authorization"]}
+
+    # 构造 1 个 guest_public 真题集及 1 套 4 题试卷（含单选、填空、编程、解答）
+    async with api.factory() as session:
+        ps = ProblemSet(
+            id=uuid.uuid4(),
+            owner_id=owner_id,
+            title="Public C Past Papers",
+            organization_mode="past_papers",
+            visibility="guest_public",
+            is_featured=True,
+        )
+        session.add(ps)
+        await session.flush()
+
+        p_mc = PracticeProblem(
+            id=uuid.uuid4(),
+            course_id=None,
+            problem_set_id=ps.id,
+            question_type="mc",
+            question="Which operator takes address?",
+            options={"A": "&", "B": "*"},
+            correct_answer="A",
+            explanation="Use & to take address.",
+            order_index=0,
+            source="generated",
+            problem_metadata={"bank_status": "staging", "source_priority": "ai_generated"},
+        )
+        p_fill = PracticeProblem(
+            id=uuid.uuid4(),
+            course_id=None,
+            problem_set_id=ps.id,
+            question_type="fill_blank",
+            question="The keyword for struct is ____.",
+            correct_answer="struct",
+            explanation="struct keyword",
+            order_index=1,
+            source="imported",
+            problem_metadata={"bank_status": "in_bank", "source_priority": "past_exam"},
+        )
+        p_code = PracticeProblem(
+            id=uuid.uuid4(),
+            course_id=None,
+            problem_set_id=ps.id,
+            question_type="coding",
+            question="Write a C swap function.",
+            correct_answer="void swap(int *a, int *b) { int t=*a; *a=*b; *b=t; }",
+            explanation="Use pointers.",
+            order_index=2,
+            source="imported",
+            problem_metadata={"bank_status": "in_bank", "source_priority": "past_exam"},
+        )
+        p_free = PracticeProblem(
+            id=uuid.uuid4(),
+            course_id=None,
+            problem_set_id=ps.id,
+            question_type="free_response",
+            question="Explain struct vs array assignment.",
+            correct_answer="Struct copies by value; array cannot be assigned directly.",
+            explanation="Key distinction.",
+            order_index=3,
+            source="imported",
+            problem_metadata={"bank_status": "in_bank", "source_priority": "past_exam"},
+        )
+        session.add_all([p_mc, p_fill, p_code, p_free])
+        await session.flush()
+
+        sec = ProblemSetSection(
+            id=uuid.uuid4(),
+            problem_set_id=ps.id,
+            title="Public C Midterm",
+            section_type="paper",
+            order_index=0,
+            paper_config={
+                "duration_minutes": 60,
+                "sections": [
+                    {
+                        "id": "sec-1",
+                        "title": "一、选择题",
+                        "question_type": "mc",
+                        "points_per_question": 10.0,
+                        "problem_ids": [str(p_mc.id)],
+                    },
+                    {
+                        "id": "sec-2",
+                        "title": "二、填空与编程",
+                        "question_type": "fill_blank",
+                        "points_per_question": 10.0,
+                        "problem_ids": [str(p_fill.id), str(p_code.id), str(p_free.id)],
+                    },
+                ],
+            },
+        )
+        session.add(sec)
+        await session.commit()
+        ps_id, sec_id = ps.id, sec.id
 
     # 强制断言零 LLM 调用
     async def _forbid_llm(*args, **kwargs):
@@ -447,7 +524,7 @@ async def test_guest_zero_llm_exam_isolation_anti_leak_and_revocation(api, monke
 
     # 1. 无状态开考（支持两位访客并发开考，服务端零 QuizRound 写入）
     start = await api.client.post(
-        f"/api/exams/papers/{pub.paper.id}/start",
+        f"/api/problem-sets/{ps_id}/sections/{sec_id}/exam/start",
         json={},
         headers=guest_headers,
     )
@@ -455,39 +532,23 @@ async def test_guest_zero_llm_exam_isolation_anti_leak_and_revocation(api, monke
     start_body = start.json()
     round_id = start_body["id"]
     assert start_body["total_count"] == 4
-    assert start_body["paper_id"] == str(pub.paper.id)
 
     start_2 = await api.client.post(
-        f"/api/exams/papers/{pub.paper.id}/start",
+        f"/api/problem-sets/{ps_id}/sections/{sec_id}/exam/start",
         json={},
         headers=guest_headers,
     )
     assert start_2.status_code == 200, start_2.text
     assert start_2.json()["id"] != round_id
 
-    # 服务端 /active 与 /history 对访客固定返回 None / []（不串号、不写库）
-    act_resp = await api.client.get(f"/api/exams/{pub.course.id}/active", headers=guest_headers)
-    assert act_resp.status_code == 200
-    assert act_resp.json() is None
-    hist_resp = await api.client.get(f"/api/exams/{pub.course.id}/history", headers=guest_headers)
-    assert hist_resp.status_code == 200
-    assert hist_resp.json() == []
-
-    # 2. 服务端不保存访客 QuizRound，导出含答案与单题详情均不受旧库 QuizRound 误拦
-    exp_ans = await api.client.get(
-        f"/api/exams/papers/{pub.paper.id}/export?include_answers=true",
-        headers=guest_headers,
-    )
-    assert exp_ans.status_code == 200, exp_ans.text
-
+    # 2. 访客读单题详情正常（非课程内隐藏）且旧课程 /exams/rounds/* 全部 403
     prob_during = await api.client.get(
-        f"/api/quiz/problems/{pub.p_mc.id}",
+        f"/api/quiz/problems/{p_mc.id}",
         headers=guest_headers,
     )
     assert prob_during.status_code == 200
     assert prob_during.json()["correct_answer"] == "A"
 
-    # 3. 访客旧写接口 /rounds/* 已被移出白名单，一律返回 403
     for method, path, payload in [
         ("GET", f"/api/exams/rounds/{round_id}", None),
         ("POST", f"/api/exams/rounds/{round_id}/submit", {"answers": []}),
@@ -497,18 +558,18 @@ async def test_guest_zero_llm_exam_isolation_anti_leak_and_revocation(api, monke
         r_forbid = await api.client.request(method, path, json=payload, headers=guest_headers)
         assert r_forbid.status_code == 403, f"Expected 403 for {method} {path}, got {r_forbid.status_code}"
 
-    # 4. 无状态交卷判分（包含未精确匹配的填空、编程题、解答题 -> 必须零 LLM 调用、零落库）
+    # 3. 无状态交卷判分（包含未精确匹配的填空、编程题、解答题 -> 必须零 LLM 调用、零落库）
     submit = await api.client.post(
-        f"/api/exams/papers/{pub.paper.id}/grade-guest",
+        f"/api/problem-sets/{ps_id}/sections/{sec_id}/exam/grade-guest",
         json={
             "round_id": round_id,
             "started_at": start_body["created_at"],
             "duration_minutes": start_body["time_limit_minutes"],
             "answers": [
-                {"problem_id": str(pub.p_mc.id), "user_answer": "A"},
-                {"problem_id": str(pub.p_fill.id), "user_answer": "wrong_text"},
-                {"problem_id": str(pub.p_code.id), "user_answer": "int main() {}"},
-                {"problem_id": str(pub.p_free.id), "user_answer": "Struct copies values"},
+                {"problem_id": str(p_mc.id), "user_answer": "A"},
+                {"problem_id": str(p_fill.id), "user_answer": "wrong_text"},
+                {"problem_id": str(p_code.id), "user_answer": "int main() {}"},
+                {"problem_id": str(p_free.id), "user_answer": "Struct copies values"},
             ],
         },
         headers=guest_headers,
@@ -518,48 +579,43 @@ async def test_guest_zero_llm_exam_isolation_anti_leak_and_revocation(api, monke
     assert report["id"] == round_id
     assert report["status"] == "completed"
     assert report["correct_count"] == 1  # 仅 mc 正确
-    assert all(item.get("section_id") for item in report["items"])
-    code_item = next(it for it in report["items"] if it["problem_id"] == str(pub.p_code.id))
-    free_item = next(it for it in report["items"] if it["problem_id"] == str(pub.p_free.id))
+    code_item = next(it for it in report["items"] if it["problem_id"] == str(p_code.id))
+    free_item = next(it for it in report["items"] if it["problem_id"] == str(p_free.id))
     assert code_item["needs_manual_grading"] is True
     assert free_item["needs_manual_grading"] is True
 
-    # 5. 数据绝对零写入验证：WrongAnswer / LearningProgress / ConceptMastery / PracticeResult / QuizRound 均为 0
+    # 4. 数据绝对零写入验证
     from models.quiz_round import QuizRound, QuizRoundItem
 
     async with api.factory() as session:
-        wa_cnt = (await session.execute(select(func.count()).select_from(WrongAnswer))).scalar_one()
-        lp_cnt = (await session.execute(select(func.count()).select_from(LearningProgress))).scalar_one()
-        cm_cnt = (await session.execute(select(func.count()).select_from(ConceptMastery))).scalar_one()
-        pr_cnt = (await session.execute(select(func.count()).select_from(PracticeResult))).scalar_one()
-        qr_cnt = (await session.execute(select(func.count()).select_from(QuizRound))).scalar_one()
-        qri_cnt = (await session.execute(select(func.count()).select_from(QuizRoundItem))).scalar_one()
-        mc_row = (await session.execute(select(PracticeProblem).where(PracticeProblem.id == pub.p_mc.id))).scalar_one()
-        assert wa_cnt == 0
-        assert lp_cnt == 0
-        assert cm_cnt == 0
-        assert pr_cnt == 0
-        assert qr_cnt == 0
-        assert qri_cnt == 0
+        assert (await session.execute(select(func.count()).select_from(WrongAnswer))).scalar_one() == 0
+        assert (await session.execute(select(func.count()).select_from(LearningProgress))).scalar_one() == 0
+        assert (await session.execute(select(func.count()).select_from(ConceptMastery))).scalar_one() == 0
+        assert (await session.execute(select(func.count()).select_from(PracticeResult))).scalar_one() == 0
+        assert (await session.execute(select(func.count()).select_from(QuizRound))).scalar_one() == 0
+        assert (await session.execute(select(func.count()).select_from(QuizRoundItem))).scalar_one() == 0
+        mc_row = (await session.execute(select(PracticeProblem).where(PracticeProblem.id == p_mc.id))).scalar_one()
         assert mc_row.problem_metadata.get("bank_status") == "staging"
 
-    # 6. 实时吊销课程开放权限 -> 开考与无状态交卷立即 404
-    close_course = await api.client.patch(
-        f"/api/courses/{pub.course.id}",
-        json={"metadata": {"guest_accessible": False}},
+    # 5. 实时吊销题集开放权限 -> 开考与无状态交卷立即 404
+    close_ps = await api.client.patch(
+        f"/api/problem-sets/{ps_id}",
+        json={"visibility": "private"},
         headers=owner_headers,
     )
-    assert close_course.status_code == 200
+    assert close_ps.status_code == 200
 
-    start_revoked = await api.client.post(
-        f"/api/exams/papers/{pub.paper.id}/start",
-        json={},
-        headers=guest_headers,
-    )
-    assert start_revoked.status_code == 404
-    grade_revoked = await api.client.post(
-        f"/api/exams/papers/{pub.paper.id}/grade-guest",
-        json={"answers": []},
-        headers=guest_headers,
-    )
-    assert grade_revoked.status_code == 404
+    assert (
+        await api.client.post(
+            f"/api/problem-sets/{ps_id}/sections/{sec_id}/exam/start",
+            json={},
+            headers=guest_headers,
+        )
+    ).status_code == 404
+    assert (
+        await api.client.post(
+            f"/api/problem-sets/{ps_id}/sections/{sec_id}/exam/grade-guest",
+            json={"answers": []},
+            headers=guest_headers,
+        )
+    ).status_code == 404

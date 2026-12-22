@@ -363,9 +363,15 @@ async def test_v0440_sqlite_migration_and_idempotent_backfill(tmp_path):
     check = sqlite3.connect(db_file)
     try:
         rev = check.execute("SELECT revision FROM opentutor_schema_version").fetchone()[0]
-        assert rev == REVISION == "sqlite_20261222_03"
+        assert rev == REVISION == "sqlite_20261222_04"
         fk_errors = check.execute("PRAGMA foreign_key_check").fetchall()
         assert fk_errors == []
+
+        # v0.45.0 公共课程退役：所有课程均已收敛为 private，原可见性完整保留在默认题集中
+        non_private_courses = check.execute(
+            "SELECT COUNT(*) FROM courses WHERE visibility != 'private'"
+        ).fetchone()[0]
+        assert non_private_courses == 0
 
         # 0 道题缺失 problem_set_id
         null_ps_probs = check.execute(
@@ -624,10 +630,10 @@ async def test_standalone_practice_srs_wrong_answers_and_today_queue_p6(workshop
     admin_h = workshop_env["admin_headers"]
     user_h = workshop_env["user_headers"]
 
-    # 管理员建一门 guest_public 公开课（其默认题集自动为 guest_public）
+    # 管理员建一门私有课，并将其默认题集公开发布为 guest_public（v0.45.0 共享能力统一由题目集承载）
     r = await client.post(
         "/api/courses/",
-        json={"name": "管理员计网公开课", "visibility": "guest_public"},
+        json={"name": "管理员计网课程"},
         headers=admin_h,
     )
     assert r.status_code == 201, r.text
@@ -659,6 +665,13 @@ async def test_standalone_practice_srs_wrong_answers_and_today_queue_p6(workshop
         db.add(prob)
         await db.commit()
         prob_id = prob.id
+
+    pub_res = await client.patch(
+        f"/api/problem-sets/{admin_ps_id}",
+        json={"visibility": "guest_public"},
+        headers=admin_h,
+    )
+    assert pub_res.status_code == 200, pub_res.text
 
     # 普通用户 B 在工坊上下文（context="problem_set"）答错该题
     r = await client.post(

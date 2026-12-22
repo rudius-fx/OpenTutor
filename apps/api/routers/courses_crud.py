@@ -9,7 +9,7 @@ from sqlalchemy import func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
-from libs.exceptions import PermissionDeniedError
+from libs.exceptions import PermissionDeniedError, ValidationError
 from models.agent_task import AgentTask
 from models.course import Course
 from models.content import CourseContentTree
@@ -78,24 +78,16 @@ def _resolve_target_visibility(
     *,
     user: User,
 ) -> tuple[CourseVisibility, bool]:
-    """解析目标三档可见性并校验 guest_public 管理员权限，返回 (target_visibility, visibility_changed)。"""
-    target: CourseVisibility = current_visibility
-    changed = False
-    if explicit_visibility is not None:
-        target = explicit_visibility
-        changed = True
-    elif incoming_metadata is not None and "guest_accessible" in incoming_metadata:
-        raw_ga = incoming_metadata["guest_accessible"]
-        if raw_ga is True:
-            target = "guest_public"
-            changed = True
-        elif raw_ga is False and current_visibility == "guest_public":
-            target = "private"
-            changed = True
-
-    if changed and target == "guest_public" and not is_admin_user(user):
-        raise PermissionDeniedError("Only administrators can make a course accessible to guests.")
-    return target, changed
+    """校验课程私有约束（v0.45.0 起公共课程退役，拒绝非 private 或 guest_accessible=true）。"""
+    if explicit_visibility is not None and explicit_visibility != "private":
+        raise ValidationError(
+            "Courses are strictly private; publish a ProblemSet in Workshop to share questions."
+        )
+    if incoming_metadata is not None and incoming_metadata.get("guest_accessible") is True:
+        raise ValidationError(
+            "Courses are strictly private; publish a ProblemSet in Workshop to share questions."
+        )
+    return "private", (current_visibility != "private")
 
 
 def _serialize_course_response(
@@ -104,13 +96,12 @@ def _serialize_course_response(
     current_user: User,
     owner_name: str | None = None,
 ) -> CourseResponse:
-    vis = get_course_visibility(course)
     is_owner = (not is_guest_user(current_user)) and (course.user_id == current_user.id)
     return CourseResponse(
         id=course.id,
         name=course.name,
         description=course.description,
-        visibility=vis,
+        visibility="private",
         is_owner=is_owner,
         owner_name=owner_name,
         metadata=course.metadata_,
@@ -144,16 +135,19 @@ async def get_or_create_user(db: AsyncSession) -> User:
     return user
 
 
-@router.get("/", response_model=list[CourseResponse], summary="List all courses", description="Return all readable courses (own + public) for the current user.")
+@router.get("/", response_model=list[CourseResponse], summary="List all courses", description="Return all private courses owned by the current user.")
 async def list_courses(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Course).order_by(Course.created_at.desc()))
-    readable = [c for c in result.scalars().all() if can_read_course(c, user)]
-    if not is_guest_user(user):
-        readable.sort(key=lambda c: (0 if c.user_id == user.id else 1))
-    owner_names = await _load_owner_names(db, {c.user_id for c in readable})
+    if is_guest_user(user):
+        return []
+    result = await db.execute(
+        select(Course)
+        .where(Course.user_id == user.id)
+        .order_by(Course.created_at.desc())
+    )
+    own_courses = list(result.scalars().all())
     return [
-        _serialize_course_response(c, current_user=user, owner_name=owner_names.get(c.user_id))
-        for c in readable
+        _serialize_course_response(c, current_user=user, owner_name=user.name)
+        for c in own_courses
     ]
 
 
@@ -162,6 +156,9 @@ async def list_course_overview(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    if is_guest_user(user):
+        return []
+
     content_counts = (
         select(
             CourseContentTree.course_id.label("course_id"),
@@ -171,58 +168,6 @@ async def list_course_overview(
         .group_by(CourseContentTree.course_id)
         .subquery()
     )
-
-    if is_guest_user(user):
-        # 访客仅返回 guest_public 课程，零泄露作者的会话场景、任务、目标与上传记录
-        result = await db.execute(
-            select(
-                Course.id,
-                Course.user_id,
-                Course.name,
-                Course.description,
-                Course.visibility,
-                Course.metadata_.label("metadata"),
-                Course.created_at,
-                Course.updated_at,
-                User.name.label("owner_name"),
-                func.coalesce(content_counts.c.content_node_count, literal(0)).label("content_node_count"),
-            )
-            .select_from(Course)
-            .outerjoin(User, User.id == Course.user_id)
-            .outerjoin(content_counts, content_counts.c.course_id == Course.id)
-            .order_by(Course.updated_at.desc(), Course.created_at.desc())
-        )
-        cards: list[CourseOverviewCard] = []
-        for row in result.all():
-            meta = row.metadata
-            vis: CourseVisibility = (
-                row.visibility
-                if row.visibility in ("internal_public", "guest_public")
-                else ("guest_public" if isinstance(meta, dict) and meta.get("guest_accessible") is True else "private")
-            )
-            if vis != "guest_public":
-                continue
-            cards.append(
-                CourseOverviewCard(
-                    id=row.id,
-                    name=row.name,
-                    description=row.description,
-                    visibility=vis,
-                    is_owner=False,
-                    owner_name=row.owner_name,
-                    metadata=meta,
-                    created_at=row.created_at,
-                    updated_at=row.updated_at,
-                    file_count=0,
-                    content_node_count=int(row.content_node_count or 0),
-                    active_goal_count=0,
-                    pending_task_count=0,
-                    pending_approval_count=0,
-                    last_agent_activity_at=None,
-                    last_scene_id=None,
-                )
-            )
-        return cards
 
     file_counts = (
         select(
@@ -304,32 +249,22 @@ async def list_course_overview(
         .outerjoin(pending_tasks, pending_tasks.c.course_id == Course.id)
         .outerjoin(pending_approvals, pending_approvals.c.course_id == Course.id)
         .outerjoin(last_activity, last_activity.c.course_id == Course.id)
+        .where(Course.user_id == user.id)
         .order_by(Course.updated_at.desc(), Course.created_at.desc())
     )
 
-    own_cards: list[CourseOverviewCard] = []
-    public_cards: list[CourseOverviewCard] = []
-    for row in result.all():
-        meta = row.metadata
-        vis: CourseVisibility = (
-            row.visibility
-            if row.visibility in ("internal_public", "guest_public")
-            else ("guest_public" if isinstance(meta, dict) and meta.get("guest_accessible") is True else "private")
-        )
-        is_owner = row.user_id == user.id
-        if not is_owner and vis not in ("internal_public", "guest_public"):
-            continue
-        card = CourseOverviewCard(
+    return [
+        CourseOverviewCard(
             id=row.id,
             name=row.name,
             description=row.description,
-            visibility=vis,
-            is_owner=is_owner,
+            visibility="private",
+            is_owner=True,
             owner_name=row.owner_name,
-            metadata=meta,
+            metadata=row.metadata,
             created_at=row.created_at,
             updated_at=row.updated_at,
-            file_count=int(row.file_count or 0) if is_owner else 0,
+            file_count=int(row.file_count or 0),
             content_node_count=int(row.content_node_count or 0),
             active_goal_count=int(row.active_goal_count or 0),
             pending_task_count=int(row.pending_task_count or 0),
@@ -337,20 +272,18 @@ async def list_course_overview(
             last_agent_activity_at=row.last_agent_activity_at,
             last_scene_id=row.last_scene_id,
         )
-        if is_owner:
-            own_cards.append(card)
-        else:
-            public_cards.append(card)
-    return own_cards + public_cards
+        for row in result.all()
+    ]
 
 
-@router.post("/", response_model=CourseResponse, status_code=201, summary="Create a course", description="Create a new course for the current user.")
+@router.post("/", response_model=CourseResponse, status_code=201, summary="Create a course", description="Create a new private course for the current user.")
 async def create_course(body: CourseCreate, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     incoming_meta = body.metadata.model_dump(exclude_none=True) if body.metadata else None
-    target_vis, vis_changed = _resolve_target_visibility("private", body.visibility, incoming_meta, user=user)
-    if vis_changed:
-        incoming_meta = dict(incoming_meta or {})
-        incoming_meta["guest_accessible"] = target_vis == "guest_public"
+    target_vis, _vis_changed = _resolve_target_visibility("private", body.visibility, incoming_meta, user=user)
+    if isinstance(incoming_meta, dict):
+        incoming_meta.pop("guest_accessible", None)
+        if not incoming_meta:
+            incoming_meta = None
     course = Course(
         user_id=user.id,
         name=body.name,
@@ -404,14 +337,13 @@ async def update_course(
         existing_metadata = dict(course.metadata_ or {})
         if incoming_meta is not None:
             for key, value in incoming_meta.items():
-                if value is None:
+                if key == "guest_accessible" or value is None:
                     existing_metadata.pop(key, None)
                 else:
                     existing_metadata[key] = value
-        if vis_changed:
-            course.visibility = target_vis
-            existing_metadata["guest_accessible"] = target_vis == "guest_public"
-        course.metadata_ = existing_metadata
+        existing_metadata.pop("guest_accessible", None)
+        course.visibility = "private"
+        course.metadata_ = existing_metadata or None
 
     await db.commit()
     await db.refresh(course)

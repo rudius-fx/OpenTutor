@@ -324,18 +324,21 @@ async def _compute_weighted_mastery(
     content_node_id: uuid.UUID | None,
 ) -> float | None:
     """Compute mastery using weighted decay over recent results."""
-    query = (
-        select(PracticeResult)
-        .join(PracticeProblem, PracticeResult.problem_id == PracticeProblem.id)
-        .where(
-            PracticeResult.user_id == user_id,
-            PracticeProblem.course_id == course_id,
-        )
-        .order_by(PracticeResult.answered_at.desc())
-        .limit(_RECENT_RESULTS_LIMIT)
+    from services.practice.problem_repo import (
+        course_visible_problem_filter,
+        effective_content_node_expr,
+        left_join_course_binding,
     )
+
+    query = left_join_course_binding(
+        select(PracticeResult).join(PracticeProblem, PracticeResult.problem_id == PracticeProblem.id),
+        course_id,
+    ).where(
+        PracticeResult.user_id == user_id,
+        course_visible_problem_filter(course_id, include_hidden=True),
+    ).order_by(PracticeResult.answered_at.desc()).limit(_RECENT_RESULTS_LIMIT)
     if content_node_id:
-        query = query.where(PracticeProblem.content_node_id == content_node_id)
+        query = query.where(effective_content_node_expr(course_id) == content_node_id)
 
     result = await db.execute(query)
     results = result.scalars().all()
@@ -361,18 +364,23 @@ async def _compute_bkt_mastery(
     content_node_id: uuid.UUID | None,
 ) -> float | None:
     """Compute mastery using Bayesian Knowledge Tracing over the answer sequence."""
-    query = (
-        select(PracticeResult.is_correct, PracticeProblem.question_type)
-        .join(PracticeProblem, PracticeResult.problem_id == PracticeProblem.id)
-        .where(
-            PracticeResult.user_id == user_id,
-            PracticeProblem.course_id == course_id,
-        )
-        .order_by(PracticeResult.answered_at.asc())
-        .limit(_RECENT_RESULTS_LIMIT)
+    from services.practice.problem_repo import (
+        course_visible_problem_filter,
+        effective_content_node_expr,
+        left_join_course_binding,
     )
+
+    query = left_join_course_binding(
+        select(PracticeResult.is_correct, PracticeProblem.question_type).join(
+            PracticeProblem, PracticeResult.problem_id == PracticeProblem.id
+        ),
+        course_id,
+    ).where(
+        PracticeResult.user_id == user_id,
+        course_visible_problem_filter(course_id, include_hidden=True),
+    ).order_by(PracticeResult.answered_at.asc()).limit(_RECENT_RESULTS_LIMIT)
     if content_node_id:
-        query = query.where(PracticeProblem.content_node_id == content_node_id)
+        query = query.where(effective_content_node_expr(course_id) == content_node_id)
 
     result = await db.execute(query)
     rows = result.all()
@@ -400,17 +408,24 @@ async def _infer_gap_type(
     - Layer 2 pass, Layer 3 fail -> trap_vulnerability
     - All pass -> mastered
     """
-    query = (
-        select(PracticeProblem.difficulty_layer, PracticeResult.is_correct)
-        .join(PracticeProblem, PracticeResult.problem_id == PracticeProblem.id)
-        .where(
-            PracticeResult.user_id == user_id,
-            PracticeProblem.course_id == course_id,
-            PracticeProblem.difficulty_layer.isnot(None),
-        )
+    from services.practice.problem_repo import (
+        course_visible_problem_filter,
+        effective_content_node_expr,
+        left_join_course_binding,
+    )
+
+    query = left_join_course_binding(
+        select(PracticeProblem.difficulty_layer, PracticeResult.is_correct).join(
+            PracticeProblem, PracticeResult.problem_id == PracticeProblem.id
+        ),
+        course_id,
+    ).where(
+        PracticeResult.user_id == user_id,
+        course_visible_problem_filter(course_id, include_hidden=True),
+        PracticeProblem.difficulty_layer.isnot(None),
     )
     if content_node_id:
-        query = query.where(PracticeProblem.content_node_id == content_node_id)
+        query = query.where(effective_content_node_expr(course_id) == content_node_id)
 
     result = await db.execute(query)
     rows = result.all()

@@ -281,11 +281,13 @@ async def _validate_paper_sections_and_dedupe(
             all_pids.append(pid)
 
     if all_pids:
+        from services.practice.problem_repo import course_visible_problem_filter
+
         found_ids = set(
             (
                 await db.execute(
                     select(PracticeProblem.id).where(
-                        PracticeProblem.course_id == course_id,
+                        course_visible_problem_filter(course_id),
                         PracticeProblem.id.in_(all_pids),
                         PracticeProblem.is_archived.is_(False),
                     )
@@ -607,11 +609,13 @@ async def generate_papers_from_template(
     if not tpl_sections:
         raise ValidationError("Exam template has no sections.")
 
-    # 加载本课程全部可入卷的正式题（in_bank，排除归档/诊断）
+    # 加载本课程全部可入卷的正式题（含已挂载题目集，in_bank，排除归档/诊断）
+    from services.practice.problem_repo import course_visible_problem_filter
+
     rows = (
         await db.execute(
             select(PracticeProblem).where(
-                PracticeProblem.course_id == course.id,
+                course_visible_problem_filter(course.id),
                 PracticeProblem.is_archived.is_(False),
                 PracticeProblem.is_diagnostic.is_(False),
             )

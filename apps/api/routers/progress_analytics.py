@@ -207,23 +207,74 @@ async def get_memory_timeline(
     if not readable_course_ids:
         all_rows = []
     else:
-        # 第一段：全量历史作答投影（不限时间窗口、不排除 is_archived=True）
+        from models.problem_set import CourseProblemSet, ProblemSet
+        from sqlalchemy import and_, or_
+
+        course_name_by_id: dict[uuid.UUID, str] = {}
+        c_rows = (
+            await db.execute(select(Course.id, Course.name).where(Course.id.in_(readable_course_ids)))
+        ).all()
+        course_name_by_id = {cid: (cname or "") for cid, cname in c_rows}
+
+        mount_rows = (
+            await db.execute(
+                select(CourseProblemSet.course_id, CourseProblemSet.problem_set_id)
+                .join(ProblemSet, ProblemSet.id == CourseProblemSet.problem_set_id)
+                .where(
+                    CourseProblemSet.course_id.in_(readable_course_ids),
+                    ProblemSet.is_archived.is_(False),
+                    or_(
+                        ProblemSet.owner_id == user.id,
+                        ProblemSet.visibility.in_(("internal_public", "guest_public")),
+                    ),
+                )
+            )
+        ).all()
+        courses_by_set: dict[uuid.UUID, list[uuid.UUID]] = {}
+        mounted_set_ids: set[uuid.UUID] = set()
+        for m_cid, m_psid in mount_rows:
+            mounted_set_ids.add(m_psid)
+            courses_by_set.setdefault(m_psid, []).append(m_cid)
+
+        # 第一段：全量历史作答投影（兼容挂载外部题集 + 直连课程题，按 result_id+course_id 去重）
+        scope_filters = [
+            and_(
+                PracticeProblem.course_id.in_(readable_course_ids),
+                PracticeProblem.problem_set_id.is_(None),
+            )
+        ]
+        if mounted_set_ids:
+            scope_filters.append(PracticeProblem.problem_set_id.in_(list(mounted_set_ids)))
         stmt = (
             select(
+                PracticeResult.id,
                 PracticeResult.answered_at,
                 PracticeResult.is_correct,
                 PracticeProblem.course_id,
-                Course.name,
+                PracticeProblem.problem_set_id,
                 PracticeProblem.knowledge_points,
             )
             .join(PracticeProblem, PracticeResult.problem_id == PracticeProblem.id)
-            .join(Course, PracticeProblem.course_id == Course.id)
             .where(
                 PracticeResult.user_id == user.id,
-                PracticeProblem.course_id.in_(readable_course_ids),
+                or_(*scope_filters),
             )
         )
-        all_rows = (await db.execute(stmt)).all()
+        raw_rows = (await db.execute(stmt)).all()
+        all_rows = []
+        seen_result_course: set[tuple[uuid.UUID, uuid.UUID]] = set()
+        for rid, answered_at, is_correct, prob_cid, prob_psid, raw_kps in raw_rows:
+            target_cids: list[uuid.UUID] = []
+            if prob_psid is not None and prob_psid in courses_by_set:
+                target_cids = courses_by_set[prob_psid]
+            elif prob_cid is not None and prob_cid in course_name_by_id:
+                target_cids = [prob_cid]
+            for cid in target_cids:
+                pair = (rid, cid)
+                if pair in seen_result_course:
+                    continue
+                seen_result_course.add(pair)
+                all_rows.append((answered_at, is_correct, cid, course_name_by_id.get(cid, ""), raw_kps))
 
     first_study_day: dict[tuple[uuid.UUID, str], date] = {}
     parsed_window_rows: list[tuple[date, bool, uuid.UUID, str, list[tuple[str, str]]]] = []

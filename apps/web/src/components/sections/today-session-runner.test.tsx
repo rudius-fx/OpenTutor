@@ -140,7 +140,10 @@ describe("TodaySessionRunner", () => {
     // 1. 选择题提交并进入下一条
     fireEvent.click(screen.getByTestId("quiz-option-A"));
     await waitFor(() => {
-      expect(mockSubmitAnswer).toHaveBeenCalledWith("p1", "A", expect.any(Number));
+      expect(mockSubmitAnswer).toHaveBeenCalledWith("p1", "A", expect.any(Number), undefined, {
+        context: "course",
+        courseId: "c1",
+      });
     });
     expect(await screen.findByText(/FIFO can have more page faults/)).toBeInTheDocument();
     fireEvent.click(screen.getByText("today.runner.next"));
@@ -220,21 +223,30 @@ describe("TodaySessionRunner", () => {
     fireEvent.click(screen.getByTestId("today-runner-easy-btn"));
 
     await waitFor(() => {
-      expect(mockApplyProblemSrsAction).toHaveBeenCalledWith("p1", "easy");
+      expect(mockApplyProblemSrsAction).toHaveBeenCalledWith("p1", "easy", {
+        context: "course",
+        courseId: "c1",
+      });
     });
     expect(await screen.findByText("Second question")).toBeInTheDocument();
 
     // 提交答案后，不再展示 Easy（规避 FSRS-5 同日复习），仅保留暂停复习与按需生成解析
     fireEvent.click(screen.getByTestId("quiz-option-A"));
     await waitFor(() => {
-      expect(mockSubmitAnswer).toHaveBeenCalledWith("p3", "A", expect.any(Number));
+      expect(mockSubmitAnswer).toHaveBeenCalledWith("p3", "A", expect.any(Number), undefined, {
+        context: "course",
+        courseId: "c1",
+      });
     });
     expect(screen.queryByTestId("today-runner-easy-btn")).not.toBeInTheDocument();
     expect(screen.getByTestId("today-runner-suspend-btn")).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId("today-runner-suspend-btn"));
     await waitFor(() => {
-      expect(mockApplyProblemSrsAction).toHaveBeenCalledWith("p3", "suspend");
+      expect(mockApplyProblemSrsAction).toHaveBeenCalledWith("p3", "suspend", {
+        context: "course",
+        courseId: "c1",
+      });
     });
     expect(await screen.findByTestId("today-runner-complete")).toBeInTheDocument();
   });

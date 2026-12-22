@@ -3,15 +3,14 @@
 import { useState, useCallback } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowLeft, BarChart3, BookOpen, ClipboardCheck, Database, GitBranch, Globe, Home, Lock, LogOut, RefreshCw, Search, Settings, Users } from "lucide-react";
-import { toast } from "sonner";
+import { ArrowLeft, BarChart3, BookOpen, ClipboardCheck, Database, GitBranch, Home, LogOut, RefreshCw, Search, Settings } from "lucide-react";
 import { NotificationBell } from "./notification-bell";
 import { TaskCenterButton } from "./task-center-button";
 import { ModeSelector } from "@/components/course/mode-selector";
 import { Button } from "@/components/ui/button";
 import { useAuthRole } from "@/hooks/use-auth-role";
 import { useT, useTF } from "@/lib/i18n-context";
-import { syncCourse, updateCourse, type CourseVisibility } from "@/lib/api";
+import { syncCourse } from "@/lib/api";
 import { useCourseStore } from "@/store/course";
 import { useWorkspaceStore } from "@/store/workspace";
 
@@ -27,7 +26,7 @@ export function WorkspaceHeader({
 }: WorkspaceHeaderProps) {
   const t = useT();
   const tf = useTF();
-  const { isAdmin = false, isGuest, exitGuestMode } = useAuthRole();
+  const { isGuest, roleReady = true, exitGuestMode } = useAuthRole();
   const pathname = usePathname();
   const normalizedPath = pathname?.replace(/\/+$/, "") ?? "";
   const isCourseSubpage = Boolean(courseId && normalizedPath.startsWith(`/course/${courseId}/`));
@@ -36,10 +35,8 @@ export function WorkspaceHeader({
 
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
-  const [savingVisibility, setSavingVisibility] = useState(false);
   const courses = useCourseStore((s) => s.courses);
   const activeCourse = useCourseStore((s) => s.activeCourse);
-  const upsertCourse = useCourseStore((s) => s.upsertCourse);
   const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
   const fetchIngestionJobs = useCourseStore((s) => s.fetchIngestionJobs);
   const cognitiveState = useWorkspaceStore((s) => s.cognitiveState);
@@ -50,38 +47,6 @@ export function WorkspaceHeader({
     null;
   const isOwner = !isGuest && Boolean(currentCourse && currentCourse.is_owner !== false);
   const canEditCourse = isOwner;
-
-  const currentVisibility: CourseVisibility =
-    currentCourse?.visibility === "internal_public" || currentCourse?.visibility === "guest_public"
-      ? currentCourse.visibility
-      : currentCourse?.metadata?.guest_accessible
-        ? "guest_public"
-        : "private";
-
-  const handleVisibilityChange = useCallback(
-    async (nextVisibility: CourseVisibility) => {
-      if (!courseId || savingVisibility || !canEditCourse || nextVisibility === currentVisibility) {
-        return;
-      }
-      setSavingVisibility(true);
-      try {
-        const updated = await updateCourse(courseId, { visibility: nextVisibility });
-        upsertCourse(updated);
-        toast.success(
-          nextVisibility === "guest_public"
-            ? t("visibility.savedGuestPublic")
-            : nextVisibility === "internal_public"
-              ? t("visibility.savedInternalPublic")
-              : t("visibility.savedPrivate"),
-        );
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : t("visibility.updateFailed"));
-      } finally {
-        setSavingVisibility(false);
-      }
-    },
-    [canEditCourse, courseId, currentVisibility, savingVisibility, t, upsertCourse],
-  );
 
   const handleSync = useCallback(async () => {
     if (!courseId || syncing) return;
@@ -157,52 +122,6 @@ export function WorkspaceHeader({
           </Button>
         )}
 
-        {courseId && canEditCourse && currentCourse && (
-          <label
-            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-              currentVisibility === "guest_public"
-                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                : currentVisibility === "internal_public"
-                  ? "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300"
-                  : "border-border bg-background text-muted-foreground"
-            }`}
-            title={t("visibility.selectorTooltip")}
-          >
-            {currentVisibility === "guest_public" ? (
-              <Globe className="size-3 shrink-0" />
-            ) : currentVisibility === "internal_public" ? (
-              <Users className="size-3 shrink-0" />
-            ) : (
-              <Lock className="size-3 shrink-0" />
-            )}
-            <select
-              aria-label={t("visibility.selectorLabel")}
-              disabled={savingVisibility}
-              value={currentVisibility}
-              onChange={(e) => void handleVisibilityChange(e.target.value as CourseVisibility)}
-              className="bg-transparent text-[11px] font-medium outline-none cursor-pointer"
-            >
-              <option value="private">{t("visibility.private")}</option>
-              <option value="internal_public">{t("visibility.internalPublic")}</option>
-              {isAdmin && <option value="guest_public">{t("visibility.guestPublic")}</option>}
-            </select>
-          </label>
-        )}
-
-        {courseId && !isGuest && currentCourse && !canEditCourse && (
-          <span
-            className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300"
-            title={t("visibility.publicCourseReadonlyTooltip")}
-          >
-            <Globe className="size-3 shrink-0" />
-            <span>
-              {currentCourse.owner_name
-                ? tf("visibility.publicByAuthor", { author: currentCourse.owner_name })
-                : t("visibility.publicCourseBadge")}
-            </span>
-          </span>
-        )}
-
         {syncMessage && (
           <span role="status" aria-live="polite" className="text-[11px] text-muted-foreground truncate max-w-[200px] animate-fade-in">
             {syncMessage}
@@ -248,7 +167,7 @@ export function WorkspaceHeader({
           </Button>
         )}
 
-        {!isGuest && <NotificationBell />}
+        {roleReady && !isGuest && <NotificationBell />}
 
         {isCourseSubpage && (
           <Button

@@ -81,6 +81,13 @@ export {
   canvasBrowserLogin,
   fetchCanvasCourseInfo,
   updateCourseLayout,
+  listCourseProblemSets,
+  mountProblemSetToCourse,
+  unmountProblemSetFromCourse,
+  reorderCourseProblemSets,
+  forkCourseProblemSet,
+  initCourseChaptersFromProblemSet,
+  mapProblemSetSectionsToCourseChapters,
 } from "./courses";
 
 export type {
@@ -96,6 +103,11 @@ export type {
   RestructuredNotes,
   AuthSessionSummary,
   AiNoteForNode,
+  MountedProblemSetSectionSummary,
+  MountedProblemSetItem,
+  ForkProblemSetResult,
+  InitChaptersFromSetResult,
+  MapSectionsToChaptersResult,
 } from "./courses";
 
 export {
@@ -443,6 +455,8 @@ export {
   getQuestionBankSummary,
   listQuestionBank,
   batchUpdateQuestionBankProblems,
+  setCourseProblemsVisibility,
+  updateCourseProblemBinding,
   alignQuestionBankConcepts,
   pullProblemsForConcept,
   buildQuestionBankPracticeSet,
@@ -536,6 +550,7 @@ export {
 
 export type {
   ImportCenterConfig,
+  UnifiedImportTargetMode,
   UnifiedImportSourceRole,
   UnifiedImportSourceSpec,
   UnifiedImportCreatePayload,
@@ -596,6 +611,7 @@ export {
   getProblemSetExamReport,
   overrideProblemSetExamScores,
   abandonProblemSetExam,
+  forkProblemSet,
 } from "./problem-sets";
 
 export type {

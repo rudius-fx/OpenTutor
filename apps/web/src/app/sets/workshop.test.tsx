@@ -5,9 +5,13 @@ import { LocaleProvider } from "@/lib/i18n-context";
 const mockPush = vi.fn();
 const mockReplace = vi.fn();
 
+const stableSearchParams = new URLSearchParams();
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: mockPush, replace: mockReplace }),
   useParams: () => ({ id: "ps-1" }),
+  usePathname: () => "/sets",
+  useSearchParams: () => stableSearchParams,
 }));
 
 vi.mock("sonner", () => ({

@@ -24,7 +24,9 @@ import {
   type LearningOverview,
   type WeeklyReport,
   listStudyGoals,
+  listProblemSets,
   type StudyGoal,
+  type ProblemSetSummary,
 } from "@/lib/api";
 import { ttlCache } from "@/lib/cache";
 import { syncCourseSpaceLayout } from "@/lib/block-system/layout-sync";
@@ -72,6 +74,8 @@ export function useDashboardData() {
   const [knowledgeDensity, setKnowledgeDensity] = useState<KnowledgeDensitySummary | null>(null);
   const [weeklyReport, setWeeklyReport] = useState<WeeklyReport | null>(null);
   const [masteryOverview, setMasteryOverview] = useState<LearningOverview | null>(null);
+  const [featuredSets, setFeaturedSets] = useState<ProblemSetSummary[]>([]);
+  const [featuredSetsLoading, setFeaturedSetsLoading] = useState(false);
 
   const totalActiveGoals = courses.reduce((sum, c) => sum + (c.active_goal_count ?? 0), 0);
   const totalPendingApprovals = courses.reduce((sum, c) => sum + (c.pending_approval_count ?? 0), 0);
@@ -99,18 +103,41 @@ export function useDashboardData() {
     // 无课程时直接停留在首页，由统一入口进入 /new，不再强制跳转多步 /setup 向导。
   }, [router, courses, loading, error, fetchTriggered]);
 
-  // Load courses and health + init study notifications
+  // Load courses and health + init study notifications (strictly gated on non-guest role)
   useEffect(() => {
-    useCourseStore.getState().fetchCourses().then(() => setFetchTriggered(true));
     const refreshHealth = () =>
       getHealthStatus()
         .then((d) => { ttlCache.set("dash:health", d, 30_000); setHealth(d); })
         .catch((e) => console.error("[Dashboard] health check failed:", e));
     refreshHealth();
     const id = setInterval(refreshHealth, 30_000);
-    const cleanupNotif = !roleReady || isGuest ? () => {} : initStudyNotifications();
+    if (!roleReady || isGuest) {
+      return () => { clearInterval(id); };
+    }
+    useCourseStore.getState().fetchCourses().then(() => setFetchTriggered(true));
+    const cleanupNotif = initStudyNotifications();
     return () => { clearInterval(id); cleanupNotif(); };
   }, [isGuest, roleReady]);
+
+  // P9: 未建课的轻度登录用户拉取工坊精选/可发现题集（免建课立即开刷）
+  useEffect(() => {
+    if (!roleReady || isGuest || loading || courses.length > 0) return;
+    let cancelled = false;
+    setFeaturedSetsLoading(true);
+    listProblemSets({ scope: "discover", limit: 6 })
+      .then((res) => {
+        if (!cancelled) setFeaturedSets(res.items ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setFeaturedSets([]);
+      })
+      .finally(() => {
+        if (!cancelled) setFeaturedSetsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [courses.length, isGuest, loading, roleReady]);
 
   // Fetch cross-course review summaries
   useEffect(() => {
@@ -362,6 +389,7 @@ export function useDashboardData() {
 
   return {
     router, t, tf, isAdmin, isGuest, roleReady, exitGuestMode, courses, loading, error, health,
+    featuredSets, featuredSetsLoading,
     reviewSummaries, notifications, pendingTasks, actingTasks,
     modeRecommendations, actingModeCourses, upcomingDeadlines,
     dailyDigest, knowledgeDensity, weeklyReport, masteryOverview,

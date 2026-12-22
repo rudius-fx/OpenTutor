@@ -647,7 +647,12 @@ describe("QuizView Phase 2A features", () => {
 
     // 1. 在子章节做完 p-sub-1（不写入任何 localStorage 24h 锁）
     fireEvent.click(screen.getByTestId("quiz-option-True"));
-    await waitFor(() => expect(mockSubmitAnswer).toHaveBeenCalledWith("p-sub-1", "True", expect.any(Number)));
+    await waitFor(() =>
+      expect(mockSubmitAnswer).toHaveBeenCalledWith("p-sub-1", "True", expect.any(Number), undefined, {
+        context: "course",
+        courseId: "course-flow",
+      }),
+    );
     expect(localStorage.getItem("opentutor_quiz_answers_course-flow")).toBeNull();
 
     // 2. 切回父章节（服务端轮次仍进行中）：由后端轮次恢复 p-sub-1 已答并自动跳到未答的 p-parent-0

@@ -200,6 +200,7 @@ class NormalizedImportItem:
     difficulty_provided: bool = False
     source_priority: str = "exercise"
     question_no: str | None = None
+    section_id: uuid.UUID | None = None
 
 
 @dataclass
@@ -1353,6 +1354,13 @@ def _normalize_single_item(
         except (ValueError, TypeError):
             return None, ImportParseFailure(index=index, reason="Invalid content_node_id UUID.", snippet=snippet)
 
+    item_section_id: uuid.UUID | None = None
+    if raw.get("section_id"):
+        try:
+            item_section_id = uuid.UUID(str(raw["section_id"]))
+        except (ValueError, TypeError):
+            return None, ImportParseFailure(index=index, reason="Invalid section_id UUID.", snippet=snippet)
+
     raw_diff = raw.get("difficulty_layer")
     difficulty_provided = raw_diff is not None and str(raw_diff).strip() != ""
     from services.practice.source_policy import normalize_source_priority
@@ -1379,6 +1387,7 @@ def _normalize_single_item(
             difficulty_provided=difficulty_provided,
             source_priority=item_priority,
             question_no=cleaned_qno,
+            section_id=item_section_id,
         ),
         None,
     )
@@ -1440,13 +1449,35 @@ class CandidateDedupeResult:
     old_to_new_index: dict[int, int]
 
 
+def empty_dedupe_snapshot() -> _ExistingDedupeSnapshot:
+    """构造空去重快照（新建独立题集或无目标作用域干跑时使用，满足 db=None 契约）。"""
+    return _ExistingDedupeSnapshot(
+        keys=frozenset(),
+        by_key={},
+        similarity_ids=(),
+        similarity_candidates=(),
+        similarity_raw=(),
+        content_fingerprint="",
+    )
+
+
 async def load_existing_dedupe_snapshot(
     db: AsyncSession,
-    course_id: uuid.UUID,
+    course_id: uuid.UUID | None = None,
+    *,
+    problem_set_id: uuid.UUID | None = None,
 ) -> _ExistingDedupeSnapshot:
-    """在单次短只读查询中加载课程既有题目去重快照与内容指纹，供多 span 干跑与 apply 复用。"""
+    """在单次短只读查询中加载目标题集或课程既有题目去重快照与内容指纹。"""
     from services.practice.question_similarity import DedupeCandidate
 
+    if problem_set_id is None and course_id is None:
+        return empty_dedupe_snapshot()
+
+    scope_cond = (
+        PracticeProblem.problem_set_id == problem_set_id
+        if problem_set_id is not None
+        else PracticeProblem.course_id == course_id
+    )
     existing_rows = (
         await db.execute(
             select(
@@ -1456,7 +1487,7 @@ async def load_existing_dedupe_snapshot(
                 PracticeProblem.options,
                 PracticeProblem.correct_answer,
             ).where(
-                PracticeProblem.course_id == course_id,
+                scope_cond,
                 PracticeProblem.is_archived.is_(False),
                 PracticeProblem.is_diagnostic.is_(False),
             )
@@ -1975,7 +2006,11 @@ async def _batch_tag_import_difficulties(
 async def import_practice_problems(
     db: AsyncSession | None,
     *,
-    course_id: uuid.UUID,
+    course_id: uuid.UUID | None = None,
+    problem_set_id: uuid.UUID | None = None,
+    section_id: uuid.UUID | None = None,
+    write_course_id: bool = True,
+    bind_chapters_to_course_id: uuid.UUID | None = None,
     items: list[dict[str, Any]] | None = None,
     raw_text: str | None = None,
     input_format: str = "auto",
@@ -2001,7 +2036,7 @@ async def import_practice_problems(
     llm_semaphore: asyncio.Semaphore | None = None,
     llm_client: Any | None = None,
 ) -> ImportResult:
-    """解析、校验、去重并可选落库原题（不提交事务，由路由统一 commit）。"""
+    """解析、校验、去重并可选落库原题（兼容课程默认题集与无课程独立题集，不提交事务）。"""
     if db is None:
         if not dry_run:
             raise ValidationError("db session is required when dry_run is False.")
@@ -2013,6 +2048,8 @@ async def import_practice_problems(
             )
 
     if content_node_id is not None and db is not None:
+        if course_id is None:
+            raise ValidationError("content_node_id cannot be used without a course_id.")
         node_check = await db.execute(
             select(CourseContentTree.id).where(
                 CourseContentTree.id == content_node_id,
@@ -2176,7 +2213,9 @@ async def import_practice_problems(
         snapshot = (
             existing_dedupe_snapshot
             if existing_dedupe_snapshot is not None
-            else await load_existing_dedupe_snapshot(db, course_id)  # type: ignore[arg-type]
+            else await load_existing_dedupe_snapshot(
+                db, course_id, problem_set_id=problem_set_id
+            )  # type: ignore[arg-type]
         )
         existing_keys = snapshot.keys
         existing_by_key = snapshot.by_key
@@ -2184,14 +2223,14 @@ async def import_practice_problems(
         existing_similarity_candidates = list(snapshot.similarity_candidates)
         existing_similarity_raw = list(snapshot.similarity_raw)
 
-    # 校验单条自定义 content_node_id 归属本课程（db=None 干跑模式跳过 DB 查询，由正式入库校验）
+    # 校验单条自定义 content_node_id 归属本课程（无 course_id 或 db=None 时跳过）
     valid_node_ids: set[uuid.UUID] | None = None
     custom_node_ids = {
         raw.get("content_node_id")
         for raw in raw_items
         if isinstance(raw, dict) and raw.get("content_node_id")
     }
-    if custom_node_ids and db is not None:
+    if custom_node_ids and db is not None and course_id is not None:
         course_nodes = (
             await db.execute(
                 select(CourseContentTree.id).where(
@@ -2537,10 +2576,23 @@ async def import_practice_problems(
             warnings=warnings,
         )
 
+    from services.problem_sets.access import ensure_course_default_problem_set_id
+
+    resolved_ps_id = problem_set_id or (
+        await ensure_course_default_problem_set_id(db, course_id) if course_id is not None else None
+    )
+    if resolved_ps_id is None:
+        raise ValidationError("Target problem_set_id is required to persist imported problems.")
+
+    if problem_set_id is not None or not write_course_id:
+        order_scope_cond = PracticeProblem.problem_set_id == resolved_ps_id
+    else:
+        order_scope_cond = PracticeProblem.course_id == course_id
+
     max_order = (
         await db.execute(
             select(func.max(PracticeProblem.order_index)).where(
-                PracticeProblem.course_id == course_id,
+                order_scope_cond,
                 PracticeProblem.is_diagnostic.is_(False),
                 PracticeProblem.is_archived.is_(False),
             )
@@ -2549,9 +2601,17 @@ async def import_practice_problems(
 
     now_iso = datetime.now(timezone.utc).isoformat()
     batch_id = uuid.uuid4()
+    effective_check_coverage = bool(check_coverage and course_id is not None and write_course_id)
     knowledge_nodes = (
         await load_course_knowledge_nodes(db, course_id)
-        if (check_coverage or assignment_mode == "auto" or auto_complete_solutions)
+        if (
+            course_id is not None
+            and (
+                effective_check_coverage
+                or (assignment_mode == "auto" and (write_course_id or bind_chapters_to_course_id is not None))
+                or auto_complete_solutions
+            )
+        )
         else []
     )
 
@@ -2638,15 +2698,13 @@ async def import_practice_problems(
 
     created_problems: list[PracticeProblem] = []
     auto_assign_problem_ids: set[uuid.UUID] = set()
+    pending_course_bindings: dict[uuid.UUID, uuid.UUID] = {}
     coverage_summary = {"covered": 0, "uncovered": 0}
 
-    from services.problem_sets.access import ensure_course_default_problem_set_id
-
-    _default_ps_id = await ensure_course_default_problem_set_id(db, course_id)
     for offset, item in enumerate(final_accepted, start=1):
         meta: dict[str, Any] = {
             "question_type": item.question_type,
-            "chapter_assignment_source": "manual" if item.explicit_node else "auto",
+            "chapter_assignment_source": "manual" if (item.explicit_node and write_course_id) else "auto",
             "source_priority": item.source_priority,
             "bank_status": "in_bank",
             "import_meta": {
@@ -2666,11 +2724,16 @@ async def import_practice_problems(
         if item.explanation:
             meta["explanation_source"] = "provided" if item.explanation_provided else "ai_cached"
 
+        eff_section_id = item.section_id if item.section_id is not None else section_id
+        persisted_course_id = course_id if write_course_id else None
+        persisted_node_id = item.content_node_id if write_course_id else None
+
         problem = PracticeProblem(
             id=uuid.uuid4(),
-            course_id=course_id,
-            problem_set_id=_default_ps_id,
-            content_node_id=item.content_node_id,
+            course_id=persisted_course_id,
+            problem_set_id=resolved_ps_id,
+            section_id=eff_section_id,
+            content_node_id=persisted_node_id,
             question_type=item.question_type,
             question=item.question,
             options=item.options,
@@ -2687,13 +2750,15 @@ async def import_practice_problems(
             source_owner="user",
             locked=True,
         )
-        if assignment_mode == "auto" and not item.explicit_node:
+        if not write_course_id and bind_chapters_to_course_id is not None and item.content_node_id is not None:
+            pending_course_bindings[problem.id] = item.content_node_id
+        if assignment_mode == "auto" and not item.explicit_node and (write_course_id or bind_chapters_to_course_id is not None):
             auto_assign_problem_ids.add(problem.id)
 
         created_problems.append(problem)
 
     has_note_body = any(bool((node.content or "").strip()) for node in knowledge_nodes)
-    if check_coverage and created_problems:
+    if effective_check_coverage and created_problems:
         coverage_map = await evaluate_problems_note_coverage(
             created_problems,
             knowledge_nodes,
@@ -2723,11 +2788,15 @@ async def import_practice_problems(
         assignment_mode == "auto"
         and bool(auto_assign_problem_ids)
         and bool(knowledge_nodes)
-        and ((not check_coverage) or (not has_note_body))
+        and ((not effective_check_coverage) or (not has_note_body))
     )
     if need_chapter_auto_assign:
         unassigned_for_match = [
-            p for p in created_problems if p.id in auto_assign_problem_ids and p.content_node_id is None
+            p
+            for p in created_problems
+            if p.id in auto_assign_problem_ids
+            and p.content_node_id is None
+            and p.id not in pending_course_bindings
         ]
         if unassigned_for_match:
             assignable = [
@@ -2748,13 +2817,31 @@ async def import_practice_problems(
                 semaphore=llm_semaphore,
             )
             for problem in unassigned_for_match:
-                problem.content_node_id = matched_map.get(str(problem.id))
+                matched_nid = matched_map.get(str(problem.id))
+                if matched_nid is None:
+                    continue
+                if write_course_id:
+                    problem.content_node_id = matched_nid
+                elif bind_chapters_to_course_id is not None:
+                    pending_course_bindings[problem.id] = matched_nid
 
     for problem in created_problems:
         db.add(problem)
 
     if created_problems:
         await db.flush()
+
+    if pending_course_bindings and bind_chapters_to_course_id is not None:
+        from services.practice.problem_repo import upsert_course_problem_binding
+
+        for pid, nid in pending_course_bindings.items():
+            await upsert_course_problem_binding(
+                db,
+                course_id=bind_chapters_to_course_id,
+                problem_id=pid,
+                set_chapter=True,
+                content_node_id=nid,
+            )
 
     created_by_key: dict[str, uuid.UUID] = {
         _build_safe_dedupe_key(p.question): p.id

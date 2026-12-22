@@ -19,32 +19,13 @@ GUEST_USER_NAME = "Guest"
 
 _UUID_RE = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 
-# 显式 Fail-Closed 路由白名单：仅允许只读开放课程端点 + 零 LLM 做卷端点
+# 显式 Fail-Closed 路由白名单：v0.45.0 起仅允许健康/认证 + 题库工坊公开题集与零 LLM 刷题/模考端点
 _GUEST_ALLOWED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("GET", re.compile(r"^/api/health$")),
     ("GET", re.compile(r"^/api/auth/status$")),
     ("GET", re.compile(r"^/api/auth/me$")),
-    ("GET", re.compile(r"^/api/courses/?$")),
-    ("GET", re.compile(r"^/api/courses/overview$")),
-    ("GET", re.compile(rf"^/api/courses/{_UUID_RE}$")),
-    ("GET", re.compile(rf"^/api/courses/{_UUID_RE}/content-tree$")),
-    ("GET", re.compile(rf"^/api/courses/{_UUID_RE}/concepts$")),
-    ("GET", re.compile(rf"^/api/progress/courses/{_UUID_RE}/knowledge-graph$")),
-    ("GET", re.compile(rf"^/api/notes/generated/{_UUID_RE}$")),
-    ("GET", re.compile(rf"^/api/notes/generated/{_UUID_RE}/by-node/{_UUID_RE}$")),
-    ("GET", re.compile(rf"^/api/question-bank/{_UUID_RE}$")),
-    ("GET", re.compile(rf"^/api/question-bank/{_UUID_RE}/summary$")),
-    ("GET", re.compile(rf"^/api/question-bank/{_UUID_RE}/source-labels$")),
-    ("POST", re.compile(rf"^/api/question-bank/{_UUID_RE}/practice-set$")),
     ("GET", re.compile(rf"^/api/quiz/problems/{_UUID_RE}$")),
     ("POST", re.compile(r"^/api/quiz/submit$")),
-    ("GET", re.compile(rf"^/api/exams/{_UUID_RE}/papers$")),
-    ("GET", re.compile(rf"^/api/exams/papers/{_UUID_RE}$")),
-    ("GET", re.compile(rf"^/api/exams/papers/{_UUID_RE}/export$")),
-    ("GET", re.compile(rf"^/api/exams/{_UUID_RE}/active$")),
-    ("GET", re.compile(rf"^/api/exams/{_UUID_RE}/history$")),
-    ("POST", re.compile(rf"^/api/exams/papers/{_UUID_RE}/start$")),
-    ("POST", re.compile(rf"^/api/exams/papers/{_UUID_RE}/grade-guest$")),
     ("GET", re.compile(r"^/api/problem-sets/?$")),
     ("GET", re.compile(rf"^/api/problem-sets/{_UUID_RE}$")),
     ("GET", re.compile(rf"^/api/problem-sets/{_UUID_RE}/problems$")),
@@ -70,11 +51,8 @@ def get_user_role(user: User | None) -> Literal["admin", "user", "guest"]:
 
 
 def is_course_guest_accessible(course: Course | None) -> bool:
-    """读取课程 metadata 中的 guest_accessible 开关（默认关闭）。"""
-    if course is None:
-        return False
-    meta = getattr(course, "metadata_", None)
-    return isinstance(meta, dict) and meta.get("guest_accessible") is True
+    """课程自 v0.45.0 起已全面私有化，始终返回 False（访客仅可访问工坊 guest_public 题目集）。"""
+    return False
 
 
 def enforce_guest_route_policy(request: Request, user: User) -> None:
@@ -87,7 +65,7 @@ def enforce_guest_route_policy(request: Request, user: User) -> None:
         if method == allowed_method and pattern.match(path):
             return
     raise PermissionDeniedError(
-        "Guest accounts have read-only access to public courses and exam practice only."
+        "Guest accounts have read-only access to public problem sets in Workshop only."
     )
 
 

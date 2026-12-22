@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, CheckCircle2, ChevronLeft, ChevronRight } from "lucide-react";
+import { useAuthRole } from "@/hooks/use-auth-role";
 import {
   getFeatureFlags,
   getReviewSession,
@@ -20,6 +21,7 @@ export default function ReviewPage() {
   const router = useRouter();
   const t = useT();
   const tf = useTF();
+  const { isGuest, roleReady = true } = useAuthRole();
   const courseId = params.id as string;
 
   const [sessionByCourse, setSessionByCourse] = useState<Record<string, ReviewSession>>({});
@@ -52,6 +54,13 @@ export default function ReviewPage() {
   }, [ratings, courseId]);
 
   useEffect(() => {
+    if (roleReady && isGuest) {
+      router.replace("/sets");
+    }
+  }, [isGuest, roleReady, router]);
+
+  useEffect(() => {
+    if (!roleReady || isGuest) return;
     if (sessionByCourse[courseId] || errorByCourse[courseId]) return;
     let cancelled = false;
     getFeatureFlags()
@@ -86,7 +95,7 @@ export default function ReviewPage() {
     return () => {
       cancelled = true;
     };
-  }, [courseId, errorByCourse, ratings, sessionByCourse, t]);
+  }, [courseId, errorByCourse, isGuest, ratings, roleReady, sessionByCourse, t]);
 
   const items = session?.items ?? [];
   const current = items[currentIndex] as ReviewItem | undefined;
@@ -125,6 +134,14 @@ export default function ReviewPage() {
     },
     [courseId, current, currentIndex, t, total],
   );
+
+  if (!roleReady || isGuest) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <span className="text-sm text-muted-foreground">{t("common.loading")}</span>
+      </div>
+    );
+  }
 
   const goBack = () => router.push(`/course/${courseId}`);
 

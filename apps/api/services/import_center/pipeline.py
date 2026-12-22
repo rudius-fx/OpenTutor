@@ -560,11 +560,34 @@ async def _update_unified_job(
         await job_db.commit()
 
 
+def _build_import_action_url(
+    job_id: uuid.UUID,
+    *,
+    course_id: uuid.UUID | None = None,
+    target_problem_set_id: uuid.UUID | None = None,
+    completed_set_id: uuid.UUID | None = None,
+    completed: bool = False,
+) -> str:
+    """根据导入上下文动态生成任务中心跳转链接（支持课程题库页与工坊独立题集）。"""
+    if completed:
+        if completed_set_id is not None:
+            return f"/sets/{completed_set_id}"
+        if course_id is not None:
+            return f"/course/{course_id}/bank"
+        return "/sets"
+    if course_id is not None:
+        return f"/course/{course_id}/bank?importJob={job_id}"
+    if target_problem_set_id is not None:
+        return f"/sets/{target_problem_set_id}?importJob={job_id}"
+    return f"/sets?importJob={job_id}"
+
+
 def _serialize_unified_job(asset: GeneratedAsset) -> dict[str, Any]:
     c = asset.content if isinstance(asset.content, dict) else {}
     return {
         "job_id": str(asset.id),
-        "course_id": str(asset.course_id),
+        "course_id": str(asset.course_id) if asset.course_id is not None else None,
+        "target_problem_set_id": c.get("target_problem_set_id"),
         "center_task_id": c.get("center_task_id"),
         "status": str(c.get("status") or "running"),
         "phase": str(c.get("phase") or ""),
@@ -649,13 +672,14 @@ async def _run_unified_import_job(
     job_id: uuid.UUID,
     *,
     session_factory: async_sessionmaker[AsyncSession],
-    course_id: uuid.UUID,
+    course_id: uuid.UUID | None,
     center_task_id: uuid.UUID,
     resolved_sources: list[dict[str, Any]],
     options: dict[str, Any],
     resume_checkpoint: dict[str, Any] | None = None,
     use_llm_override: bool | None = None,
     user_id: uuid.UUID | None = None,
+    target_problem_set_id: uuid.UUID | None = None,
 ) -> None:
     """在后台统一导入协程入口按 user_id 绑定 LLM/MinerU 凭据上下文。"""
     from services.llm.context import bind_user_llm_context_by_id
@@ -676,6 +700,7 @@ async def _run_unified_import_job(
                 options=options,
                 resume_checkpoint=resume_checkpoint,
                 use_llm_override=use_llm_override,
+                target_problem_set_id=target_problem_set_id,
             )
         return
 
@@ -688,6 +713,7 @@ async def _run_unified_import_job(
         options=options,
         resume_checkpoint=resume_checkpoint,
         use_llm_override=use_llm_override,
+        target_problem_set_id=target_problem_set_id,
     )
 
 
@@ -695,16 +721,22 @@ async def _run_unified_import_job_impl(
     job_id: uuid.UUID,
     *,
     session_factory: async_sessionmaker[AsyncSession],
-    course_id: uuid.UUID,
+    course_id: uuid.UUID | None,
     center_task_id: uuid.UUID,
     resolved_sources: list[dict[str, Any]],
     options: dict[str, Any],
     resume_checkpoint: dict[str, Any] | None = None,
     use_llm_override: bool | None = None,
+    target_problem_set_id: uuid.UUID | None = None,
 ) -> None:
+    from services.practice.importer import empty_dedupe_snapshot
+
     total_steps = len(resolved_sources) + 2
     cp = resume_checkpoint if isinstance(resume_checkpoint, dict) else {}
     completed_steps = int(cp.get("completed_steps") or 0)
+    review_action_url = _build_import_action_url(
+        job_id, course_id=course_id, target_problem_set_id=target_problem_set_id
+    )
 
     def _is_cancelled() -> bool:
         return job_id in _CANCELLED_UNIFIED_IDS
@@ -864,7 +896,7 @@ async def _run_unified_import_job_impl(
                     data = await asyncio.to_thread(file_path.read_bytes)
                     cards, apkg_warns = parse_apkg_bytes(data)
                     warnings.extend(apkg_warns)
-                    if extract_flashcards:
+                    if extract_flashcards and course_id is not None:
                         apkg_flashcards = apkg_cards_to_flashcards(cards, course_id=course_id)
                     if extract_problems:
                         extracted = await extract_upload_payload(filename, data)
@@ -1060,9 +1092,17 @@ async def _run_unified_import_job_impl(
                             )
 
                         async with session_factory() as parse_db:
+                            struct_snapshot = (
+                                await load_existing_dedupe_snapshot(
+                                    parse_db, course_id, problem_set_id=target_problem_set_id
+                                )
+                                if bool(options.get("skip_duplicates", True))
+                                else None
+                            )
                             dry_res = await import_practice_problems(
                                 parse_db,
                                 course_id=course_id,
+                                problem_set_id=target_problem_set_id,
                                 items=direct_items,
                                 raw_text=prob_text or None,
                                 input_format=format_hint,
@@ -1077,6 +1117,7 @@ async def _run_unified_import_job_impl(
                                 on_progress=_on_structured_progress,
                                 is_cancelled=_is_cancelled,
                                 raise_on_llm_unavailable=use_llm_parser,
+                                existing_dedupe_snapshot=struct_snapshot,
                                 skip_llm_dedupe=True,
                                 llm_concurrency=effective_concurrency,
                                 llm_semaphore=job_llm_sem,
@@ -1096,9 +1137,17 @@ async def _run_unified_import_job_impl(
                         cur_file_problem_count += len(tagged)
                     elif direct_items or image_payload:
                         async with session_factory() as parse_db:
+                            direct_snapshot = (
+                                await load_existing_dedupe_snapshot(
+                                    parse_db, course_id, problem_set_id=target_problem_set_id
+                                )
+                                if bool(options.get("skip_duplicates", True))
+                                else None
+                            )
                             dry_res = await import_practice_problems(
                                 parse_db,
                                 course_id=course_id,
+                                problem_set_id=target_problem_set_id,
                                 items=direct_items,
                                 raw_text=None,
                                 input_format="json" if direct_items else "auto",
@@ -1113,6 +1162,7 @@ async def _run_unified_import_job_impl(
                                 image_payload=image_payload,
                                 is_cancelled=_is_cancelled,
                                 raise_on_llm_unavailable=use_llm_parser and (direct_items is None),
+                                existing_dedupe_snapshot=direct_snapshot,
                                 skip_llm_dedupe=True,
                                 llm_concurrency=effective_concurrency,
                                 llm_semaphore=job_llm_sem,
@@ -1134,8 +1184,13 @@ async def _run_unified_import_job_impl(
                         skip_dup_opt = bool(options.get("skip_duplicates", True))
                         existing_snapshot = None
                         if skip_dup_opt and cur_span_index < total_spans:
-                            async with session_factory() as snap_db:
-                                existing_snapshot = await load_existing_dedupe_snapshot(snap_db, course_id)
+                            if target_problem_set_id is not None or course_id is not None:
+                                async with session_factory() as snap_db:
+                                    existing_snapshot = await load_existing_dedupe_snapshot(
+                                        snap_db, course_id, problem_set_id=target_problem_set_id
+                                    )
+                            else:
+                                existing_snapshot = empty_dedupe_snapshot()
 
                         has_non_empty_span = any(
                             sp.text.strip() for sp in spans[cur_span_index:]
@@ -1386,17 +1441,20 @@ async def _run_unified_import_job_impl(
             else:
                 structured_chapters = infer_chapter_hierarchy_by_rules(dedup_chapters)
             if structured_chapters:
-                async with session_factory() as read_db:
-                    existing_nodes = list(
-                        (
-                            await read_db.execute(
-                                select(CourseContentTree).where(
-                                    CourseContentTree.course_id == course_id,
-                                    CourseContentTree.retired_at.is_(None),
+                if course_id is not None:
+                    async with session_factory() as read_db:
+                        existing_nodes = list(
+                            (
+                                await read_db.execute(
+                                    select(CourseContentTree).where(
+                                        CourseContentTree.course_id == course_id,
+                                        CourseContentTree.retired_at.is_(None),
+                                    )
                                 )
-                            )
-                        ).scalars().all()
-                    )
+                            ).scalars().all()
+                        )
+                else:
+                    existing_nodes = []
                 chapter_plan = await align_chapters_with_llm_fallback(
                     structured_chapters,
                     existing_nodes,
@@ -1448,8 +1506,13 @@ async def _run_unified_import_job_impl(
         preview_dedupe_existing_fingerprint: str | None = None
         if bool(options.get("skip_duplicates", True)) and all_problems:
             await _progress("正在跨文件去重与合并题目", completed_steps)
-            async with session_factory() as snap_db:
-                preview_snapshot = await load_existing_dedupe_snapshot(snap_db, course_id)
+            if target_problem_set_id is not None or course_id is not None:
+                async with session_factory() as snap_db:
+                    preview_snapshot = await load_existing_dedupe_snapshot(
+                        snap_db, course_id, problem_set_id=target_problem_set_id
+                    )
+            else:
+                preview_snapshot = empty_dedupe_snapshot()
             dedupe_res = await deduplicate_candidate_problems(
                 all_problems,
                 existing_snapshot=preview_snapshot,
@@ -1562,7 +1625,7 @@ async def _run_unified_import_job_impl(
                 "flashcard_count": len(all_flashcards),
                 "qa_verification_status": qa_verification.get("status") if qa_verification else None,
             },
-            action_url=f"/course/{course_id}/bank?importJob={job_id}",
+            action_url=review_action_url,
             action_label="审核并应用",
             session_factory=session_factory,
         )
@@ -1641,7 +1704,7 @@ async def _run_unified_import_job_impl(
                 "category": category,
                 "saved_problems_count": len(all_problems),
             },
-            action_url=f"/course/{course_id}/bank?importJob={job_id}",
+            action_url=review_action_url,
             action_label="处理并继续",
             session_factory=session_factory,
         )
@@ -1656,7 +1719,7 @@ async def _run_unified_import_job_impl(
             status="failed",
             summary=f"统一导入分析失败：{exc.message}",
             error_message=exc.message,
-            action_url=f"/course/{course_id}/bank?importJob={job_id}",
+            action_url=review_action_url,
             session_factory=session_factory,
         )
     except Exception as exc:
@@ -1672,7 +1735,7 @@ async def _run_unified_import_job_impl(
             status="failed",
             summary=f"统一导入分析失败：{err_msg}",
             error_message=err_msg,
-            action_url=f"/course/{course_id}/bank?importJob={job_id}",
+            action_url=review_action_url,
             session_factory=session_factory,
         )
     finally:
@@ -1684,16 +1747,30 @@ async def create_unified_import_job(
     db: AsyncSession,
     *,
     user_id: uuid.UUID,
-    course_id: uuid.UUID,
+    course_id: uuid.UUID | None = None,
+    target_problem_set_id: uuid.UUID | None = None,
     sources: list[dict[str, Any]],
     options: dict[str, Any],
     session_factory: async_sessionmaker[AsyncSession] | None = None,
+    user: Any | None = None,
 ) -> dict[str, Any]:
-    """前置同步预检多文件归属、格式、体积与 PDF 页码，随后启动后台分析任务。"""
+    """前置同步预检多文件归属、格式、体积与 PDF 页码，随后启动后台分析任务（支持课程与无课程工坊模式）。"""
     if not sources or len(sources) > 10:
         raise ValidationError("Unified import requires between 1 and 10 source files.")
 
-    await get_course_or_404(db, course_id, user_id=user_id)
+    if course_id is not None:
+        await get_course_or_404(db, course_id, user_id=user_id)
+    if target_problem_set_id is not None:
+        from models.user import User as UserModel
+        from services.problem_sets.access import get_problem_set_for_edit_or_404
+
+        user_obj = user or (
+            await db.execute(select(UserModel).where(UserModel.id == user_id))
+        ).scalar_one_or_none()
+        if user_obj is None:
+            raise NotFoundError("User", user_id)
+        await get_problem_set_for_edit_or_404(db, target_problem_set_id, user_obj)
+
     await _cleanup_stale_unified_jobs(db, user_id=user_id)
 
     resolved_sources: list[dict[str, Any]] = []
@@ -1772,6 +1849,8 @@ async def create_unified_import_job(
         )
 
     normalized_options = dict(options or {})
+    if course_id is None:
+        normalized_options["extract_flashcards"] = False
     normalized_options["llm_concurrency"] = resolve_import_llm_concurrency(
         normalized_options.get("llm_concurrency")
     )
@@ -1781,6 +1860,9 @@ async def create_unified_import_job(
     title_names = ", ".join(s["filename"] for s in resolved_sources[:2])
     if len(resolved_sources) > 2:
         title_names += f" 等 {len(resolved_sources)} 个文件"
+    initial_action_url = _build_import_action_url(
+        job_id, course_id=course_id, target_problem_set_id=target_problem_set_id
+    )
 
     center_task = await create_center_task(
         db,
@@ -1791,8 +1873,9 @@ async def create_unified_import_job(
         summary="正在后台解析多文件、目录与答案...",
         metadata_json={
             "unified_import_job_id": str(job_id),
+            "target_problem_set_id": str(target_problem_set_id) if target_problem_set_id else None,
             "source_count": len(resolved_sources),
-            "action_url": f"/course/{course_id}/bank?importJob={job_id}",
+            "action_url": initial_action_url,
         },
     )
 
@@ -1808,6 +1891,7 @@ async def create_unified_import_job(
             "completed_steps": 0,
             "total_steps": len(resolved_sources) + 2,
             "center_task_id": str(center_task.id),
+            "target_problem_set_id": str(target_problem_set_id) if target_problem_set_id else None,
             "options": normalized_options,
             "resolved_sources": resolved_sources,
             "sources_summary": [],
@@ -1847,6 +1931,7 @@ async def create_unified_import_job(
                 resolved_sources=resolved_sources,
                 options=normalized_options,
                 user_id=user_id,
+                target_problem_set_id=target_problem_set_id,
             )
         )
     )
@@ -1889,6 +1974,78 @@ async def get_unified_import_job(
     return _serialize_unified_job(row)
 
 
+async def _ensure_sections_from_chapter_plan(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    organization_mode: str,
+    chapter_plan: dict[str, Any] | None,
+) -> tuple[dict[str, uuid.UUID], int]:
+    """将 chapter_plan 转为 ProblemSetSection 并返回 (章节标题/规范键 -> section_id, 新建数量)。"""
+    from sqlalchemy import func
+    from models.problem_set import ProblemSetSection
+
+    if not isinstance(chapter_plan, dict) or not isinstance(chapter_plan.get("items"), list):
+        return {}, 0
+
+    existing_secs = list(
+        (
+            await db.execute(
+                select(ProblemSetSection)
+                .where(ProblemSetSection.problem_set_id == problem_set_id)
+                .order_by(ProblemSetSection.order_index.asc(), ProblemSetSection.created_at.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    by_norm_title: dict[str, ProblemSetSection] = {
+        normalize_chapter_key(sec.title): sec for sec in existing_secs
+    }
+    max_order = (
+        await db.execute(
+            select(func.max(ProblemSetSection.order_index)).where(
+                ProblemSetSection.problem_set_id == problem_set_id
+            )
+        )
+    ).scalar()
+    next_order = int(max_order) + 1 if max_order is not None else 0
+    sec_type = "paper" if organization_mode == "past_papers" else "chapter"
+
+    title_to_sec_id: dict[str, uuid.UUID] = {}
+    created = 0
+    for item in chapter_plan.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        raw_title = str(item.get("file_title") or item.get("title") or "").strip()
+        if not raw_title:
+            continue
+        norm_key = normalize_chapter_key(raw_title)
+        matched = by_norm_title.get(norm_key)
+        if matched is None:
+            parent_title = str(item.get("parent_title") or "").strip()
+            parent_sec = by_norm_title.get(normalize_chapter_key(parent_title)) if parent_title else None
+            matched = ProblemSetSection(
+                id=uuid.uuid4(),
+                problem_set_id=problem_set_id,
+                parent_id=parent_sec.id if parent_sec is not None else None,
+                section_type=sec_type,
+                title=raw_title[:200],
+                description=None,
+                order_index=next_order,
+                paper_config=None,
+            )
+            db.add(matched)
+            by_norm_title[norm_key] = matched
+            next_order += 1
+            created += 1
+        title_to_sec_id[raw_title] = matched.id
+        title_to_sec_id[norm_key] = matched.id
+    if created:
+        await db.flush()
+    return title_to_sec_id, created
+
+
 async def apply_unified_import_job(
     db: AsyncSession,
     *,
@@ -1903,8 +2060,25 @@ async def apply_unified_import_job(
     auto_complete_solutions: bool | None = None,
     source_priority: str | None = None,
     source_label: str | None = None,
+    target_mode: Literal["course_default", "new_set", "existing_set"] = "course_default",
+    target_problem_set_id: uuid.UUID | None = None,
+    target_section_id: uuid.UUID | None = None,
+    new_set_title: str | None = None,
+    new_set_description: str | None = None,
+    new_set_organization_mode: Literal["flat", "workbook", "past_papers"] = "flat",
+    new_set_visibility: Literal["private", "internal_public", "guest_public"] = "private",
+    create_sections_from_chapters: bool = False,
+    mount_to_course: bool = True,
+    user: Any | None = None,
 ) -> dict[str, Any]:
-    """分段短事务确认应用统一导入方案（绝不在持有 SQLite 写锁时等待 LLM）。"""
+    """分段短事务确认应用统一导入方案（支持课程默认题集、新建独立题集与追加到已有可编辑题集）。"""
+    from models.problem_set import ProblemSetSection
+    from models.user import User as UserModel
+    from services.practice.importer import empty_dedupe_snapshot
+    from services.problem_sets.access import get_problem_set_for_edit_or_404
+    from services.problem_sets.mounting import mount_problem_set_to_course
+    from services.problem_sets.service import create_problem_set
+
     lock = _get_apply_lock(job_id)
     async with lock:
         # ── 短事务 0：校验归属并原子抢占 applying 状态 ──
@@ -1930,7 +2104,39 @@ async def apply_unified_import_job(
             raise ConflictError(f"Unified import job cannot be applied from status '{status}'.")
 
         course_id = row.course_id
-        course = await get_course_or_404(db, course_id, user_id=user_id)
+        if target_mode == "course_default" and course_id is None:
+            raise ValidationError(
+                "Standalone workshop import requires target_mode='new_set' or 'existing_set'."
+            )
+        if course_id is not None:
+            await get_course_or_404(db, course_id, user_id=user_id)
+
+        user_obj = user or (
+            await db.execute(select(UserModel).where(UserModel.id == user_id))
+        ).scalar_one_or_none()
+        if user_obj is None:
+            raise NotFoundError("User", user_id)
+
+        eff_target_ps_id = target_problem_set_id or _parse_optional_uuid(
+            content.get("target_problem_set_id")
+        )
+        existing_target_ps = None
+        if target_mode == "existing_set":
+            if eff_target_ps_id is None:
+                raise ValidationError("target_problem_set_id is required when target_mode='existing_set'.")
+            existing_target_ps = await get_problem_set_for_edit_or_404(db, eff_target_ps_id, user_obj)
+            if target_section_id is not None:
+                sec_ok = (
+                    await db.execute(
+                        select(ProblemSetSection.id).where(
+                            ProblemSetSection.id == target_section_id,
+                            ProblemSetSection.problem_set_id == existing_target_ps.id,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if sec_ok is None:
+                    raise ValidationError("target_section_id does not belong to the target problem set.")
+
         orig_opts = content.get("options") if isinstance(content.get("options"), dict) else {}
         eff_reorder = (
             bool(orig_opts.get("reorder_by_file", False))
@@ -1952,21 +2158,28 @@ async def apply_unified_import_job(
         chapter_plan = content.get("chapter_plan")
         candidate_problems = list(content.get("candidate_problems") or [])
         candidate_flashcards = list(content.get("candidate_flashcards") or [])
+        resolved_sources = list(content.get("resolved_sources") or [])
         center_task_id = _parse_optional_uuid(content.get("center_task_id"))
+        analyzed_target_ps_id = _parse_optional_uuid(content.get("target_problem_set_id"))
 
         row.content = {**content, "status": "applying", "error": None}
         row.updated_at = datetime.now(timezone.utc)
         await db.commit()
 
         try:
-            # ── 短事务 1：章节对齐/新建并立即 commit 释放 SQLite 写锁 ──
+            # ── 短事务 1：章节对齐/新建（仅在有课程且用户显式勾选 apply_chapters 时写入 CourseContentTree）──
             chapter_outcome = {
                 "title_to_node_id": {},
                 "created_count": 0,
                 "matched_count": 0,
                 "reordered": False,
             }
-            if apply_chapters and isinstance(chapter_plan, dict) and chapter_plan.get("items"):
+            if (
+                course_id is not None
+                and apply_chapters
+                and isinstance(chapter_plan, dict)
+                and chapter_plan.get("items")
+            ):
                 chapter_outcome = await apply_chapter_alignment_plan(
                     db,
                     course_id=course_id,
@@ -1978,6 +2191,72 @@ async def apply_unified_import_job(
 
             title_to_node_id: dict[str, str] = chapter_outcome["title_to_node_id"]
 
+            # ── 短事务 1.5：解析或新建目标题目集、可选创建 ProblemSetSection 并挂载到课程 ──
+            resolved_ps_id: uuid.UUID | None = None
+            resolved_ps_title: str | None = None
+            sections_created = 0
+            section_id_by_chapter_title: dict[str, uuid.UUID] = {}
+            mounted_to_course = False
+
+            if target_mode == "new_set":
+                fallback_name = "导入题目集"
+                if resolved_sources and isinstance(resolved_sources[0], dict):
+                    raw_fn = str(resolved_sources[0].get("filename") or "").strip()
+                    if raw_fn:
+                        fallback_name = Path(raw_fn).stem or raw_fn
+                final_title = (new_set_title or "").strip() or fallback_name
+                created_ps_detail = await create_problem_set(
+                    db,
+                    user=user_obj,
+                    title=final_title[:200],
+                    description=new_set_description,
+                    organization_mode=new_set_organization_mode,
+                    visibility=new_set_visibility,
+                    tags=[],
+                )
+                resolved_ps_id = uuid.UUID(str(created_ps_detail["id"]))
+                resolved_ps_title = str(created_ps_detail["title"])
+                if create_sections_from_chapters:
+                    section_id_by_chapter_title, sections_created = (
+                        await _ensure_sections_from_chapter_plan(
+                            db,
+                            problem_set_id=resolved_ps_id,
+                            organization_mode=new_set_organization_mode,
+                            chapter_plan=chapter_plan,
+                        )
+                    )
+                if course_id is not None and mount_to_course:
+                    await mount_problem_set_to_course(
+                        db,
+                        course_id=course_id,
+                        problem_set_id=resolved_ps_id,
+                        user=user_obj,
+                    )
+                    mounted_to_course = True
+                await db.commit()
+            elif target_mode == "existing_set" and existing_target_ps is not None:
+                resolved_ps_id = existing_target_ps.id
+                resolved_ps_title = existing_target_ps.title
+                if create_sections_from_chapters:
+                    section_id_by_chapter_title, sections_created = (
+                        await _ensure_sections_from_chapter_plan(
+                            db,
+                            problem_set_id=resolved_ps_id,
+                            organization_mode=existing_target_ps.organization_mode,
+                            chapter_plan=chapter_plan,
+                        )
+                    )
+                if course_id is not None and mount_to_course:
+                    await mount_problem_set_to_course(
+                        db,
+                        course_id=course_id,
+                        problem_set_id=resolved_ps_id,
+                        user=user_obj,
+                    )
+                    mounted_to_course = True
+                if sections_created or mounted_to_course:
+                    await db.commit()
+
             # ── 阶段 2：无外层写锁执行题库入库（importer 内部自带无锁 LLM + 短写事务）──
             problems_created = 0
             problems_skipped = 0
@@ -1985,8 +2264,16 @@ async def apply_unified_import_job(
                 prepared_items: list[dict[str, Any]] = []
                 for p in candidate_problems:
                     ch_hint = str(p.get("chapter_hint") or "").strip()
-                    mapped_nid = title_to_node_id.get(ch_hint) or title_to_node_id.get(
-                        normalize_chapter_key(ch_hint)
+                    mapped_nid = (
+                        title_to_node_id.get(ch_hint)
+                        or title_to_node_id.get(normalize_chapter_key(ch_hint))
+                        if title_to_node_id
+                        else None
+                    )
+                    mapped_sec_id = (
+                        section_id_by_chapter_title.get(ch_hint)
+                        or section_id_by_chapter_title.get(normalize_chapter_key(ch_hint))
+                        or target_section_id
                     )
                     prepared_items.append(
                         {
@@ -1998,6 +2285,7 @@ async def apply_unified_import_job(
                             "knowledge_points": p.get("knowledge_points") or [],
                             "difficulty_layer": p.get("difficulty_layer") or 2,
                             "content_node_id": mapped_nid,
+                            "section_id": str(mapped_sec_id) if mapped_sec_id else None,
                             "source_priority": eff_priority,
                         }
                     )
@@ -2005,24 +2293,50 @@ async def apply_unified_import_job(
                 apply_snapshot = None
                 can_skip_llm_dedupe = False
                 if eff_skip_dup:
-                    apply_snapshot = await load_existing_dedupe_snapshot(db, course_id)
-                    saved_fp = content.get("preview_dedupe_existing_fingerprint")
-                    can_skip_llm_dedupe = (
-                        bool(content.get("preview_dedupe_llm_done"))
-                        and isinstance(saved_fp, str)
-                        and bool(saved_fp)
-                        and apply_snapshot.content_fingerprint == saved_fp
-                    )
+                    if target_mode == "new_set":
+                        apply_snapshot = empty_dedupe_snapshot()
+                        can_skip_llm_dedupe = False
+                    elif target_mode == "existing_set" and resolved_ps_id is not None:
+                        apply_snapshot = await load_existing_dedupe_snapshot(
+                            db, problem_set_id=resolved_ps_id
+                        )
+                        saved_fp = content.get("preview_dedupe_existing_fingerprint")
+                        can_skip_llm_dedupe = (
+                            analyzed_target_ps_id == resolved_ps_id
+                            and bool(content.get("preview_dedupe_llm_done"))
+                            and isinstance(saved_fp, str)
+                            and bool(saved_fp)
+                            and apply_snapshot.content_fingerprint == saved_fp
+                        )
+                    else:
+                        apply_snapshot = await load_existing_dedupe_snapshot(db, course_id)
+                        saved_fp = content.get("preview_dedupe_existing_fingerprint")
+                        can_skip_llm_dedupe = (
+                            analyzed_target_ps_id is None
+                            and bool(content.get("preview_dedupe_llm_done"))
+                            and isinstance(saved_fp, str)
+                            and bool(saved_fp)
+                            and apply_snapshot.content_fingerprint == saved_fp
+                        )
 
+                is_course_default_mode = target_mode == "course_default"
                 imp_res = await import_practice_problems(
                     db,
                     course_id=course_id,
+                    problem_set_id=resolved_ps_id,
+                    section_id=target_section_id,
+                    write_course_id=is_course_default_mode,
+                    bind_chapters_to_course_id=(
+                        course_id
+                        if (course_id is not None and not is_course_default_mode and mounted_to_course)
+                        else None
+                    ),
                     items=prepared_items,
                     input_format="json",
                     assignment_mode="auto",
                     skip_duplicates=eff_skip_dup,
                     dry_run=False,
-                    check_coverage=True,
+                    check_coverage=is_course_default_mode,
                     use_llm_parser=False,
                     auto_complete_solutions=eff_auto_sol,
                     allow_missing_answer_override=True,
@@ -2034,14 +2348,14 @@ async def apply_unified_import_job(
                 )
                 problems_created = imp_res.created_count
                 problems_skipped = imp_res.skipped_duplicates
-                if eff_label:
+                if eff_label and course_id is not None and is_course_default_mode:
                     course_fresh = await get_course_or_404(db, course_id, user_id=user_id)
                     register_course_source_label(course_fresh, eff_label)
                 await db.commit()
 
-            # ── 短事务 3：闪卡落库（完整 FSRS 结构）与任务收敛 ──
+            # ── 短事务 3：闪卡落库（仅课程上下文）与任务收敛 ──
             flashcards_created = 0
-            if apply_flashcards and candidate_flashcards:
+            if course_id is not None and apply_flashcards and candidate_flashcards:
                 normalized_cards: list[dict[str, Any]] = []
                 for card in candidate_flashcards:
                     ch_hint = str(card.get("chapter_hint") or "").strip()
@@ -2095,6 +2409,10 @@ async def apply_unified_import_job(
                 "problems_created": problems_created,
                 "problems_skipped_duplicates": problems_skipped,
                 "flashcards_created": flashcards_created,
+                "problem_set_id": str(resolved_ps_id) if resolved_ps_id else None,
+                "problem_set_title": resolved_ps_title,
+                "sections_created": sections_created,
+                "mounted_to_course": mounted_to_course,
             }
 
             row_fresh = (
@@ -2118,6 +2436,13 @@ async def apply_unified_import_job(
             await db.refresh(row_fresh)
 
             if center_task_id is not None:
+                done_action_url = _build_import_action_url(
+                    job_id,
+                    course_id=course_id,
+                    completed_set_id=resolved_ps_id if target_mode != "course_default" else None,
+                    completed=True,
+                )
+                done_label = "前往题目集" if target_mode != "course_default" else "前往题库"
                 await finish_center_task(
                     center_task_id,
                     status="completed",
@@ -2126,8 +2451,8 @@ async def apply_unified_import_job(
                         f"入库题目 {problems_created} 道，闪卡 {flashcards_created} 张"
                     ),
                     result_json=apply_result,
-                    action_url=f"/course/{course_id}/bank",
-                    action_label="前往题库",
+                    action_url=done_action_url,
+                    action_label=done_label,
                     session_factory=resolve_task_session_factory(db),
                 )
 
@@ -2255,8 +2580,7 @@ async def resume_unified_import_job(
             options["llm_concurrency"] = resolve_import_llm_concurrency(llm_concurrency)
         center_task_id = _parse_optional_uuid(content.get("center_task_id"))
         course_id = row.course_id
-        if course_id is None:
-            raise ValidationError("Unified import job is missing course_id.")
+        target_ps_id = _parse_optional_uuid(content.get("target_problem_set_id"))
 
         phase_label = "已恢复，继续 LLM 解析..." if mode == "retry_llm" else "已降级为规则解析继续..."
         _CANCELLED_UNIFIED_IDS.discard(job_id)
@@ -2294,6 +2618,7 @@ async def resume_unified_import_job(
                     resume_checkpoint=checkpoint,
                     use_llm_override=(mode == "retry_llm"),
                     user_id=user_id,
+                    target_problem_set_id=target_ps_id,
                 )
             )
         )

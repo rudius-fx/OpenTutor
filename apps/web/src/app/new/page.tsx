@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect } from "react";
+import { useAuthRole } from "@/hooks/use-auth-role";
 import { useNewProject } from "./use-new-project";
 import { ContentUploadStep } from "./content-upload-step";
 import { ParsingProgressStep } from "./parsing-progress-step";
@@ -10,7 +12,22 @@ import { CanvasLoginModal } from "./canvas-login-modal";
  * Skips mode selection and feature config — goes straight to upload → parse → workspace.
  */
 export default function NewProjectPage() {
+  const { isGuest, roleReady = true } = useAuthRole();
   const p = useNewProject();
+
+  useEffect(() => {
+    if (roleReady && isGuest) {
+      p.router.replace("/sets");
+    }
+  }, [isGuest, p.router, roleReady]);
+
+  if (!roleReady || isGuest) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <span className="text-sm text-muted-foreground">{p.t("common.loading")}</span>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-background">

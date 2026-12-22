@@ -336,44 +336,115 @@ async def test_bank_practice_set_attempt_status_order_preview_and_security(api):
 
 @pytest.mark.asyncio
 async def test_guest_bank_practice_zero_llm_isolation_and_anti_leak(api, monkeypatch):
-    from datetime import datetime, timedelta, timezone
+    """v0.45.0：访客访问课程题库端点一律 403，改走题目工坊 guest_public 题集练习且零 LLM / 零写库。"""
     from sqlalchemy import func, select
     from models.ingestion import WrongAnswer
     from models.knowledge_graph import ConceptMastery
+    from models.problem_set import ProblemSet
     from models.progress import LearningProgress
-    from models.quiz_round import QuizRound, QuizRoundItem
 
     owner_headers, owner_id = await _register_owner(api)
     s = await _seed_bank(api, owner_id)
 
-    # 额外在开放课程中造一道 coding 题和一道诊断题（is_diagnostic=True）
+    # 创建一个 guest_public 工坊题集，包含普通题、coding 题、诊断题、staging 题
     async with api.factory() as session:
-        p_code = PracticeProblem(
+        pub_ps = ProblemSet(
             id=uuid.uuid4(),
-            course_id=s.course.id,
+            owner_id=owner_id,
+            title="Guest Public C Set",
+            organization_mode="flat",
+            visibility="guest_public",
+        )
+        priv_ps = ProblemSet(
+            id=uuid.uuid4(),
+            owner_id=owner_id,
+            title="Private Set",
+            organization_mode="flat",
+            visibility="private",
+        )
+        session.add_all([pub_ps, priv_ps])
+        await session.flush()
+
+        gp1 = PracticeProblem(
+            id=uuid.uuid4(),
+            course_id=None,
+            problem_set_id=pub_ps.id,
+            question_type="mc",
+            question="Struct init question",
+            options={"A": "opt1", "B": "opt2"},
+            correct_answer="A",
+            difficulty_layer=1,
+            order_index=0,
+            source="imported",
+            problem_metadata={"bank_status": "in_bank", "source_priority": "exercise"},
+        )
+        gp_fill = PracticeProblem(
+            id=uuid.uuid4(),
+            course_id=None,
+            problem_set_id=pub_ps.id,
+            question_type="fill_blank",
+            question="Keyword is ____",
+            correct_answer="struct",
+            difficulty_layer=2,
+            order_index=1,
+            source="imported",
+            problem_metadata={"bank_status": "in_bank", "source_priority": "exercise"},
+        )
+        gp_code = PracticeProblem(
+            id=uuid.uuid4(),
+            course_id=None,
+            problem_set_id=pub_ps.id,
             question_type="coding",
             question="Write swap",
             correct_answer="void swap() {}",
             difficulty_layer=2,
-            order_index=10,
+            order_index=2,
             source="imported",
             problem_metadata={"bank_status": "in_bank", "source_priority": "exercise"},
         )
-        p_diag = PracticeProblem(
+        gp_diag = PracticeProblem(
             id=uuid.uuid4(),
-            course_id=s.course.id,
+            course_id=None,
+            problem_set_id=pub_ps.id,
             question_type="mc",
             question="Diagnostic pair",
             options={"A": "1", "B": "2"},
             correct_answer="A",
             difficulty_layer=2,
-            order_index=11,
+            order_index=3,
             source="generated",
             is_diagnostic=True,
             problem_metadata={"bank_status": "in_bank", "source_priority": "ai_generated"},
         )
-        session.add_all([p_code, p_diag])
+        gp_staging = PracticeProblem(
+            id=uuid.uuid4(),
+            course_id=None,
+            problem_set_id=pub_ps.id,
+            question_type="mc",
+            question="Staging AI draft",
+            options={"A": "yes", "B": "no"},
+            correct_answer="A",
+            difficulty_layer=2,
+            order_index=4,
+            source="generated",
+            problem_metadata={"bank_status": "staging", "source_priority": "ai_generated"},
+        )
+        gp_priv = PracticeProblem(
+            id=uuid.uuid4(),
+            course_id=None,
+            problem_set_id=priv_ps.id,
+            question_type="mc",
+            question="Private Q",
+            options={"A": "1", "B": "2"},
+            correct_answer="A",
+            difficulty_layer=1,
+            order_index=0,
+            source="imported",
+            problem_metadata={"bank_status": "in_bank"},
+        )
+        session.add_all([gp1, gp_fill, gp_code, gp_diag, gp_staging, gp_priv])
         await session.commit()
+        pub_ps_id, priv_ps_id = pub_ps.id, priv_ps.id
 
     await api.client.put("/api/auth/guest-settings", json={"enabled": True}, headers=owner_headers)
     g_login = await api.client.post("/api/auth/guest")
@@ -390,30 +461,37 @@ async def test_guest_bank_practice_zero_llm_isolation_and_anti_leak(api, monkeyp
     monkeypatch.setattr("services.diagnosis.text_grader.grade_text_answer_semantic", _forbid_llm)
     monkeypatch.setattr("services.diagnosis.classifier.classify_error", _forbid_llm)
 
-    # 1. 访客对未开放课程调用 practice-set 返回 404
-    r_priv = await api.client.post(
-        f"/api/question-bank/{s.other_course.id}/practice-set",
+    # 1. 访客调用课程题库端点一律 403
+    assert (
+        await api.client.post(f"/api/question-bank/{s.course.id}/practice-set", json={}, headers=guest_headers)
+    ).status_code == 403
+    assert (
+        await api.client.get(f"/api/question-bank/{s.course.id}", headers=guest_headers)
+    ).status_code == 403
+    # 访客对私有题集返回 404
+    assert (
+        await api.client.post(f"/api/problem-sets/{priv_ps_id}/practice-set", json={}, headers=guest_headers)
+    ).status_code == 404
+
+    # 2. 访客对 guest_public 题集调用 practice-set，零答案泄露且排除诊断题与私有题
+    r_pub = await api.client.post(
+        f"/api/problem-sets/{pub_ps_id}/practice-set",
         json={},
         headers=guest_headers,
     )
-    assert r_priv.status_code == 404
-
-    # 2. 访客对开放课程调用 practice-set（即使传 exclude_ungradable=False），强制排除 coding & free_response
-    r_pub = await api.client.post(
-        f"/api/question-bank/{s.course.id}/practice-set",
-        json={"exclude_ungradable": False},
-        headers=guest_headers,
-    )
     assert r_pub.status_code == 200, r_pub.text
-    pub_body = r_pub.json()
-    assert pub_body["total_matched"] == 3
-    assert pub_body["excluded_ungradable_count"] == 2  # free_response + coding
-    assert {it["id"] for it in pub_body["items"]} == {str(s.p1.id), str(s.p2.id), str(s.p3.id)}
+    pub_items = r_pub.json()["items"]
+    pub_ids = {it["id"] for it in pub_items}
+    assert {str(gp1.id), str(gp_fill.id)}.issubset(pub_ids)
+    assert str(gp_diag.id) not in pub_ids
+    assert str(gp_priv.id) not in pub_ids
+    for it in pub_items:
+        assert "correct_answer" not in it
 
-    # 3. 访客提交答案（含未精确匹配的填空 + staging 题）：零 LLM、零管理员数据污染
+    # 3. 访客提交答案（含未精确匹配的填空 + staging 题）：零 LLM、零服务端写库、零污染
     r_sub_ok = await api.client.post(
         "/api/quiz/submit",
-        json={"problem_id": str(s.p1.id), "user_answer": "A"},
+        json={"problem_id": str(gp1.id), "user_answer": "A", "context": "problem_set", "problem_set_id": str(pub_ps_id)},
         headers=guest_headers,
     )
     assert r_sub_ok.status_code == 200, r_sub_ok.text
@@ -421,7 +499,7 @@ async def test_guest_bank_practice_zero_llm_isolation_and_anti_leak(api, monkeyp
 
     r_sub_wrong_fill = await api.client.post(
         "/api/quiz/submit",
-        json={"problem_id": str(s.p3.id), "user_answer": "wrong_keyword"},
+        json={"problem_id": str(gp_fill.id), "user_answer": "wrong_keyword", "context": "problem_set", "problem_set_id": str(pub_ps_id)},
         headers=guest_headers,
     )
     assert r_sub_wrong_fill.status_code == 200, r_sub_wrong_fill.text
@@ -429,12 +507,11 @@ async def test_guest_bank_practice_zero_llm_isolation_and_anti_leak(api, monkeyp
 
     r_sub_staging = await api.client.post(
         "/api/quiz/submit",
-        json={"problem_id": str(s.p5.id), "user_answer": "A"},
+        json={"problem_id": str(gp_staging.id), "user_answer": "A", "context": "problem_set", "problem_set_id": str(pub_ps_id)},
         headers=guest_headers,
     )
     assert r_sub_staging.status_code == 200
 
-    # 验证服务端零写入与零污染：WrongAnswer/LearningProgress/ConceptMastery/PracticeResult 全为 0，p5 仍为 staging
     async with api.factory() as session:
         assert (await session.execute(select(func.count()).select_from(WrongAnswer))).scalar_one() == 0
         assert (await session.execute(select(func.count()).select_from(LearningProgress))).scalar_one() == 0
@@ -445,82 +522,35 @@ async def test_guest_bank_practice_zero_llm_isolation_and_anti_leak(api, monkeyp
             )
         ).scalar_one()
         assert guest_pr == 0
-        p5_row = (await session.execute(select(PracticeProblem).where(PracticeProblem.id == s.p5.id))).scalar_one()
+        p5_row = (await session.execute(select(PracticeProblem).where(PracticeProblem.id == gp_staging.id))).scalar_one()
         assert p5_row.problem_metadata.get("bank_status") == "staging"
 
-    # 4. 边界拦截：诊断题 404、未开放课题 404、coding 422、带 round_id 422
+    # 4. 边界拦截：诊断题 404、私有题 404、coding 422、带 round_id 422
     assert (
         await api.client.post(
             "/api/quiz/submit",
-            json={"problem_id": str(p_diag.id), "user_answer": "A"},
+            json={"problem_id": str(gp_diag.id), "user_answer": "A"},
             headers=guest_headers,
         )
     ).status_code == 404
     assert (
         await api.client.post(
             "/api/quiz/submit",
-            json={"problem_id": str(s.p_other.id), "user_answer": "A"},
+            json={"problem_id": str(gp_priv.id), "user_answer": "A"},
             headers=guest_headers,
         )
     ).status_code == 404
     assert (
         await api.client.post(
             "/api/quiz/submit",
-            json={"problem_id": str(p_code.id), "user_answer": "int main(){}"},
+            json={"problem_id": str(gp_code.id), "user_answer": "int main(){}"},
             headers=guest_headers,
         )
     ).status_code == 422
     assert (
         await api.client.post(
             "/api/quiz/submit",
-            json={"problem_id": str(s.p1.id), "user_answer": "A", "round_id": str(uuid.uuid4())},
+            json={"problem_id": str(gp1.id), "user_answer": "A", "round_id": str(uuid.uuid4())},
             headers=guest_headers,
         )
     ).status_code == 422
-
-    # 5. 历史遗留脏数据隔离：即使旧库残留 guest 的 QuizRound 与 PracticeResult，无状态提交与题库列表/概览也不受污染
-    async with api.factory() as session:
-        now = datetime.now(timezone.utc)
-        exam_round = QuizRound(
-            id=uuid.uuid4(),
-            user_id=guest_id,
-            course_id=s.course.id,
-            kind="exam",
-            status="in_progress",
-            created_at=now,
-            expires_at=now + timedelta(minutes=60),
-        )
-        session.add(exam_round)
-        await session.flush()
-        session.add(
-            QuizRoundItem(
-                id=uuid.uuid4(),
-                round_id=exam_round.id,
-                problem_id=s.p2.id,
-                order_index=0,
-            )
-        )
-        session.add(
-            PracticeResult(
-                problem_id=s.p1.id,
-                user_id=guest_id,
-                user_answer="A",
-                is_correct=True,
-            )
-        )
-        await session.commit()
-
-    r_stateless = await api.client.post(
-        "/api/quiz/submit",
-        json={"problem_id": str(s.p2.id), "user_answer": "True"},
-        headers=guest_headers,
-    )
-    assert r_stateless.status_code == 200
-    assert r_stateless.json()["is_correct"] is True
-
-    # 题库列表对访客必须忽略旧库 PracticeResult，返回 total_attempts == 0
-    r_bank = await api.client.get(f"/api/question-bank/{s.course.id}", headers=guest_headers)
-    assert r_bank.status_code == 200
-    p1_item = next(it for it in r_bank.json()["items"] if it["id"] == str(s.p1.id))
-    assert p1_item["total_attempts"] == 0
-    assert p1_item["accuracy"] is None

@@ -163,11 +163,13 @@ async def list_course_concepts_with_metrics(
         ).scalars().all()
         mastery_by_kn = {m.knowledge_node_id: m for m in mastery_rows}
 
-    # 计算 §5 观测指标：每概念关联活跃题数 & 无概念归属活跃题数
+    # 计算 §5 观测指标：每概念关联活跃题数 & 无概念归属活跃题数（含已挂载题集）
+    from services.practice.problem_repo import course_visible_problem_filter
+
     active_problems = (
         await db.execute(
             select(PracticeProblem.id, PracticeProblem.knowledge_points).where(
-                PracticeProblem.course_id == course_id,
+                course_visible_problem_filter(course_id),
                 PracticeProblem.is_archived.is_(False),
             )
         )

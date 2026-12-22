@@ -80,9 +80,19 @@ def _chunk_dir(session_id: uuid.UUID) -> Path:
     return target
 
 
-def _source_path(course_id: uuid.UUID, source_id: uuid.UUID, safe_name: str) -> Path:
+def _source_path(
+    course_id: uuid.UUID | None,
+    source_id: uuid.UUID,
+    safe_name: str,
+    *,
+    user_id: uuid.UUID | None = None,
+) -> Path:
     root = _upload_root()
-    target = (root / "sources" / str(course_id) / f"{source_id}_{safe_name}").resolve()
+    if course_id is not None:
+        target = (root / "sources" / str(course_id) / f"{source_id}_{safe_name}").resolve()
+    else:
+        owner_bucket = str(user_id) if user_id is not None else "shared"
+        target = (root / "sources" / "_user" / owner_bucket / f"{source_id}_{safe_name}").resolve()
     if not target.is_relative_to(root):
         raise ValidationError("Invalid upload target path.")
     return target
@@ -118,12 +128,13 @@ async def create_upload_session(
     db: AsyncSession,
     *,
     user_id: uuid.UUID,
-    course_id: uuid.UUID,
+    course_id: uuid.UUID | None,
     filename: str,
     total_size: int,
     content_type: str | None = None,
 ) -> dict[str, Any]:
-    await get_course_or_404(db, course_id, user_id=user_id)
+    if course_id is not None:
+        await get_course_or_404(db, course_id, user_id=user_id)
     await cleanup_stale_upload_sessions(db)
 
     if total_size <= 0:
@@ -303,7 +314,7 @@ async def complete_upload_session(
 
     source_id = uuid.uuid4()
     cdir = _chunk_dir(session_id)
-    dest_path = _source_path(course_id, source_id, safe_name)
+    dest_path = _source_path(course_id, source_id, safe_name, user_id=user_id)
 
     size_bytes, sha256_hex = await asyncio.to_thread(
         _merge_chunks_streaming,
@@ -367,7 +378,7 @@ def _serialize_uploaded_source(asset: GeneratedAsset) -> dict[str, Any]:
     c = asset.content if isinstance(asset.content, dict) else {}
     return {
         "source_id": str(asset.id),
-        "course_id": str(asset.course_id),
+        "course_id": str(asset.course_id) if asset.course_id is not None else None,
         "filename": str(c.get("filename") or asset.title or "upload.bin"),
         "ext": str(c.get("ext") or ""),
         "size_bytes": int(c.get("size_bytes") or 0),
@@ -381,16 +392,20 @@ async def list_uploaded_sources(
     db: AsyncSession,
     *,
     user_id: uuid.UUID,
-    course_id: uuid.UUID,
+    course_id: uuid.UUID | None,
     limit: int = 30,
 ) -> list[dict[str, Any]]:
-    await get_course_or_404(db, course_id, user_id=user_id)
+    if course_id is not None:
+        await get_course_or_404(db, course_id, user_id=user_id)
+        scope_cond = GeneratedAsset.course_id == course_id
+    else:
+        scope_cond = GeneratedAsset.course_id.is_(None)
     rows = (
         await db.execute(
             select(GeneratedAsset)
             .where(
                 GeneratedAsset.user_id == user_id,
-                GeneratedAsset.course_id == course_id,
+                scope_cond,
                 GeneratedAsset.asset_type == ASSET_TYPE_UPLOADED_SOURCE,
             )
             .order_by(GeneratedAsset.created_at.desc())
@@ -409,15 +424,20 @@ async def get_owned_uploaded_source_or_404(
     db: AsyncSession,
     *,
     user_id: uuid.UUID,
-    course_id: uuid.UUID,
+    course_id: uuid.UUID | None,
     source_id: uuid.UUID,
 ) -> tuple[GeneratedAsset, Path]:
+    scope_cond = (
+        GeneratedAsset.course_id == course_id
+        if course_id is not None
+        else GeneratedAsset.course_id.is_(None)
+    )
     row = (
         await db.execute(
             select(GeneratedAsset).where(
                 GeneratedAsset.id == source_id,
                 GeneratedAsset.user_id == user_id,
-                GeneratedAsset.course_id == course_id,
+                scope_cond,
                 GeneratedAsset.asset_type == ASSET_TYPE_UPLOADED_SOURCE,
             )
         )

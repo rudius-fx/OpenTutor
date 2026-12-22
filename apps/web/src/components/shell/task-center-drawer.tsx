@@ -21,7 +21,8 @@ export const TASK_CENTER_UPDATED_EVENT = "opentutor:tasks-updated";
 export const OPEN_IMPORT_JOB_EVENT = "opentutor:open-import-job";
 
 export interface OpenImportJobEventDetail {
-  courseId: string;
+  courseId?: string | null;
+  problemSetId?: string | null;
   jobId: string;
 }
 
@@ -30,9 +31,18 @@ export function parseImportJobFromActionUrl(url: string): OpenImportJobEventDeta
     const parsed = new URL(url, "http://localhost");
     const jobId = parsed.searchParams.get("importJob")?.trim();
     if (!jobId) return null;
-    const match = parsed.pathname.match(/^\/course\/([^/]+)\/bank\/?$/);
-    if (!match?.[1]) return null;
-    return { courseId: decodeURIComponent(match[1]), jobId };
+    const courseMatch = parsed.pathname.match(/^\/course\/([^/]+)\/bank\/?$/);
+    if (courseMatch?.[1]) {
+      return { courseId: decodeURIComponent(courseMatch[1]), problemSetId: null, jobId };
+    }
+    const setMatch = parsed.pathname.match(/^\/sets\/([^/]+)\/?$/);
+    if (setMatch?.[1]) {
+      return { courseId: null, problemSetId: decodeURIComponent(setMatch[1]), jobId };
+    }
+    if (/^\/sets\/?$/.test(parsed.pathname)) {
+      return { courseId: null, problemSetId: null, jobId };
+    }
+    return null;
   } catch {
     return null;
   }
