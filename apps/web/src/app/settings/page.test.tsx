@@ -128,4 +128,24 @@ describe("SettingsPage role split (v0.42.0)", () => {
     expect(screen.getByTestId("mock-admin-usage")).toBeInTheDocument();
     expect(screen.getByTestId("mock-personal-ai")).toBeInTheDocument();
   });
+
+  it("defers mounting settings sections while roleReady is false to avoid guest 403 bursts", () => {
+    mockAuthState = {
+      role: "user",
+      isAdmin: false,
+      isGuest: false,
+      roleReady: false,
+      user: null,
+      userId: "",
+      exitGuestMode: vi.fn(),
+    };
+
+    render(<SettingsPage />);
+
+    expect(screen.getByTestId("settings-loading")).toBeInTheDocument();
+    expect(screen.queryByTestId("mock-personal-ai")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mock-usage")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mock-notifications")).not.toBeInTheDocument();
+    expect(getHealthStatus).not.toHaveBeenCalled();
+  });
 });

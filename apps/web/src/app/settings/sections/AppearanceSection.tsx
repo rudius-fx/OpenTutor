@@ -1,15 +1,23 @@
 "use client";
 
+import { useSyncExternalStore } from "react";
 import { useTheme } from "next-themes";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { type Locale } from "@/lib/i18n";
 import { useLocale, useT } from "@/lib/i18n-context";
 
+const emptySubscribe = () => () => {};
+
 export function AppearanceSection() {
   const t = useT();
   const { locale, setLocale } = useLocale();
   const { theme, setTheme } = useTheme();
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
 
   function handleLocaleChange(newLocale: Locale): void {
     const message =
@@ -29,7 +37,7 @@ export function AppearanceSection() {
         <div className="flex gap-2">
           <Button
             data-testid="settings-language-en"
-            variant={locale === "en" ? "default" : "outline"}
+            variant={mounted && locale === "en" ? "default" : "outline"}
             size="sm"
             onClick={() => handleLocaleChange("en")}
           >
@@ -37,7 +45,7 @@ export function AppearanceSection() {
           </Button>
           <Button
             data-testid="settings-language-zh"
-            variant={locale === "zh" ? "default" : "outline"}
+            variant={mounted && locale === "zh" ? "default" : "outline"}
             size="sm"
             onClick={() => handleLocaleChange("zh")}
           >
@@ -53,7 +61,7 @@ export function AppearanceSection() {
         <div className="flex gap-2">
           <Button
             data-testid="settings-theme-light"
-            variant={theme === "light" ? "default" : "outline"}
+            variant={mounted && theme === "light" ? "default" : "outline"}
             size="sm"
             onClick={() => setTheme("light")}
           >
@@ -61,7 +69,7 @@ export function AppearanceSection() {
           </Button>
           <Button
             data-testid="settings-theme-dark"
-            variant={theme === "dark" ? "default" : "outline"}
+            variant={mounted && theme === "dark" ? "default" : "outline"}
             size="sm"
             onClick={() => setTheme("dark")}
           >
@@ -69,7 +77,7 @@ export function AppearanceSection() {
           </Button>
           <Button
             data-testid="settings-theme-system"
-            variant={theme === "system" ? "default" : "outline"}
+            variant={mounted && theme === "system" ? "default" : "outline"}
             size="sm"
             onClick={() => setTheme("system")}
           >

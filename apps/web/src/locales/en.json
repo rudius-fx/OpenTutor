@@ -355,6 +355,7 @@
   "settings.status.mockFallbackDesc": "No real LLM is configured. The app is running with local mock responses.",
   "settings.deployment": "Deployment",
   "settings.singleUser": "Single User",
+  "settings.multiUser": "Multi-user",
   "settings.authMode": "Auth",
   "settings.authLocalOwner": "Local owner binding",
   "settings.authJwt": "JWT enabled",
@@ -1886,8 +1887,8 @@
   "guest.entryExamDesc": "Take mock exams from saved papers and view your score reports.",
   "guest.entryGraphDesc": "Explore the course concept graph and anchors.",
   "guest.readOnlyHint": "Guest read-only view",
-  "guest.settingsRestrictedTitle": "Admin Settings Only",
-  "guest.settingsRestrictedDesc": "Guest accounts cannot access instance settings. Sign in as owner to manage settings.",
+  "guest.settingsRestrictedTitle": "Settings Unavailable in Guest Mode",
+  "guest.settingsRestrictedDesc": "Guest accounts can only browse public courses and take mock exams. Sign out of guest mode and sign in with a regular account to configure personal AI or account settings.",
   "guest.coursePublicLabel": "Public to Guests",
   "guest.coursePrivateLabel": "Private",
   "guest.coursePublicTooltip": "Visible to guests — click to make private",
@@ -2369,5 +2370,8 @@
   "admin.usageColTokens": "Tokens",
   "admin.usageColSharedCost": "Shared Cost",
   "admin.usageColPersonalCost": "Personal Cost",
-  "admin.usageColTotalCost": "Total Cost"
+  "admin.usageColTotalCost": "Total Cost",
+  "course.notFoundTitle": "Course not found or inaccessible",
+  "course.notFoundDesc": "This course may have been deleted or is private to its author.",
+  "course.backToHome": "Back to Home"
 }
