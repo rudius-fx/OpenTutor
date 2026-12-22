@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, Text, func
 from models.compat import CompatJSONB, CompatUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -15,6 +15,9 @@ class GeneratedAsset(Base):
     """Stores versioned AI-generated assets outside the core question bank."""
 
     __tablename__ = "generated_assets"
+    __table_args__ = (
+        Index("ix_generated_assets_user_course_type", "user_id", "course_id", "asset_type"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(CompatUUID, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)

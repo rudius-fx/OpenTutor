@@ -6,6 +6,7 @@ closed instead of discarding columns or inventing values for required fields.
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import uuid
@@ -30,8 +31,9 @@ REVISION_HISTORY = (
     "sqlite_20261216_02",
     "sqlite_20261217_01",
     "sqlite_20261217_02",
+    "sqlite_20261219_01",
 )
-REVISION = "sqlite_20261219_01"
+REVISION = "sqlite_20261222_01"
 KNOWN_REVISIONS = (*REVISION_HISTORY, REVISION)
 VERSION_TABLE = "opentutor_schema_version"
 
@@ -343,6 +345,252 @@ def release_duplicate_ingestion_hashes(connection) -> None:
     connection.execute(_INGESTION_HASH_DEDUPE)
 
 
+def _norm_uuid(raw) -> str | None:
+    if raw is None:
+        return None
+    try:
+        return str(uuid.UUID(str(raw).strip()))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _format_sqlite_utc(raw: str | datetime | None) -> str | None:
+    """将 ISO 字符串或 datetime 统一为 SQLAlchemy SQLite DateTime(timezone=True) 的空格 UTC 格式。"""
+    if raw is None:
+        return None
+    if isinstance(raw, datetime):
+        dt = raw
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if dt.tzinfo is None:
+        # 避免 naive datetime 按宿主时区偏移
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")
+
+
+def _parse_json_dict(raw) -> dict | None:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else None
+        except (ValueError, TypeError):
+            return None
+    return None
+
+
+def _backfill_v0420_multi_user(connection) -> None:
+    """幂等回填 v0.42.0 多用户角色、课程可见性、闪卡 FSRS 与题目暂停复习状态。"""
+    inspector = sa.inspect(connection)
+    tables = set(inspector.get_table_names())
+    now_str = _format_sqlite_utc(datetime.now(timezone.utc))
+
+    # 1. users.role 回填：访客标 guest；若尚无 admin，将已有带密码非访客（或唯一本地非访客）升为 admin
+    if "users" in tables:
+        user_cols = {c["name"] for c in inspector.get_columns("users")}
+        if {"id", "email", "hashed_password", "role"} <= user_cols:
+            connection.execute(
+                sa.text(
+                    "UPDATE users SET role = 'guest' "
+                    "WHERE LOWER(COALESCE(email, '')) = 'guest@opentutor.local' AND role != 'guest'"
+                )
+            )
+            admin_count = int(
+                connection.execute(
+                    sa.text(
+                        "SELECT COUNT(*) FROM users "
+                        "WHERE role = 'admin' AND LOWER(COALESCE(email, '')) != 'guest@opentutor.local'"
+                    )
+                ).scalar_one()
+            )
+            if admin_count == 0:
+                pw_users = connection.execute(
+                    sa.text(
+                        "SELECT id FROM users "
+                        "WHERE hashed_password IS NOT NULL "
+                        "AND LOWER(COALESCE(email, '')) != 'guest@opentutor.local'"
+                    )
+                ).fetchall()
+                if pw_users:
+                    connection.execute(
+                        sa.text(
+                            "UPDATE users SET role = 'admin' "
+                            "WHERE hashed_password IS NOT NULL "
+                            "AND LOWER(COALESCE(email, '')) != 'guest@opentutor.local'"
+                        )
+                    )
+                else:
+                    local_users = connection.execute(
+                        sa.text(
+                            "SELECT id FROM users "
+                            "WHERE LOWER(COALESCE(email, '')) != 'guest@opentutor.local'"
+                        )
+                    ).fetchall()
+                    if len(local_users) == 1:
+                        connection.execute(
+                            sa.text("UPDATE users SET role = 'admin' WHERE id = :uid"),
+                            {"uid": local_users[0][0]},
+                        )
+
+    # 2. courses.visibility 回填：旧 guest_accessible=true → guest_public
+    if "courses" in tables:
+        course_cols = {c["name"] for c in inspector.get_columns("courses")}
+        if {"id", "visibility", "metadata"} <= course_cols:
+            rows = connection.execute(
+                sa.text("SELECT id, visibility, metadata FROM courses WHERE visibility = 'private'")
+            ).fetchall()
+            for cid, _vis, raw_meta in rows:
+                meta = _parse_json_dict(raw_meta)
+                if meta and meta.get("guest_accessible") is True:
+                    connection.execute(
+                        sa.text("UPDATE courses SET visibility = 'guest_public' WHERE id = :cid"),
+                        {"cid": cid},
+                    )
+
+    # 3. 闪卡 FSRS 幂等回填至 user_flashcard_srs（按 version DESC, updated_at DESC 防止旧版抢占）
+    if {"generated_assets", "user_flashcard_srs", "users", "courses"} <= tables:
+        asset_rows = connection.execute(
+            sa.text(
+                "SELECT a.user_id, a.course_id, a.batch_id, a.content "
+                "FROM generated_assets a "
+                "INNER JOIN users u ON u.id = a.user_id "
+                "INNER JOIN courses c ON c.id = a.course_id "
+                "WHERE a.asset_type IN ('flashcards', 'flashcard') "
+                "AND a.is_archived = 0 AND a.course_id IS NOT NULL "
+                "ORDER BY a.version DESC, a.updated_at DESC"
+            )
+        ).fetchall()
+        for raw_uid, raw_cid, raw_bid, raw_content in asset_rows:
+            uid = _norm_uuid(raw_uid)
+            cid = _norm_uuid(raw_cid)
+            bid = _norm_uuid(raw_bid)
+            if not (uid and cid and bid):
+                continue
+            content = _parse_json_dict(raw_content)
+            cards = content.get("cards") if content else None
+            if not isinstance(cards, list):
+                continue
+            for idx, card in enumerate(cards):
+                if not isinstance(card, dict) or card.get("is_archived") is True:
+                    continue
+                fsrs = card.get("fsrs")
+                if not isinstance(fsrs, dict):
+                    continue
+                try:
+                    reps = int(fsrs.get("reps") or 0)
+                except (ValueError, TypeError):
+                    reps = 0
+                try:
+                    lapses = int(fsrs.get("lapses") or 0)
+                except (ValueError, TypeError):
+                    lapses = 0
+                try:
+                    difficulty = float(fsrs.get("difficulty") if fsrs.get("difficulty") is not None else 5.0)
+                except (ValueError, TypeError):
+                    difficulty = 5.0
+                try:
+                    stability = float(fsrs.get("stability") if fsrs.get("stability") is not None else 0.0)
+                except (ValueError, TypeError):
+                    stability = 0.0
+                state = str(fsrs.get("state") or "new")[:20]
+                due_str = _format_sqlite_utc(fsrs.get("due"))
+                last_rev_str = _format_sqlite_utc(fsrs.get("last_review"))
+                if reps <= 0 and due_str is None and last_rev_str is None:
+                    continue
+                total_reviews = max(reps, 1 if last_rev_str else 0)
+                connection.execute(
+                    sa.text(
+                        "INSERT OR IGNORE INTO user_flashcard_srs ("
+                        "id, user_id, course_id, batch_id, card_index, "
+                        "fsrs_difficulty, fsrs_stability, fsrs_reps, fsrs_lapses, fsrs_state, "
+                        "due_at, last_reviewed_at, last_rating, total_reviews, created_at, updated_at"
+                        ") VALUES ("
+                        ":id, :user_id, :course_id, :batch_id, :card_index, "
+                        ":diff, :stab, :reps, :lapses, :state, "
+                        ":due_at, :last_rev, NULL, :total_reviews, :now, :now"
+                        ")"
+                    ),
+                    {
+                        "id": str(uuid.uuid4()),
+                        "user_id": uid,
+                        "course_id": cid,
+                        "batch_id": bid,
+                        "card_index": idx,
+                        "diff": difficulty,
+                        "stab": stability,
+                        "reps": reps,
+                        "lapses": lapses,
+                        "state": state,
+                        "due_at": due_str,
+                        "last_rev": last_rev_str,
+                        "total_reviews": total_reviews,
+                        "now": now_str,
+                    },
+                )
+
+    # 4. 题目暂停复习状态回填至 problem_srs.review_suspended，并清理旧 problem_metadata 残留键
+    if {"practice_problems", "problem_srs", "courses", "users"} <= tables:
+        prob_rows = connection.execute(
+            sa.text(
+                "SELECT p.id, p.course_id, c.user_id, p.problem_metadata "
+                "FROM practice_problems p "
+                "INNER JOIN courses c ON c.id = p.course_id "
+                "INNER JOIN users u ON u.id = c.user_id "
+                "WHERE p.is_archived = 0 AND p.problem_metadata IS NOT NULL"
+            )
+        ).fetchall()
+        for raw_pid, raw_cid, raw_uid, raw_meta in prob_rows:
+            meta = _parse_json_dict(raw_meta)
+            if not meta or ("review_suspended" not in meta and "suspended_at" not in meta):
+                continue
+            pid = _norm_uuid(raw_pid)
+            cid = _norm_uuid(raw_cid)
+            uid = _norm_uuid(raw_uid)
+            if meta.get("review_suspended") is True and pid and cid and uid:
+                upd = connection.execute(
+                    sa.text(
+                        "UPDATE problem_srs SET review_suspended = 1, updated_at = :now "
+                        "WHERE user_id = :uid AND problem_id = :pid"
+                    ),
+                    {"now": now_str, "uid": uid, "pid": pid},
+                )
+                if upd.rowcount == 0:
+                    connection.execute(
+                        sa.text(
+                            "INSERT OR IGNORE INTO problem_srs ("
+                            "id, user_id, problem_id, course_id, "
+                            "fsrs_difficulty, fsrs_stability, fsrs_reps, fsrs_lapses, fsrs_state, "
+                            "next_review_at, last_reviewed_at, last_rating, "
+                            "total_reviews, total_correct, review_suspended, created_at, updated_at"
+                            ") VALUES ("
+                            ":id, :uid, :pid, :cid, "
+                            "5.0, 0.0, 0, 0, 'new', "
+                            "NULL, NULL, NULL, "
+                            "0, 0, 1, :now, :now"
+                            ")"
+                        ),
+                        {"id": str(uuid.uuid4()), "uid": uid, "pid": pid, "cid": cid, "now": now_str},
+                    )
+            cleaned_meta = dict(meta)
+            cleaned_meta.pop("review_suspended", None)
+            cleaned_meta.pop("suspended_at", None)
+            connection.execute(
+                sa.text("UPDATE practice_problems SET problem_metadata = :meta WHERE id = :pid"),
+                {"meta": json.dumps(cleaned_meta, ensure_ascii=False), "pid": raw_pid},
+            )
+
+
 def upgrade_schema(connection):
     """Upgrade inside a caller-owned write transaction with FK checks disabled."""
     missing, rebuild, indexes = schema_changes(connection)
@@ -368,6 +616,7 @@ def upgrade_schema(connection):
         if index.table.name not in rebuild:
             index.drop(connection, checkfirst=True)
             index.create(connection)
+    _backfill_v0420_multi_user(connection)
     if connection.exec_driver_sql("PRAGMA foreign_key_check").first() is not None:
         raise RuntimeError(
             "SQLite upgrade found orphaned references; "
