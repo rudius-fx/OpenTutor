@@ -17,6 +17,7 @@ from models.generated_asset import GeneratedAsset
 from models.practice import PracticeProblem
 from models.problem_srs import ProblemSRS
 from models.user import User
+from models.user_flashcard_srs import UserFlashcardSRS
 from routers.today import OVERDUE_THRESHOLD, get_today_queue
 from services.progress.tracker import _apply_problem_fsrs_review
 from sqlalchemy import select
@@ -338,6 +339,7 @@ def _due_card(offset: timedelta, *, front="Q", state="review", stability=1.0):
 async def _make_card_asset(
     db, user, course, cards, *, asset_type="flashcards", archived=False, content=None
 ):
+    batch_id = uuid.uuid4()
     asset = GeneratedAsset(
         id=uuid.uuid4(),
         user_id=user.id,
@@ -345,10 +347,49 @@ async def _make_card_asset(
         asset_type=asset_type,
         title="Deck",
         content=content if content is not None else {"cards": cards},
-        batch_id=uuid.uuid4(),
+        batch_id=batch_id,
         is_archived=archived,
     )
     db.add(asset)
+    # v0.42.0：闪卡 FSRS 统一落库至 user_flashcard_srs，测试辅助同步写入
+    if isinstance(cards, list):
+        for idx, card in enumerate(cards):
+            if not isinstance(card, dict):
+                continue
+            fsrs = card.get("fsrs")
+            if not isinstance(fsrs, dict):
+                continue
+            raw_due = fsrs.get("due")
+            if not isinstance(raw_due, str):
+                continue
+            try:
+                due_dt = datetime.fromisoformat(raw_due.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            try:
+                stability = float(fsrs.get("stability", 0.0))
+            except (TypeError, ValueError):
+                stability = 0.0
+            try:
+                difficulty = float(fsrs.get("difficulty", 5.0))
+            except (TypeError, ValueError):
+                difficulty = 0.0
+            db.add(
+                UserFlashcardSRS(
+                    id=uuid.uuid4(),
+                    user_id=user.id,
+                    course_id=course.id,
+                    batch_id=batch_id,
+                    card_index=idx,
+                    fsrs_difficulty=difficulty,
+                    fsrs_stability=stability,
+                    fsrs_reps=int(fsrs.get("reps", 1) or 1),
+                    fsrs_lapses=int(fsrs.get("lapses", 0) or 0),
+                    fsrs_state=str(fsrs.get("state") or "review"),
+                    due_at=due_dt,
+                    total_reviews=max(1, int(fsrs.get("reps", 1) or 1)),
+                )
+            )
     await db.commit()
     return asset
 

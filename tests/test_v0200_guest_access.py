@@ -85,7 +85,7 @@ async def _register_owner(api) -> tuple[dict[str, str], uuid.UUID]:
     headers = {"Authorization": f"Bearer {token}"}
     me = await api.client.get("/api/auth/me", headers=headers)
     assert me.status_code == 200
-    assert me.json()["role"] == "owner"
+    assert me.json()["role"] == "admin"
     return headers, uuid.UUID(me.json()["id"])
 
 
