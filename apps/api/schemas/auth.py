@@ -36,6 +36,12 @@ class RegisterRequest(BaseModel):
     email: NormalisedEmail = Field(..., max_length=MAX_EMAIL_LENGTH)
     password: str = Field(..., min_length=8, max_length=128)
     name: str = Field(default="User", max_length=100)
+    invite_code: str | None = Field(default=None, max_length=64)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
 
 
 class LoginRequest(BaseModel):
@@ -58,7 +64,8 @@ class UserResponse(BaseModel):
     id: str
     email: str | None
     name: str
-    role: Literal["owner", "guest"] = "owner"
+    role: Literal["admin", "user", "guest"] = "user"
+    is_active: bool = True
 
     model_config = {"from_attributes": True}
 
@@ -79,6 +86,8 @@ class AuthStatusResponse(BaseModel):
     needs_bootstrap: bool
     #: Whether the administrator has enabled passwordless guest login.
     guest_enabled: bool = False
+    #: Current global registration policy after initial bootstrap.
+    registration_mode: Literal["closed", "invite_only", "open"] = "invite_only"
 
 
 class GuestSettingsResponse(BaseModel):

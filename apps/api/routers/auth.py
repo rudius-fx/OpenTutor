@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
@@ -35,6 +36,7 @@ from models.device_token import DeviceToken
 from models.user import User
 from schemas.auth import (
     AuthStatusResponse,
+    ChangePasswordRequest,
     DevicePairingCreateResponse,
     DevicePairingExchangeRequest,
     DevicePairingExchangeResponse,
@@ -52,10 +54,11 @@ from services.auth.guest import (
     GUEST_USER_EMAIL,
     get_guest_access_enabled,
     get_or_403_active_guest_user,
-    get_user_role,
     is_guest_user,
     set_guest_access_enabled,
 )
+from services.auth.registration import consume_invite_code_or_raise, get_registration_mode
+from services.auth.roles import get_user_role, require_admin, require_jwt_admin
 from services.auth.device_tokens import (
     PAIRING_CODE_TTL_SECONDS,
     as_aware_utc,
@@ -104,8 +107,15 @@ async def _count_users(db: AsyncSession, *conditions) -> int:
 
 
 async def _has_accounts(db: AsyncSession) -> bool:
-    """True once any user has a password — that is the moment registration closes."""
-    return await _count_users(db, User.hashed_password.isnot(None)) > 0
+    """True once any non-guest user has a password."""
+    return (
+        await _count_users(
+            db,
+            User.hashed_password.isnot(None),
+            func.lower(func.coalesce(User.email, "")) != GUEST_USER_EMAIL,
+        )
+        > 0
+    )
 
 
 @router.get("/status", response_model=AuthStatusResponse)
@@ -114,15 +124,14 @@ async def auth_status(db: AsyncSession = Depends(get_db)):
     has_accounts = await _has_accounts(db)
     unclaimed = await _count_users(db, User.email.is_(None), User.hashed_password.is_(None))
     guest_enabled = has_accounts and await get_guest_access_enabled(db)
+    reg_mode = await get_registration_mode(db)
 
     return AuthStatusResponse(
         auth_enabled=settings.auth_enabled,
         has_accounts=has_accounts,
-        # A passwordless user is only worth advertising while nobody owns the
-        # instance: once an owner exists we send them to the login form instead
-        # of handing out a second set of credentials.
         needs_bootstrap=(not has_accounts) and unclaimed > 0,
         guest_enabled=guest_enabled,
+        registration_mode=reg_mode,
     )
 
 
@@ -133,21 +142,46 @@ async def auth_status(db: AsyncSession = Depends(get_db)):
     dependencies=[Depends(require_auth_enabled)],
 )
 async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
-    """Create the owner account. Three landing spots, in this order.
-
-    1. an account with a password already exists -> 403 ``registration_closed``
-    2. exactly one passwordless user exists      -> adopt that row
-    3. no user at all                            -> insert a new one
-
-    Adoption is a conditional ``UPDATE`` guarded by ``rowcount``, not a
-    read-then-write: two concurrent registrations can both see the candidate,
-    but only one can satisfy ``WHERE email IS NULL AND hashed_password IS NULL``.
-    """
-    if await _has_accounts(db):
-        raise RegistrationClosedError()
+    """用户注册入口：首启自动创建/收养首位管理员；之后遵循三档注册模式（closed / invite_only / open）。"""
     if body.email == GUEST_USER_EMAIL:
         raise ValidationError("Reserved guest email cannot be registered.")
 
+    has_accounts = await _has_accounts(db)
+
+    # ── 常规多用户注册（已有管理员账号） ──
+    if has_accounts:
+        reg_mode = await get_registration_mode(db)
+        if reg_mode == "closed":
+            raise RegistrationClosedError()
+
+        existing = (
+            await db.execute(select(User.id).where(func.lower(User.email) == body.email))
+        ).scalar_one_or_none()
+        if existing is not None:
+            raise ConflictError("Email already registered")
+
+        if reg_mode == "invite_only":
+            await consume_invite_code_or_raise(db, body.invite_code)
+
+        hashed = hash_password(body.password)
+        name = body.name.strip() or body.email.split("@", 1)[0] or "User"
+        user = User(name=name, email=body.email, hashed_password=hashed, role="user", is_active=True)
+        db.add(user)
+        try:
+            await db.commit()
+        except IntegrityError as exc:
+            await db.rollback()
+            raise ConflictError("Email already registered") from exc
+        await db.refresh(user)
+        return UserResponse(
+            id=str(user.id),
+            email=user.email,
+            name=user.name,
+            role=get_user_role(user),
+            is_active=bool(user.is_active),
+        )
+
+    # ── 首启引导：无带密码账号，收养唯一本地无密码用户或新建首位 admin ──
     unclaimed = (
         await db.execute(
             select(User.id).where(User.email.is_(None), User.hashed_password.is_(None))
@@ -162,8 +196,6 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
 
     adopt_id = unclaimed[0] if len(unclaimed) == 1 else None
 
-    # Case-insensitive because rows written before normalisation existed may
-    # still carry the address in whatever case it was typed.
     claimed = (
         await db.execute(select(User.id).where(func.lower(User.email) == body.email))
     ).scalars().all()
@@ -181,36 +213,62 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
                 User.email.is_(None),
                 User.hashed_password.is_(None),
             )
-            .values(email=body.email, hashed_password=hashed, name=name)
+            .values(email=body.email, hashed_password=hashed, name=name, role="admin")
         )
         if result.rowcount != 1:
-            # Another request claimed it between the SELECT and this UPDATE.
             raise ConflictError("That account was just claimed; try signing in instead")
         await db.commit()
         adopted = (await db.execute(select(User).where(User.id == adopt_id))).scalar_one()
-        return UserResponse(id=str(adopted.id), email=adopted.email, name=adopted.name)
+        return UserResponse(
+            id=str(adopted.id),
+            email=adopted.email,
+            name=adopted.name,
+            role=get_user_role(adopted),
+            is_active=bool(adopted.is_active),
+        )
 
-    user = User(name=name, email=body.email, hashed_password=hashed)
+    user = User(name=name, email=body.email, hashed_password=hashed, role="admin", is_active=True)
     db.add(user)
     await db.commit()
     await db.refresh(user)
-    return UserResponse(id=str(user.id), email=user.email, name=user.name)
-
-
-@router.get("/me", response_model=UserResponse)
-async def me(user: User = Depends(get_current_user)):
-    """Who the caller is. The settings page shows the account from here.
-
-    Resolved through the same dependency as every other endpoint, so it answers
-    correctly with authentication on (from the bearer token) and with it off
-    (the single local user).
-    """
     return UserResponse(
         id=str(user.id),
         email=user.email,
         name=user.name,
         role=get_user_role(user),
+        is_active=bool(user.is_active),
     )
+
+
+@router.get("/me", response_model=UserResponse)
+async def me(user: User = Depends(get_current_user)):
+    """Who the caller is. The settings page shows the account from here."""
+    return UserResponse(
+        id=str(user.id),
+        email=user.email,
+        name=user.name,
+        role=get_user_role(user),
+        is_active=bool(user.is_active),
+    )
+
+
+@router.post(
+    "/change-password",
+    dependencies=[Depends(require_auth_enabled)],
+)
+async def change_password(
+    body: ChangePasswordRequest,
+    user: User = Depends(require_jwt_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """允许已登录正式用户通过原密码修改本人密码。"""
+    if is_guest_user(user) or get_user_role(user) == "guest":
+        raise PermissionDeniedError("Guest accounts cannot change password.")
+    if not user.hashed_password or not verify_password(body.current_password, user.hashed_password):
+        raise ValidationError("Current password is incorrect.")
+    user.hashed_password = hash_password(body.new_password)
+    await db.commit()
+    return {"status": "ok"}
 
 
 @router.post(
@@ -229,22 +287,18 @@ async def guest_login(db: AsyncSession = Depends(get_db)):
 
 @router.get("/guest-settings", response_model=GuestSettingsResponse)
 async def read_guest_settings(
-    user: User = Depends(get_current_user),
+    _admin: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    if is_guest_user(user):
-        raise PermissionDeniedError("Guest accounts cannot read guest access settings.")
     return GuestSettingsResponse(enabled=await get_guest_access_enabled(db))
 
 
 @router.put("/guest-settings", response_model=GuestSettingsResponse)
 async def update_guest_settings(
     body: GuestSettingsUpdateRequest,
-    user: User = Depends(get_current_user),
+    _admin: User = Depends(require_jwt_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    if is_guest_user(user):
-        raise PermissionDeniedError("Guest accounts cannot modify guest access settings.")
     enabled = await set_guest_access_enabled(db, body.enabled)
     await db.commit()
     return GuestSettingsResponse(enabled=enabled)
@@ -267,9 +321,10 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
     if not user.is_active:
         raise PermissionDeniedError("Account disabled")
 
+    role = get_user_role(user)
     return TokenResponse(
-        access_token=create_access_token(str(user.id)),
-        refresh_token=create_refresh_token(str(user.id)),
+        access_token=create_access_token(str(user.id), role=role),
+        refresh_token=create_refresh_token(str(user.id), role=role),
     )
 
 
@@ -301,7 +356,7 @@ async def refresh(body: RefreshRequest, db: AsyncSession = Depends(get_db)):
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found")
 
-    role = "guest" if is_guest_user(user) else None
+    role = get_user_role(user)
     return TokenResponse(
         access_token=create_access_token(str(user.id), role=role),
         refresh_token=create_refresh_token(str(user.id), role=role),

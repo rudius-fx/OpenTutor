@@ -49,14 +49,16 @@ _GUEST_ALLOWED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 
 def is_guest_user(user: User | None) -> bool:
-    """判断用户是否为内置访客账号。"""
+    """判断用户是否为内置访客账号（兼容测试 SimpleNamespace 对象）。"""
     if user is None:
         return False
-    return (user.email or "").strip().lower() == GUEST_USER_EMAIL
+    return (getattr(user, "email", None) or "").strip().lower() == GUEST_USER_EMAIL
 
 
-def get_user_role(user: User | None) -> Literal["owner", "guest"]:
-    return "guest" if is_guest_user(user) else "owner"
+def get_user_role(user: User | None) -> Literal["admin", "user", "guest"]:
+    from services.auth.roles import get_user_role as _get_user_role
+
+    return _get_user_role(user)
 
 
 def is_course_guest_accessible(course: Course | None) -> bool:
@@ -103,6 +105,7 @@ async def set_guest_access_enabled(db: AsyncSession, enabled: bool) -> bool:
             name=GUEST_USER_NAME,
             email=GUEST_USER_EMAIL,
             hashed_password=None,
+            role="guest",
             is_active=True,
         )
         db.add(guest)
