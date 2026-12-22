@@ -163,107 +163,116 @@ async def chat_stream(
 
     _SSE_TIMEOUT_SECONDS = settings.sse_timeout_seconds
 
+    from services.llm.context import bind_llm_context, get_llm_context, with_context_overrides
+
+    chat_llm_ctx = with_context_overrides(
+        get_llm_context(),
+        course_id=body.course_id,
+        call_source="chat",
+    )
+
     async def event_generator():
         import asyncio
 
-        # The client must learn the session id before the first token. Aborting
-        # the first reply otherwise starts a second session on the next send.
-        yield {
-            "event": "session",
-            "data": json.dumps({"session_id": str(session.id)}),
-        }
-
-        try:
-            async with StreamSlot(user.id):
-                assistant_chunks: list[str] = []
-                assistant_content = ""
-                assistant_metadata: dict | None = None
-                try:
-                    async with asyncio.timeout(_SSE_TIMEOUT_SECONDS):
-                        async for event in orchestrate_stream(
-                            user_id=user.id,
-                            course_id=body.course_id,
-                            message=body.message,
-                            db=db,
-                            db_factory=session_factory,
-                            conversation_id=body.conversation_id,
-                            session_id=session.id,
-                            history=[m.model_dump() for m in body.history],
-                            active_tab=body.active_tab or "",
-                            tab_context=body.tab_context,
-                            scene=resolved_scene,
-                            images=[img.model_dump() for img in body.images] if body.images else None,
-                            learning_mode=body.learning_mode,
-                            block_types=body.block_types or None,
-                            dismissed_block_types=body.dismissed_block_types or None,
-                        ):
-                            # Stop streaming if client disconnected (saves LLM cost)
-                            if await request.is_disconnected():
-                                logger.info("Client disconnected during SSE stream for session %s", session.id)
-                                break
-                            if event.get("event") == "message":
-                                try:
-                                    payload = json.loads(event["data"])
-                                except (KeyError, json.JSONDecodeError, TypeError):
-                                    payload = {}
-                                if payload.get("content"):
-                                    assistant_chunks.append(payload["content"])
-                                    assistant_content = "".join(assistant_chunks)
-                            elif event.get("event") == "done":
-                                try:
-                                    payload = json.loads(event["data"])
-                                except (KeyError, json.JSONDecodeError, TypeError):
-                                    payload = {}
-                                assistant_metadata = {
-                                    "agent": payload.get("agent"),
-                                    "intent": payload.get("intent"),
-                                    "tokens": payload.get("tokens"),
-                                    "provenance": payload.get("provenance"),
-                                    "actions": payload.get("actions", []),
-                                    "verifier": payload.get("verifier"),
-                                    "verifier_diagnostics": payload.get("verifier_diagnostics"),
-                                    "task_link": payload.get("task_link"),
-                                    "reflection": payload.get("reflection"),
-                                }
-                            elif event.get("event") == "replace":
-                                try:
-                                    payload = json.loads(event["data"])
-                                except (KeyError, json.JSONDecodeError, TypeError):
-                                    payload = {}
-                                assistant_content = payload.get("content", assistant_content)
-                            yield event
-                    # Use a fresh DB session for persistence to avoid stale state after SSE streaming
-                    try:
-                        async with session_factory() as persist_db:
-                            await _persist_chat_turn(persist_db, session.id, body.message, assistant_content, assistant_metadata)
-                    except SQLAlchemyError as persist_err:
-                        logger.exception("Failed to persist chat turn: %s", persist_err)
-                        yield {
-                            "event": "warning",
-                            "data": json.dumps({
-                                "type": "persistence_failed",
-                                "message": "Your conversation was not saved. You may need to resend your message.",
-                            }),
-                        }
-                except TimeoutError:
-                    logger.warning("SSE stream timed out after %ds for session %s", _SSE_TIMEOUT_SECONDS, session.id)
-                    yield {"event": "error", "data": json.dumps({"error": "Response timed out. Please try again with a simpler question."})}
-                except AppError as e:
-                    logger.exception("Orchestrator AppError: %s", e)
-                    yield {"event": "error", "data": json.dumps({"error": e.message})}
-                except (ValueError, KeyError, SQLAlchemyError, ConnectionError, OSError, RuntimeError) as e:
-                    from libs.exceptions import is_llm_unavailable_error
-                    if is_llm_unavailable_error(e):
-                        error_msg = "The AI service is temporarily unavailable. Please try again shortly."
-                    else:
-                        error_msg = "An internal error occurred. Please try again."
-                    logger.exception("Orchestrator error: %s", e)
-                    yield {"event": "error", "data": json.dumps({"error": error_msg})}
-        except StreamLimitExceeded:
+        with bind_llm_context(chat_llm_ctx):
+            # The client must learn the session id before the first token. Aborting
+            # the first reply otherwise starts a second session on the next send.
             yield {
-                "event": "error",
-                "data": json.dumps({"error": "Too many active conversations. Please close one before starting another."}),
+                "event": "session",
+                "data": json.dumps({"session_id": str(session.id)}),
             }
+
+            try:
+                async with StreamSlot(user.id):
+                    assistant_chunks: list[str] = []
+                    assistant_content = ""
+                    assistant_metadata: dict | None = None
+                    try:
+                        async with asyncio.timeout(_SSE_TIMEOUT_SECONDS):
+                            async for event in orchestrate_stream(
+                                user_id=user.id,
+                                course_id=body.course_id,
+                                message=body.message,
+                                db=db,
+                                db_factory=session_factory,
+                                conversation_id=body.conversation_id,
+                                session_id=session.id,
+                                history=[m.model_dump() for m in body.history],
+                                active_tab=body.active_tab or "",
+                                tab_context=body.tab_context,
+                                scene=resolved_scene,
+                                images=[img.model_dump() for img in body.images] if body.images else None,
+                                learning_mode=body.learning_mode,
+                                block_types=body.block_types or None,
+                                dismissed_block_types=body.dismissed_block_types or None,
+                            ):
+                                # Stop streaming if client disconnected (saves LLM cost)
+                                if await request.is_disconnected():
+                                    logger.info("Client disconnected during SSE stream for session %s", session.id)
+                                    break
+                                if event.get("event") == "message":
+                                    try:
+                                        payload = json.loads(event["data"])
+                                    except (KeyError, json.JSONDecodeError, TypeError):
+                                        payload = {}
+                                    if payload.get("content"):
+                                        assistant_chunks.append(payload["content"])
+                                        assistant_content = "".join(assistant_chunks)
+                                elif event.get("event") == "done":
+                                    try:
+                                        payload = json.loads(event["data"])
+                                    except (KeyError, json.JSONDecodeError, TypeError):
+                                        payload = {}
+                                    assistant_metadata = {
+                                        "agent": payload.get("agent"),
+                                        "intent": payload.get("intent"),
+                                        "tokens": payload.get("tokens"),
+                                        "provenance": payload.get("provenance"),
+                                        "actions": payload.get("actions", []),
+                                        "verifier": payload.get("verifier"),
+                                        "verifier_diagnostics": payload.get("verifier_diagnostics"),
+                                        "task_link": payload.get("task_link"),
+                                        "reflection": payload.get("reflection"),
+                                    }
+                                elif event.get("event") == "replace":
+                                    try:
+                                        payload = json.loads(event["data"])
+                                    except (KeyError, json.JSONDecodeError, TypeError):
+                                        payload = {}
+                                    assistant_content = payload.get("content", assistant_content)
+                                yield event
+                        # Use a fresh DB session for persistence to avoid stale state after SSE streaming
+                        try:
+                            async with session_factory() as persist_db:
+                                await _persist_chat_turn(persist_db, session.id, body.message, assistant_content, assistant_metadata)
+                        except SQLAlchemyError as persist_err:
+                            logger.exception("Failed to persist chat turn: %s", persist_err)
+                            yield {
+                                "event": "warning",
+                                "data": json.dumps({
+                                    "type": "persistence_failed",
+                                    "message": "Your conversation was not saved. You may need to resend your message.",
+                                }),
+                            }
+                    except TimeoutError:
+                        logger.warning("SSE stream timed out after %ds for session %s", _SSE_TIMEOUT_SECONDS, session.id)
+                        yield {"event": "error", "data": json.dumps({"error": "Response timed out. Please try again with a simpler question."})}
+                    except AppError as e:
+                        logger.exception("Orchestrator AppError: %s", e)
+                        yield {"event": "error", "data": json.dumps({"error": e.message})}
+                    except (ValueError, KeyError, SQLAlchemyError, ConnectionError, OSError, RuntimeError) as e:
+                        from libs.exceptions import is_llm_unavailable_error
+                        if is_llm_unavailable_error(e):
+                            error_msg = "The AI service is temporarily unavailable. Please try again shortly."
+                        else:
+                            error_msg = "An internal error occurred. Please try again."
+                        logger.exception("Orchestrator error: %s", e)
+                        yield {"event": "error", "data": json.dumps({"error": error_msg})}
+            except StreamLimitExceeded:
+                yield {
+                    "event": "error",
+                    "data": json.dumps({"error": "Too many active conversations. Please close one before starting another."}),
+                }
 
     return EventSourceResponse(event_generator())
 

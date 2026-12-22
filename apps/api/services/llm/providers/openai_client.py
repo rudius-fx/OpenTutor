@@ -31,27 +31,52 @@ class OpenAIClient(LLMClient):
     # Local backends that may not support stream_options
     _NO_STREAM_OPTIONS = {"ollama", "vllm", "lmstudio", "textgenwebui", "custom"}
 
-    def __init__(self, api_key: str, model: str, base_url: str | None = None, name: str = "openai"):
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        base_url: str | None = None,
+        name: str = "openai",
+        *,
+        http_client: httpx.AsyncClient | None = None,
+        skip_ping: bool = False,
+    ):
         super().__init__()
         from openai import AsyncOpenAI
 
         self.provider_name = name
         self._supports_stream_options = name not in self._NO_STREAM_OPTIONS
-        kwargs = {"api_key": api_key}
+        self._skip_ping = skip_ping
+        self._http_client = http_client
+        kwargs: dict[str, Any] = {"api_key": api_key}
         if base_url:
             kwargs["base_url"] = base_url
+        if http_client is not None:
+            kwargs["http_client"] = http_client
         # Timeout: 10s connect, 120s read (streaming), 30s write, 60s pool (适配高并发导入排队)
         kwargs["timeout"] = httpx.Timeout(connect=10, read=120, write=30, pool=60)
         self.client = AsyncOpenAI(**kwargs)
         self.model = model
+
+    async def aclose(self) -> None:
+        """显式关闭底层 AsyncOpenAI 与自定义 httpx 连接池，避免 BYOK 缓存淘汰时连接泄漏。"""
+        try:
+            await self.client.close()
+        except Exception:
+            logger.debug("Ignoring OpenAIClient.close() error for %s", self.provider_name)
+        if self._http_client is not None and not self._http_client.is_closed:
+            try:
+                await self._http_client.aclose()
+            except Exception:
+                logger.debug("Ignoring custom httpx.AsyncClient.aclose() error for %s", self.provider_name)
 
     async def ping(self) -> bool:
         """Active liveness probe for local backends (OpenClaw pattern).
 
         Classifies errors: unreachable / auth / rate_limit / timeout / server_error.
         """
-        if self.provider_name not in self._NO_STREAM_OPTIONS:
-            return self.is_healthy  # Cloud APIs: trust cached status
+        if self._skip_ping or self.provider_name not in self._NO_STREAM_OPTIONS:
+            return self.is_healthy  # Cloud / BYOK custom APIs: skip unauthenticated /models probe
         try:
             base = str(self.client.base_url).rstrip("/")
             async with httpx.AsyncClient(timeout=5.0) as http:
@@ -82,6 +107,7 @@ class OpenAIClient(LLMClient):
             return False
 
     async def stream_chat(self, system_prompt: str, user_message: str, images: list[dict] | None = None) -> AsyncIterator[str]:
+        self._reset_task_usage()
         try:
             user_content = _build_openai_user_content(user_message, images)
             create_kwargs: dict[str, Any] = {
@@ -98,10 +124,10 @@ class OpenAIClient(LLMClient):
             marked_healthy = False
             async for chunk in stream:
                 if chunk.usage:
-                    self._last_usage = {
+                    self._record_task_usage({
                         "input_tokens": chunk.usage.prompt_tokens or 0,
                         "output_tokens": chunk.usage.completion_tokens or 0,
-                    }
+                    })
                 if chunk.choices and chunk.choices[0].delta.content:
                     if not marked_healthy:
                         self.mark_healthy()
@@ -139,7 +165,7 @@ class OpenAIClient(LLMClient):
                 "input_tokens": response.usage.prompt_tokens if response.usage else 0,
                 "output_tokens": response.usage.completion_tokens if response.usage else 0,
             }
-            self._last_usage = usage
+            self._record_task_usage(usage)
             return response.choices[0].message.content or "", usage
         except (openai.APIConnectionError, openai.APITimeoutError, openai.RateLimitError, openai.APIError) as e:
             self.mark_unhealthy(e)
@@ -189,7 +215,7 @@ class OpenAIClient(LLMClient):
                 "input_tokens": response.usage.prompt_tokens if response.usage else 0,
                 "output_tokens": response.usage.completion_tokens if response.usage else 0,
             }
-            self._last_usage = usage
+            self._record_task_usage(usage)
             return text, tool_calls, usage
         except (openai.APIConnectionError, openai.APITimeoutError, openai.RateLimitError, openai.APIError) as e:
             self.mark_unhealthy(e)

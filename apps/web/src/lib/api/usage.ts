@@ -9,6 +9,10 @@ export interface UsageSummary {
   total_output_tokens: number;
   total_cost_usd: number;
   total_tool_calls: number;
+  shared_calls?: number;
+  personal_calls?: number;
+  shared_cost_usd?: number;
+  personal_cost_usd?: number;
 }
 
 export async function getUsageSummary(

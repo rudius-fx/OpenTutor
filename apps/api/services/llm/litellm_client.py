@@ -79,6 +79,7 @@ class LiteLLMClient(LLMClient):
     async def stream_chat(
         self, system_prompt: str, user_message: str, images: list[dict] | None = None
     ) -> AsyncIterator[str]:
+        self._reset_task_usage()
         try:
             messages = [
                 {"role": "system", "content": system_prompt},
@@ -92,11 +93,11 @@ class LiteLLMClient(LLMClient):
             marked_healthy = False
             async for chunk in response:
                 if hasattr(chunk, "usage") and chunk.usage:
-                    self._last_usage = {
+                    self._record_task_usage({
                         "input_tokens": getattr(chunk.usage, "prompt_tokens", 0) or 0,
                         "output_tokens": getattr(chunk.usage, "completion_tokens", 0)
                         or 0,
-                    }
+                    })
                 delta = chunk.choices[0].delta if chunk.choices else None
                 if delta and delta.content:
                     if not marked_healthy:
@@ -141,7 +142,7 @@ class LiteLLMClient(LLMClient):
                 "input_tokens": getattr(response.usage, "prompt_tokens", 0) or 0,
                 "output_tokens": getattr(response.usage, "completion_tokens", 0) or 0,
             }
-            self._last_usage = usage
+            self._record_task_usage(usage)
             return response.choices[0].message.content or "", usage
         except (
             openai.APIConnectionError,
@@ -199,7 +200,7 @@ class LiteLLMClient(LLMClient):
                 "input_tokens": getattr(response.usage, "prompt_tokens", 0) or 0,
                 "output_tokens": getattr(response.usage, "completion_tokens", 0) or 0,
             }
-            self._last_usage = usage
+            self._record_task_usage(usage)
             return text, tool_calls, usage
         except (
             openai.APIConnectionError,

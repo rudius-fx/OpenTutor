@@ -8,7 +8,7 @@ and context (agent, course, scene) for aggregation and budgeting.
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Index, Integer, String, Text
 from models.compat import CompatJSONB, CompatUUID
 
 from database import Base
@@ -16,6 +16,9 @@ from database import Base
 
 class UsageEvent(Base):
     __tablename__ = "usage_events"
+    __table_args__ = (
+        Index("ix_usage_events_user_created", "user_id", "created_at"),
+    )
 
     id = Column(CompatUUID, primary_key=True, default=uuid.uuid4)
     user_id = Column(CompatUUID, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)

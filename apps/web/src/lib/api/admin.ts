@@ -29,6 +29,9 @@ export interface AdminUserItem {
   name: string;
   role: "admin" | "user";
   is_active: boolean;
+  allow_shared_ai?: boolean;
+  has_personal_llm?: boolean;
+  has_personal_mineru?: boolean;
   created_at: string | null;
   course_count: number;
 }
@@ -36,7 +39,46 @@ export interface AdminUserItem {
 export interface UpdateAdminUserPayload {
   role?: "admin" | "user";
   is_active?: boolean;
+  allow_shared_ai?: boolean;
   name?: string;
+}
+
+export type AdminUsageCredentialFilter = "all" | "personal" | "shared";
+
+export interface AdminUsageSummary {
+  total_calls: number;
+  shared_calls: number;
+  personal_calls: number;
+  total_tokens: number;
+  total_cost_usd: number;
+  shared_cost_usd: number;
+  personal_cost_usd: number;
+  active_users: number;
+}
+
+export interface AdminUsageUserItem {
+  user_id: string;
+  name: string;
+  email: string | null;
+  role: string;
+  allow_shared_ai: boolean;
+  calls: number;
+  shared_calls: number;
+  personal_calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  shared_cost_usd: number;
+  personal_cost_usd: number;
+  last_active_at: string | null;
+}
+
+export interface AdminUsageUsersResponse {
+  days: number;
+  credential_source: AdminUsageCredentialFilter;
+  summary: AdminUsageSummary;
+  users: AdminUsageUserItem[];
 }
 
 export async function getRegistrationSettings(): Promise<RegistrationSettings> {
@@ -93,4 +135,15 @@ export async function resetAdminUserPassword(
     method: "POST",
     body: JSON.stringify({ new_password: newPassword }),
   });
+}
+
+export async function getAdminUsageByUsers(
+  days: number = 30,
+  credentialSource: AdminUsageCredentialFilter = "all",
+): Promise<AdminUsageUsersResponse> {
+  const params = new URLSearchParams({
+    days: String(days),
+    credential_source: credentialSource,
+  });
+  return request(`/admin/usage/users?${params}`);
 }

@@ -167,9 +167,9 @@ async def _detect_local_llm() -> None:
 
 def _start_health_monitor() -> None:
     """Start background LLM health probe loop (OpenClaw pattern)."""
-    from services.llm.router import get_registry
+    from services.llm.router import get_global_registry
 
-    registry = get_registry()
+    registry = get_global_registry()
     registry.start_health_monitor(interval=30.0)
 
 
@@ -179,9 +179,9 @@ def _should_run_health_monitor() -> bool:
 
 
 async def _stop_health_monitor() -> None:
-    from services.llm.router import get_registry
+    from services.llm.router import get_global_registry
 
-    registry = get_registry()
+    registry = get_global_registry()
     try:
         await registry.stop_health_monitor()
     except RuntimeError as exc:
@@ -229,12 +229,14 @@ async def run_startup_hooks() -> None:
 
 async def run_shutdown_hooks() -> None:
     from services.agent.background_runtime import wait_for_background_tasks
+    from services.llm.user_credentials import close_all_user_ai_caches
 
     if _should_run_health_monitor():
         await _stop_health_monitor()
     await _maybe_stop_activity_engine()
     _maybe_stop_scheduler()
     await wait_for_background_tasks()
+    await close_all_user_ai_caches()
     await engine.dispose()
 
 

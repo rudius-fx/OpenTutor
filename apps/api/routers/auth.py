@@ -213,7 +213,13 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
                 User.email.is_(None),
                 User.hashed_password.is_(None),
             )
-            .values(email=body.email, hashed_password=hashed, name=name, role="admin")
+            .values(
+                email=body.email,
+                hashed_password=hashed,
+                name=name,
+                role="admin",
+                allow_shared_ai=True,
+            )
         )
         if result.rowcount != 1:
             raise ConflictError("That account was just claimed; try signing in instead")
@@ -227,7 +233,14 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
             is_active=bool(adopted.is_active),
         )
 
-    user = User(name=name, email=body.email, hashed_password=hashed, role="admin", is_active=True)
+    user = User(
+        name=name,
+        email=body.email,
+        hashed_password=hashed,
+        role="admin",
+        allow_shared_ai=True,
+        is_active=True,
+    )
     db.add(user)
     await db.commit()
     await db.refresh(user)
@@ -241,14 +254,44 @@ async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/me", response_model=UserResponse)
-async def me(user: User = Depends(get_current_user)):
-    """Who the caller is. The settings page shows the account from here."""
+async def me(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Who the caller is (plus zero-network-I/O AI capability flags for UI gating)."""
+    from services.llm.readiness import get_llm_runtime_status
+    from services.llm.user_credentials import get_cached_user_ai_state, user_can_use_shared_ai
+
+    role = get_user_role(user)
+    if role == "guest":
+        return UserResponse(
+            id=str(user.id),
+            email=user.email,
+            name=user.name,
+            role="guest",
+            is_active=bool(user.is_active),
+            allow_shared_ai=False,
+            has_personal_llm=False,
+            has_personal_mineru=False,
+            ai_available=False,
+        )
+
+    snapshot, _ = await get_cached_user_ai_state(db, user.id)
+    allow_shared = user_can_use_shared_ai(user)
+    global_runtime = await get_llm_runtime_status(probe_if_needed=False, use_request_context=False)
+    shared_ready = global_runtime["status"] not in {"mock_fallback", "configuration_required"}
+    ai_available = bool(snapshot.has_personal_llm or (allow_shared and shared_ready))
+
     return UserResponse(
         id=str(user.id),
         email=user.email,
         name=user.name,
-        role=get_user_role(user),
+        role=role,
         is_active=bool(user.is_active),
+        allow_shared_ai=allow_shared,
+        has_personal_llm=snapshot.has_personal_llm,
+        has_personal_mineru=snapshot.has_personal_mineru,
+        ai_available=ai_available,
     )
 
 

@@ -2,7 +2,7 @@
 
 本文件是 `docs/` 的唯一入口：**目录怎么分、每份文档什么来头、还能不能用、该不该拆**。
 
-- 判断依据取自 git 历史与代码，不取自文档自称：`upstream/main` 与本地分叉点完全重合（`27ddd7d`），此后为本 fork 独立演进（截至 `v0.42.0` 已持续独立演进）。所以 **"上游继承" = 该文件存在于 `upstream/main`；"本地创建" = 不在**。
+- 判断依据取自 git 历史与代码，不取自文档自称：`upstream/main` 与本地分叉点完全重合（`27ddd7d`），此后为本 fork 独立演进（截至 `v0.43.0` 已持续独立演进）。所以 **"上游继承" = 该文件存在于 `upstream/main`；"本地创建" = 不在**。
 - 逐文件核对过：上游文档里我们**只改过一份**（`ops/local-single-user.md`，+20/−1）。
 - 目录名用 ASCII（`handoff/design/ops/...`）而不是中文，是为了在终端里能直接敲、也避免 Windows 下 `git status` 把中文路径显示成 `\344\272\244` 这种八进制转义。中文类别名见下表第一列。
 
@@ -26,7 +26,7 @@
 
 | 文件 | 来源 | 时效性 | 保留 | 拆分 | 说明（证据） |
 |---|---|---|---|---|---|
-| `handoff/HANDOFF.md` | 本地 | **现行** | 保留 | 已拆分 | 2026-12-22 同步至 `v0.42.0`（含多用户核心底座、公开课独立云端进度与 `sqlite_20261222_01`）。**以后新内容先往外拆，别让它再长回 800 行** |
+| `handoff/HANDOFF.md` | 本地 | **现行** | 保留 | 已拆分 | 2026-12-22 同步至 `v0.43.0`（含个人加密 BYOK、单用户共享 AI 开关、`contextvars` 分人用量治理与 `sqlite_20261222_02`）。**以后新内容先往外拆，别让它再长回 800 行** |
 | `handoff/HANDOFF-AGENT-PROMPT.md` (118 行) | 本地 | **现行** | 保留 | 否 | 2026-12-11 重写：只留「环境硬约束 / 不要重开的决策 / 操作手册 / 坑 / 协作约定」，状态与待办交还 HANDOFF。顺手修掉写错的 `jam01/OpenTutor`（实际 `zijinz456/OpenTutor`） |
 | `design/INFORMATION-ARCHITECTURE.md` | 本地 12-17 | **现行** | 保留 | 否 | 三层信息架构与作用域规范（全局 / 课程 / 章节）、首页仅列课程汇总、去硬预算配置与 LOOM 合并转正 |
 | `design/CONCEPT-SCHEDULING-DESIGN.md` (319 行) | 本地 12-11 | **现行** | 保留 | 暂不拆 | 概念调度 v2：§0 纠错、§1 四轨真相表、§3 分期 M1a–M1d、§8/§9 前置规格。装着"设计+实施计划+验收"三种东西，等 M1a 落地后再拆 |
@@ -38,7 +38,7 @@
 | `reference/sse-event-contract.md` (25 行) | 上游 | 现行 | 保留 | 否 | `block_update`（`orchestrator.py:177`）、`plan_step`（`task_planner.py:200`）仍在代码里 |
 | `reference/quiz-answer-grading.md` | 上游 + 本地补 | **现行** | 保留 | 否 | 已同步 P2（`calculation` + 结构化 Rubric）、P3（`question_types/` 注册表）、P5（`coding` 本地执行并置判分）与访客零 LLM 判分契约 |
 | `reference/experimental-status-matrix.md` | 上游 + 本地重写 | **现行** | 保留 | 否 | 状态由 `status_matrix.py` 按开关实时算：除 `loom` 已于 `v0.14.0` 转正外，其余 5 个开关均 `dormant` |
-| `ops/DEPLOY.md` | 本地 12-22 | **现行** | 保留 | 可选 | 这台机器的部署唯一权威（§0.0 实际值、§0.1 线上版本 `v0.42.0` / `sqlite_20261222_01` 与部署债、§3.2 重启、§7.1 开鉴权、§9 权限模型） |
+| `ops/DEPLOY.md` | 本地 12-22 | **现行** | 保留 | 可选 | 这台机器的部署唯一权威（§0.0 实际值、§0.1 线上版本 `v0.43.0` / `sqlite_20261222_02` 与部署债、§3.2 重启、§7.1 开鉴权、§9 权限模型） |
 | `ops/deployment-guide.md` (931 行) | 上游 | **不适用**（已加 banner） | 归档参考 | 否 | 上游 Docker/PostgreSQL/TLS/Prometheus 指南。顶部加了章节对照表指向 `DEPLOY.md`；整份没有维护价值，拆分也没意义 |
 | `ops/local-single-user.md` (154 行) | 上游 + 本地补 | **现行**（已加注） | 保留 | 否 | 顶部说明线上是 `production + AUTH_ENABLED=true + single_user`；`check_local_mode.sh` 里那条 `auth_enabled=false` 断言标注为**只对本地开发成立** |
 | `ops/sqlite-upgrades.md` (90 行) | 上游 + 本地补 | **现行** | 保留 | 否 | 补了 `REVISION_HISTORY` / `KNOWN_REVISIONS` / 只拒未知版本 / 必填列的"先可空→回填→加约束"雷区 / 备份命名与 0600 |
@@ -61,7 +61,7 @@
 | 位置 | 来源 | 处理 | 理由 |
 |---|---|---|---|
 | `README.md` / `README.zh-CN.md` | 上游 | **留在根目录，已更新 6 处 docs 链接** | GitHub 门面，位置不能动 |
-| `CHANGELOG.md` | 上游 | 保留，**已明确停更** | 最后一条是 `0.1.1-alpha`（2026-03-12），而我们已演进至 `v0.42.0`。2026-12-12 决定**不补写**：版本历史改指 `git tag` + `git log` + `plans/HANDOFF-archive-2026-12.md`；发版流程里的「更新 CHANGELOG」那一步已删除 |
+| `CHANGELOG.md` | 上游 | 保留，**已明确停更** | 最后一条是 `0.1.1-alpha`（2026-03-12），而我们已演进至 `v0.43.0`。2026-12-12 决定**不补写**：版本历史改指 `git tag` + `git log` + `plans/HANDOFF-archive-2026-12.md`；发版流程里的「更新 CHANGELOG」那一步已删除 |
 | `CONTRIBUTING.md` / `CODE_OF_CONDUCT.md` / `SECURITY.md` | 上游 | 可删 | 社区贡献流程，自用 fork 用不上（无成本，也可留着） |
 | `AGENTS.md` | 本地 | 保留，已更新指向 | 给 AI agent 的入口，指向 `docs/handoff/HANDOFF.md` 与本文 |
 | `apps/api/prompts/*.md`（6 个）、`apps/api/skills/*.md`（5 个） | 上游 | **禁止移动** | 这些是运行时 prompt 资源，不是文档；移动会让模型读不到 |

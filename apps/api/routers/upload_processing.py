@@ -175,18 +175,29 @@ async def _fetch_canvas_with_auth(
 
 async def _background_auto_generate(course_id: uuid.UUID, user_id: uuid.UUID):
     """Fire-and-forget: auto-generate starter quiz + flashcards + notes after ingestion."""
-    try:
-        await ensure_llm_ready("Auto-generated starter study assets")
-    except (AppError, OSError) as exc:
-        logger.debug("Skipping starter asset generation for course %s: %s", course_id, exc)
-        return
+    from services.llm.context import bind_user_llm_context_by_id
 
-    try:
-        from services.ingestion.pipeline import auto_prepare
-        summary = await auto_prepare(async_session, course_id, user_id)
-        logger.info("auto_prepare complete for course %s: %s", course_id, summary)
-    except (SQLAlchemyError, AppError, ValueError, OSError):
-        logger.exception("Auto-generate study assets failed (best-effort)")
+    async with bind_user_llm_context_by_id(
+        async_session,
+        user_id,
+        course_id=course_id,
+        call_source="upload_auto_generate",
+    ) as llm_ctx:
+        if llm_ctx.credential_source == "none":
+            logger.debug("Skipping starter asset generation for course %s: no AI credentials", course_id)
+            return
+        try:
+            await ensure_llm_ready("Auto-generated starter study assets")
+        except (AppError, OSError) as exc:
+            logger.debug("Skipping starter asset generation for course %s: %s", course_id, exc)
+            return
+
+        try:
+            from services.ingestion.pipeline import auto_prepare
+            summary = await auto_prepare(async_session, course_id, user_id)
+            logger.info("auto_prepare complete for course %s: %s", course_id, summary)
+        except (SQLAlchemyError, AppError, ValueError, OSError):
+            logger.exception("Auto-generate study assets failed (best-effort)")
 
 
 async def _background_import_canvas_quizzes(
@@ -388,17 +399,25 @@ def start_background_canvas_pipeline(
     from services.agent.background_runtime import track_background_task
 
     async def _pipeline():
-        await ingest_canvas_files(
-            db_factory=async_session, user_id=user_id, course_id=course_id,
-            file_urls=canvas_file_urls, session_name=scrape_session_name,
-            canvas_domain=canvas_domain,
-        )
-        await link_pdfs_to_canvas_topics(
-            db_factory=async_session, course_id=course_id, file_urls=canvas_file_urls,
-        )
-        await auto_summarize_titles(db_factory=async_session, course_id=course_id)
-        await auto_prepare(db_factory=async_session, course_id=course_id, user_id=user_id)
-        # Complete all canvas file ingestion jobs that are stuck in "embedding" state
-        await _complete_canvas_embedding_jobs(course_id, user_id)
+        from services.llm.context import bind_user_llm_context_by_id
+
+        async with bind_user_llm_context_by_id(
+            async_session,
+            user_id,
+            course_id=course_id,
+            call_source="canvas_pipeline",
+        ):
+            await ingest_canvas_files(
+                db_factory=async_session, user_id=user_id, course_id=course_id,
+                file_urls=canvas_file_urls, session_name=scrape_session_name,
+                canvas_domain=canvas_domain,
+            )
+            await link_pdfs_to_canvas_topics(
+                db_factory=async_session, course_id=course_id, file_urls=canvas_file_urls,
+            )
+            await auto_summarize_titles(db_factory=async_session, course_id=course_id)
+            await auto_prepare(db_factory=async_session, course_id=course_id, user_id=user_id)
+            # Complete all canvas file ingestion jobs that are stuck in "embedding" state
+            await _complete_canvas_embedding_jobs(course_id, user_id)
 
     track_background_task(asyncio.create_task(_pipeline()))

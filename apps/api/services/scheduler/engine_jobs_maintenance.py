@@ -288,6 +288,8 @@ async def agenda_tick_job():
             if not settings.ambient_monitor_enabled:
                 return u_ticks, u_tasks, u_ambient
             try:
+                from libs.exceptions import LLMUnavailableError
+                from services.llm.context import bind_user_llm_context_by_id
                 from services.agent.ambient_monitor import (
                     gather_learning_state,
                     llm_deliberate,
@@ -295,17 +297,26 @@ async def agenda_tick_job():
                 )
                 from services.agent.agenda_signals import collect_signals
 
-                all_signals = await collect_signals(user_id, course_id=None, db=db)
-                state = await gather_learning_state(user_id, all_signals, db)
-                decision = await llm_deliberate(state)
+                async with bind_user_llm_context_by_id(
+                    async_session,
+                    user_id,
+                    call_source="scheduler:agenda_tick",
+                ) as llm_ctx:
+                    if llm_ctx.credential_source == "none":
+                        return u_ticks, u_tasks, u_ambient
+                    all_signals = await collect_signals(user_id, course_id=None, db=db)
+                    state = await gather_learning_state(user_id, all_signals, db)
+                    decision = await llm_deliberate(state)
 
-                if decision and decision.get("action") != "silent":
-                    status = await execute_ambient_decision(user_id, decision, db)
-                    u_ambient += 1
-                    logger.info(
-                        "Ambient monitor for user=%s: action=%s status=%s reason=%s",
-                        user_id, decision.get("action"), status, decision.get("reason", ""),
-                    )
+                    if decision and decision.get("action") != "silent":
+                        status = await execute_ambient_decision(user_id, decision, db)
+                        u_ambient += 1
+                        logger.info(
+                            "Ambient monitor for user=%s: action=%s status=%s reason=%s",
+                            user_id, decision.get("action"), status, decision.get("reason", ""),
+                        )
+            except LLMUnavailableError:
+                logger.debug("Ambient monitor skipped for user %s: LLM unavailable", user_id)
             except (ValueError, RuntimeError, ConnectionError, TimeoutError, OSError) as e:
                 logger.exception("Ambient monitor skipped for user %s", user_id)
 
@@ -368,13 +379,25 @@ async def memory_consolidation_job():
 
     for user_id in user_ids:
         try:
-            async with async_session() as db:
-                from services.agent.memory_agent import run_full_consolidation
-                consolidation = await run_full_consolidation(db, user_id)
-                total_deduped += consolidation.get("deduped", 0)
-                total_decayed += consolidation.get("decayed", 0)
-                total_categorized += consolidation.get("categorized", 0)
+            from libs.exceptions import LLMUnavailableError
+            from services.llm.context import bind_user_llm_context_by_id
 
+            async with bind_user_llm_context_by_id(
+                async_session,
+                user_id,
+                call_source="scheduler:memory_consolidation",
+            ) as llm_ctx:
+                if llm_ctx.credential_source == "none":
+                    continue
+                async with async_session() as db:
+                    from services.agent.memory_agent import run_full_consolidation
+                    consolidation = await run_full_consolidation(db, user_id)
+                    total_deduped += consolidation.get("deduped", 0)
+                    total_decayed += consolidation.get("decayed", 0)
+                    total_categorized += consolidation.get("categorized", 0)
+
+        except LLMUnavailableError:
+            logger.debug("Memory consolidation skipped for user %s: LLM unavailable", user_id)
         except (ValueError, RuntimeError, ConnectionError, TimeoutError, OSError) as e:
             logger.exception("Memory consolidation failed for user %s", user_id)
 

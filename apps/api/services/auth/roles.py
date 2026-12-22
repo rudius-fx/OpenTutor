@@ -47,6 +47,18 @@ async def require_non_guest(
     return user
 
 
+async def require_jwt_non_guest(
+    request: Request,
+    user: User = Depends(require_non_guest),
+) -> User:
+    """高敏个人写操作守卫：本地单机无鉴权放行，其余情形要求正式用户交互式 JWT 会话（拦截访客与设备令牌）。"""
+    if is_single_user_no_auth_mode():
+        return user
+    if getattr(request.state, "auth_method", None) != "jwt":
+        raise PermissionDeniedError("This action requires an interactive JWT session.")
+    return user
+
+
 async def require_admin(
     user: User = Depends(auth_dependency.get_current_user),
 ) -> User:

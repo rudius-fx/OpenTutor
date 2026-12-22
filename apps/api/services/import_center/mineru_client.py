@@ -20,6 +20,7 @@ import tempfile
 import time
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
+import uuid
 import zipfile
 
 import httpx
@@ -39,9 +40,26 @@ _POLL_INTERVAL_SECONDS = 4.0
 _MAX_POLL_SECONDS = 1800.0  # 30 分钟上限，适配 300+ 页整本教材
 
 
+def _resolve_effective_mineru_config() -> tuple[str, str]:
+    """按当前请求/任务上下文解析 MinerU Token 与解析版本（personal > shared > none）。"""
+    from services.llm.context import get_llm_context
+
+    ctx = get_llm_context()
+    if ctx is not None:
+        if ctx.mineru_source == "none" or not ctx.mineru_token:
+            return "", "vlm"
+        ver = (ctx.mineru_model_version or "vlm").strip().lower()
+        return ctx.mineru_token.strip(), ver if ver in {"vlm", "pipeline"} else "vlm"
+
+    token = (getattr(settings, "mineru_api_token", "") or "").strip()
+    ver = (getattr(settings, "mineru_model_version", "vlm") or "vlm").strip().lower()
+    return token, ver if ver in {"vlm", "pipeline"} else "vlm"
+
+
 def is_mineru_configured() -> bool:
-    """检查是否已配置 MinerU API Token。"""
-    return bool((getattr(settings, "mineru_api_token", "") or "").strip())
+    """检查当前上下文是否具备可用 MinerU API Token（禁止无授权用户动用全局 Token）。"""
+    token, _ = _resolve_effective_mineru_config()
+    return bool(token)
 
 
 def _validate_https_url(url: str, label: str) -> str:
@@ -76,7 +94,7 @@ def _cache_path_for(
 
 
 def _write_cache_atomic(cache_path: Path, text: str) -> None:
-    tmp_path = cache_path.with_suffix(cache_path.suffix + f".tmp.{os.getpid()}")
+    tmp_path = cache_path.with_suffix(cache_path.suffix + f".tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
     try:
         tmp_path.write_text(text, encoding="utf-8")
         os.replace(tmp_path, cache_path)
@@ -150,6 +168,7 @@ def _create_async_client(timeout: float) -> httpx.AsyncClient:
         transport=PublicHTTPTransport(allow_private=False),
         timeout=timeout,
         follow_redirects=False,
+        trust_env=False,
     )
 
 
@@ -223,7 +242,7 @@ async def parse_pdf_via_mineru(
     is_cancelled: Callable[[], bool] | None = None,
 ) -> str:
     """通过 MinerU Open API v4 将 PDF 解析为整本带标准 LaTeX 的连续 Markdown。"""
-    token = (getattr(settings, "mineru_api_token", "") or "").strip()
+    token, model_version = _resolve_effective_mineru_config()
     if not token:
         raise ValidationError("MinerU API token is not configured.")
 
@@ -231,9 +250,6 @@ async def parse_pdf_via_mineru(
         (getattr(settings, "mineru_api_base", "") or "https://mineru.net/api/v4").rstrip("/"),
         "MinerU API base URL",
     )
-    model_version = (getattr(settings, "mineru_model_version", "vlm") or "vlm").strip().lower()
-    if model_version not in {"vlm", "pipeline"}:
-        model_version = "vlm"
 
     cache_path = _cache_path_for(file_path, page_start, page_end, total_pages, model_version)
     if cache_path is not None and cache_path.exists():

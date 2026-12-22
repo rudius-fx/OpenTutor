@@ -93,9 +93,11 @@ async def record_llm_usage(ctx: AgentContext, db_factory) -> None:
 
 
 async def run_post_process_bundle(ctx: AgentContext, db_factory) -> None:
-    """Execute usage tracking + post-processing for a completed agent turn."""
-    if ctx.input_tokens or ctx.output_tokens:
-        await record_llm_usage(ctx, db_factory)
+    """Execute post-processing for a completed agent turn.
+
+    LLM token/cost metering is now recorded per-call inside MeteredLLMClient
+    so chat, streaming, tools, and background LLM calls are tracked once without double billing.
+    """
     if ctx.response:
         await post_process(ctx, db_factory)
 
@@ -125,12 +127,23 @@ async def enqueue_post_process_task(ctx: AgentContext) -> str:
 
 async def execute_post_process_task(payload: dict, db_factory) -> tuple[dict, str]:
     """Run durable chat post-processing from a task payload."""
+    from services.llm.context import bind_user_llm_context_by_id, get_llm_context
+
     context_payload = payload.get("context")
     if not isinstance(context_payload, dict):
         raise ValueError("chat_post_process requires a serialized context payload")
 
     ctx = AgentContext.from_postprocess_payload(context_payload)
-    await run_post_process_bundle(ctx, db_factory)
+    if get_llm_context() is None and ctx.user_id is not None:
+        async with bind_user_llm_context_by_id(
+            db_factory,
+            ctx.user_id,
+            course_id=ctx.course_id,
+            call_source="chat_post_process",
+        ):
+            await run_post_process_bundle(ctx, db_factory)
+    else:
+        await run_post_process_bundle(ctx, db_factory)
     return {
         "post_processed": True,
         "session_id": str(ctx.session_id),

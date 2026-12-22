@@ -80,7 +80,7 @@ async def get_readiness() -> dict[str, Any]:
     except (ConnectionError, TimeoutError, OSError, RuntimeError) as exc:
         logger.warning("Readiness check: database unreachable: %s", exc)
 
-    llm_runtime = await get_llm_runtime_status()
+    llm_runtime = await get_llm_runtime_status(use_request_context=False)
     llm_ok = llm_runtime["status"] not in {"mock_fallback", "configuration_required"}
 
     return {
@@ -103,7 +103,7 @@ async def get_health_status() -> dict[str, Any]:
     except (ConnectionError, TimeoutError, OSError, RuntimeError) as exc:
         logger.exception("Health check: database unreachable: %s", exc)
 
-    llm_runtime = await get_llm_runtime_status()
+    llm_runtime = await get_llm_runtime_status(use_request_context=False)
     provider_health = llm_runtime["provider_health"]
     probe_details = llm_runtime["provider_details"]
     llm_status = llm_runtime["status"]

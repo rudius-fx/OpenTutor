@@ -1,6 +1,7 @@
 """SQLAlchemy ORM models — import all to register with Base.metadata."""
 
 from models.user import User
+from models.user_ai_credential import UserAICredential
 from models.course import Course
 from models.content import CourseContentTree, ContentSyncRun, ContentSourceAlias
 from models.preference import UserPreference, PreferenceSignal
@@ -33,6 +34,7 @@ from models.intervention_outcome import InterventionOutcome
 
 __all__ = [
     "User",
+    "UserAICredential",
     "Course",
     "CourseContentTree",
     "ContentSyncRun",

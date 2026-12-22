@@ -10,6 +10,11 @@ from services.llm.router import get_registry
 
 
 def _status_message(feature_name: str, status: str, primary_name: str | None) -> str:
+    if status == "personal_key_required":
+        return (
+            f"{feature_name} is unavailable. Configure your personal AI API key "
+            "in Settings, or ask an administrator to enable shared AI access."
+        )
     if status == "configuration_required":
         return (
             f"{feature_name} is unavailable because no LLM provider is configured "
@@ -29,9 +34,28 @@ def _status_message(feature_name: str, status: str, primary_name: str | None) ->
     return f"{feature_name} is unavailable because the LLM runtime is not ready."
 
 
-async def get_llm_runtime_status(*, probe_if_needed: bool = True) -> dict[str, Any]:
+async def get_llm_runtime_status(
+    *,
+    probe_if_needed: bool = True,
+    use_request_context: bool = True,
+) -> dict[str, Any]:
     """Return current LLM runtime readiness without involving database state."""
-    registry = get_registry()
+    if use_request_context:
+        from services.llm.context import get_llm_context
+
+        ctx = get_llm_context()
+        if ctx is not None and ctx.credential_source == "none":
+            return {
+                "status": "personal_key_required",
+                "primary_name": None,
+                "available_providers": [],
+                "provider_health": {},
+                "provider_details": {},
+                "llm_required": settings.llm_required,
+                "credential_source": "none",
+            }
+
+    registry = get_registry(use_context=use_request_context)
     probe_details = registry.provider_health_cached
     if probe_details:
         provider_health = {name: details["healthy"] for name, details in probe_details.items()}

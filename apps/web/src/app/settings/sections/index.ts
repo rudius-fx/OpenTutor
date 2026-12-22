@@ -12,3 +12,5 @@ export { DeviceTokensSection } from "./DeviceTokensSection";
 export { SchedulingSettingsSection } from "./SchedulingSettingsSection";
 export { RegistrationAdminSection } from "./RegistrationAdminSection";
 export { UserManagementSection } from "./UserManagementSection";
+export { PersonalAiSection } from "./PersonalAiSection";
+export { AdminUsageSection } from "./AdminUsageSection";

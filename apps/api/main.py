@@ -22,6 +22,11 @@ logger = logging.getLogger(__name__)
 
 
 def _configure_middleware(app: FastAPI) -> None:
+    # 纯 ASGI 请求级 LLM 上下文复位中间件（必须位于最内层、所有 BaseHTTPMiddleware 之内）
+    from services.llm.context import LLMContextResetMiddleware
+
+    app.add_middleware(LLMContextResetMiddleware)
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
