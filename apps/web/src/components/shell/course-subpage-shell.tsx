@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useAuthRole } from "@/hooks/use-auth-role";
+import { useT } from "@/lib/i18n-context";
 import { useCourseStore } from "@/store/course";
 import { WorkspaceHeader } from "@/components/shell/workspace-header";
 import { ChatFab } from "@/components/chat/chat-fab";
@@ -27,6 +29,29 @@ interface CourseSubpageShellProps {
   children: (ctx: CourseSubpageShellContext) => ReactNode;
 }
 
+function CourseSubpageNotFound() {
+  const t = useT();
+  return (
+    <main
+      data-testid="course-not-found"
+      className="flex-1 flex items-center justify-center p-6"
+    >
+      <div className="w-full max-w-md rounded-2xl border border-border bg-card p-6 text-center space-y-4">
+        <h1 className="text-lg font-semibold text-foreground">{t("course.notFoundTitle")}</h1>
+        <p className="text-sm text-muted-foreground">{t("course.notFoundDesc")}</p>
+        <div className="pt-1">
+          <Link
+            href="/"
+            className="inline-flex items-center justify-center rounded-full bg-brand px-4 py-2 text-sm font-medium text-brand-foreground hover:opacity-90 transition-opacity"
+          >
+            {t("course.backToHome")}
+          </Link>
+        </div>
+      </div>
+    </main>
+  );
+}
+
 export function CourseSubpageShell({
   fallbackTitle,
   mainClassName = "flex-1 max-w-5xl mx-auto w-full px-4 py-6",
@@ -37,6 +62,7 @@ export function CourseSubpageShell({
   const courseId = params.id as string;
   const { isAdmin = false, isGuest, aiAvailable } = useAuthRole();
   const [chatOpen, setChatOpen] = useState(false);
+  const [fallbackDoneId, setFallbackDoneId] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthStatus | null>(
     () => ttlCache.get<HealthStatus>("course:health") ?? null,
   );
@@ -71,7 +97,10 @@ export function CourseSubpageShell({
         setActiveCourse(fetched);
       })
       .catch(() => {
-        // 404 or network failure handled by subpage requests
+        // 404 or network failure handled cleanly by empty state
+      })
+      .finally(() => {
+        if (!cancelled) setFallbackDoneId(courseId);
       });
     return () => {
       cancelled = true;
@@ -104,13 +133,19 @@ export function CourseSubpageShell({
     health?.llm_status !== "configuration_required";
   const aiActionsEnabled = !isGuest && (aiAvailable ?? healthReady);
 
+  const isNotFound = course === null && !loading && fallbackDoneId === courseId;
+
   return (
     <div className="min-h-screen bg-background flex flex-col">
       <WorkspaceHeader courseName={course?.name || fallbackTitle} courseId={courseId} />
-      <main className={mainClassName}>
-        {children({ courseId, course, aiActionsEnabled, isGuest, isOwner, canEditCourse, isAdmin })}
-      </main>
-      {!isGuest && (
+      {isNotFound ? (
+        <CourseSubpageNotFound />
+      ) : (
+        <main className={mainClassName}>
+          {children({ courseId, course, aiActionsEnabled, isGuest, isOwner, canEditCourse, isAdmin })}
+        </main>
+      )}
+      {!isGuest && !isNotFound && (
         <>
           <ChatFab open={chatOpen} onToggle={() => setChatOpen((prev) => !prev)} />
           <ChatDrawer courseId={courseId} open={chatOpen} aiActionsEnabled={aiActionsEnabled} />
