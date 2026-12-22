@@ -483,6 +483,8 @@ async def classify_headings_with_llm(
     timeout_seconds: float = 90.0,
     batch_size: int = 80,
     raise_on_llm_unavailable: bool = False,
+    max_concurrency: int | None = None,
+    semaphore: asyncio.Semaphore | None = None,
 ) -> HeadingClassification | None:
     """调用轻量 fast LLM 统一分类跨文件候选标题，构建白名单分类表。
 
@@ -515,6 +517,7 @@ async def classify_headings_with_llm(
             raise LLMUnavailableError(f"LLM heading classifier unavailable: {exc}") from exc
         return None
 
+    from config import resolve_import_llm_concurrency
     from libs.text_utils import parse_llm_json
 
     exact_decisions: dict[str, HeadingDecision] = {}
@@ -522,24 +525,34 @@ async def classify_headings_with_llm(
     chapter_by_norm_key: dict[str, HeadingDecision] = {}
 
     effective_batch = max(20, min(batch_size, 100))
-    for start in range(0, len(unique_headings), effective_batch):
-        batch = unique_headings[start : start + effective_batch]
-        parsed: Any = None
+    batches = [
+        unique_headings[start : start + effective_batch]
+        for start in range(0, len(unique_headings), effective_batch)
+    ]
+    sem = (
+        semaphore
+        if semaphore is not None
+        else asyncio.Semaphore(resolve_import_llm_concurrency(max_concurrency))
+    )
+
+    async def _classify_batch(batch_idx: int, batch: list[str]) -> tuple[int, Any, Exception | None]:
+        parsed_val: Any = None
         last_exc: Exception | None = None
         for attempt in range(2):
             try:
-                raw, _ = await asyncio.wait_for(
-                    client.extract(
-                        _HEADING_CLASSIFY_LLM_PROMPT,
-                        json.dumps(batch, ensure_ascii=False),
-                    ),
-                    timeout=timeout_seconds,
-                )
-                parsed = parse_llm_json(raw) if isinstance(raw, str) else None
-                if isinstance(parsed, dict):
+                async with sem:
+                    raw, _ = await asyncio.wait_for(
+                        client.extract(
+                            _HEADING_CLASSIFY_LLM_PROMPT,
+                            json.dumps(batch, ensure_ascii=False),
+                        ),
+                        timeout=timeout_seconds,
+                    )
+                parsed_val = parse_llm_json(raw) if isinstance(raw, str) else None
+                if isinstance(parsed_val, dict):
                     for key in ("headings", "items", "results", "classifications"):
-                        if isinstance(parsed.get(key), list):
-                            parsed = parsed[key]
+                        if isinstance(parsed_val.get(key), list):
+                            parsed_val = parsed_val[key]
                             break
                 last_exc = None
                 break
@@ -548,9 +561,22 @@ async def classify_headings_with_llm(
                 if attempt == 0:
                     logger.warning(
                         "LLM heading classification batch %d attempt 1 failed (%s), retrying",
-                        start // effective_batch + 1,
+                        batch_idx + 1,
                         type(exc).__name__,
                     )
+        return batch_idx, parsed_val, last_exc
+
+    tasks = [asyncio.create_task(_classify_batch(bi, b)) for bi, b in enumerate(batches)]
+    try:
+        batch_outcomes = await asyncio.gather(*tasks)
+    except BaseException:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+    for _batch_idx, parsed, last_exc in sorted(batch_outcomes, key=lambda item: item[0]):
         if last_exc is not None:
             logger.warning(
                 "LLM heading classification failed (%s), falling back to rules",

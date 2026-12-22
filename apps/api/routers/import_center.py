@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import resolve_import_llm_concurrency, resolve_import_llm_max_concurrency
 from database import get_db
 from models.user import User
 from services.auth.dependency import get_current_user
@@ -48,6 +49,7 @@ class CreateUnifiedImportJobRequest(BaseModel):
     auto_complete_solutions: bool = False
     source_priority: SourcePriority = "exercise"
     source_label: str | None = Field(default=None, max_length=80)
+    llm_concurrency: int | None = Field(default=None, ge=1, le=4096)
 
 
 class ApplyUnifiedImportJobRequest(BaseModel):
@@ -64,6 +66,17 @@ class ApplyUnifiedImportJobRequest(BaseModel):
 
 class ResumeUnifiedImportJobRequest(BaseModel):
     mode: Literal["retry_llm", "fallback_rules"] = "retry_llm"
+    llm_concurrency: int | None = Field(default=None, ge=1, le=4096)
+
+
+@router.get("/config", summary="Get unified import concurrency defaults and server limits")
+async def get_import_center_config(
+    _user: User = Depends(get_current_user),
+):
+    return {
+        "default_llm_concurrency": resolve_import_llm_concurrency(),
+        "max_llm_concurrency": resolve_import_llm_max_concurrency(),
+    }
 
 
 @router.post("/jobs", status_code=201, summary="Create and launch a multi-file unified import analysis job")
@@ -88,6 +101,7 @@ async def start_unified_import(
             "auto_complete_solutions": body.auto_complete_solutions,
             "source_priority": body.source_priority,
             "source_label": body.source_label,
+            "llm_concurrency": body.llm_concurrency,
         },
     )
 
@@ -137,6 +151,7 @@ async def resume_unified_import(
         user_id=user.id,
         job_id=job_id,
         mode=body.mode,
+        llm_concurrency=body.llm_concurrency,
     )
 
 

@@ -13,6 +13,11 @@ export interface UnifiedImportSourceSpec {
   use_vision_ocr?: boolean;
 }
 
+export interface ImportCenterConfig {
+  default_llm_concurrency: number;
+  max_llm_concurrency: number;
+}
+
 export interface UnifiedImportCreatePayload {
   course_id: string;
   sources: UnifiedImportSourceSpec[];
@@ -26,6 +31,7 @@ export interface UnifiedImportCreatePayload {
   auto_complete_solutions?: boolean;
   source_priority?: SourcePriority;
   source_label?: string | null;
+  llm_concurrency?: number;
 }
 
 export interface UnifiedImportApplyPayload {
@@ -194,6 +200,17 @@ export interface UnifiedImportJobResponse {
   updated_at?: string | null;
 }
 
+export async function getImportCenterConfig(): Promise<ImportCenterConfig> {
+  const res = await apiFetch("/import-center/config", {
+    method: "GET",
+    timeoutMs: 10_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
 export async function startUnifiedImportJob(
   payload: UnifiedImportCreatePayload,
 ): Promise<UnifiedImportJobResponse> {
@@ -241,10 +258,13 @@ export async function applyUnifiedImportJob(
 export async function resumeUnifiedImportJob(
   jobId: string,
   mode: "retry_llm" | "fallback_rules",
+  llmConcurrency?: number,
 ): Promise<UnifiedImportJobResponse> {
+  const payload =
+    llmConcurrency !== undefined ? { mode, llm_concurrency: llmConcurrency } : { mode };
   const res = await apiFetch(`/import-center/jobs/${jobId}/resume`, {
     method: "POST",
-    body: JSON.stringify({ mode }),
+    body: JSON.stringify(payload),
     timeoutMs: 30_000,
   });
   if (!res.ok) {

@@ -115,6 +115,9 @@ class Settings(BaseSettings):
     parallel_context_loading: bool = True
     activity_engine_max_concurrency: int = 3
     activity_use_redis_notify: bool = False
+    # 导入全链路 LLM 并发控制（默认值与服务端安全上限，允许单次任务在 [1, import_llm_max_concurrency] 内动态调整）
+    import_llm_concurrency: int = 8
+    import_llm_max_concurrency: int = 128
 
     # Web search
     tavily_api_key: str = ""
@@ -293,3 +296,28 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+IMPORT_LLM_CONCURRENCY_HARD_MAX = 4096
+
+
+def resolve_import_llm_max_concurrency() -> int:
+    """返回服务端允许的导入 LLM 并发安全上限（钳位在 [1, 4096]）。"""
+    try:
+        raw_max = int(getattr(settings, "import_llm_max_concurrency", 128) or 128)
+    except (TypeError, ValueError):
+        raw_max = 128
+    return max(1, min(IMPORT_LLM_CONCURRENCY_HARD_MAX, raw_max))
+
+
+def resolve_import_llm_concurrency(requested: int | None = None) -> int:
+    """将目标导入并发度钳位到 [1, resolve_import_llm_max_concurrency()]。"""
+    max_cap = resolve_import_llm_max_concurrency()
+    if requested is None:
+        raw = getattr(settings, "import_llm_concurrency", 8)
+    else:
+        raw = requested
+    try:
+        val = int(raw) if not isinstance(raw, bool) else 8
+    except (TypeError, ValueError):
+        val = 8
+    return max(1, min(val, max_cap))
