@@ -225,7 +225,7 @@ describe("LoginPage — submitting", () => {
     fireEvent.click(guestBtn);
 
     await waitFor(() => expect(saveTokens).toHaveBeenCalledWith({ access_token: "guest-a", refresh_token: "guest-r" }));
-    expect(mockReplace).toHaveBeenCalledWith("/");
+    expect(mockReplace).toHaveBeenCalledWith("/sets");
     expect(mockApiFetch).toHaveBeenLastCalledWith(
       "/auth/guest",
       expect.objectContaining({ method: "POST", recoverAuth: false }),

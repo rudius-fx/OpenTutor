@@ -141,14 +141,17 @@ async def _dispatch_generate_quiz(
 
     query = str(payload.get("topic") or payload.get("description") or "key concepts").strip()
     count = min(max(int(payload.get("count") or 3), 1), 10)
-    await get_course_or_404(db, course_id, user_id=user_id)
+    course = await get_course_or_404(db, course_id, user_id=user_id)
+    from services.problem_sets.access import ensure_course_default_problem_set
+
+    default_ps = await ensure_course_default_problem_set(db, course)
     results = await hybrid_search(db, course_id, query or "key concepts", limit=3)
     if not results:
         return {"problem_ids": [], "count": 0, "query": query}, "No course content found to generate questions from."
 
     content = "\n\n".join(str(item.get("content", ""))[:2000] for item in results)
     title = str(payload.get("title") or payload.get("description") or results[0].get("title") or "Course Content")
-    problems = await extract_questions(content, title, course_id)
+    problems = await extract_questions(content, title, course_id, problem_set_id=default_ps.id)
     persisted = problems[:count]
     for problem in persisted:
         db.add(problem)

@@ -49,6 +49,9 @@ class SubmitAnswerRequest(BaseModel):
     execution_evidence: ExecutionEvidenceRequest | None = None
     problem_version: int | None = None
     content_hash: str | None = Field(default=None, max_length=64)
+    context: Literal["course", "problem_set"] | None = None
+    course_id: uuid.UUID | None = None
+    problem_set_id: uuid.UUID | None = None
 
 
 class ProblemCodeResponse(BaseModel):
@@ -60,7 +63,8 @@ class ResolveProblemResponse(BaseModel):
     """白名单响应：绝不返回 correct_answer / explanation。"""
 
     problem_id: uuid.UUID
-    course_id: uuid.UUID
+    course_id: uuid.UUID | None = None
+    problem_set_id: uuid.UUID | None = None
     course_name: str
     code: str
     question_type: str
@@ -488,6 +492,9 @@ class ReconcileChaptersResponse(BaseModel):
 
 class ProblemSrsActionRequest(BaseModel):
     action: Literal["easy", "suspend", "resume"]
+    context: Literal["course", "problem_set"] | None = None
+    course_id: uuid.UUID | None = None
+    problem_set_id: uuid.UUID | None = None
 
 
 class ProblemSrsActionResponse(BaseModel):

@@ -1,6 +1,6 @@
 "use client";
 
-import { BarChart3, BookOpen, LogOut, Plus, Sparkles, Settings } from "lucide-react";
+import { BarChart3, BookOpen, Layers, LogOut, Plus, Sparkles, Settings } from "lucide-react";
 import type { Course, HealthStatus } from "@/lib/api";
 import { TaskCenterButton } from "@/components/shell/task-center-button";
 
@@ -8,6 +8,7 @@ export function DashboardSidebar({
   health,
   courses = [],
   isGuest = false,
+  activeNav = "dashboard",
   onExitGuest,
   t,
   onNavigate,
@@ -15,10 +16,16 @@ export function DashboardSidebar({
   health: HealthStatus | null;
   courses?: Course[];
   isGuest?: boolean;
+  activeNav?: "dashboard" | "sets" | "analytics" | "settings";
   onExitGuest?: () => void;
   t: (key: string) => string;
   onNavigate: (path: string) => void;
 }) {
+  const navCls = (active: boolean) =>
+    active
+      ? "px-3 py-2.5 rounded-xl text-sm font-medium bg-brand-muted text-brand flex items-center gap-2 text-left"
+      : "px-3 py-2.5 rounded-xl text-sm text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors text-left flex items-center gap-2";
+
   return (
     <aside className="w-full shrink-0 border-b border-border/60 bg-card p-4 md:w-[220px] md:border-b-0 md:border-r md:flex md:flex-col md:gap-5 md:p-5">
       <div className="flex items-center gap-2.5 px-1 py-1">
@@ -28,16 +35,30 @@ export function DashboardSidebar({
         <span className="text-base font-bold text-foreground tracking-tight">OpenTutor</span>
       </div>
       <nav className="mt-3 flex flex-wrap gap-1 md:mt-0 md:flex-col">
-        <span className="px-3 py-2.5 rounded-xl text-sm font-medium bg-brand-muted text-brand flex items-center gap-2">
-          <Sparkles className="size-3.5" />
-          {t("nav.dashboard")}
-        </span>
+        {!isGuest && (
+          <button
+            type="button"
+            onClick={() => onNavigate("/")}
+            className={navCls(activeNav === "dashboard")}
+          >
+            <Sparkles className="size-3.5" />
+            {t("nav.dashboard")}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => onNavigate("/sets")}
+          className={navCls(activeNav === "sets")}
+        >
+          <Layers className="size-3.5" />
+          {t("nav.workshop")}
+        </button>
         {!isGuest && (
           <>
             <button
               type="button"
               onClick={() => onNavigate("/analytics")}
-              className="px-3 py-2.5 rounded-xl text-sm text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors text-left flex items-center gap-2"
+              className={navCls(activeNav === "analytics")}
             >
               <BarChart3 className="size-3.5" />
               {t("nav.analytics")}
@@ -46,7 +67,7 @@ export function DashboardSidebar({
             <button
               type="button"
               onClick={() => onNavigate("/settings")}
-              className="px-3 py-2.5 rounded-xl text-sm text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors text-left flex items-center gap-2"
+              className={navCls(activeNav === "settings")}
             >
               <Settings className="size-3.5" />
               {t("nav.settings")}
@@ -56,6 +77,7 @@ export function DashboardSidebar({
       </nav>
 
       {/* Desktop quick access to courses */}
+      {!isGuest && (
       <div className="hidden md:flex md:flex-col md:gap-1.5 min-h-0">
         <div className="flex items-center justify-between px-2">
           <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
@@ -98,6 +120,7 @@ export function DashboardSidebar({
           </div>
         )}
       </div>
+      )}
 
       {isGuest ? (
         <div className="mt-3 flex flex-col gap-2 md:mt-auto">

@@ -359,6 +359,10 @@ async def create_course(body: CourseCreate, user: User = Depends(get_current_use
         metadata_=incoming_meta,
     )
     db.add(course)
+    await db.flush()
+    from services.problem_sets.access import ensure_course_default_problem_set
+
+    await ensure_course_default_problem_set(db, course)
     await db.commit()
     await db.refresh(course)
     return _serialize_course_response(course, current_user=user, owner_name=user.name)
@@ -570,6 +574,25 @@ async def post_exam_reset(
 
 @router.delete("/{course_id}", status_code=204, summary="Delete a course", description="Permanently delete a course and its associated data.")
 async def delete_course(course_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    from datetime import datetime, timezone
+    from sqlalchemy import update
+    from models.quiz_round import QuizRound
+
     course = await get_course_or_404(db, course_id, user_id=user.id)
+    now_utc = datetime.now(timezone.utc)
+    # 删课前置清理：收敛进行中课程轮次并清空 problem_set_id，防止 ON DELETE SET NULL 撞工坊唯一索引或污染工坊记录
+    await db.execute(
+        update(QuizRound)
+        .where(
+            QuizRound.course_id == course.id,
+            QuizRound.status == "in_progress",
+        )
+        .values(status="abandoned", completed_at=now_utc, problem_set_id=None)
+    )
+    await db.execute(
+        update(QuizRound)
+        .where(QuizRound.course_id == course.id)
+        .values(problem_set_id=None)
+    )
     await db.delete(course)
     await db.commit()

@@ -210,6 +210,9 @@ async def _background_import_canvas_quizzes(
         from sqlalchemy import func
 
         async with async_session() as db:
+            from services.problem_sets.access import ensure_course_default_problem_set_id
+
+            default_set_id = await ensure_course_default_problem_set_id(db, course_id)
             max_order_result = await db.execute(
                 select(func.max(PracticeProblem.order_index)).where(
                     PracticeProblem.course_id == course_id,
@@ -225,6 +228,7 @@ async def _background_import_canvas_quizzes(
                     continue
                 problem = build_practice_problem(
                     course_id=course_id,
+                    problem_set_id=default_set_id,
                     content_node_id=None,
                     title=q.get("problem_metadata", {}).get("source_section", "Canvas Quiz"),
                     question=q,

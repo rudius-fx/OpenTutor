@@ -17,10 +17,20 @@ class PracticeProblem(Base):
     __tablename__ = "practice_problems"
     __table_args__ = (
         Index("ix_practice_problem_course", "course_id"),
+        Index("ix_practice_problem_set", "problem_set_id"),
+        Index("ix_practice_problem_set_section", "problem_set_id", "section_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)
-    course_id: Mapped[uuid.UUID] = mapped_column(CompatUUID, ForeignKey("courses.id", ondelete="CASCADE"))
+    course_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        CompatUUID, ForeignKey("courses.id", ondelete="SET NULL"), nullable=True
+    )
+    problem_set_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        CompatUUID, ForeignKey("problem_sets.id", ondelete="CASCADE"), nullable=True
+    )
+    section_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        CompatUUID, ForeignKey("problem_set_sections.id", ondelete="SET NULL"), nullable=True
+    )
     content_node_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         CompatUUID, ForeignKey("course_content_tree.id", ondelete="SET NULL"), nullable=True
     )

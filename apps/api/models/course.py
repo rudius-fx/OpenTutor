@@ -35,4 +35,4 @@ class Course(Base):
     # Relationships
     user = relationship("User", back_populates="courses")
     content_tree = relationship("CourseContentTree", back_populates="course", cascade="all, delete-orphan")
-    practice_problems = relationship("PracticeProblem", back_populates="course", cascade="all, delete-orphan")
+    practice_problems = relationship("PracticeProblem", back_populates="course", passive_deletes=True)

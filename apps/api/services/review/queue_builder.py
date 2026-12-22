@@ -137,14 +137,22 @@ def _resolve_problem_concept_bucket(
     return (course_id_str, f"id:{problem.id}"), None
 
 
+def _entry_bucket_key(item: dict[str, Any]) -> str:
+    """统一队列条目的分桶键（独立题集用 set:<id>，课程用 <course_id>，防 None 塌缩）。"""
+    if item.get("source_type") == "problem_set" and item.get("problem_set_id"):
+        return f"set:{item['problem_set_id']}"
+    return str(item["course_id"])
+
+
 def _serialize_problem(
     srs: ProblemSRS,
     problem: PracticeProblem,
-    course: Course,
+    course: Course | None,
     now: datetime,
     *,
     is_suspended: bool,
     concept_label: str | None,
+    problem_set: Any | None = None,
 ) -> dict[str, Any]:
     next_review = as_utc(srs.next_review_at) if srs.next_review_at else None
     overdue, overdue_days = _lateness(next_review, now)
@@ -152,12 +160,19 @@ def _serialize_problem(
     reviews = srs.total_reviews or 0
     # D11: "no evidence" is null, never 0.
     accuracy = (srs.total_correct / reviews) if reviews else None
+    is_standalone_set = course is None and problem_set is not None
 
     return {
         "kind": "problem",
+        "source_type": "problem_set" if is_standalone_set else "course",
         "problem_id": str(problem.id),
-        "course_id": str(course.id),
-        "course_name": course.name,
+        "course_id": str(course.id) if course is not None else None,
+        "problem_set_id": (
+            str(problem_set.id)
+            if problem_set is not None
+            else (str(problem.problem_set_id) if problem.problem_set_id else None)
+        ),
+        "course_name": course.name if course is not None else (problem_set.title if problem_set is not None else ""),
         "content_node_id": str(problem.content_node_id) if problem.content_node_id else None,
         "question_type": problem.question_type,
         "question": problem.question,
@@ -282,7 +297,7 @@ def _interleave_by_course_quota(
     """多课程加权轮转配额（冲刺课 2:1 普通课），直接复用各桶队首 sort_key 规避 None 比较。"""
     buckets: dict[str, list[_QueueEntry]] = {}
     for entry in due_entries:
-        cid = str(entry.item["course_id"])
+        cid = _entry_bucket_key(entry.item)
         buckets.setdefault(cid, []).append(entry)
 
     if len(buckets) < 2:
@@ -344,6 +359,7 @@ async def build_today_queue(
     user_id: uuid.UUID,
     limit: int = 200,
     course_id: uuid.UUID | None = None,
+    problem_set_id: uuid.UUID | None = None,
     ahead_hours: int = 0,
     new_cards: int = DEFAULT_NEW_CARD_LIMIT,
     sprint: bool = True,
@@ -355,8 +371,19 @@ async def build_today_queue(
     scheduling_mode: Literal["auto", "problem", "concept"] = "auto",
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """只读编排今日复习队列（7 步单向流水线，支持跨课程混合分流概念轨与题目轨）。"""
+    """只读编排今日复习队列（7 步单向流水线，支持课程挂载轨 + 主动开启的独立题集轨）。"""
+    from sqlalchemy import or_
+    from libs.exceptions import ValidationError
+    from models.problem_set import (
+        CourseProblemBinding,
+        CourseProblemSet,
+        ProblemSet,
+        UserProblemSetPreference,
+    )
     from services.spaced_repetition.retention import resolve_user_scheduling_prefs
+
+    if course_id is not None and problem_set_id is not None:
+        raise ValidationError("Cannot specify both course_id and problem_set_id.")
 
     now = as_utc(now) if now is not None else datetime.now(timezone.utc)
     horizon = now + timedelta(hours=ahead_hours)
@@ -372,9 +399,8 @@ async def build_today_queue(
 
     study_day = study_day_for(now, tz_name=tz_name, cutoff_hour=cutoff_hour)
 
-    # --- Step 0: 加载当前用户可读且活跃的课程，并按课程开关分流 ---
+    # --- Step 0: 加载作用域（单题集模式跳过全部课程与闪卡查询；全局/课程模式按 P6 严格隔离） ---
     from models.knowledge_graph import ConceptMastery, KnowledgeNode
-    from models.practice import PracticeResult
     from models.user_flashcard_srs import UserFlashcardSRS
     from services.course_access import get_course_visibility
     from services.spaced_repetition.user_flashcard_srs import (
@@ -382,123 +408,298 @@ async def build_today_queue(
         overlay_user_fsrs_on_card,
     )
 
-    all_course_stmt = select(Course)
-    if course_id is not None:
-        all_course_stmt = all_course_stmt.where(Course.id == course_id)
-    all_candidate_courses = list((await db.execute(all_course_stmt)).scalars().all())
-    readable_courses = [
-        c
-        for c in all_candidate_courses
-        if c.user_id == user_id or get_course_visibility(c) in ("internal_public", "guest_public")
-    ]
-
-    if course_id is not None:
-        active_courses = readable_courses
-    else:
-        own_ids = {c.id for c in readable_courses if c.user_id == user_id}
-        public_ids = [c.id for c in readable_courses if c.user_id != user_id]
-        engaged_public_ids: set[uuid.UUID] = set()
-        if public_ids:
-            p_srs_cids = (
-                await db.execute(
-                    select(ProblemSRS.course_id).where(
-                        ProblemSRS.user_id == user_id,
-                        ProblemSRS.course_id.in_(public_ids),
-                    )
-                )
-            ).scalars().all()
-            fc_srs_cids = (
-                await db.execute(
-                    select(UserFlashcardSRS.course_id).where(
-                        UserFlashcardSRS.user_id == user_id,
-                        UserFlashcardSRS.course_id.in_(public_ids),
-                    )
-                )
-            ).scalars().all()
-            pr_cids = (
-                await db.execute(
-                    select(PracticeProblem.course_id)
-                    .join(PracticeResult, PracticeResult.problem_id == PracticeProblem.id)
-                    .where(
-                        PracticeResult.user_id == user_id,
-                        PracticeProblem.course_id.in_(public_ids),
-                    )
-                )
-            ).scalars().all()
-            cm_cids = (
-                await db.execute(
-                    select(KnowledgeNode.course_id)
-                    .join(ConceptMastery, ConceptMastery.knowledge_node_id == KnowledgeNode.id)
-                    .where(
-                        ConceptMastery.user_id == user_id,
-                        KnowledgeNode.course_id.in_(public_ids),
-                    )
-                )
-            ).scalars().all()
-            engaged_public_ids = set(p_srs_cids) | set(fc_srs_cids) | set(pr_cids) | set(cm_cids)
-        active_courses = [
-            c for c in readable_courses if c.id in own_ids or c.id in engaged_public_ids
-        ]
-
-    active_course_ids = [c.id for c in active_courses]
-
+    active_courses: list[Course] = []
     concept_courses: list[Course] = []
     problem_course_ids: list[uuid.UUID] = []
-    for c in active_courses:
-        use_concept = (
-            scheduling_mode == "concept"
-            or (scheduling_mode == "auto" and is_concept_scheduling_enabled(c))
-        )
-        if use_concept:
-            concept_courses.append(c)
-        else:
-            problem_course_ids.append(c.id)
-
-    if concept_courses and problem_course_ids:
-        effective_mode: Literal["concept", "problem", "mixed"] = "mixed"
-    elif concept_courses:
-        effective_mode = "concept"
-    else:
-        effective_mode = "problem"
-
-    # --- Step 1: 只读查询 + 前置过滤（无过早 SQL limit 截断） ------------------
-    problem_rows: list[Any] = []
-    if problem_course_ids:
-        stmt = (
-            select(ProblemSRS, PracticeProblem, Course)
-            .join(PracticeProblem, ProblemSRS.problem_id == PracticeProblem.id)
-            .join(Course, ProblemSRS.course_id == Course.id)
-            .where(
-                ProblemSRS.user_id == user_id,
-                ProblemSRS.course_id.in_(problem_course_ids),
-                PracticeProblem.course_id == ProblemSRS.course_id,
-                ProblemSRS.next_review_at.isnot(None),
-                ProblemSRS.next_review_at <= horizon,
-                PracticeProblem.is_archived.is_(False),
-            )
-            .order_by(ProblemSRS.next_review_at.asc(), ProblemSRS.fsrs_stability.asc())
-        )
-        problem_rows = list((await db.execute(stmt)).all())
-
+    problem_rows: list[tuple[ProblemSRS, PracticeProblem, Course]] = []
+    standalone_set_rows: list[tuple[ProblemSRS, PracticeProblem, ProblemSet]] = []
     asset_rows: list[Any] = []
-    if active_course_ids:
-        asset_stmt = (
-            select(GeneratedAsset, Course)
-            .join(Course, GeneratedAsset.course_id == Course.id)
-            .where(
-                GeneratedAsset.user_id == Course.user_id,
-                GeneratedAsset.course_id.in_(active_course_ids),
-                GeneratedAsset.asset_type.in_(FLASHCARD_ASSET_TYPES),
-                GeneratedAsset.is_archived.is_(False),
-            )
-        )
-        asset_rows = list((await db.execute(asset_stmt)).all())
+    covered_mounted_set_ids: set[uuid.UUID] = set()
+    emitted_problem_ids: set[uuid.UUID] = set()
 
-    fc_srs_map = await load_user_flashcard_srs_map(
-        db,
-        user_id=user_id,
-        batch_ids=[asset.batch_id for asset, _course in asset_rows],
-    )
+    if problem_set_id is not None:
+        # 单题集模式：仅加载该可读未归档题集下的到期题目，跳过所有课程与闪卡
+        target_ps = (
+            await db.execute(
+                select(ProblemSet).where(
+                    ProblemSet.id == problem_set_id,
+                    ProblemSet.is_archived.is_(False),
+                    or_(
+                        ProblemSet.owner_id == user_id,
+                        ProblemSet.visibility.in_(("internal_public", "guest_public")),
+                    ),
+                )
+            )
+        ).scalar_one_or_none()
+        if target_ps is not None:
+            s_rows = (
+                await db.execute(
+                    select(ProblemSRS, PracticeProblem)
+                    .join(PracticeProblem, ProblemSRS.problem_id == PracticeProblem.id)
+                    .where(
+                        ProblemSRS.user_id == user_id,
+                        PracticeProblem.problem_set_id == target_ps.id,
+                        ProblemSRS.next_review_at.isnot(None),
+                        ProblemSRS.next_review_at <= horizon,
+                        PracticeProblem.is_archived.is_(False),
+                    )
+                    .order_by(ProblemSRS.next_review_at.asc(), ProblemSRS.fsrs_stability.asc())
+                )
+            ).all()
+            for srs, prob in s_rows:
+                standalone_set_rows.append((srs, prob, target_ps))
+        effective_mode: Literal["concept", "problem", "mixed"] = "problem"
+        fc_srs_map: dict[Any, Any] = {}
+    else:
+        all_course_stmt = select(Course)
+        if course_id is not None:
+            all_course_stmt = all_course_stmt.where(Course.id == course_id)
+        all_candidate_courses = list((await db.execute(all_course_stmt)).scalars().all())
+        readable_courses = [
+            c
+            for c in all_candidate_courses
+            if c.user_id == user_id or get_course_visibility(c) in ("internal_public", "guest_public")
+        ]
+
+        if course_id is not None:
+            active_courses = readable_courses
+        else:
+            own_ids = {c.id for c in readable_courses if c.user_id == user_id}
+            public_ids = [c.id for c in readable_courses if c.user_id != user_id]
+            engaged_public_ids: set[uuid.UUID] = set()
+            if public_ids:
+                # P6 隔离铁律：移除 PracticeResult JOIN PracticeProblem.course_id 分支，
+                # 避免用户在工坊刷原公开课升格的题集时误把他人公开课拉入今日队列
+                p_srs_cids = (
+                    await db.execute(
+                        select(ProblemSRS.course_id).where(
+                            ProblemSRS.user_id == user_id,
+                            ProblemSRS.course_id.in_(public_ids),
+                        )
+                    )
+                ).scalars().all()
+                fc_srs_cids = (
+                    await db.execute(
+                        select(UserFlashcardSRS.course_id).where(
+                            UserFlashcardSRS.user_id == user_id,
+                            UserFlashcardSRS.course_id.in_(public_ids),
+                        )
+                    )
+                ).scalars().all()
+                cm_cids = (
+                    await db.execute(
+                        select(KnowledgeNode.course_id)
+                        .join(ConceptMastery, ConceptMastery.knowledge_node_id == KnowledgeNode.id)
+                        .where(
+                            ConceptMastery.user_id == user_id,
+                            KnowledgeNode.course_id.in_(public_ids),
+                        )
+                    )
+                ).scalars().all()
+                engaged_public_ids = {cid for cid in (*p_srs_cids, *fc_srs_cids, *cm_cids) if cid is not None}
+            active_courses = [
+                c for c in readable_courses if c.id in own_ids or c.id in engaged_public_ids
+            ]
+
+        active_course_ids = [c.id for c in active_courses]
+        course_by_id = {c.id: c for c in active_courses}
+
+        for c in active_courses:
+            use_concept = (
+                scheduling_mode == "concept"
+                or (scheduling_mode == "auto" and is_concept_scheduling_enabled(c))
+            )
+            if use_concept:
+                concept_courses.append(c)
+            else:
+                problem_course_ids.append(c.id)
+
+        if concept_courses and problem_course_ids:
+            effective_mode = "mixed"
+        elif concept_courses:
+            effective_mode = "concept"
+        else:
+            effective_mode = "problem"
+
+        # --- Step 1: 只读查询 + 前置过滤（轨道 A1 自有课挂载+直连兜底 / 轨道 A2 历史公开课直连 / 轨道 B 独立开启题集） ---
+        if problem_course_ids:
+            own_problem_cids = [cid for cid in problem_course_ids if course_by_id[cid].user_id == user_id]
+            public_problem_cids = [cid for cid in problem_course_ids if course_by_id[cid].user_id != user_id]
+
+            # 轨道 A1：用户自有课程 — 挂载可读未归档题集（实时可见性复检 + 排除单题隐藏）∪ 历史直连兜底
+            if own_problem_cids:
+                mount_rows = (
+                    await db.execute(
+                        select(CourseProblemSet.course_id, CourseProblemSet.problem_set_id)
+                        .join(ProblemSet, CourseProblemSet.problem_set_id == ProblemSet.id)
+                        .where(
+                            CourseProblemSet.course_id.in_(own_problem_cids),
+                            ProblemSet.is_archived.is_(False),
+                            or_(
+                                ProblemSet.owner_id == user_id,
+                                ProblemSet.visibility.in_(("internal_public", "guest_public")),
+                            ),
+                        )
+                        .order_by(CourseProblemSet.sort_order.asc(), CourseProblemSet.created_at.asc())
+                    )
+                ).all()
+                courses_by_set: dict[uuid.UUID, list[uuid.UUID]] = {}
+                for m_cid, m_psid in mount_rows:
+                    covered_mounted_set_ids.add(m_psid)
+                    courses_by_set.setdefault(m_psid, []).append(m_cid)
+
+                hidden_pairs: set[tuple[uuid.UUID, uuid.UUID]] = set()
+                if covered_mounted_set_ids:
+                    h_rows = (
+                        await db.execute(
+                            select(CourseProblemBinding.course_id, CourseProblemBinding.problem_id).where(
+                                CourseProblemBinding.course_id.in_(own_problem_cids),
+                                CourseProblemBinding.is_hidden.is_(True),
+                            )
+                        )
+                    ).all()
+                    hidden_pairs = {(cid, pid) for cid, pid in h_rows}
+
+                    mounted_srs_rows = (
+                        await db.execute(
+                            select(ProblemSRS, PracticeProblem)
+                            .join(PracticeProblem, ProblemSRS.problem_id == PracticeProblem.id)
+                            .where(
+                                ProblemSRS.user_id == user_id,
+                                PracticeProblem.problem_set_id.in_(list(covered_mounted_set_ids)),
+                                ProblemSRS.next_review_at.isnot(None),
+                                ProblemSRS.next_review_at <= horizon,
+                                PracticeProblem.is_archived.is_(False),
+                            )
+                            .order_by(ProblemSRS.next_review_at.asc(), ProblemSRS.fsrs_stability.asc())
+                        )
+                    ).all()
+                    for srs, prob in mounted_srs_rows:
+                        if prob.id in emitted_problem_ids or prob.problem_set_id is None:
+                            continue
+                        chosen_cid: uuid.UUID | None = None
+                        for cand_cid in courses_by_set.get(prob.problem_set_id, []):
+                            if (cand_cid, prob.id) not in hidden_pairs:
+                                chosen_cid = cand_cid
+                                break
+                        if chosen_cid is not None:
+                            emitted_problem_ids.add(prob.id)
+                            problem_rows.append((srs, prob, course_by_id[chosen_cid]))
+
+                # 直连兜底：兼容未建 CourseProblemSet 的历史/单测数据（如 tests/test_today_queue.py）
+                direct_own_rows = (
+                    await db.execute(
+                        select(ProblemSRS, PracticeProblem, Course)
+                        .join(PracticeProblem, ProblemSRS.problem_id == PracticeProblem.id)
+                        .join(Course, ProblemSRS.course_id == Course.id)
+                        .where(
+                            ProblemSRS.user_id == user_id,
+                            ProblemSRS.course_id.in_(own_problem_cids),
+                            PracticeProblem.course_id == ProblemSRS.course_id,
+                            ProblemSRS.next_review_at.isnot(None),
+                            ProblemSRS.next_review_at <= horizon,
+                            PracticeProblem.is_archived.is_(False),
+                        )
+                        .order_by(ProblemSRS.next_review_at.asc(), ProblemSRS.fsrs_stability.asc())
+                    )
+                ).all()
+                for srs, prob, c_obj in direct_own_rows:
+                    if prob.id in emitted_problem_ids:
+                        continue
+                    if (c_obj.id, prob.id) in hidden_pairs:
+                        continue
+                    emitted_problem_ids.add(prob.id)
+                    problem_rows.append((srs, prob, c_obj))
+
+            # 轨道 A2：历史他人公开课 — 严禁按 CourseProblemSet 扩展，仅查显式绑定该课的 ProblemSRS
+            if public_problem_cids:
+                pub_rows = (
+                    await db.execute(
+                        select(ProblemSRS, PracticeProblem, Course)
+                        .join(PracticeProblem, ProblemSRS.problem_id == PracticeProblem.id)
+                        .join(Course, ProblemSRS.course_id == Course.id)
+                        .where(
+                            ProblemSRS.user_id == user_id,
+                            ProblemSRS.course_id.in_(public_problem_cids),
+                            PracticeProblem.course_id == ProblemSRS.course_id,
+                            ProblemSRS.next_review_at.isnot(None),
+                            ProblemSRS.next_review_at <= horizon,
+                            PracticeProblem.is_archived.is_(False),
+                        )
+                        .order_by(ProblemSRS.next_review_at.asc(), ProblemSRS.fsrs_stability.asc())
+                    )
+                ).all()
+                for srs, prob, c_obj in pub_rows:
+                    if prob.id in emitted_problem_ids:
+                        continue
+                    emitted_problem_ids.add(prob.id)
+                    problem_rows.append((srs, prob, c_obj))
+
+        # 轨道 B：未挂载到自有课、但用户主动开启「加入今日复习」的独立题集（仅全局首页模式）
+        if course_id is None:
+            opted_sets = list(
+                (
+                    await db.execute(
+                        select(ProblemSet)
+                        .join(
+                            UserProblemSetPreference,
+                            UserProblemSetPreference.problem_set_id == ProblemSet.id,
+                        )
+                        .where(
+                            UserProblemSetPreference.user_id == user_id,
+                            UserProblemSetPreference.include_in_today_queue.is_(True),
+                            ProblemSet.is_archived.is_(False),
+                            or_(
+                                ProblemSet.owner_id == user_id,
+                                ProblemSet.visibility.in_(("internal_public", "guest_public")),
+                            ),
+                        )
+                    )
+                ).scalars().all()
+            )
+            opted_unmounted = [ps for ps in opted_sets if ps.id not in covered_mounted_set_ids]
+            if opted_unmounted:
+                ps_by_id = {ps.id: ps for ps in opted_unmounted}
+                set_srs_rows = (
+                    await db.execute(
+                        select(ProblemSRS, PracticeProblem)
+                        .join(PracticeProblem, ProblemSRS.problem_id == PracticeProblem.id)
+                        .where(
+                            ProblemSRS.user_id == user_id,
+                            PracticeProblem.problem_set_id.in_(list(ps_by_id.keys())),
+                            ProblemSRS.next_review_at.isnot(None),
+                            ProblemSRS.next_review_at <= horizon,
+                            PracticeProblem.is_archived.is_(False),
+                        )
+                        .order_by(ProblemSRS.next_review_at.asc(), ProblemSRS.fsrs_stability.asc())
+                    )
+                ).all()
+                for srs, prob in set_srs_rows:
+                    if prob.id in emitted_problem_ids or prob.problem_set_id is None:
+                        continue
+                    ps_obj = ps_by_id.get(prob.problem_set_id)
+                    if ps_obj is not None:
+                        emitted_problem_ids.add(prob.id)
+                        standalone_set_rows.append((srs, prob, ps_obj))
+
+        if active_course_ids:
+            asset_stmt = (
+                select(GeneratedAsset, Course)
+                .join(Course, GeneratedAsset.course_id == Course.id)
+                .where(
+                    GeneratedAsset.user_id == Course.user_id,
+                    GeneratedAsset.course_id.in_(active_course_ids),
+                    GeneratedAsset.asset_type.in_(FLASHCARD_ASSET_TYPES),
+                    GeneratedAsset.is_archived.is_(False),
+                )
+            )
+            asset_rows = list((await db.execute(asset_stmt)).all())
+
+        fc_srs_map = await load_user_flashcard_srs_map(
+            db,
+            user_id=user_id,
+            batch_ids=[asset.batch_id for asset, _course in asset_rows],
+        )
 
     sprint_by_course: dict[str, SprintInfo] = {}
     sprint_names: dict[str, str | None] = {}
@@ -579,6 +780,51 @@ async def build_today_queue(
         )
         when = next_review or now
         sort_key = rank_key(info, when, item["fsrs_stability"]) + (0,)
+        all_entries.append(
+            _QueueEntry(
+                sort_key=sort_key,
+                item=item,
+                card_payload=None,
+                bucket=bucket,
+                due_ts=when.timestamp(),
+                concept_key=concept_key,
+            )
+        )
+
+    # 轨道 B：处理独立题目集到期题目（使用 set:<id> 独立桶键 + 非冲刺 SprintInfo 防塌缩）
+    neutral_sprint = sprint_info(None, today_date)
+    for srs, problem, ps_obj in standalone_set_rows:
+        meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
+        if not is_daily_eligible_priority(problem.source, meta):
+            continue
+        is_suspended = bool(getattr(srs, "review_suspended", False))
+        if exclude_suspended and is_suspended:
+            suspended_excluded += 1
+            continue
+
+        coverage = extract_note_coverage(meta)
+        is_out_of_scope = coverage is not None and coverage.get("status") == "out_of_scope"
+        if exclude_out_of_scope and is_out_of_scope:
+            out_of_scope_excluded += 1
+            continue
+
+        bucket_key = f"set:{ps_obj.id}"
+        concept_key, concept_label = _resolve_problem_concept_bucket(problem, bucket_key, meta)
+        item = _serialize_problem(
+            srs,
+            problem,
+            None,
+            now,
+            is_suspended=is_suspended,
+            concept_label=concept_label,
+            problem_set=ps_obj,
+        )
+        item["sprint"] = False
+        item["days_to_exam"] = None
+        next_review = as_utc(srs.next_review_at) if srs.next_review_at else None
+        bucket = "upcoming" if (next_review is not None and next_review > now) else "due"
+        when = next_review or now
+        sort_key = rank_key(neutral_sprint, when, item["fsrs_stability"]) + (0,)
         all_entries.append(
             _QueueEntry(
                 sort_key=sort_key,
@@ -728,13 +974,21 @@ async def build_today_queue(
     by_course: dict[str, dict[str, Any]] = {}
     course_est_seconds: dict[str, int] = {}
 
-    def course_bucket(cid: str, name: str | None) -> dict[str, Any]:
+    def course_bucket(
+        cid: str,
+        name: str | None,
+        *,
+        source_type: str = "course",
+        problem_set_id_str: str | None = None,
+    ) -> dict[str, Any]:
         info = sprint_by_course.get(cid)
         entry = by_course.setdefault(
             cid,
             {
                 "course_id": cid,
                 "course_name": name,
+                "source_type": source_type,
+                "problem_set_id": problem_set_id_str,
                 "due": 0,
                 "overdue": 0,
                 "upcoming": 0,
@@ -748,8 +1002,13 @@ async def build_today_queue(
 
     for entry in due_entries:
         item = entry.item
-        cid_str = str(item["course_id"])
-        cb = course_bucket(cid_str, item.get("course_name"))
+        cid_str = _entry_bucket_key(item)
+        cb = course_bucket(
+            cid_str,
+            item.get("course_name"),
+            source_type=item.get("source_type") or "course",
+            problem_set_id_str=item.get("problem_set_id") if item.get("source_type") == "problem_set" else None,
+        )
         course_est_seconds[cid_str] = course_est_seconds.get(cid_str, 0) + int(item.get("est_seconds") or 0)
         if item["kind"] == "problem":
             cb["due"] += 1
@@ -760,8 +1019,13 @@ async def build_today_queue(
 
     for entry in upcoming_entries:
         item = entry.item
-        cid_str = str(item["course_id"])
-        cb = course_bucket(cid_str, item.get("course_name"))
+        cid_str = _entry_bucket_key(item)
+        cb = course_bucket(
+            cid_str,
+            item.get("course_name"),
+            source_type=item.get("source_type") or "course",
+            problem_set_id_str=item.get("problem_set_id") if item.get("source_type") == "problem_set" else None,
+        )
         course_est_seconds[cid_str] = course_est_seconds.get(cid_str, 0) + int(item.get("est_seconds") or 0)
         if item["kind"] == "problem":
             cb["upcoming"] += 1

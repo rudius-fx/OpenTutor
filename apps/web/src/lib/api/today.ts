@@ -11,7 +11,9 @@ import type { Flashcard } from "./practice";
 export type TodayQueueKind = "problem" | "card";
 
 interface TodayQueueItemBase {
-  course_id: string;
+  course_id: string | null;
+  problem_set_id?: string | null;
+  source_type?: "course" | "problem_set";
   course_name: string;
   question_type: string;
   /** For a card this is the front of the card. */
@@ -63,6 +65,8 @@ export type TodayQueueItem = TodayQueueProblem | TodayQueueCardItem;
 
 export interface TodayCourseBreakdown {
   course_id: string;
+  problem_set_id?: string | null;
+  source_type?: "course" | "problem_set";
   course_name: string;
   due: number;
   overdue: number;
@@ -141,6 +145,7 @@ export interface TodayQueue {
 export interface TodayQueueParams {
   limit?: number;
   courseId?: string;
+  problemSetId?: string;
   aheadHours?: number;
   newCards?: number;
   sprint?: boolean;
@@ -155,6 +160,7 @@ export function getTodayQueue(params: TodayQueueParams = {}): Promise<TodayQueue
   const search = new URLSearchParams();
   if (params.limit != null) search.set("limit", String(params.limit));
   if (params.courseId) search.set("course_id", params.courseId);
+  if (params.problemSetId) search.set("problem_set_id", params.problemSetId);
   if (params.aheadHours != null) search.set("ahead_hours", String(params.aheadHours));
   if (params.newCards != null) search.set("new_cards", String(params.newCards));
   if (params.sprint !== undefined) search.set("sprint", String(params.sprint));

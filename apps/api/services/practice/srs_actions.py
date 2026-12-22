@@ -49,9 +49,12 @@ async def _maybe_sync_primary_concept_easy(
     *,
     user_id: uuid.UUID,
     problem: PracticeProblem,
+    effective_course_id: uuid.UUID | None,
     now: datetime,
 ) -> None:
     """当课程启用概念调度且题目关联主概念时，独立联动概念级 Easy（由概念层独立做同日防护）。"""
+    if effective_course_id is None:
+        return
     from config import settings
     from models.course import Course
     from services.loom_mastery import (
@@ -65,7 +68,7 @@ async def _maybe_sync_primary_concept_easy(
         return
 
     course = (
-        await db.execute(select(Course).where(Course.id == problem.course_id))
+        await db.execute(select(Course).where(Course.id == effective_course_id))
     ).scalars().first()
     meta = course.metadata_ if (course is not None and isinstance(course.metadata_, dict)) else {}
     raw_flag = meta.get("concept_scheduling_enabled")
@@ -75,7 +78,7 @@ async def _maybe_sync_primary_concept_easy(
 
     node = await resolve_knowledge_node(
         db,
-        course_id=problem.course_id,
+        course_id=effective_course_id,
         concept_name=kp_list[0],
     )
     if node is None:
@@ -84,11 +87,14 @@ async def _maybe_sync_primary_concept_easy(
     await apply_concept_srs_action(
         db,
         user_id=user_id,
-        course_id=problem.course_id,
+        course_id=effective_course_id,
         concept_id=node.id,
         action="easy",
         now=now,
     )
+
+
+_UNSET = object()
 
 
 async def apply_problem_srs_action(
@@ -98,11 +104,17 @@ async def apply_problem_srs_action(
     problem: PracticeProblem,
     action: ProblemSrsAction,
     now: datetime | None = None,
+    effective_course_id: uuid.UUID | None | object = _UNSET,
+    problem_set_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
     """对单道题目执行复习退场/恢复动作（不提交事务，由路由统一 commit）。"""
     if action not in {"easy", "suspend", "resume"}:
         raise ValidationError(f"Unsupported SRS action '{action}'. Expected easy, suspend, or resume.")
 
+    resolved_course_id: uuid.UUID | None = (
+        problem.course_id if effective_course_id is _UNSET else effective_course_id  # type: ignore[assignment]
+    )
+    resolved_set_id: uuid.UUID | None = problem_set_id or problem.problem_set_id
     now_dt = as_utc(now) if now is not None else utcnow()
 
     if action == "easy":
@@ -130,7 +142,13 @@ async def apply_problem_srs_action(
         )
 
         if same_day:
-            await _maybe_sync_primary_concept_easy(db, user_id=user_id, problem=problem, now=now_dt)
+            await _maybe_sync_primary_concept_easy(
+                db,
+                user_id=user_id,
+                problem=problem,
+                effective_course_id=resolved_course_id,
+                now=now_dt,
+            )
             return {
                 "problem_id": problem.id,
                 "action": "easy",
@@ -152,13 +170,20 @@ async def apply_problem_srs_action(
         await apply_problem_fsrs_review(
             db,
             user_id,
-            problem.course_id,
+            resolved_course_id,
             problem.id,
             True,
             now_dt,
             rating=4,
+            problem_set_id=resolved_set_id,
         )
-        await _maybe_sync_primary_concept_easy(db, user_id=user_id, problem=problem, now=now_dt)
+        await _maybe_sync_primary_concept_easy(
+            db,
+            user_id=user_id,
+            problem=problem,
+            effective_course_id=resolved_course_id,
+            now=now_dt,
+        )
         updated_srs = await _load_problem_srs(db, user_id=user_id, problem_id=problem.id)
         if updated_srs is not None and updated_srs.review_suspended:
             updated_srs.review_suspended = False
@@ -186,13 +211,16 @@ async def apply_problem_srs_action(
             existing_srs = ProblemSRS(
                 user_id=user_id,
                 problem_id=problem.id,
-                course_id=problem.course_id,
+                course_id=resolved_course_id,
+                problem_set_id=resolved_set_id,
                 review_suspended=True,
             )
             db.add(existing_srs)
             await db.flush()
         else:
             existing_srs.review_suspended = True
+            if resolved_set_id is not None and existing_srs.problem_set_id is None:
+                existing_srs.problem_set_id = resolved_set_id
         return {
             "problem_id": problem.id,
             "action": "suspend",

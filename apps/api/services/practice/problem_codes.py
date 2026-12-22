@@ -160,13 +160,16 @@ async def resolve_problem_by_code(
     user: Any | None = None,
     raw_code: str,
 ) -> tuple[PracticeProblem, str]:
-    """按题码解析当前用户有读权限的未归档题目，返回 ``(problem, course_name)``。"""
+    """按题码解析当前用户有读权限的未归档题目（兼容独立题目集与课程），返回 ``(problem, scope_name)``。"""
+    from models.problem_set import ProblemSet
     from services.course_access import can_read_course
+    from services.problem_sets.access import can_read_problem_set
 
     normalized = normalize_problem_code(raw_code)
     stmt = (
-        select(PracticeProblem, Course)
-        .join(Course, PracticeProblem.course_id == Course.id)
+        select(PracticeProblem, Course, ProblemSet)
+        .outerjoin(Course, PracticeProblem.course_id == Course.id)
+        .outerjoin(ProblemSet, PracticeProblem.problem_set_id == ProblemSet.id)
         .where(
             PracticeProblem.is_archived.is_(False),
             PracticeProblem.problem_metadata.isnot(None),
@@ -174,15 +177,21 @@ async def resolve_problem_by_code(
         )
     )
     rows = (await db.execute(stmt)).all()
-    for problem, course in rows:
+    for problem, course, ps in rows:
         meta = problem.problem_metadata
         if not (isinstance(meta, dict) and str(meta.get("problem_code") or "").upper() == normalized):
             continue
+        scope_name = (course.name if course is not None else None) or (ps.title if ps is not None else "Problem Set")
         if user is not None:
-            if can_read_course(course, user):
-                return problem, course.name
-        elif user_id is not None and course.user_id == user_id:
-            return problem, course.name
+            if (ps is not None and can_read_problem_set(ps, user)) or (
+                course is not None and can_read_course(course, user)
+            ):
+                return problem, scope_name
+        elif user_id is not None:
+            if (ps is not None and ps.owner_id == user_id) or (
+                course is not None and course.user_id == user_id
+            ):
+                return problem, scope_name
     raise NotFoundError(resource="problem_code", resource_id=normalized)
 
 

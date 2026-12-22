@@ -146,11 +146,15 @@ function QueueItemRow({
 function CourseSummaryCard({ entry }: { entry: TodayCourseBreakdown }) {
   const t = useT();
   const estMinutes = entry.est_minutes ?? 0;
+  const isProblemSet = entry.source_type === "problem_set" && Boolean(entry.problem_set_id);
+  const targetHref = isProblemSet
+    ? `/sets/${entry.problem_set_id}#today`
+    : `/course/${entry.course_id}#today`;
 
   return (
     <li>
       <Link
-        href={`/course/${entry.course_id}#today`}
+        href={targetHref}
         data-testid={`today-course-card-${entry.course_id}`}
         className="group flex items-center justify-between gap-4 rounded-xl border border-border bg-card px-4 py-3.5 transition-colors hover:border-brand/40 hover:bg-muted/40"
       >
@@ -159,6 +163,11 @@ function CourseSummaryCard({ entry }: { entry: TodayCourseBreakdown }) {
             <span className="truncate text-sm font-medium text-foreground group-hover:text-brand transition-colors">
               {entry.course_name}
             </span>
+            {isProblemSet && (
+              <span className="rounded-full bg-brand/10 px-2 py-0.5 text-[10px] font-medium text-brand">
+                {t("nav.workshop")}
+              </span>
+            )}
             {entry.sprint && (
               <span className="rounded-full bg-warning-muted px-2 py-0.5 text-[10px] font-medium text-warning">
                 {entry.days_to_exam != null && entry.days_to_exam > 0
@@ -199,19 +208,20 @@ function CourseSummaryCard({ entry }: { entry: TodayCourseBreakdown }) {
 }
 
 export interface TodayQueueSectionProps {
-  /** 传入 courseId 时为单课详细复习队列；省略时为首页跨课汇总卡片列表。 */
+  /** 传入 courseId 时为单课详细复习队列；传入 problemSetId 时为独立题目集复习队列；均省略时为首页跨课汇总卡片列表。 */
   courseId?: string;
+  problemSetId?: string;
 }
 
-export function TodayQueueSection({ courseId }: TodayQueueSectionProps) {
+export function TodayQueueSection({ courseId, problemSetId }: TodayQueueSectionProps) {
   const t = useT();
-  const isCourseMode = Boolean(courseId);
+  const isCourseMode = Boolean(courseId || problemSetId);
 
   const [queue, setQueue] = useState<TodayQueue | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
-  // 单课原地连刷模式：null 表示列表视图，非 null 为当前启动下标
+  // 单课/单题集原地连刷模式：null 表示列表视图，非 null 为当前启动下标
   const [runnerStartIndex, setRunnerStartIndex] = useState<number | null>(null);
   const [requests] = useState(createRequestSequencer);
 
@@ -223,6 +233,7 @@ export function TodayQueueSection({ courseId }: TodayQueueSectionProps) {
       const next = await getTodayQueue({
         limit: 200,
         ...(courseId ? { courseId } : {}),
+        ...(problemSetId ? { problemSetId } : {}),
         maxPerConcept: 1,
         courseQuota: false,
       });
@@ -234,7 +245,7 @@ export function TodayQueueSection({ courseId }: TodayQueueSectionProps) {
     } finally {
       if (requests.isLatest(ticket)) setLoading(false);
     }
-  }, [requests, courseId]);
+  }, [requests, courseId, problemSetId]);
 
   useEffect(() => {
     void load();

@@ -6,6 +6,13 @@ from models.course import Course
 from models.content import CourseContentTree, ContentSyncRun, ContentSourceAlias
 from models.preference import UserPreference, PreferenceSignal
 from models.practice import PracticeProblem, PracticeResult
+from models.problem_set import (
+    CourseProblemBinding,
+    CourseProblemSet,
+    ProblemSet,
+    ProblemSetSection,
+    UserProblemSetPreference,
+)
 from models.quiz_round import QuizRound, QuizRoundItem
 from models.problem_srs import ProblemSRS
 from models.user_flashcard_srs import UserFlashcardSRS
@@ -43,6 +50,11 @@ __all__ = [
     "PreferenceSignal",
     "PracticeProblem",
     "PracticeResult",
+    "ProblemSet",
+    "ProblemSetSection",
+    "CourseProblemSet",
+    "CourseProblemBinding",
+    "UserProblemSetPreference",
     "QuizRound",
     "QuizRoundItem",
     "ProblemSRS",

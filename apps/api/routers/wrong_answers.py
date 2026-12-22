@@ -130,7 +130,15 @@ async def retry_wrong_answer(
         raise NotFoundError("Wrong answer")
 
     wa, problem = row
-    course = await get_course_for_read_or_404(db, problem.course_id, user=user)
+    from services.practice.problem_repo import get_problem_with_scope_for_read_or_404
+
+    problem, course, problem_set = await get_problem_with_scope_for_read_or_404(
+        db, problem.id, user=user, include_archived=False
+    )
+    is_owner = (
+        (problem_set is not None and problem_set.owner_id == user.id)
+        or (course is not None and course.user_id == user.id)
+    )
     grade_outcome = await grade_problem_answer(
         problem,
         body.user_answer,
@@ -159,7 +167,7 @@ async def retry_wrong_answer(
     )
     from services.practice.source_policy import promote_staging_problem_if_needed
 
-    if course.user_id == user.id:
+    if is_owner:
         promote_staging_problem_if_needed(problem)
 
     wa.review_count += 1
@@ -176,24 +184,37 @@ async def retry_wrong_answer(
             .values(mastered=True, last_reviewed_at=now)
         )
 
-    # Best-effort 回写题目级 problem_srs 与 learning_progress，不阻断错题重做主流程
+    # Best-effort 回写题目级 problem_srs（独立题集错题 wa.course_id is None 绝不触碰课程级 LearningProgress）
+    resolved_set_id = wa.problem_set_id or problem.problem_set_id
     try:
-        from services.progress.tracker import update_quiz_result
+        from services.progress.tracker import apply_problem_fsrs_review, update_quiz_result
 
-        await update_quiz_result(
-            db,
-            user.id,
-            problem.course_id,
-            problem.content_node_id,
-            is_correct=is_correct,
-            problem_id=problem.id,
-        )
+        if wa.course_id is not None:
+            await update_quiz_result(
+                db,
+                user.id,
+                wa.course_id,
+                problem.content_node_id,
+                is_correct=is_correct,
+                problem_id=problem.id,
+                problem_set_id=resolved_set_id,
+            )
+        else:
+            await apply_problem_fsrs_review(
+                db,
+                user.id,
+                None,
+                problem.id,
+                is_correct=is_correct,
+                now=now,
+                problem_set_id=resolved_set_id,
+            )
     except (SQLAlchemyError, ValueError, TypeError):
         logger.exception("Wrong-answer retry progress/SRS update failed (best-effort)")
         warnings.append("progress_update_failed")
 
-    # M1c §9.4: 错题重做收口喂给概念主轨（repeat 证据模式），防止概念 due 停滞落入降级活锁
-    if problem.knowledge_points:
+    # M1c §9.4: 错题重做收口喂给概念主轨（仅课程级错题触发）
+    if wa.course_id is not None and problem.knowledge_points:
         try:
             from services.loom_mastery import record_problem_concept_evidence
 
@@ -219,6 +240,46 @@ async def retry_wrong_answer(
     )
 
 
+@router.post("/{wrong_answer_id}/master")
+async def mark_wrong_answer_mastered(
+    wrong_answer_id: uuid.UUID,
+    body: dict | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """将单条错题标记为已掌握或重新取消掌握（按 WrongAnswer.user_id 鉴权，兼容课程与独立题目集）。"""
+    wa = (
+        await db.execute(
+            select(WrongAnswer).where(
+                WrongAnswer.id == wrong_answer_id,
+                WrongAnswer.user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if wa is None:
+        raise NotFoundError("Wrong answer")
+
+    target_mastered = True
+    if isinstance(body, dict) and "mastered" in body:
+        target_mastered = bool(body["mastered"])
+
+    now = utcnow()
+    wa.mastered = target_mastered
+    wa.last_reviewed_at = now
+    if target_mastered:
+        await db.execute(
+            update(WrongAnswer)
+            .where(
+                WrongAnswer.user_id == user.id,
+                WrongAnswer.problem_id == wa.problem_id,
+                WrongAnswer.mastered.is_(False),
+            )
+            .values(mastered=True, last_reviewed_at=now)
+        )
+    await db.commit()
+    return {"id": str(wa.id), "problem_id": str(wa.problem_id), "mastered": bool(wa.mastered)}
+
+
 @router.post("/{wrong_answer_id}/derive", response_model=DeriveResponse)
 async def derive_question(
     wrong_answer_id: uuid.UUID,
@@ -240,9 +301,17 @@ async def derive_question(
         raise NotFoundError("Wrong answer")
 
     wa, problem = row
-    course = await get_course_for_read_or_404(db, problem.course_id, user=user)
-    if course.user_id != user.id:
-        raise PermissionDeniedError("Only the course owner can generate derived problems for this course.")
+    from services.practice.problem_repo import get_problem_with_scope_for_read_or_404
+
+    problem, course, problem_set = await get_problem_with_scope_for_read_or_404(
+        db, problem.id, user=user, include_archived=False
+    )
+    is_owner = (
+        (problem_set is not None and problem_set.owner_id == user.id)
+        or (course is not None and course.user_id == user.id)
+    )
+    if not is_owner:
+        raise PermissionDeniedError("Only the owner can generate derived problems.")
 
     # Check for existing diagnostic pair first
     existing_diag_result = await db.execute(
@@ -311,7 +380,9 @@ async def diagnose_from_pair(
     wa = wa_result.scalar_one_or_none()
     if not wa:
         raise NotFoundError("Wrong answer")
-    await get_course_for_read_or_404(db, wa.course_id, user=user)
+    from services.practice.problem_repo import get_problem_with_scope_for_read_or_404
+
+    await get_problem_with_scope_for_read_or_404(db, wa.problem_id, user=user, include_archived=False)
 
     if wa.diagnosis:
         return {

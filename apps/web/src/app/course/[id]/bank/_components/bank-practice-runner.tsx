@@ -31,6 +31,8 @@ import { useProblemActions } from "@/components/sections/practice/use-problem-ac
 
 interface BankPracticeRunnerProps {
   courseId?: string;
+  problemSetId?: string;
+  guestScopeKey?: string;
   items: QuestionBankItem[];
   isGuest?: boolean;
   aiActionsEnabled?: boolean;
@@ -40,6 +42,8 @@ interface BankPracticeRunnerProps {
 
 export function BankPracticeRunner({
   courseId,
+  problemSetId,
+  guestScopeKey,
   items: initialItems,
   isGuest = false,
   aiActionsEnabled = true,
@@ -135,19 +139,25 @@ export function BankPracticeRunner({
       try {
         const elapsed = Date.now() - startTimeRef.current;
         const effectiveEvidence = isGuest ? undefined : executionEvidence;
-        const res = effectiveEvidence
-          ? await submitAnswer(submittedProblemId, cleaned, elapsed, undefined, {
-              executionEvidence: effectiveEvidence,
-            })
+        const submitOpts =
+          effectiveEvidence || problemSetId
+            ? {
+                ...(effectiveEvidence ? { executionEvidence: effectiveEvidence } : {}),
+                ...(problemSetId ? { context: "problem_set" as const, problemSetId } : {}),
+              }
+            : undefined;
+        const res = submitOpts
+          ? await submitAnswer(submittedProblemId, cleaned, elapsed, undefined, submitOpts)
           : await submitAnswer(submittedProblemId, cleaned, elapsed);
         setAnswersById((prev) => ({ ...prev, [submittedProblemId]: cleaned }));
         setResultsById((prev) => ({ ...prev, [submittedProblemId]: res }));
         if (isGuest) {
-          const effectiveCourseId = courseId || currentItem.course_id;
-          if (effectiveCourseId) {
+          // 严格优先 guestScopeKey（例如 set:{problemSetId}），杜绝退回存量 course_id 导致作用域串号
+          const effectiveScope = guestScopeKey || courseId || currentItem.course_id || "";
+          if (effectiveScope) {
             // manual（未自动判分，需自评）也计入「已答」，但不计入对错与正确率
             recordGuestPracticeAttempt(
-              effectiveCourseId,
+              effectiveScope,
               submittedProblemId,
               cleaned,
               res.is_correct,
@@ -163,14 +173,16 @@ export function BankPracticeRunner({
         setSubmitting(false);
       }
     },
-    [courseId, currentItem, isGuest, resultsById, submitting, t],
+    [courseId, currentItem, guestScopeKey, isGuest, problemSetId, resultsById, submitting, t],
   );
 
   const handleSrsAction = useCallback(
     async (action: "easy" | "suspend" | "resume") => {
       if (isGuest || !currentItem || srsActing || submitting) return;
       const pid = currentItem.id;
-      const res = await runSrsAction(pid, action);
+      const res = problemSetId
+        ? await runSrsAction(pid, action, { context: "problem_set", problemSetId })
+        : await runSrsAction(pid, action);
       if (!res) return;
       if (action === "suspend") {
         setSuspendedById((prev) => ({ ...prev, [pid]: true }));
@@ -178,7 +190,7 @@ export function BankPracticeRunner({
         setSuspendedById((prev) => ({ ...prev, [pid]: false }));
       }
     },
-    [currentItem, isGuest, runSrsAction, srsActing, submitting],
+    [currentItem, isGuest, problemSetId, runSrsAction, srsActing, submitting],
   );
 
   const handleGenerateExplanation = useCallback(async () => {

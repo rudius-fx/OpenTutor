@@ -183,13 +183,22 @@ export function DashboardEmptyState({
       </div>
       <h2 className="text-lg font-bold text-foreground">{t("dashboard.empty")}</h2>
       <p className="text-sm text-muted-foreground max-w-sm leading-relaxed">{t("dashboard.emptyDescription")}</p>
-      <button
-        type="button"
-        onClick={() => onNavigate("/new")}
-        className="h-11 px-7 bg-brand text-brand-foreground rounded-full text-sm font-medium hover:opacity-90 transition-all hover:shadow-md"
-      >
-        {t("dashboard.create")}
-      </button>
+      <div className="flex flex-wrap items-center justify-center gap-3">
+        <button
+          type="button"
+          onClick={() => onNavigate("/sets")}
+          className="h-11 px-7 bg-brand text-brand-foreground rounded-full text-sm font-medium hover:opacity-90 transition-all hover:shadow-md"
+        >
+          {t("workshop.emptyCta")}
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate("/new")}
+          className="h-11 px-7 border border-border bg-card text-foreground rounded-full text-sm font-medium hover:bg-muted/60 transition-all"
+        >
+          {t("dashboard.create")}
+        </button>
+      </div>
     </div>
   );
 }

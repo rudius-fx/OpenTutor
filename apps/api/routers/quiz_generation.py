@@ -160,10 +160,14 @@ async def save_generated_quiz(
     )
     start_order = (max_order_result.scalar() or 0) + 1
 
+    from services.problem_sets.access import ensure_course_default_problem_set_id
+
+    default_set_id = await ensure_course_default_problem_set_id(db, body.course_id)
     created: list[PracticeProblem] = []
     for index, question in enumerate(prepared.questions):
         problem = build_practice_problem(
             course_id=body.course_id,
+            problem_set_id=default_set_id,
             content_node_id=matched_node_map.get(str(index)),
             title=title,
             question=question,
@@ -344,8 +348,13 @@ async def _execute_extract_quiz(
         )
     )
     next_order = (max_order_result.scalar() or 0) + 1
+    from services.problem_sets.access import ensure_course_default_problem_set_id
+
+    default_set_id = await ensure_course_default_problem_set_id(db, body.course_id)
     for index, problem in enumerate(outcome.problems, start=next_order):
         problem.order_index = index
+        if problem.problem_set_id is None:
+            problem.problem_set_id = default_set_id
         meta = dict(problem.problem_metadata or {})
         meta.setdefault("chapter_assignment_source", "auto")
         problem.problem_metadata = meta

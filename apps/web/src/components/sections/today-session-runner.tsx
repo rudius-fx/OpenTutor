@@ -127,10 +127,22 @@ export function TodaySessionRunner({
       setSubmitError(null);
       try {
         const elapsed = Date.now() - startTimeRef.current;
-        const res = executionEvidence
-          ? await submitAnswer(currentItem.problem_id, answer, elapsed, undefined, {
-              executionEvidence,
-            })
+        const isStandaloneSet =
+          currentItem.source_type === "problem_set" || (!currentItem.course_id && Boolean(currentItem.problem_set_id));
+        const submitOpts =
+          executionEvidence || isStandaloneSet
+            ? {
+                ...(executionEvidence ? { executionEvidence } : {}),
+                ...(isStandaloneSet
+                  ? {
+                      context: "problem_set" as const,
+                      problemSetId: currentItem.problem_set_id ?? undefined,
+                    }
+                  : {}),
+              }
+            : undefined;
+        const res = submitOpts
+          ? await submitAnswer(currentItem.problem_id, answer, elapsed, undefined, submitOpts)
           : await submitAnswer(currentItem.problem_id, answer, elapsed);
         setResult(res);
         return true;
@@ -148,7 +160,14 @@ export function TodaySessionRunner({
   const handleProblemSrsAction = useCallback(
     async (action: "easy" | "suspend") => {
       if (!currentItem || currentItem.kind !== "problem" || submitting || srsActionLoading) return;
-      const res = await runSrsAction(currentItem.problem_id, action);
+      const isStandaloneSet =
+        currentItem.source_type === "problem_set" || (!currentItem.course_id && Boolean(currentItem.problem_set_id));
+      const res = isStandaloneSet
+        ? await runSrsAction(currentItem.problem_id, action, {
+            context: "problem_set",
+            problemSetId: currentItem.problem_set_id ?? undefined,
+          })
+        : await runSrsAction(currentItem.problem_id, action);
       if (!res) return;
       if (action === "easy") {
         advance({ completed: 1, correct: 1 });
@@ -246,8 +265,14 @@ export function TodaySessionRunner({
   const openInCoursePage = useCallback(
     (item: TodayQueueItem) => {
       if (item.kind === "card") {
-        router.push(`/course/${item.course_id}/practice?tab=flashcards`);
-      } else {
+        if (item.course_id) {
+          router.push(`/course/${item.course_id}/practice?tab=flashcards`);
+        }
+      } else if (item.source_type === "problem_set" || (!item.course_id && item.problem_set_id)) {
+        if (item.problem_set_id) {
+          router.push(`/sets/${item.problem_set_id}`);
+        }
+      } else if (item.course_id) {
         router.push(
           `/course/${item.course_id}/practice?tab=quiz&problemId=${encodeURIComponent(item.problem_id)}`,
         );
