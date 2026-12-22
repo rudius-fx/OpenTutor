@@ -107,6 +107,7 @@ async def list_course_concepts_with_metrics(
     *,
     course_id: uuid.UUID,
     user_id: uuid.UUID,
+    course_owner_id: uuid.UUID | None = None,
 ) -> dict:
     """列出课程全部概念（含多锚点、掌握度、关联题目数）及 §5 观测指标。"""
     nodes = (
@@ -201,10 +202,10 @@ async def list_course_concepts_with_metrics(
         1 for cn in active_content_nodes if needs_concept_extraction(cn, force=False)
     )
 
-    # 计算每概念关联活跃闪卡数（D17）
+    # 计算每概念关联活跃闪卡数（D17，按课程作者批次统计）
     flashcard_count_by_kn, _cards_without_concept = await count_active_cards_by_concept(
         db,
-        user_id=user_id,
+        user_id=course_owner_id or user_id,
         course_id=course_id,
         concepts=nodes,
     )

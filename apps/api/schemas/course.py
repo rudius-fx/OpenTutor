@@ -99,15 +99,20 @@ class CourseMetadata(BaseModel):
     model_config = {"extra": "allow"}
 
 
+CourseVisibility = Literal["private", "internal_public", "guest_public"]
+
+
 class CourseCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
+    visibility: CourseVisibility | None = None
     metadata: CourseMetadata | None = None
 
 
 class CourseUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
+    visibility: CourseVisibility | None = None
     metadata: CourseMetadata | None = None
 
 
@@ -115,6 +120,9 @@ class CourseResponse(BaseModel):
     id: uuid.UUID
     name: str
     description: str | None
+    visibility: CourseVisibility = "private"
+    is_owner: bool = True
+    owner_name: str | None = None
     metadata: CourseMetadata | None = Field(
         default=None,
         validation_alias="metadata_",
@@ -130,6 +138,9 @@ class CourseOverviewCard(BaseModel):
     id: uuid.UUID
     name: str
     description: str | None
+    visibility: CourseVisibility = "private"
+    is_owner: bool = True
+    owner_name: str | None = None
     metadata: CourseMetadata | None = None
     created_at: datetime
     updated_at: datetime | None

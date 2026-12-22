@@ -28,9 +28,8 @@ PostExamResetMode = Literal["smooth_spread", "clear_sprint_only"]
 _ACTIVE_PROBLEM_SRS_STATES = ("review", "learning", "relearning")
 
 
-def _is_problem_suspended(problem: PracticeProblem) -> bool:
-    meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
-    return bool(meta.get("review_suspended"))
+def _is_problem_suspended(srs: ProblemSRS | None) -> bool:
+    return bool(srs is not None and srs.review_suspended)
 
 
 async def execute_post_exam_reset(
@@ -88,7 +87,7 @@ async def execute_post_exam_reset(
 
         candidates: list[tuple[ProblemSRS, datetime]] = []
         for srs, problem in rows:
-            if _is_problem_suspended(problem):
+            if _is_problem_suspended(srs):
                 continue
             due_dt = as_utc(srs.next_review_at)
             if due_dt <= horizon_utc:

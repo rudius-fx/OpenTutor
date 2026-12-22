@@ -36,7 +36,7 @@ async def get_forgetting_forecast(
     db: AsyncSession = Depends(get_db),
 ):
     """Predict when each knowledge point will be forgotten (FSRS retrievability)."""
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     from services.spaced_repetition.forgetting_forecast import predict_forgetting
 
     return await predict_forgetting(db, user.id, course_id)
@@ -72,7 +72,7 @@ async def get_learning_path(
     db: AsyncSession = Depends(get_db),
 ):
     """Get prerequisite-respecting study order for unmastered concepts (Kahn's algorithm)."""
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     from services.loom_graph import generate_learning_path
 
     path = await generate_learning_path(db, course_id, user.id)
@@ -91,7 +91,7 @@ async def get_misconception_dashboard(
     db: AsyncSession = Depends(get_db),
 ):
     """Get misconception dashboard: things you think you understand but don't."""
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     wrong_result = await db.execute(
         select(WrongAnswer, PracticeProblem)
         .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
@@ -263,7 +263,7 @@ async def get_review_session(
     db: AsyncSession = Depends(get_db),
 ):
     """Get LECTOR smart review session — semantically clustered concepts to review."""
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     if not settings.enable_experimental_lector:
         raise HTTPException(404, "LECTOR semantic review is experimental. Set ENABLE_EXPERIMENTAL_LECTOR=true to enable.")
     from services.lector import get_smart_review_session, ReviewItem
@@ -322,7 +322,7 @@ async def submit_review_rating(
 
     Uses FSRS review_card() for scheduling (consistent with LOOM mastery updates).
     """
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     if not settings.enable_experimental_lector:
         raise HTTPException(404, "LECTOR semantic review is experimental. Set ENABLE_EXPERIMENTAL_LECTOR=true to enable.")
     from libs.exceptions import ValidationError
@@ -360,7 +360,7 @@ async def get_loom_graph(
     db: AsyncSession = Depends(get_db),
 ):
     """Get LOOM concept mastery graph with nodes, edges, and recommendations."""
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     from services.loom_graph import get_mastery_graph
 
     graph = await get_mastery_graph(db, user.id, course_id)
@@ -378,10 +378,10 @@ async def get_learning_velocity(
     db: AsyncSession = Depends(get_db),
 ):
     """Get learning velocity stats for a course."""
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     from services.learning_science.velocity_tracker import compute_velocity
 
-    return await compute_velocity(db, course_id, window_days=window_days)
+    return await compute_velocity(db, course_id, user_id=user.id, window_days=window_days)
 
 
 @router.get("/courses/{course_id}/forecast", summary="Get completion forecast", description="Forecast course completion date based on current learning velocity.")
@@ -391,10 +391,10 @@ async def get_completion_forecast(
     db: AsyncSession = Depends(get_db),
 ):
     """Forecast course completion date based on learning velocity."""
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     from services.learning_science.completion_forecaster import forecast_completion
 
-    return await forecast_completion(db, course_id)
+    return await forecast_completion(db, course_id, user_id=user.id)
 
 
 @router.get("/transfer-opportunities", summary="Get transfer opportunities", description="Detect cross-course transfer learning opportunities.")

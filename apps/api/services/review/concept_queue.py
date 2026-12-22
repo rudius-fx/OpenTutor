@@ -248,7 +248,8 @@ async def collect_concept_queue_entries(
         meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
         if not is_daily_eligible_priority(p.source, meta):
             continue
-        if exclude_suspended and meta.get("review_suspended") is True:
+        p_srs = srs_by_pid.get(p.id)
+        if exclude_suspended and bool(p_srs is not None and p_srs.review_suspended):
             selection.suspended_excluded += 1
             continue
         coverage = extract_note_coverage(meta)

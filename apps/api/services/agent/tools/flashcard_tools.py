@@ -17,6 +17,19 @@ from services.agent.tools.base import ToolCategory, ToolResult, param, tool
 logger = logging.getLogger(__name__)
 
 
+async def _is_ctx_course_owner(db: AsyncSession, ctx: Any) -> bool:
+    meta = getattr(ctx, "metadata", None)
+    if isinstance(meta, dict) and isinstance(meta.get("is_course_owner"), bool):
+        return meta["is_course_owner"]
+    from sqlalchemy import select
+    from models.course import Course
+
+    owner_id = (
+        await db.execute(select(Course.user_id).where(Course.id == ctx.course_id))
+    ).scalar_one_or_none()
+    return owner_id is not None and owner_id == ctx.user_id
+
+
 @tool(
     name="generate_flashcards",
     description=(
@@ -29,6 +42,12 @@ logger = logging.getLogger(__name__)
 )
 async def generate_flashcards_tool(parameters: dict[str, Any], ctx: Any, db: AsyncSession) -> ToolResult:
     try:
+        if not await _is_ctx_course_owner(db, ctx):
+            return ToolResult(
+                success=False,
+                output="",
+                error="Read-only public course: only the course owner can generate shared flashcards for this course.",
+            )
         count = min(max(int(parameters.get("count", 5)), 1), 20)
         ctx.emit_progress("generate_flashcards", "Analysing course content...", step=1, total=3)
 
@@ -80,6 +99,12 @@ async def generate_flashcards_tool(parameters: dict[str, Any], ctx: Any, db: Asy
 )
 async def generate_notes_tool(parameters: dict[str, Any], ctx: Any, db: AsyncSession) -> ToolResult:
     try:
+        if not await _is_ctx_course_owner(db, ctx):
+            return ToolResult(
+                success=False,
+                output="",
+                error="Read-only public course: only the course owner can generate shared course notes.",
+            )
         topic = parameters.get("topic", "").strip()
         if not topic:
             return ToolResult(success=False, output="", error="Topic is required.")

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import async_session, get_db
 from libs.exceptions import AppError, ConflictError, LLMUnavailableError, NotFoundError, PermissionDeniedError, ValidationError
 from models.practice import PracticeProblem, PracticeResult
+from models.problem_srs import ProblemSRS
 from models.quiz_round import QuizRound, QuizRoundItem
 from models.user import User
 from schemas.quiz import (
@@ -36,6 +37,7 @@ from schemas.quiz import (
 )
 from services.auth.dependency import get_current_user
 from services.auth.guest import is_guest_user
+from services.auth.roles import require_non_guest
 from services.course_access import get_course_for_read_or_404, get_course_or_404
 from services.practice.explanation_service import (
     DEFAULT_EXPLANATION_TIMEOUT_SECONDS,
@@ -57,6 +59,7 @@ from services.practice.problem_repo import (
     archive_problem,
     batch_archive_problems as batch_archive_problems_repo,
     get_owned_problem_or_404,
+    get_problem_for_read_or_404,
     list_active_problems,
     update_problem_fields,
 )
@@ -103,6 +106,26 @@ async def batch_archive_problems(
     }
 
 
+async def _load_suspended_problem_ids(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    problem_ids: list[uuid.UUID],
+) -> set[uuid.UUID]:
+    if not problem_ids:
+        return set()
+    rows = (
+        await db.execute(
+            select(ProblemSRS.problem_id).where(
+                ProblemSRS.user_id == user_id,
+                ProblemSRS.problem_id.in_(problem_ids),
+                ProblemSRS.review_suspended.is_(True),
+            )
+        )
+    ).scalars().all()
+    return set(rows)
+
+
 @router.get(
     "/problems/{problem_id}",
     response_model=ProblemDetailResponse,
@@ -114,22 +137,14 @@ async def get_problem_detail(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    problem, _course = await get_problem_for_read_or_404(
+        db, problem_id, user=user, include_archived=False
+    )
+    resp = ProblemDetailResponse.model_validate(problem)
     if not is_guest_user(user):
-        return await get_owned_problem_or_404(db, problem_id, user.id, include_archived=False)
-
-    problem = (
-        await db.execute(
-            select(PracticeProblem).where(
-                PracticeProblem.id == problem_id,
-                PracticeProblem.is_archived.is_(False),
-            )
-        )
-    ).scalar_one_or_none()
-    if problem is None:
-        raise NotFoundError(resource="problem", resource_id=str(problem_id))
-    await get_course_for_read_or_404(db, problem.course_id, user=user)
-    # 访客模式考中防泄题由前端本地活跃考试状态控制，服务端不读取共享 QuizRound 表
-    return ProblemDetailResponse.model_validate(problem)
+        suspended = await _load_suspended_problem_ids(db, user_id=user.id, problem_ids=[problem.id])
+        resp.review_suspended = problem.id in suspended
+    return resp
 
 
 @router.patch(
@@ -156,7 +171,10 @@ async def update_problem(
         register_course_source_label(course, body.source_label)
     await db.commit()
     await db.refresh(problem)
-    return problem
+    resp = ProblemDetailResponse.model_validate(problem)
+    suspended = await _load_suspended_problem_ids(db, user_id=user.id, problem_ids=[problem.id])
+    resp.review_suspended = problem.id in suspended
+    return resp
 
 
 @router.delete(
@@ -189,19 +207,43 @@ async def delete_problem(
 async def generate_problem_explanation(
     problem_id: uuid.UUID,
     body: GenerateExplanationRequest | None = None,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_non_guest),
     db: AsyncSession = Depends(get_db),
 ):
     force = bool(body.force) if body is not None else False
-    problem = await get_owned_problem_or_404(db, problem_id, user.id, include_archived=False)
-    outcome = await ensure_problem_explanation(db, problem, force=force)
-    if not outcome.cached:
-        await db.commit()
+    problem, course = await get_problem_for_read_or_404(
+        db, problem_id, user=user, include_archived=False
+    )
+    is_owner = course.user_id == user.id
+    if is_owner:
+        outcome = await ensure_problem_explanation(db, problem, force=force)
+        if not outcome.cached:
+            await db.commit()
+        return GenerateExplanationResponse(
+            problem_id=problem.id,
+            explanation=outcome.explanation,
+            cached=outcome.cached,
+            source=outcome.source,  # type: ignore[arg-type]
+        )
+
+    existing = (problem.explanation or "").strip()
+    if existing:
+        meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
+        src = "ai_cached" if meta.get("explanation_source") == "ai_cached" else "provided"
+        return GenerateExplanationResponse(
+            problem_id=problem.id,
+            explanation=existing,
+            cached=True,
+            source=src,  # type: ignore[arg-type]
+        )
+    generated = await generate_explanation_text(
+        db, problem, timeout_seconds=DEFAULT_EXPLANATION_TIMEOUT_SECONDS
+    )
     return GenerateExplanationResponse(
         problem_id=problem.id,
-        explanation=outcome.explanation,
-        cached=outcome.cached,
-        source=outcome.source,  # type: ignore[arg-type]
+        explanation=generated,
+        cached=False,
+        source="ai_cached",
     )
 
 
@@ -232,10 +274,12 @@ async def update_problem_coverage(
 async def problem_srs_action(
     problem_id: uuid.UUID,
     body: ProblemSrsActionRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_non_guest),
     db: AsyncSession = Depends(get_db),
 ):
-    problem = await get_owned_problem_or_404(db, problem_id, user.id, include_archived=False)
+    problem, _course = await get_problem_for_read_or_404(
+        db, problem_id, user=user, include_archived=False
+    )
     outcome = await apply_problem_srs_action(
         db,
         user_id=user.id,
@@ -250,7 +294,7 @@ async def problem_srs_action(
     "/problems/{problem_id}/code",
     response_model=ProblemCodeResponse,
     summary="Get or allocate short problem code for local coding CLI",
-    description="Lazily allocate a non-enumerable code (e.g. CD-7K3M9X) for a coding problem owned by the current user.",
+    description="Lazily allocate a non-enumerable code (e.g. CD-7K3M9X) for a coding problem.",
 )
 async def get_or_create_problem_code(
     problem_id: uuid.UUID,
@@ -259,8 +303,15 @@ async def get_or_create_problem_code(
 ):
     if is_guest_user(user):
         raise PermissionDeniedError("Guest users cannot access local coding problem codes.")
-    problem = await get_owned_problem_or_404(db, problem_id, user.id, include_archived=False)
-    code, created = await ensure_problem_code(db, user_id=user.id, problem=problem)
+    problem, course = await get_problem_for_read_or_404(
+        db, problem_id, user=user, include_archived=False
+    )
+    code, created = await ensure_problem_code(
+        db,
+        user_id=user.id,
+        problem=problem,
+        allow_create=(course.user_id == user.id),
+    )
     if created:
         await db.commit()
     return ProblemCodeResponse(problem_id=problem.id, code=code)
@@ -279,7 +330,7 @@ async def resolve_problem_code(
 ):
     if is_guest_user(user):
         raise PermissionDeniedError("Guest users cannot resolve local coding problem codes.")
-    problem, course_name = await resolve_problem_by_code(db, user_id=user.id, raw_code=code)
+    problem, course_name = await resolve_problem_by_code(db, user=user, raw_code=code)
     meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
     raw_kps = problem.knowledge_points if isinstance(problem.knowledge_points, list) else []
     kps = [str(k).strip() for k in raw_kps if str(k or "").strip()]
@@ -314,8 +365,8 @@ async def list_problems(
     db: AsyncSession = Depends(get_db),
 ):
     """List user-facing practice problems for a course."""
-    await get_course_or_404(db, course_id, user_id=user.id)
-    return await list_active_problems(
+    await get_course_for_read_or_404(db, course_id, user=user)
+    problems = await list_active_problems(
         db,
         course_id,
         content_node_id=content_node_id,
@@ -328,6 +379,19 @@ async def list_problems(
         limit=limit,
         offset=offset,
     )
+    suspended_pids = (
+        set()
+        if is_guest_user(user)
+        else await _load_suspended_problem_ids(
+            db, user_id=user.id, problem_ids=[p.id for p in problems]
+        )
+    )
+    out: list[ProblemResponse] = []
+    for p in problems:
+        item = ProblemResponse.model_validate(p)
+        item.review_suspended = p.id in suspended_pids
+        out.append(item)
+    return out
 
 
 async def _auto_derive_diagnostic(wrong_answer_id: uuid.UUID, user_id: uuid.UUID) -> None:
@@ -445,7 +509,10 @@ async def submit_answer(
             warnings=list(grade_outcome.warnings),
         )
 
-    problem = await get_owned_problem_or_404(db, body.problem_id, user.id, include_archived=False)
+    problem, course = await get_problem_for_read_or_404(
+        db, body.problem_id, user=user, include_archived=False
+    )
+    is_owner = course.user_id == user.id
 
     spec = get_question_type_spec(problem.question_type)
     # An extended response needs a rubric; text equality is not a verdict.
@@ -536,6 +603,7 @@ async def submit_answer(
             error_detail=classification,
             agent_name="quiz_router",
             emit_analytics=True,
+            is_owner=is_owner,
         )
         warnings.extend(effect_warnings)
 
@@ -563,7 +631,8 @@ async def submit_answer(
                 problem,
                 timeout_seconds=DEFAULT_EXPLANATION_TIMEOUT_SECONDS,
             )
-            apply_cached_explanation(problem, generated_explanation)
+            if is_owner:
+                apply_cached_explanation(problem, generated_explanation)
             pr.ai_explanation = generated_explanation
             if wa is not None:
                 wa.explanation = generated_explanation
@@ -585,9 +654,9 @@ async def submit_answer(
             logger.exception("Unexpected error during auto explanation generation for problem %s", problem.id)
             warnings.append("explanation_generation_failed")
 
-    if not is_correct and not is_manual_grade and wa:
+    if is_owner and not is_correct and not is_manual_grade and wa:
         background_tasks.add_task(_auto_derive_diagnostic, wa.id, user.id)
-        # Auto-detect confusion pairs from accumulated wrong answers
+        # Auto-detect confusion pairs from accumulated wrong answers (writes shared KnowledgeEdge)
         background_tasks.add_task(_auto_detect_confusion, problem.course_id, user.id)
 
     # Detect improvement: correct answer on a previously-wrong problem → effective_review signal
@@ -641,7 +710,7 @@ async def mastery_history(
     """Return mastery score time-series for analytics charts."""
     from models.mastery_snapshot import MasterySnapshot
 
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
 
     query = (
         select(MasterySnapshot)
