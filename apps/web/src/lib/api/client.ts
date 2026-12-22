@@ -37,6 +37,8 @@ export type NullableDateTime = string | null;
 export interface ApiRequestOptions extends RequestInit {
   /** 为 true 时跳过全局错误提示回调，由调用方自行处理错误。 */
   silent?: boolean;
+  /** 为 false 时遇到 401 不触发刷新或跳转登录页（用于静默探测）。 */
+  recoverAuth?: boolean;
 }
 
 export class ApiError extends Error {

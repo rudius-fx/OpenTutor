@@ -25,13 +25,15 @@ import {
   AccountSection,
   DeviceTokensSection,
   SchedulingSettingsSection,
+  RegistrationAdminSection,
+  UserManagementSection,
 } from "./sections";
 import { RuntimeAlert } from "@/components/shared/runtime-alert";
 
 export default function SettingsPage() {
   const router = useRouter();
   const t = useT();
-  const { isGuest, roleReady = true, exitGuestMode } = useAuthRole();
+  const { isAdmin = false, isGuest, roleReady = true, exitGuestMode } = useAuthRole();
 
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
@@ -84,10 +86,14 @@ export default function SettingsPage() {
   useEffect(() => {
     if (!roleReady || isGuest) return;
     void loadHealth();
-    void loadRuntimeConfig();
     const id = setInterval(() => void loadHealth(), 30_000);
     return () => clearInterval(id);
-  }, [isGuest, roleReady, loadHealth, loadRuntimeConfig]);
+  }, [isGuest, roleReady, loadHealth]);
+
+  useEffect(() => {
+    if (!roleReady || isGuest || !isAdmin) return;
+    void loadRuntimeConfig();
+  }, [isAdmin, isGuest, roleReady, loadRuntimeConfig]);
 
   if (isGuest) {
     return (
@@ -141,12 +147,22 @@ export default function SettingsPage() {
           aria-label={t("settings.nav.label")}
           className="ml-auto flex flex-wrap items-center gap-1.5 text-xs"
         >
-          <a
-            href="#settings-ai"
-            className="rounded-lg px-2.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-          >
-            {t("settings.nav.ai")}
-          </a>
+          {isAdmin ? (
+            <a
+              href="#settings-ai"
+              className="rounded-lg px-2.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+            >
+              {t("settings.nav.ai")}
+            </a>
+          ) : null}
+          {isAdmin ? (
+            <a
+              href="#settings-admin"
+              className="rounded-lg px-2.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+            >
+              {t("settings.nav.admin")}
+            </a>
+          ) : null}
           {showDeviceTokensNav ? (
             <a
               href="#settings-devices"
@@ -171,51 +187,60 @@ export default function SettingsPage() {
       </header>
 
       <div className="max-w-4xl mx-auto p-6 md:p-8 space-y-8">
-        <RuntimeAlert health={health} />
+        {isAdmin ? <RuntimeAlert health={health} /> : null}
 
-        <div id="settings-ai" className="scroll-mt-20 space-y-8">
-          <RuntimeStatusSection
-            health={health}
-            healthLoading={healthLoading}
-            onRefresh={() => void loadHealth()}
-          />
+        {isAdmin ? (
+          <div id="settings-ai" className="scroll-mt-20 space-y-8">
+            <RuntimeStatusSection
+              health={health}
+              healthLoading={healthLoading}
+              onRefresh={() => void loadHealth()}
+            />
 
-          <ProviderConnectionsSection
-            runtimeConfig={runtimeConfig}
-            runtimeLoading={runtimeLoading}
-            provider={provider}
-            model={model}
-            llmRequired={llmRequired}
-            savingRuntime={savingRuntime}
-            showAllProviders={showAllProviders}
-            onToggleShowAllProviders={() => setShowAllProviders((v) => !v)}
-            onProviderChange={setProvider}
-            onModelChange={setModel}
-            onLlmRequiredToggle={() => setLlmRequired((value) => !value)}
-            onRuntimeSaved={handleRuntimeSaved}
-            onRefreshConfig={() => void loadRuntimeConfig()}
-            onRefreshHealth={() => void loadHealth()}
-            setSavingRuntime={setSavingRuntime}
-          />
-
-          <MinerUSection
-            runtimeConfig={runtimeConfig}
-            onRuntimeSaved={handleRuntimeSaved}
-          />
-
-          {showOllamaSection ? (
-            <OllamaSection
+            <ProviderConnectionsSection
+              runtimeConfig={runtimeConfig}
+              runtimeLoading={runtimeLoading}
               provider={provider}
               model={model}
+              llmRequired={llmRequired}
               savingRuntime={savingRuntime}
+              showAllProviders={showAllProviders}
+              onToggleShowAllProviders={() => setShowAllProviders((v) => !v)}
               onProviderChange={setProvider}
               onModelChange={setModel}
+              onLlmRequiredToggle={() => setLlmRequired((value) => !value)}
               onRuntimeSaved={handleRuntimeSaved}
+              onRefreshConfig={() => void loadRuntimeConfig()}
               onRefreshHealth={() => void loadHealth()}
               setSavingRuntime={setSavingRuntime}
             />
-          ) : null}
-        </div>
+
+            <MinerUSection
+              runtimeConfig={runtimeConfig}
+              onRuntimeSaved={handleRuntimeSaved}
+            />
+
+            {showOllamaSection ? (
+              <OllamaSection
+                provider={provider}
+                model={model}
+                savingRuntime={savingRuntime}
+                onProviderChange={setProvider}
+                onModelChange={setModel}
+                onRuntimeSaved={handleRuntimeSaved}
+                onRefreshHealth={() => void loadHealth()}
+                setSavingRuntime={setSavingRuntime}
+              />
+            ) : null}
+          </div>
+        ) : null}
+
+        {isAdmin ? (
+          <div id="settings-admin" className="scroll-mt-20 space-y-8">
+            <RegistrationAdminSection />
+            <UserManagementSection />
+          </div>
+        ) : null}
 
         <div id="settings-devices" className="scroll-mt-20">
           <DeviceTokensSection authEnabled={health?.auth_enabled} />
