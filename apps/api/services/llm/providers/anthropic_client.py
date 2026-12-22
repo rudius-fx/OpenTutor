@@ -42,7 +42,15 @@ class AnthropicClient(LLMClient):
         )
         self.model = model
 
+    async def aclose(self) -> None:
+        """显式关闭底层 AsyncAnthropic httpx 连接池。"""
+        try:
+            await self.client.close()
+        except Exception:
+            logger.debug("Ignoring AnthropicClient.close() error")
+
     async def stream_chat(self, system_prompt: str, user_message: str, images: list[dict] | None = None) -> AsyncIterator[str]:
+        self._reset_task_usage()
         try:
             user_content = _build_anthropic_user_content(user_message, images)
             async with self.client.messages.stream(
@@ -59,10 +67,10 @@ class AnthropicClient(LLMClient):
                     yield text
                 # Capture usage after stream completes
                 final = await stream.get_final_message()
-                self._last_usage = {
+                self._record_task_usage({
                     "input_tokens": final.usage.input_tokens if final.usage else 0,
                     "output_tokens": final.usage.output_tokens if final.usage else 0,
-                }
+                })
         except (anthropic.APIConnectionError, anthropic.RateLimitError, anthropic.APIError) as e:
             self.mark_unhealthy(e)
             raise
@@ -94,7 +102,7 @@ class AnthropicClient(LLMClient):
                 "input_tokens": response.usage.input_tokens if response.usage else 0,
                 "output_tokens": response.usage.output_tokens if response.usage else 0,
             }
-            self._last_usage = usage
+            self._record_task_usage(usage)
             return response.content[0].text, usage
         except (anthropic.APIConnectionError, anthropic.RateLimitError, anthropic.APIError) as e:
             self.mark_unhealthy(e)
@@ -200,7 +208,7 @@ class AnthropicClient(LLMClient):
                 "input_tokens": response.usage.input_tokens if response.usage else 0,
                 "output_tokens": response.usage.output_tokens if response.usage else 0,
             }
-            self._last_usage = usage
+            self._record_task_usage(usage)
             return text, tool_calls, usage
         except (anthropic.APIConnectionError, anthropic.RateLimitError, anthropic.APIError) as e:
             self.mark_unhealthy(e)
