@@ -268,6 +268,7 @@ async def list_question_bank(
     user_id: uuid.UUID,
     course_id: uuid.UUID,
     problem_set_id: uuid.UUID | None = None,
+    section_id: uuid.UUID | None = None,
     include_hidden: bool = False,
     hidden_only: bool = False,
     content_node_id: uuid.UUID | None = None,
@@ -278,6 +279,8 @@ async def list_question_bank(
     difficulty_layer: int | None = None,
     source_priority: str | None = None,
     source_label: str | None = None,
+    attempt_status: str = "all",
+    exam_eligible_only: bool = False,
     unclassified_only: bool = False,
     missing_solution_only: bool = False,
     include_staging: bool = False,
@@ -289,7 +292,13 @@ async def list_question_bank(
     user: Any | None = None,
 ) -> dict[str, Any]:
     """查询课程独立题库（含挂载题集、课程绑定章节、单题隐藏筛选、D23 零泄露）。"""
-    from models.problem_set import CourseProblemBinding
+    from models.problem_set import (
+        CourseProblemBinding,
+        CourseProblemSet,
+        ProblemSet,
+        ProblemSetSection,
+    )
+    from services.practice.exam_papers import is_exam_paper_eligible_problem
     from services.practice.problem_repo import (
         course_visible_problem_filter,
         effective_content_node_expr,
@@ -298,6 +307,10 @@ async def list_question_bank(
         load_course_problem_bindings,
     )
     from services.problem_sets.access import can_edit_problem_set
+    from services.problem_sets.service import (
+        extract_paper_problem_ids,
+        resolve_section_subtree_ids,
+    )
 
     stmt = left_join_course_binding(select(PracticeProblem), course_id).where(
         course_visible_problem_filter(course_id, include_hidden=(include_hidden or hidden_only)),
@@ -306,6 +319,53 @@ async def list_question_bank(
     )
     if problem_set_id is not None:
         stmt = stmt.where(PracticeProblem.problem_set_id == problem_set_id)
+
+    if section_id is not None:
+        # 严格校验 section_id 归属于已挂载到本课程且对课程所有者可见的未归档题目集（防跨题集探测）
+        sec_stmt = (
+            select(ProblemSetSection)
+            .join(
+                CourseProblemSet,
+                CourseProblemSet.problem_set_id == ProblemSetSection.problem_set_id,
+            )
+            .join(ProblemSet, ProblemSet.id == ProblemSetSection.problem_set_id)
+            .join(Course, Course.id == CourseProblemSet.course_id)
+            .where(
+                CourseProblemSet.course_id == course_id,
+                ProblemSetSection.id == section_id,
+                ProblemSet.is_archived.is_(False),
+                or_(
+                    ProblemSet.owner_id == Course.user_id,
+                    ProblemSet.visibility.in_(("internal_public", "guest_public")),
+                ),
+            )
+        )
+        if problem_set_id is not None:
+            sec_stmt = sec_stmt.where(ProblemSetSection.problem_set_id == problem_set_id)
+        sec_row = (await db.execute(sec_stmt.limit(1))).scalar_one_or_none()
+        if sec_row is None:
+            return {
+                "course_id": str(course_id),
+                "total": 0,
+                "limit": limit,
+                "offset": offset,
+                "items": [],
+            }
+        sec_obj, subtree_ids = await resolve_section_subtree_ids(
+            db, sec_row.problem_set_id, section_id
+        )
+        paper_pids = extract_paper_problem_ids(sec_obj)
+        stmt = stmt.where(PracticeProblem.problem_set_id == sec_row.problem_set_id)
+        if paper_pids:
+            stmt = stmt.where(
+                or_(
+                    PracticeProblem.id.in_(paper_pids),
+                    PracticeProblem.section_id.in_(subtree_ids),
+                )
+            )
+        else:
+            stmt = stmt.where(PracticeProblem.section_id.in_(subtree_ids))
+
     if hidden_only:
         stmt = stmt.where(CourseProblemBinding.is_hidden.is_(True))
 
@@ -377,11 +437,22 @@ async def list_question_bank(
 
     items: list[dict[str, Any]] = []
     for p in problems:
-        total, _correct, _graded = stats_by_pid.get(p.id, (0, 0, 0))
+        total, correct, graded = stats_by_pid.get(p.id, (0, 0, 0))
         meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
         b_status = problem_bank_status(p.source, meta, total_attempts=total)
-        if not include_staging and b_status != "in_bank":
+        if exam_eligible_only:
+            if not is_exam_paper_eligible_problem(p) or b_status != "in_bank":
+                continue
+        elif not include_staging and b_status != "in_bank":
             continue
+
+        if not is_guest and attempt_status and attempt_status != "all":
+            if attempt_status == "unanswered" and total != 0:
+                continue
+            if attempt_status == "attempted" and total == 0:
+                continue
+            if attempt_status == "wrong_ever" and not (graded > 0 and correct < graded):
+                continue
 
         prio = problem_source_priority(p.source, meta)
         if source_priority and source_priority != "all" and prio != source_priority:

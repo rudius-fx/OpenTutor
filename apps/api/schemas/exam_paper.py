@@ -280,3 +280,122 @@ class ExamPaperExportResponse(BaseModel):
     filename: str
     include_answers: bool
     markdown: str
+
+
+class WorkbenchAutofillSectionInput(BaseModel):
+    """组卷工作台单个大题智能补齐输入。"""
+
+    id: str = Field(..., min_length=1, max_length=64)
+    title: str = Field(default="Section", min_length=1, max_length=120)
+    question_type: str = Field(default="mc", min_length=1, max_length=32)
+    points_per_question: float = Field(default=2.0, gt=0.0, le=200.0)
+    target_count: int = Field(..., ge=1, le=200)
+    existing_problem_ids: list[uuid.UUID] = Field(default_factory=list)
+    source_priorities: list[SourcePriority] | None = None
+    source_labels: list[str] | None = None
+    difficulty_layers: list[int] | None = None
+    concept_mode: ConceptMode | None = None
+    concept_ids: list[uuid.UUID] | None = None
+    concept_quotas: list[ConceptQuotaSpec] | None = None
+
+    @field_validator("question_type")
+    @classmethod
+    def validate_qtype(cls, value: str) -> str:
+        cleaned = normalize_question_type(value)
+        if cleaned not in ALLOWED_EXAM_QUESTION_TYPES:
+            raise ValueError(f"Unsupported question_type '{value.strip()}'.")
+        return cleaned
+
+    @field_validator("points_per_question")
+    @classmethod
+    def validate_finite_points(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("points_per_question must be a finite number.")
+        return round(float(value), 2)
+
+    @field_validator("difficulty_layers")
+    @classmethod
+    def validate_diff_layers(cls, value: list[int] | None) -> list[int] | None:
+        if value is None:
+            return None
+        cleaned: list[int] = []
+        for item in value:
+            if item not in (1, 2, 3):
+                raise ValueError("difficulty_layers entries must be 1, 2, or 3.")
+            if item not in cleaned:
+                cleaned.append(item)
+        return cleaned
+
+
+class WorkbenchAutofillRequest(BaseModel):
+    """组卷工作台智能按缺口补题请求（只读零落库）。"""
+
+    template_id: uuid.UUID | None = None
+    problem_set_id: uuid.UUID | None = None
+    content_node_ids: list[uuid.UUID] | None = None
+    unanswered_only: bool = False
+    sections: list[WorkbenchAutofillSectionInput] = Field(..., min_length=1, max_length=20)
+
+
+class WorkbenchAutofillSectionResult(BaseModel):
+    """工作台单个大题补齐结果（D23 零答案解析）。"""
+
+    section_id: str
+    added_problems: list[ExamPaperProblemPreview] = Field(default_factory=list)
+    remaining_gap: int = 0
+
+
+class WorkbenchAutofillResponse(BaseModel):
+    """工作台智能补齐响应。"""
+
+    sections: list[WorkbenchAutofillSectionResult] = Field(default_factory=list)
+    filled_count: int = 0
+    remaining_gap_total: int = 0
+    warnings: list[str] = Field(default_factory=list)
+
+
+class PublishPaperToSetRequest(BaseModel):
+    """将已保存课程试卷发布/另存到真题集（past_papers）请求。"""
+
+    target_problem_set_id: uuid.UUID | None = None
+    new_set_title: str | None = Field(default=None, min_length=1, max_length=200)
+    new_set_description: str | None = Field(default=None, max_length=4000)
+    new_set_visibility: Literal["private", "internal_public", "guest_public"] = "private"
+    mount_to_course: bool = True
+    paper_title: str | None = Field(default=None, min_length=1, max_length=200)
+    year: int | None = Field(default=None, ge=1990, le=2100)
+    duration_minutes: int | None = Field(default=None, ge=5, le=600)
+    source_label: str | None = Field(default=None, max_length=120)
+
+    @model_validator(mode="after")
+    def validate_target_choice(self) -> "PublishPaperToSetRequest":
+        has_existing = self.target_problem_set_id is not None
+        has_new = bool((self.new_set_title or "").strip())
+        if has_existing == has_new:
+            raise ValueError(
+                "Must specify exactly one of target_problem_set_id or new_set_title."
+            )
+        if has_new and self.new_set_title is not None:
+            self.new_set_title = self.new_set_title.strip()
+        return self
+
+
+class PublishDraftPaperToSetRequest(PublishPaperToSetRequest):
+    """将工作台未保存草稿直接发布为真题集套卷请求。"""
+
+    title: str = Field(..., min_length=1, max_length=200)
+    sections: list[ExamPaperSectionInput] = Field(..., min_length=1, max_length=20)
+
+
+class PublishPaperToSetResponse(BaseModel):
+    """发布课程试卷到真题集的响应。"""
+
+    problem_set_id: uuid.UUID
+    problem_set_title: str
+    section_id: uuid.UUID
+    paper_title: str
+    cloned_count: int = 0
+    reused_count: int = 0
+    total_questions: int = 0
+    total_points: float = 0.0
+    mounted_to_course: bool = False

@@ -5,11 +5,16 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { Clock, ExternalLink, FileText, History, LayoutTemplate, Library, Sparkles } from "lucide-react";
 import { WorkspaceHeader } from "@/components/shell/workspace-header";
+import {
+  PaperComposerWorkbench,
+  type WorkbenchChapterOption,
+} from "@/components/exam-workbench";
 import { Button } from "@/components/ui/button";
 import { useAuthRole } from "@/hooks/use-auth-role";
 import { useT, useTF } from "@/lib/i18n-context";
 import {
   getActiveExam,
+  getContentTree,
   getExamReport,
   listCourseConcepts,
   listCourseOverview,
@@ -18,9 +23,11 @@ import {
   listExamPapers,
   listExamTemplates,
   listSourceLabels,
+  type ContentNode,
   type Course,
   type CourseConceptItem,
   type ExamHistoryItem,
+  type ExamPaperDetail,
   type ExamPaperSummary,
   type ExamReport,
   type ExamRoundActive,
@@ -35,6 +42,17 @@ import { TemplateManager } from "./_components/template-manager";
 import { PaperLibrary } from "./_components/paper-library";
 
 type ExamTab = "papers" | "templates" | "free" | "history";
+
+function flattenContentTree(nodes: ContentNode[], depth = 0): WorkbenchChapterOption[] {
+  const out: WorkbenchChapterOption[] = [];
+  for (const node of nodes) {
+    out.push({ id: node.id, title: node.title, depth });
+    if (node.children?.length) {
+      out.push(...flattenContentTree(node.children, depth + 1));
+    }
+  }
+  return out;
+}
 
 export default function CourseExamPage() {
   const params = useParams<{ id: string }>();
@@ -51,9 +69,12 @@ export default function CourseExamPage() {
   const [templates, setTemplates] = useState<ExamTemplate[]>([]);
   const [papers, setPapers] = useState<ExamPaperSummary[]>([]);
   const [mountedSets, setMountedSets] = useState<MountedProblemSetItem[]>([]);
+  const [chapters, setChapters] = useState<WorkbenchChapterOption[]>([]);
   const [concepts, setConcepts] = useState<CourseConceptItem[]>([]);
   const [sourceLabels, setSourceLabels] = useState<SourceLabelItem[]>([]);
   const [selectedReport, setSelectedReport] = useState<ExamReport | null>(null);
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [editingPaper, setEditingPaper] = useState<ExamPaperDetail | null>(null);
   const [resolvedCourseId, setResolvedCourseId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -81,16 +102,18 @@ export default function CourseExamPage() {
   const refreshAll = useCallback(
     async (cid: string) => {
       try {
-        const [courses, act, hist, tpls, pprs, cRes, lRes, mountedRes] = await Promise.all([
-          listCourseOverview(),
-          getActiveExam(cid),
-          listExamHistory(cid, 20),
-          listExamTemplates(cid).catch(() => [] as ExamTemplate[]),
-          listExamPapers(cid).catch(() => [] as ExamPaperSummary[]),
-          listCourseConcepts(cid).catch(() => ({ concepts: [] as CourseConceptItem[] })),
-          listSourceLabels(cid).catch(() => ({ course_id: cid, labels: [] as SourceLabelItem[] })),
-          listCourseProblemSets(cid).catch(() => [] as MountedProblemSetItem[]),
-        ]);
+        const [courses, act, hist, tpls, pprs, cRes, lRes, mountedRes, treeRes] =
+          await Promise.all([
+            listCourseOverview(),
+            getActiveExam(cid),
+            listExamHistory(cid, 20),
+            listExamTemplates(cid).catch(() => [] as ExamTemplate[]),
+            listExamPapers(cid).catch(() => [] as ExamPaperSummary[]),
+            listCourseConcepts(cid).catch(() => ({ concepts: [] as CourseConceptItem[] })),
+            listSourceLabels(cid).catch(() => ({ course_id: cid, labels: [] as SourceLabelItem[] })),
+            listCourseProblemSets(cid).catch(() => [] as MountedProblemSetItem[]),
+            getContentTree(cid).catch(() => [] as ContentNode[]),
+          ]);
         setCourse(courses.find((item) => item.id === cid) ?? null);
         setActiveExam(act);
         setHistory(hist);
@@ -99,6 +122,7 @@ export default function CourseExamPage() {
         setConcepts(cRes.concepts ?? []);
         setSourceLabels(lRes.labels ?? []);
         setMountedSets(mountedRes ?? []);
+        setChapters(flattenContentTree(treeRes ?? []));
         setError(null);
       } catch (err) {
         setError(err instanceof Error ? err.message : t("exam.loadFailed"));
@@ -121,8 +145,9 @@ export default function CourseExamPage() {
       listCourseConcepts(courseId).catch(() => ({ concepts: [] as CourseConceptItem[] })),
       listSourceLabels(courseId).catch(() => ({ course_id: courseId, labels: [] as SourceLabelItem[] })),
       listCourseProblemSets(courseId).catch(() => [] as MountedProblemSetItem[]),
+      getContentTree(courseId).catch(() => [] as ContentNode[]),
     ])
-      .then(([courses, act, hist, tpls, pprs, cRes, lRes, mountedRes]) => {
+      .then(([courses, act, hist, tpls, pprs, cRes, lRes, mountedRes, treeRes]) => {
         if (!active) return;
         setCourse(courses.find((item) => item.id === courseId) ?? null);
         setActiveExam(act);
@@ -132,6 +157,7 @@ export default function CourseExamPage() {
         setConcepts(cRes.concepts ?? []);
         setSourceLabels(lRes.labels ?? []);
         setMountedSets(mountedRes ?? []);
+        setChapters(flattenContentTree(treeRes ?? []));
         setError(null);
         setResolvedCourseId(courseId);
       })
@@ -147,6 +173,40 @@ export default function CourseExamPage() {
 
   if (!roleReady || isGuest) {
     return null;
+  }
+
+  if (composerOpen && canEditCourse && !activeExam && !selectedReport) {
+    return (
+      <div className="flex min-h-screen flex-col bg-background">
+        <WorkspaceHeader
+          courseName={course?.name ?? t("nav.mockExam")}
+          courseId={courseId || undefined}
+        />
+        <PaperComposerWorkbench
+          mode="course"
+          courseId={courseId}
+          initialCoursePaper={editingPaper}
+          mountedSets={mountedSets}
+          chapters={chapters}
+          concepts={concepts}
+          templates={templates}
+          sourceLabels={sourceLabels}
+          onSourceLabelsUpdated={setSourceLabels}
+          onClose={() => {
+            setComposerOpen(false);
+            setEditingPaper(null);
+          }}
+          onSaved={() => {
+            setComposerOpen(false);
+            setEditingPaper(null);
+            void refreshAll(courseId);
+          }}
+          onPublishedToSet={() => {
+            void refreshAll(courseId);
+          }}
+        />
+      </div>
+    );
   }
 
   const handleOpenHistoryReport = async (roundId: string) => {
@@ -244,6 +304,10 @@ export default function CourseExamPage() {
                   onExamStarted={(round) => {
                     setSelectedReport(null);
                     setActiveExam(round);
+                  }}
+                  onOpenComposer={(paper) => {
+                    setEditingPaper(paper ?? null);
+                    setComposerOpen(true);
                   }}
                 />
 

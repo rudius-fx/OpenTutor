@@ -125,6 +125,8 @@ async def _serialize_mounted_set_item(
             .scalars()
             .all()
         )
+        from services.problem_sets.service import count_paper_section_problems
+
         for sec in sec_rows:
             votes = sec_chapter_votes.get(sec.id, {})
             primary_node_id = (
@@ -138,7 +140,9 @@ async def _serialize_mounted_set_item(
                     "title": sec.title,
                     "description": sec.description,
                     "order_index": int(sec.order_index or 0),
-                    "problem_count": sec_problem_counts.get(sec.id, 0),
+                    "problem_count": count_paper_section_problems(
+                        sec, sec_problem_counts.get(sec.id, 0)
+                    ),
                     "paper_config": sec.paper_config,
                     "mapped_content_node_id": str(primary_node_id) if primary_node_id else None,
                 }

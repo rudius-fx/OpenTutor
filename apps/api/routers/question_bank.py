@@ -140,6 +140,7 @@ async def question_bank_summary(
 async def question_bank_list(
     course_id: uuid.UUID,
     problem_set_id: uuid.UUID | None = Query(default=None),
+    section_id: uuid.UUID | None = Query(default=None),
     include_hidden: bool = Query(default=False),
     hidden_only: bool = Query(default=False),
     content_node_id: uuid.UUID | None = Query(default=None),
@@ -152,6 +153,10 @@ async def question_bank_list(
         "all", "past_exam", "predicted", "mock", "exercise", "ai_generated"
     ] = Query(default="all"),
     source_label: str | None = Query(default=None, max_length=80),
+    attempt_status: Literal["all", "unanswered", "wrong_ever", "attempted"] = Query(
+        default="all"
+    ),
+    exam_eligible_only: bool = Query(default=False),
     unclassified_only: bool = Query(default=False),
     missing_solution_only: bool = Query(default=False),
     include_staging: bool = Query(default=False),
@@ -170,6 +175,7 @@ async def question_bank_list(
         user_id=user.id,
         course_id=course_id,
         problem_set_id=problem_set_id,
+        section_id=section_id,
         include_hidden=include_hidden or hidden_only,
         hidden_only=hidden_only,
         content_node_id=content_node_id,
@@ -180,6 +186,8 @@ async def question_bank_list(
         difficulty_layer=difficulty_layer,
         source_priority=source_priority,
         source_label=source_label,
+        attempt_status=attempt_status,
+        exam_eligible_only=exam_eligible_only,
         unclassified_only=unclassified_only,
         missing_solution_only=missing_solution_only,
         include_staging=include_staging,
