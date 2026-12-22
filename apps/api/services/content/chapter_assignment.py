@@ -106,6 +106,22 @@ Rules:
 
 Output ONLY a valid JSON array matching the input items."""
 
+_LLM_OUTLINE_ASSIGN_PROMPT = """You are a curriculum organizer assigning each practice problem or flashcard to the single MOST SPECIFIC course chapter in the provided outline.
+
+Note: The course currently has a chapter outline (titles only, without full note bodies yet).
+Rules:
+1. Choose ONLY from the provided chapter nodes (N1, N2, ...). NEVER invent a ref.
+2. Specificity rule: Prefer the deepest, most specific leaf subsection (higher level / child node) over a broad parent chapter whenever it fits the item's topic.
+3. Topic alignment rule:
+   - Assign "node_ref" when the chapter title/topic scope clearly covers the item's subject matter (confidence >= 0.7).
+   - Only return "node_ref": null when the item clearly does not belong to any chapter in the outline.
+4. For each input item, return an object:
+   - "item_id": exact item_id from input
+   - "node_ref": e.g. "N6" or null
+   - "confidence": float between 0.0 and 1.0
+
+Output ONLY a valid JSON array matching the input items."""
+
 
 @dataclass(frozen=True)
 class AssignableItem:
@@ -416,6 +432,8 @@ async def _match_batches_with_llm(
         if semaphore is not None
         else asyncio.Semaphore(resolve_import_llm_concurrency(max_concurrency))
     )
+    has_note_body = any(bool((node.content or "").strip()) for node in knowledge_nodes)
+    system_prompt = _LLM_ASSIGN_PROMPT if has_note_body else _LLM_OUTLINE_ASSIGN_PROMPT
     batches = [
         items[start : start + _LLM_ASSIGN_BATCH_SIZE]
         for start in range(0, len(items), _LLM_ASSIGN_BATCH_SIZE)
@@ -442,7 +460,7 @@ async def _match_batches_with_llm(
         try:
             async with sem:
                 raw, _ = await asyncio.wait_for(
-                    client.chat(_LLM_ASSIGN_PROMPT, user_msg),
+                    client.chat(system_prompt, user_msg),
                     timeout=_LLM_ASSIGN_TIMEOUT_SECONDS,
                 )
         except Exception as exc:
