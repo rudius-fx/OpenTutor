@@ -2009,6 +2009,7 @@ async def import_practice_problems(
     course_id: uuid.UUID | None = None,
     problem_set_id: uuid.UUID | None = None,
     section_id: uuid.UUID | None = None,
+    ignore_item_section_id: bool = False,
     write_course_id: bool = True,
     bind_chapters_to_course_id: uuid.UUID | None = None,
     items: list[dict[str, Any]] | None = None,
@@ -2701,6 +2702,32 @@ async def import_practice_problems(
     pending_course_bindings: dict[uuid.UUID, uuid.UUID] = {}
     coverage_summary = {"covered": 0, "uncovered": 0}
 
+    # 清洗 JSON 条目透传的 section_id，防止伪造或跨题集外键触发 IntegrityError(500)
+    valid_item_section_ids: set[uuid.UUID] = set()
+    if not ignore_item_section_id and final_accepted:
+        candidate_sec_ids = {
+            it.section_id
+            for it in final_accepted
+            if it.section_id is not None and it.section_id != section_id
+        }
+        if candidate_sec_ids:
+            from models.problem_set import ProblemSetSection
+
+            valid_item_section_ids = set(
+                (
+                    await db.execute(
+                        select(ProblemSetSection.id).where(
+                            ProblemSetSection.problem_set_id == resolved_ps_id,
+                            ProblemSetSection.id.in_(list(candidate_sec_ids)),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        if section_id is not None:
+            valid_item_section_ids.add(section_id)
+
     for offset, item in enumerate(final_accepted, start=1):
         meta: dict[str, Any] = {
             "question_type": item.question_type,
@@ -2724,7 +2751,12 @@ async def import_practice_problems(
         if item.explanation:
             meta["explanation_source"] = "provided" if item.explanation_provided else "ai_cached"
 
-        eff_section_id = item.section_id if item.section_id is not None else section_id
+        if ignore_item_section_id:
+            eff_section_id = section_id
+        elif item.section_id is not None and item.section_id in valid_item_section_ids:
+            eff_section_id = item.section_id
+        else:
+            eff_section_id = section_id
         persisted_course_id = course_id if write_course_id else None
         persisted_node_id = item.content_node_id if write_course_id else None
 
