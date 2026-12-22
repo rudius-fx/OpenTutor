@@ -7,13 +7,18 @@ import {
   generateProblemExplanation as defaultGenerateExplanation,
   type GenerateExplanationResult,
   type ProblemSrsAction,
+  type ProblemSrsActionOptions,
   type ProblemSrsActionResult,
 } from "@/lib/api/practice";
 import { useT } from "@/lib/i18n-context";
 
 export interface UseProblemActionsOptions {
   /** 允许调用方注入已从 barrel 导入的 API 函数，便于各视图单测保持原有 mock 边界。 */
-  applySrsActionFn?: (problemId: string, action: ProblemSrsAction) => Promise<ProblemSrsActionResult>;
+  applySrsActionFn?: (
+    problemId: string,
+    action: ProblemSrsAction,
+    options?: ProblemSrsActionOptions,
+  ) => Promise<ProblemSrsActionResult>;
   generateExplanationFn?: (problemId: string, force?: boolean) => Promise<GenerateExplanationResult>;
 }
 
@@ -33,11 +38,14 @@ export function useProblemActions(options: UseProblemActionsOptions = {}) {
     async (
       problemId: string,
       action: ProblemSrsAction,
+      actionOptions?: ProblemSrsActionOptions,
     ): Promise<ProblemSrsActionResult | null> => {
       if (srsActing) return null;
       setSrsActing(true);
       try {
-        const res = await applyFn(problemId, action);
+        const res = actionOptions
+          ? await applyFn(problemId, action, actionOptions)
+          : await applyFn(problemId, action);
         if (action === "easy") {
           toast.success(
             res.skipped_same_day

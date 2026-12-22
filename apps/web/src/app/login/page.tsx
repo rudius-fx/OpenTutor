@@ -25,11 +25,11 @@ import { useT } from "@/lib/i18n-context";
 type Mode = "checking" | "login" | "bootstrap" | "register" | "disabled";
 
 /** Only same-origin paths: an absolute URL here would be an open redirect. */
-function safeNextPath(): string {
-  if (typeof window === "undefined") return "/";
+function safeNextPath(defaultNext = "/"): string {
+  if (typeof window === "undefined") return defaultNext;
   const requested = new URLSearchParams(window.location.search).get("next");
-  if (!requested || !requested.startsWith("/") || requested.startsWith("//")) return "/";
-  if (requested.startsWith("/login")) return "/";
+  if (!requested || !requested.startsWith("/") || requested.startsWith("//")) return defaultNext;
+  if (requested.startsWith("/login")) return defaultNext;
   return requested;
 }
 
@@ -80,12 +80,12 @@ export default function LoginPage() {
   }, []);
 
   const finish = useCallback(
-    (tokens: AuthTokens) => {
+    (tokens: AuthTokens, defaultNext = "/") => {
       ttlCache.invalidateAll();
       useCourseStore.getState().resetCourses();
       resetAuthRoleCache();
       saveTokens(tokens);
-      const next = safeNextPath();
+      const next = safeNextPath(defaultNext);
       router.replace(next);
     },
     [router],
@@ -159,7 +159,7 @@ export default function LoginPage() {
     setError(null);
     try {
       const tokens = (await postJson("/auth/guest", {})) as AuthTokens;
-      finish(tokens);
+      finish(tokens, "/sets");
     } catch (err) {
       const failure = err as Error;
       setError(failure.message || t("auth.failed"));

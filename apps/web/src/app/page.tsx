@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useLocale } from "@/lib/i18n-context";
 import { RuntimeAlert } from "@/components/shared/runtime-alert";
@@ -35,6 +35,21 @@ export default function DashboardPage() {
   } = useDashboardData();
 
   const [showAnalytics, setShowAnalytics] = useState(false);
+
+  // P9: 访客访问首页直达题库工坊，且提前返回轻量占位避免闪现旧版课程首页
+  useEffect(() => {
+    if (roleReady && isGuest) {
+      router.replace("/sets");
+    }
+  }, [isGuest, roleReady, router]);
+
+  if (roleReady && isGuest) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center text-sm text-muted-foreground">
+        {t("workshop.redirectingGuest")}
+      </div>
+    );
+  }
 
   const navigate = (path: string) => router.push(path);
 

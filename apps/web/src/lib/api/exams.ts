@@ -53,7 +53,9 @@ export interface ExamActiveSection {
 
 export interface ExamRoundActive {
   id: string;
-  course_id: string;
+  course_id: string | null;
+  problem_set_id?: string | null;
+  section_id?: string | null;
   kind: "exam";
   status: "in_progress";
   paper_id?: string | null;
@@ -115,7 +117,9 @@ export interface ExamReportItem {
 
 export interface ExamReport {
   id: string;
-  course_id: string;
+  course_id: string | null;
+  problem_set_id?: string | null;
+  section_id?: string | null;
   kind: "exam";
   status: "completed" | "abandoned";
   paper_title?: string | null;
@@ -142,7 +146,9 @@ export interface ExamReport {
 
 export interface ExamHistoryItem {
   id: string;
-  course_id: string;
+  course_id: string | null;
+  problem_set_id?: string | null;
+  section_id?: string | null;
   status: "completed" | "abandoned";
   paper_title?: string | null;
   total_points?: number | null;
