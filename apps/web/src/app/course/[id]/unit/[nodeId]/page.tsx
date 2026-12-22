@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
+import { useAuthRole } from "@/hooks/use-auth-role";
 import {
   ArrowUp,
   ChevronDown,
@@ -33,11 +34,19 @@ type LayoutMode = "split" | "notes" | "practice";
 
 export default function UnitPage() {
   const params = useParams();
+  const router = useRouter();
   const courseId = params.id as string;
   const nodeId = params.nodeId as string;
+  const { isGuest, roleReady = true } = useAuthRole();
   const t = useT();
   const tf = useTF();
   const triggerRefresh = useWorkspaceStore((s) => s.triggerRefresh);
+
+  useEffect(() => {
+    if (roleReady && isGuest) {
+      router.replace("/sets");
+    }
+  }, [isGuest, roleReady, router]);
 
   const [chatOpen, setChatOpen] = useState(false);
   const [generatingQuiz, setGeneratingQuiz] = useState(false);
@@ -143,6 +152,14 @@ export default function UnitPage() {
       setGeneratingQuiz(false);
     }
   }, [courseId, effectiveDifficulty, nodeId, practiceScope, quizModeHint, t, tf, triggerRefresh]);
+
+  if (!roleReady || isGuest) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center text-sm text-muted-foreground">
+        {t("common.loading")}
+      </div>
+    );
+  }
 
   if (!node) {
     return (

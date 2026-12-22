@@ -21,6 +21,12 @@ export interface QuestionBankItem {
   id: string;
   course_id: string | null;
   problem_set_id?: string | null;
+  problem_set_title?: string | null;
+  section_id?: string | null;
+  section_title?: string | null;
+  is_external?: boolean;
+  can_edit?: boolean;
+  is_hidden?: boolean;
   content_node_id: string | null;
   chapter_title: string | null;
   question_type: string;
@@ -54,15 +60,25 @@ export interface QuestionBankListResponse {
   items: QuestionBankItem[];
 }
 
+export interface QuestionBankSummaryBySet {
+  problem_set_id: string;
+  title: string;
+  count: number;
+  is_default: boolean;
+  is_external: boolean;
+}
+
 export interface QuestionBankSummary {
   course_id: string;
   total_in_bank: number;
   staging_ai_count: number;
+  hidden_count?: number;
   unclassified_count: number;
   missing_solution_count: number;
   by_type: Record<string, number>;
   by_difficulty: Record<string, number>;
   by_priority: Record<string, number>;
+  by_problem_set?: QuestionBankSummaryBySet[];
   difficulty_structure: Record<string, number>;
 }
 
@@ -118,6 +134,9 @@ export async function getQuestionBankSummary(courseId: string): Promise<Question
 export async function listQuestionBank(
   courseId: string,
   params?: {
+    problemSetId?: string;
+    includeHidden?: boolean;
+    hiddenOnly?: boolean;
     contentNodeId?: string;
     includeDescendants?: boolean;
     unassignedChapterOnly?: boolean;
@@ -136,6 +155,9 @@ export async function listQuestionBank(
   },
 ): Promise<QuestionBankListResponse> {
   const search = new URLSearchParams();
+  if (params?.problemSetId) search.set("problem_set_id", params.problemSetId);
+  if (params?.includeHidden) search.set("include_hidden", "true");
+  if (params?.hiddenOnly) search.set("hidden_only", "true");
   if (params?.contentNodeId) search.set("content_node_id", params.contentNodeId);
   if (params?.includeDescendants !== undefined) {
     search.set("include_descendants", String(params.includeDescendants));
@@ -170,6 +192,7 @@ export async function listQuestionBank(
 export interface BatchUpdateBankProblemsPayload {
   problem_ids: string[];
   content_node_id?: string | null;
+  clear_content_node?: boolean;
   source_priority?: SourcePriority;
   source_label?: string | null;
 }
@@ -178,6 +201,7 @@ export interface BatchUpdateBankProblemsResponse {
   updated_count: number;
   updated_ids: string[];
   skipped_count: number;
+  skipped_external_count?: number;
 }
 
 export async function batchUpdateQuestionBankProblems(
@@ -186,6 +210,32 @@ export async function batchUpdateQuestionBankProblems(
 ): Promise<BatchUpdateBankProblemsResponse> {
   return request(`/question-bank/${courseId}/batch-update`, {
     method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function setCourseProblemsVisibility(
+  courseId: string,
+  problemIds: string[],
+  isHidden: boolean,
+): Promise<{ updated_count: number; updated_ids: string[]; skipped_count: number; is_hidden: boolean }> {
+  return request(`/question-bank/${courseId}/visibility`, {
+    method: "POST",
+    body: JSON.stringify({ problem_ids: problemIds, is_hidden: isHidden }),
+  });
+}
+
+export async function updateCourseProblemBinding(
+  courseId: string,
+  problemId: string,
+  payload: {
+    content_node_id?: string | null;
+    clear_content_node?: boolean;
+    is_hidden?: boolean;
+  },
+): Promise<{ course_id: string; problem_id: string; content_node_id: string | null; is_hidden: boolean }> {
+  return request(`/question-bank/${courseId}/problems/${problemId}/binding`, {
+    method: "PATCH",
     body: JSON.stringify(payload),
   });
 }
@@ -237,6 +287,7 @@ export type BankPracticeOrder =
   | "difficulty_desc";
 
 export interface BankPracticeSetRequest {
+  problem_set_id?: string;
   content_node_ids?: string[];
   include_descendants?: boolean;
   concepts?: string[];

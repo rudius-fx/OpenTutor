@@ -19,15 +19,19 @@ import {
   getImportCenterConfig,
   getUnifiedImportJob,
   isSuspiciousChapterExplosion,
+  listProblemSets,
   listUploadedSources,
   resumeUnifiedImportJob,
   startUnifiedImportJob,
   uploadFileChunked,
+  type ProblemSetSummary,
   type SourcePriority,
   type UnifiedImportJobResponse,
   type UnifiedImportSourceRole,
+  type UnifiedImportTargetMode,
   type UploadedSourceInfo,
 } from "@/lib/api";
+import { useAuthRole } from "@/hooks/use-auth-role";
 import { notifyTaskCenterUpdated } from "@/components/shell/task-center-drawer";
 import { useT } from "@/lib/i18n-context";
 import { UnifiedImportReviewPanel } from "./unified-import-review-panel";
@@ -73,7 +77,10 @@ interface SelectedSourceItem {
 
 interface UnifiedImportDialogProps {
   open: boolean;
-  courseId: string;
+  courseId?: string | null;
+  defaultTargetMode?: UnifiedImportTargetMode;
+  targetProblemSetId?: string | null;
+  targetProblemSetTitle?: string | null;
   initialJobId?: string | null;
   aiActionsEnabled?: boolean;
   onOpenChange: (open: boolean) => void;
@@ -82,13 +89,21 @@ interface UnifiedImportDialogProps {
 
 export function UnifiedImportDialog({
   open,
-  courseId,
+  courseId = null,
+  defaultTargetMode,
+  targetProblemSetId = null,
+  targetProblemSetTitle = null,
   initialJobId = null,
   aiActionsEnabled = true,
   onOpenChange,
   onApplied,
 }: UnifiedImportDialogProps) {
   const t = useT();
+  const { isAdmin = false } = useAuthRole();
+
+  const initialTargetMode: UnifiedImportTargetMode =
+    defaultTargetMode ??
+    (targetProblemSetId ? "existing_set" : courseId ? "course_default" : "new_set");
 
   const [existingSources, setExistingSources] = useState<UploadedSourceInfo[]>([]);
   const [selectedItems, setSelectedItems] = useState<SelectedSourceItem[]>([]);
@@ -109,11 +124,23 @@ export function UnifiedImportDialog({
   const [sourcePriority, setSourcePriority] = useState<SourcePriority>("exercise");
   const [sourceLabel, setSourceLabel] = useState("");
 
+  // 入库目标配置（v0.45.0 P5）
+  const [targetMode, setTargetMode] = useState<UnifiedImportTargetMode>(initialTargetMode);
+  const [selectedTargetSetId, setSelectedTargetSetId] = useState<string>(targetProblemSetId ?? "");
+  const [editableSets, setEditableSets] = useState<ProblemSetSummary[]>([]);
+  const [newSetTitle, setNewSetTitle] = useState("");
+  const [newSetOrgMode, setNewSetOrgMode] = useState<"flat" | "workbook" | "past_papers">("flat");
+  const [newSetVisibility, setNewSetVisibility] = useState<"private" | "internal_public" | "guest_public">("private");
+  const [createSectionsFromChapters, setCreateSectionsFromChapters] = useState(false);
+  const [mountToCourse, setMountToCourse] = useState(true);
+
   // 审核应用配置
-  const [applyChapters, setApplyChapters] = useState(true);
+  const [applyChapters, setApplyChapters] = useState(
+    Boolean(courseId) && initialTargetMode === "course_default",
+  );
   const [createNewChapters, setCreateNewChapters] = useState(true);
   const [applyProblems, setApplyProblems] = useState(true);
-  const [applyFlashcards, setApplyFlashcards] = useState(true);
+  const [applyFlashcards, setApplyFlashcards] = useState(Boolean(courseId));
 
   // 任务状态
   const [activeJobId, setActiveJobId] = useState<string | null>(initialJobId);
@@ -129,16 +156,26 @@ export function UnifiedImportDialog({
   const userEditedConcurrencyRef = useRef(false);
   const maxLlmConcurrencyRef = useRef(maxLlmConcurrency);
   const llmConcurrencyRef = useRef(llmConcurrency);
+  const targetModeRef = useRef(targetMode);
   maxLlmConcurrencyRef.current = maxLlmConcurrency;
   llmConcurrencyRef.current = llmConcurrency;
+  targetModeRef.current = targetMode;
 
   useEffect(() => {
     if (!open) {
       setActiveJobId(null);
       setJob(null);
       setError(null);
-      setApplyChapters(true);
+      setTargetMode(initialTargetMode);
+      setSelectedTargetSetId(targetProblemSetId ?? "");
+      setNewSetTitle("");
+      setNewSetOrgMode("flat");
+      setNewSetVisibility("private");
+      setCreateSectionsFromChapters(false);
+      setMountToCourse(true);
+      setApplyChapters(Boolean(courseId) && initialTargetMode === "course_default");
       setCreateNewChapters(true);
+      setApplyFlashcards(Boolean(courseId));
       setPausedConcurrencyDirty(false);
       userEditedConcurrencyRef.current = false;
       return;
@@ -146,7 +183,40 @@ export function UnifiedImportDialog({
     if (initialJobId) {
       setActiveJobId(initialJobId);
     }
-  }, [open, initialJobId]);
+  }, [open, initialJobId, courseId, initialTargetMode, targetProblemSetId]);
+
+  const handleTargetModeChange = useCallback(
+    (nextMode: UnifiedImportTargetMode) => {
+      setTargetMode(nextMode);
+      if (nextMode === "course_default") {
+        setApplyChapters(Boolean(courseId));
+      } else {
+        setApplyChapters(false);
+        if (nextMode === "new_set" && (job?.chapter_plan?.items?.length ?? 0) > 0) {
+          setCreateSectionsFromChapters(true);
+        }
+      }
+    },
+    [courseId, job?.chapter_plan?.items?.length],
+  );
+
+  // 打开弹窗时拉取当前用户可编辑的题目集列表（供「追加到已有题集」下拉框使用）
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    listProblemSets({ scope: "mine", limit: 100 })
+      .then((res) => {
+        if (!cancelled) {
+          setEditableSets((res.items ?? []).filter((s) => s.can_edit));
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   // 弹窗打开时拉取服务端并发配置（非破坏性合并，不覆盖用户修改或本地记忆值）
   useEffect(() => {
@@ -241,9 +311,25 @@ export function UnifiedImportDialog({
         if (stopped) return;
         setJob(snap);
         if (snap.status === "ready_for_review") {
-          setReorderByFile(Boolean(snap.chapter_plan?.reorder_by_file ?? false));
-          setApplyChapters(true);
+          const effectiveCid = snap.course_id ?? courseId;
+          const resolvedMode: UnifiedImportTargetMode =
+            !effectiveCid && targetModeRef.current === "course_default"
+              ? snap.target_problem_set_id
+                ? "existing_set"
+                : "new_set"
+              : targetModeRef.current;
+          if (resolvedMode !== targetModeRef.current) {
+            setTargetMode(resolvedMode);
+          }
+          if (snap.target_problem_set_id && !selectedTargetSetId) {
+            setSelectedTargetSetId(snap.target_problem_set_id);
+          }
+          setReorderByFile(Boolean(effectiveCid && snap.chapter_plan?.reorder_by_file));
+          setApplyChapters(Boolean(effectiveCid) && resolvedMode === "course_default");
           setCreateNewChapters(!isSuspiciousChapterExplosion(snap.chapter_plan));
+          if (resolvedMode !== "course_default" && (snap.chapter_plan?.items?.length ?? 0) > 0) {
+            setCreateSectionsFromChapters(true);
+          }
           return;
         }
         if (snap.status === "paused") {
@@ -292,7 +378,7 @@ export function UnifiedImportDialog({
       setUploadingName(file.name);
       setUploadPercent(0);
       try {
-        const uploaded = await uploadFileChunked(courseId, file, {
+        const uploaded = await uploadFileChunked(courseId ?? null, file, {
           onProgress: (p) => setUploadPercent(p.percent),
         });
         setExistingSources((prev) => [
@@ -327,7 +413,11 @@ export function UnifiedImportDialog({
     setSubmitting(true);
     try {
       const created = await startUnifiedImportJob({
-        course_id: courseId,
+        course_id: courseId ?? null,
+        target_problem_set_id:
+          targetMode === "existing_set"
+            ? selectedTargetSetId || targetProblemSetId || null
+            : targetProblemSetId || null,
         sources: selectedItems.map((it) => {
           const isPdf = it.source.ext === ".pdf";
           const ps = it.pageStart.trim() ? Number.parseInt(it.pageStart.trim(), 10) : null;
@@ -343,8 +433,8 @@ export function UnifiedImportDialog({
         extract_outline: extractOutline,
         extract_problems: extractProblems,
         extract_answers: extractAnswers,
-        extract_flashcards: extractFlashcards,
-        reorder_by_file: reorderByFile,
+        extract_flashcards: Boolean(courseId) && extractFlashcards,
+        reorder_by_file: Boolean(courseId) && reorderByFile,
         use_llm_parser: aiActionsEnabled && useLlmParser,
         llm_concurrency:
           aiActionsEnabled && useLlmParser
@@ -381,17 +471,33 @@ export function UnifiedImportDialog({
 
   const handleApply = async () => {
     if (!job || job.status !== "ready_for_review" || applying) return;
+    if (targetMode === "existing_set" && !(selectedTargetSetId || targetProblemSetId)) {
+      setError(t("importCenter.targetSelectRequired"));
+      return;
+    }
     setError(null);
     setApplying(true);
     try {
+      const effectiveCourseId = job.course_id ?? courseId;
       const done = await applyUnifiedImportJob(job.job_id, {
-        apply_chapters: applyChapters,
+        apply_chapters: Boolean(effectiveCourseId) && applyChapters,
         create_new_chapters: createNewChapters,
-        reorder_by_file: reorderByFile,
+        reorder_by_file: Boolean(effectiveCourseId) && reorderByFile,
         apply_problems: applyProblems,
-        apply_flashcards: applyFlashcards,
+        apply_flashcards: Boolean(effectiveCourseId) && applyFlashcards,
         source_priority: sourcePriority,
         source_label: sourceLabel.trim() || null,
+        target_mode: targetMode,
+        target_problem_set_id:
+          targetMode === "existing_set"
+            ? selectedTargetSetId || targetProblemSetId || null
+            : null,
+        new_set_title: targetMode === "new_set" ? newSetTitle.trim() || null : null,
+        new_set_organization_mode: newSetOrgMode,
+        new_set_visibility: newSetVisibility,
+        create_sections_from_chapters:
+          targetMode !== "course_default" ? createSectionsFromChapters : false,
+        mount_to_course: Boolean(effectiveCourseId) && mountToCourse,
       });
       setJob(done);
       notifyTaskCenterUpdated();
@@ -446,7 +552,8 @@ export function UnifiedImportDialog({
     setActiveJobId(null);
     setJob(null);
     setError(null);
-    setApplyChapters(true);
+    setTargetMode(initialTargetMode);
+    setApplyChapters(Boolean(courseId) && initialTargetMode === "course_default");
     setCreateNewChapters(true);
   };
 
@@ -678,14 +785,16 @@ export function UnifiedImportDialog({
                     />
                     {t("importCenter.optAnswers")}
                   </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={extractFlashcards}
-                      onChange={(e) => setExtractFlashcards(e.target.checked)}
-                    />
-                    {t("importCenter.optFlashcards")}
-                  </label>
+                  {courseId ? (
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={extractFlashcards}
+                        onChange={(e) => setExtractFlashcards(e.target.checked)}
+                      />
+                      {t("importCenter.optFlashcards")}
+                    </label>
+                  ) : null}
                   {aiActionsEnabled ? (
                     <label className="inline-flex items-center gap-1.5 cursor-pointer">
                       <input
@@ -926,6 +1035,7 @@ export function UnifiedImportDialog({
           ) : isReview ? (
             <UnifiedImportReviewPanel
               job={job}
+              hasCourseContext={Boolean(job.course_id ?? courseId)}
               applyChapters={applyChapters}
               onApplyChaptersChange={setApplyChapters}
               createNewChapters={createNewChapters}
@@ -936,6 +1046,23 @@ export function UnifiedImportDialog({
               onApplyProblemsChange={setApplyProblems}
               applyFlashcards={applyFlashcards}
               onApplyFlashcardsChange={setApplyFlashcards}
+              targetMode={targetMode}
+              onTargetModeChange={handleTargetModeChange}
+              selectedTargetSetId={selectedTargetSetId}
+              onSelectedTargetSetIdChange={setSelectedTargetSetId}
+              targetProblemSetTitle={targetProblemSetTitle}
+              editableSets={editableSets}
+              newSetTitle={newSetTitle}
+              onNewSetTitleChange={setNewSetTitle}
+              newSetOrgMode={newSetOrgMode}
+              onNewSetOrgModeChange={setNewSetOrgMode}
+              newSetVisibility={newSetVisibility}
+              onNewSetVisibilityChange={setNewSetVisibility}
+              createSectionsFromChapters={createSectionsFromChapters}
+              onCreateSectionsFromChaptersChange={setCreateSectionsFromChapters}
+              mountToCourse={mountToCourse}
+              onMountToCourseChange={setMountToCourse}
+              isAdmin={isAdmin}
               disabled={applying}
             />
           ) : (

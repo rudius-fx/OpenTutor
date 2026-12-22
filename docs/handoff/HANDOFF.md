@@ -5,7 +5,7 @@
 > **不在本文的东西**：部署发版 → `docs/ops/DEPLOY.md`；三层信息架构 → `docs/design/INFORMATION-ARCHITECTURE.md`；规则 vs LLM 边界 → `docs/design/rule-vs-llm-boundary.md`；
 > 概念驱动调度 → `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；多用户三期演进决策 → `docs/decisions/DECISIONS-2026-12-22.md`；题目集工坊与课程解耦决策 → `docs/decisions/DECISIONS-2026-12-22-PROBLEM-SETS.md`；历史快照与逐提交证据 → `docs/plans/HANDOFF-archive-2026-12.md`；
 > 所有文档的时效台账 → `docs/README.md`。
-> **最后核对 2026-12-22**：`v0.10.0`–`v0.27.0`（M1a–M1d、三层 IA/LOOM 转正、独立题库与模拟考、P2–P8 核心路线图）全部上线；`v0.31.0`–`v0.41.0` 落地了统一多文件导入中心、访客本地存储、题库页完整批量管理与多用户三期决策沉淀；`v0.42.0` 落地多用户核心底座与公开课独立云端学习（`sqlite_20261222_01`）；`v0.43.0`–`v0.43.1` 落地个人加密 BYOK（LLM/MinerU）、管理员按用户共享 AI 授权开关与 `contextvars` 全链路分人用量治理（`sqlite_20261222_02`）；**`v0.44.0` 已落地独立题目集数据底座（`sqlite_20261222_03`）、存量无损回填、P6 今日队列严隔离与独立「题库工坊 `/sets` & `/sets/[id]`」刷题广场（访客直达工坊）**。
+> **最后核对 2026-12-22**：`v0.10.0`–`v0.27.0`（M1a–M1d、三层 IA/LOOM 转正、独立题库与模拟考、P2–P8 核心路线图）全部上线；`v0.31.0`–`v0.41.0` 落地了统一多文件导入中心、访客本地存储、题库页完整批量管理与多用户三期决策沉淀；`v0.42.0` 落地多用户核心底座与公开课独立云端学习（`sqlite_20261222_01`）；`v0.43.0`–`v0.43.1` 落地个人加密 BYOK（LLM/MinerU）、管理员按用户共享 AI 授权开关与 `contextvars` 全链路分人用量治理（`sqlite_20261222_02`）；`v0.44.0` 落地独立题目集数据底座（`sqlite_20261222_03`）、存量无损回填、P6 今日队列严隔离与独立「题库工坊 `/sets` & `/sets/[id]`」刷题广场；**`v0.45.0` 已落地课程挂载/Fork/章节映射与单题隐藏、统一导入中心支持独立题目集（`course_id=None`）与课内建集挂载、公共课程彻底退役（`sqlite_20261222_04`）与 P9 首页双模式自适应**。
 
 ## 0. 一句话现状
 
@@ -14,8 +14,8 @@
 ```
 能跑通：上传/导入 → 出题 → 答题 → FSRS 排期 → 统计 → 今日队列（首页第一屏）
 已修好：题目级 FSRS（problem_srs），4 道题 = 4 条独立记忆状态
-已接通：GET /api/today 读双轨（problem_srs + user_flashcard_srs，含自有课挂载轨 + 主动开启的独立题集轨）+ 概念驱动调度 M1a–M1d（全局开关维持 False）+ 三层 IA/LOOM 合并 + 独立题库（/course/[id]/bank）完整批量管理与多维组合练习 + 模拟考试与试卷库（/course/[id]/exam）+ 统一多文件导入中心 + 访客本地存储隔离 + 统一题型与结构化 Rubric 判分 + 本地代码练习插件 + 多用户三角色治理/公开课零污染独立云端进度与个人章节笔记（v0.42.0）+ 个人加密 BYOK（LLM/MinerU）、单用户共享 AI 授权与 contextvars 全链路分人用量看板（v0.43.0）+ 独立题目集数据底座与「题库工坊 /sets & /sets/[id]」三模式（flat/workbook/past_papers）独立刷题/套卷模考/错题复盘（v0.44.0）
-剩余：题目集工坊后两期（`v0.45.0` 课程挂载/Fork/章节映射与公共课退场 → `v0.46.0` 双栏可视化组卷工作台，详见 `decisions/DECISIONS-2026-12-22-PROBLEM-SETS.md`）与少量运维部署债（见 `ops/DEPLOY.md` §0.1）
+已接通：GET /api/today 读双轨（problem_srs + user_flashcard_srs，含自有课挂载轨 + 主动开启的独立题集轨）+ 概念驱动调度 M1a–M1d（全局开关维持 False）+ 三层 IA/LOOM 合并 + 独立题库（/course/[id]/bank）完整批量管理与多维组合练习 + 模拟考试与试卷库（/course/[id]/exam）+ 统一多文件导入中心（支持课程默认题集/独立新建题集/追加已有题集）+ 访客本地存储隔离 + 统一题型与结构化 Rubric 判分 + 本地代码练习插件 + 多用户三角色治理（v0.42.0）+ 个人加密 BYOK（LLM/MinerU）、单用户共享 AI 授权与 contextvars 全链路分人用量看板（v0.43.0）+ 独立题目集数据底座与「题库工坊 /sets & /sets/[id]」三模式独立刷题/套卷模考/错题复盘（v0.44.0）+ 课程动态挂载/Fork/章节映射/课程级单题隐藏、公共课程彻底退役（纯私有课程）与 P9 首页双模式自适应（v0.45.0）
+剩余：题目集工坊第三期（`v0.46.0` 双栏可视化组卷工作台 + 真题集整卷导入整合，详见 `decisions/DECISIONS-2026-12-22-PROBLEM-SETS.md`）与少量运维部署债（见 `ops/DEPLOY.md` §0.1）
 ```
 
 ## 1. 仓库关系（先搞清楚，否则一定推错地方）

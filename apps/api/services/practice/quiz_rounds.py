@@ -159,13 +159,19 @@ async def start_quiz_round(
             "An active quiz round already exists for this course; resume or abandon it first."
         )
 
+    from services.practice.problem_repo import (
+        course_visible_problem_filter,
+        effective_content_node_expr,
+        left_join_course_binding,
+    )
+
     selected_problems: list[PracticeProblem] = []
     if problem_ids:
         dedup_ids = list(dict.fromkeys(problem_ids))[: max(1, limit)]
         rows = (
             await db.execute(
                 select(PracticeProblem).where(
-                    PracticeProblem.course_id == course_id,
+                    course_visible_problem_filter(course_id),
                     PracticeProblem.id.in_(dedup_ids),
                     PracticeProblem.is_archived.is_(False),
                 )
@@ -179,8 +185,8 @@ async def start_quiz_round(
         }
         selected_problems = [by_id[pid] for pid in dedup_ids if pid in by_id]
     else:
-        stmt = select(PracticeProblem).where(
-            PracticeProblem.course_id == course_id,
+        stmt = left_join_course_binding(select(PracticeProblem), course_id).where(
+            course_visible_problem_filter(course_id),
             PracticeProblem.is_archived.is_(False),
         )
         if content_node_id is not None:
@@ -188,7 +194,7 @@ async def start_quiz_round(
                 db, course_id, content_node_id, include_descendants=True
             )
             if allowed_ids is not None:
-                stmt = stmt.where(PracticeProblem.content_node_id.in_(allowed_ids))
+                stmt = stmt.where(effective_content_node_expr(course_id).in_(list(allowed_ids)))
         stmt = stmt.order_by(PracticeProblem.order_index.asc(), PracticeProblem.created_at.asc())
         candidates = (await db.execute(stmt)).scalars().all()
         selected_problems = [

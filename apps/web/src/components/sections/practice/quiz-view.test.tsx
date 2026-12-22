@@ -116,7 +116,10 @@ describe("QuizView", () => {
     expect(submitAnswer).not.toHaveBeenCalled();
     await user.click(submit);
     await screen.findByText(/Blue is correct/);
-    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith("text-1", "Blue", expect.any(Number));
+    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith("text-1", "Blue", expect.any(Number), undefined, {
+      context: "course",
+      courseId: "test",
+    });
     expect(input).toBeDisabled();
     expect(input).toHaveValue("Blue");
     expect(screen.queryByRole("button", { name: "quiz.text.submit" })).not.toBeInTheDocument();
@@ -213,7 +216,10 @@ describe("QuizView", () => {
     await user.type(await screen.findByRole("textbox", { name: "quiz.coding.ariaLabel" }), "print(42)");
     expect(submitAnswer).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "quiz.coding.submit" }));
-    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith("text-1", "print(42)", expect.any(Number));
+    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith("text-1", "print(42)", expect.any(Number), undefined, {
+      context: "course",
+      courseId: "test",
+    });
   });
 
   it("preserves immediate true/false choice submission", async () => {
@@ -221,7 +227,10 @@ describe("QuizView", () => {
     const user = userEvent.setup();
     render(<QuizView courseId="test" />);
     await user.click(await screen.findByRole("radio", { name: /True/ }));
-    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith("text-1", "true", expect.any(Number));
+    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith("text-1", "true", expect.any(Number), undefined, {
+      context: "course",
+      courseId: "test",
+    });
   });
 
   const multiProblem: QuizProblem = {
@@ -250,7 +259,10 @@ describe("QuizView", () => {
     await user.click(red);
     expect(submitAnswer).not.toHaveBeenCalled();
     await user.click(submit);
-    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith("multi-1", "a,b", expect.any(Number));
+    expect(submitAnswer).toHaveBeenCalledExactlyOnceWith("multi-1", "a,b", expect.any(Number), undefined, {
+      context: "course",
+      courseId: "test",
+    });
     expect(red).toBeDisabled();
     expect(screen.getByRole("button", { name: "quiz.next" })).toBeDisabled();
     await user.dblClick(screen.getByRole("button", { name: "quiz.text.submitting..." }));
@@ -277,7 +289,10 @@ describe("QuizView", () => {
     expect(screen.getByRole("checkbox", { name: /Red/ })).toBeChecked();
     await user.click(screen.getByRole("button", { name: "quiz.text.submit" }));
     await screen.findByText(/Blue is correct/);
-    expect(submitAnswer).toHaveBeenNthCalledWith(2, "multi-1", "a,b", expect.any(Number));
+    expect(submitAnswer).toHaveBeenNthCalledWith(2, "multi-1", "a,b", expect.any(Number), undefined, {
+      context: "course",
+      courseId: "test",
+    });
   });
 
   it("restores a saved multi-select answer from active server round", async () => {
@@ -363,7 +378,10 @@ describe("QuizView", () => {
     fireEvent.click(optionB);
 
     await waitFor(() => {
-      expect(submitAnswer).toHaveBeenCalledWith("p1", "b", expect.any(Number));
+      expect(submitAnswer).toHaveBeenCalledWith("p1", "b", expect.any(Number), undefined, {
+        context: "course",
+        courseId: "test",
+      });
     });
   });
 
@@ -499,7 +517,10 @@ describe("QuizView", () => {
     expect(radios[1]).toHaveTextContent("quiz.falseOption");
 
     await user.click(radios[0]);
-    expect(submitAnswer).toHaveBeenCalledWith("tf-null-1", "True", expect.any(Number));
+    expect(submitAnswer).toHaveBeenCalledWith("tf-null-1", "True", expect.any(Number), undefined, {
+      context: "course",
+      courseId: "test",
+    });
     await waitFor(() => {
       expect(radios[0]).toHaveClass("border-green-500");
     });
@@ -677,6 +698,8 @@ describe("QuizView", () => {
         expect.any(Number),
         undefined,
         {
+          context: "course",
+          courseId: "test",
           executionEvidence: {
             source: "web_paste",
             runner: "manual",

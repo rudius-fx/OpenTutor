@@ -424,3 +424,23 @@ export async function abandonProblemSetExam(
     method: "POST",
   });
 }
+
+export async function forkProblemSet(
+  setId: string,
+  payload?: { title?: string; mount_course_id?: string | null; replace_mount?: boolean },
+): Promise<{
+  problem_set_id: string;
+  title: string;
+  organization_mode: string;
+  visibility: string;
+  source_problem_set_id: string;
+  copied_sections: number;
+  copied_problems: number;
+  migrated_bindings: number;
+  replaced_old_mount: boolean;
+}> {
+  return request(`/problem-sets/${setId}/fork`, {
+    method: "POST",
+    body: JSON.stringify(payload ?? {}),
+  });
+}

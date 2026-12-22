@@ -227,6 +227,7 @@ async def classify_problem_evidence_mode(
     *,
     user_id: uuid.UUID,
     problem: PracticeProblem,
+    course_id: uuid.UUID | None = None,
     now: datetime | None = None,
 ) -> EvidenceMode:
     """写前只读判定本次作答的证据模式（fresh / repeat / degraded）。
@@ -234,6 +235,8 @@ async def classify_problem_evidence_mode(
     必须在 ``db.add(PracticeResult)``、``db.add(WrongAnswer)`` 和 ``update_quiz_result`` 之前调用，
     以避免刚写入的冷却时间或新错题污染本次判定。
     """
+    from services.practice.problem_repo import course_visible_problem_filter
+
     now_dt = as_utc(now) if now is not None else datetime.now(timezone.utc)
     srs = (
         await db.execute(
@@ -256,10 +259,14 @@ async def classify_problem_evidence_mode(
     if not primary_canon:
         return "repeat"
 
+    target_course_id = course_id or problem.course_id
+    if target_course_id is None:
+        return "repeat"
+
     course_problems = (
         await db.execute(
             select(PracticeProblem).where(
-                PracticeProblem.course_id == problem.course_id,
+                course_visible_problem_filter(target_course_id),
                 PracticeProblem.is_archived.is_(False),
             )
         )
@@ -556,9 +563,13 @@ async def record_problem_concept_evidence(
     is_correct: bool,
     evidence_mode: EvidenceMode = "fresh",
     rating_override: int | None = None,
+    course_id: uuid.UUID | None = None,
     now: datetime | None = None,
 ) -> list[ConceptMastery]:
     """统一题目作答概念证据入口：一题多概念时仅主概念（index 0）推进排期，其余只更新 mastery。"""
+    target_course_id = course_id or problem.course_id
+    if target_course_id is None:
+        return []
     kp_list = extract_problem_concept_names(problem.knowledge_points)
     if not kp_list:
         return []
@@ -569,7 +580,7 @@ async def record_problem_concept_evidence(
             db,
             user_id,
             kp,
-            problem.course_id,
+            target_course_id,
             correct=is_correct,
             question_type=problem.question_type,
             advance_schedule=(idx == 0),

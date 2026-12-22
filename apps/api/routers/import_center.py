@@ -37,7 +37,8 @@ class UnifiedImportSourceSpec(BaseModel):
 
 
 class CreateUnifiedImportJobRequest(BaseModel):
-    course_id: uuid.UUID
+    course_id: uuid.UUID | None = None
+    target_problem_set_id: uuid.UUID | None = None
     sources: list[UnifiedImportSourceSpec] = Field(..., min_length=1, max_length=10)
     extract_outline: bool = True
     extract_problems: bool = True
@@ -62,6 +63,15 @@ class ApplyUnifiedImportJobRequest(BaseModel):
     auto_complete_solutions: bool | None = None
     source_priority: SourcePriority | None = None
     source_label: str | None = Field(default=None, max_length=80)
+    target_mode: Literal["course_default", "new_set", "existing_set"] = "course_default"
+    target_problem_set_id: uuid.UUID | None = None
+    target_section_id: uuid.UUID | None = None
+    new_set_title: str | None = Field(default=None, max_length=200)
+    new_set_description: str | None = Field(default=None, max_length=2000)
+    new_set_organization_mode: Literal["flat", "workbook", "past_papers"] = "flat"
+    new_set_visibility: Literal["private", "internal_public", "guest_public"] = "private"
+    create_sections_from_chapters: bool = False
+    mount_to_course: bool = True
 
 
 class ResumeUnifiedImportJobRequest(BaseModel):
@@ -88,7 +98,9 @@ async def start_unified_import(
     return await create_unified_import_job(
         db,
         user_id=user.id,
+        user=user,
         course_id=body.course_id,
+        target_problem_set_id=body.target_problem_set_id,
         sources=[s.model_dump() for s in body.sources],
         options={
             "extract_outline": body.extract_outline,
@@ -126,6 +138,7 @@ async def apply_unified_import(
     return await apply_unified_import_job(
         db,
         user_id=user.id,
+        user=user,
         job_id=job_id,
         apply_chapters=req.apply_chapters,
         create_new_chapters=req.create_new_chapters,
@@ -136,6 +149,15 @@ async def apply_unified_import(
         auto_complete_solutions=req.auto_complete_solutions,
         source_priority=req.source_priority,
         source_label=req.source_label,
+        target_mode=req.target_mode,
+        target_problem_set_id=req.target_problem_set_id,
+        target_section_id=req.target_section_id,
+        new_set_title=req.new_set_title,
+        new_set_description=req.new_set_description,
+        new_set_organization_mode=req.new_set_organization_mode,
+        new_set_visibility=req.new_set_visibility,
+        create_sections_from_chapters=req.create_sections_from_chapters,
+        mount_to_course=req.mount_to_course,
     )
 
 

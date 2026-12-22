@@ -140,10 +140,14 @@ export function BankPracticeRunner({
         const elapsed = Date.now() - startTimeRef.current;
         const effectiveEvidence = isGuest ? undefined : executionEvidence;
         const submitOpts =
-          effectiveEvidence || problemSetId
+          effectiveEvidence || problemSetId || courseId
             ? {
                 ...(effectiveEvidence ? { executionEvidence: effectiveEvidence } : {}),
-                ...(problemSetId ? { context: "problem_set" as const, problemSetId } : {}),
+                ...(problemSetId
+                  ? { context: "problem_set" as const, problemSetId }
+                  : courseId
+                    ? { context: "course" as const, courseId }
+                    : {}),
               }
             : undefined;
         const res = submitOpts

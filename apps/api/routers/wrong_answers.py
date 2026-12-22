@@ -63,19 +63,27 @@ async def list_wrong_answers(
         if not allowed_node_ids:
             return []
 
-    query = (
-        select(WrongAnswer, PracticeProblem)
-        .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
-        .where(
-            WrongAnswer.course_id == course_id,
-            WrongAnswer.user_id == user.id,
-            PracticeProblem.is_archived.is_(False),
-        )
-        .order_by(WrongAnswer.created_at.desc())
+    from services.practice.problem_repo import (
+        course_visible_problem_filter,
+        effective_content_node_expr,
+        effective_problem_content_node_id,
+        left_join_course_binding,
+        load_course_problem_bindings,
     )
 
+    query = left_join_course_binding(
+        select(WrongAnswer, PracticeProblem).join(
+            PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id
+        ),
+        course_id,
+    ).where(
+        WrongAnswer.user_id == user.id,
+        course_visible_problem_filter(course_id, include_hidden=True),
+        PracticeProblem.is_archived.is_(False),
+    ).order_by(WrongAnswer.created_at.desc())
+
     if allowed_node_ids is not None:
-        query = query.where(PracticeProblem.content_node_id.in_(allowed_node_ids))
+        query = query.where(effective_content_node_expr(course_id).in_(list(allowed_node_ids)))
     if mastered is not None:
         query = query.where(WrongAnswer.mastered == mastered)
     if error_category:
@@ -84,12 +92,15 @@ async def list_wrong_answers(
     query = query.limit(limit).offset(offset)
     result = await db.execute(query)
     rows = result.all()
+    bindings = await load_course_problem_bindings(db, course_id, [prob.id for _, prob in rows])
 
     return [
         WrongAnswerResponse(
             id=wa.id,
             problem_id=wa.problem_id,
-            content_node_id=prob.content_node_id,
+            content_node_id=effective_problem_content_node_id(
+                course_id, prob, bindings.get(prob.id)
+            ),
             question=prob.question,
             question_type=prob.question_type,
             options=prob.options,
@@ -185,16 +196,18 @@ async def retry_wrong_answer(
         )
 
     # Best-effort 回写题目级 problem_srs（独立题集错题 wa.course_id is None 绝不触碰课程级 LearningProgress）
-    resolved_set_id = wa.problem_set_id or problem.problem_set_id
+    resolved_set_id = problem.problem_set_id or wa.problem_set_id
     try:
+        from services.practice.problem_repo import resolve_effective_content_node_id
         from services.progress.tracker import apply_problem_fsrs_review, update_quiz_result
 
         if wa.course_id is not None:
+            effective_node_id = await resolve_effective_content_node_id(db, wa.course_id, problem)
             await update_quiz_result(
                 db,
                 user.id,
                 wa.course_id,
-                problem.content_node_id,
+                effective_node_id,
                 is_correct=is_correct,
                 problem_id=problem.id,
                 problem_set_id=resolved_set_id,
@@ -224,6 +237,7 @@ async def retry_wrong_answer(
                 problem=problem,
                 is_correct=is_correct,
                 evidence_mode="repeat",
+                course_id=wa.course_id,
                 now=now,
             )
         except (SQLAlchemyError, ValueError, KeyError, TypeError):
@@ -481,39 +495,59 @@ async def wrong_answer_stats(
                 "by_diagnosis": {},
             }
 
+    from services.practice.problem_repo import (
+        course_visible_problem_filter,
+        effective_content_node_expr,
+        left_join_course_binding,
+    )
+
     base_filters = [
-        WrongAnswer.course_id == course_id,
         WrongAnswer.user_id == user.id,
+        course_visible_problem_filter(course_id, include_hidden=True),
         PracticeProblem.is_archived.is_(False),
     ]
     if allowed_node_ids is not None:
-        base_filters.append(PracticeProblem.content_node_id.in_(allowed_node_ids))
+        base_filters.append(effective_content_node_expr(course_id).in_(list(allowed_node_ids)))
 
     total_result = await db.execute(
-        select(func.count(WrongAnswer.id))
-        .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
-        .where(*base_filters)
+        left_join_course_binding(
+            select(func.count(WrongAnswer.id)).join(
+                PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id
+            ),
+            course_id,
+        ).where(*base_filters)
     )
     total = total_result.scalar() or 0
 
     mastered_result = await db.execute(
-        select(func.count(WrongAnswer.id))
-        .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
-        .where(*base_filters, WrongAnswer.mastered == True)
+        left_join_course_binding(
+            select(func.count(WrongAnswer.id)).join(
+                PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id
+            ),
+            course_id,
+        ).where(*base_filters, WrongAnswer.mastered == True)
     )
     mastered = mastered_result.scalar() or 0
 
     category_result = await db.execute(
-        select(WrongAnswer.error_category, func.count(WrongAnswer.id))
-        .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
+        left_join_course_binding(
+            select(WrongAnswer.error_category, func.count(WrongAnswer.id)).join(
+                PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id
+            ),
+            course_id,
+        )
         .where(*base_filters)
         .group_by(WrongAnswer.error_category)
     )
     by_category = {cat or "uncategorized": count for cat, count in category_result.all()}
 
     diagnosis_result = await db.execute(
-        select(WrongAnswer.diagnosis, func.count(WrongAnswer.id))
-        .join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id)
+        left_join_course_binding(
+            select(WrongAnswer.diagnosis, func.count(WrongAnswer.id)).join(
+                PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id
+            ),
+            course_id,
+        )
         .where(*base_filters, WrongAnswer.diagnosis.isnot(None))
         .group_by(WrongAnswer.diagnosis)
     )

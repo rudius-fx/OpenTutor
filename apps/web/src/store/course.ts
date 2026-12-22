@@ -7,7 +7,6 @@ import { create } from "zustand";
 import {
   Course,
   CourseMetadata,
-  CourseVisibility,
   ContentNode,
   IngestionJobSummary,
   listCourseOverview,
@@ -60,7 +59,6 @@ interface CourseState {
     name: string,
     description?: string,
     metadata?: CourseMetadata,
-    visibility?: CourseVisibility,
   ) => Promise<Course>;
   fetchContentTree: (courseId: string) => Promise<string | null>;
   fetchIngestionJobs: (courseId: string) => Promise<void>;
@@ -145,8 +143,8 @@ export const useCourseStore = create<CourseState>((set) => ({
     });
   },
 
-  addCourse: async (name, description, metadata, visibility) => {
-    const course = await createCourse(name, description, metadata, visibility);
+  addCourse: async (name, description, metadata) => {
+    const course = await createCourse(name, description, metadata);
     ttlCache.invalidate(COURSES_CACHE_KEY);
     set((s) => ({ courses: [course, ...s.courses], error: null }));
     return course;

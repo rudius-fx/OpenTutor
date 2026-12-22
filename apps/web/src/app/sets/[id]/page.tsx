@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   BookOpen,
@@ -9,9 +9,11 @@ import {
   CheckCircle2,
   Clock,
   FileText,
+  GitFork,
   Globe,
   History,
   Layers,
+  Library,
   Lock,
   Pencil,
   Play,
@@ -20,6 +22,7 @@ import {
   Settings2,
   Sparkles,
   Trash2,
+  Upload,
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -31,6 +34,7 @@ import {
   deleteProblemSet,
   deleteProblemSetProblem,
   deleteProblemSetSection,
+  forkProblemSet,
   getActiveProblemSetExam,
   getHealthStatus,
   getProblemDetail,
@@ -41,6 +45,7 @@ import {
   listProblemSetProblems,
   listProblemSetWrongAnswers,
   markWrongAnswerMastered,
+  mountProblemSetToCourse,
   overrideProblemSetExamScores,
   startProblemSetPaperExam,
   submitProblemSetExam,
@@ -71,8 +76,21 @@ import {
 } from "@/lib/guest-local-store";
 import { DashboardSidebar } from "@/app/_components/dashboard-sidebar";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { TodayQueueSection } from "@/components/sections/today-queue-section";
+import {
+  OPEN_IMPORT_JOB_EVENT,
+  type OpenImportJobEventDetail,
+} from "@/components/shell/task-center-drawer";
+import { UnifiedImportDialog } from "@/components/import-center/unified-import-dialog";
 import { BankPracticeRunner } from "@/app/course/[id]/bank/_components/bank-practice-runner";
 import { ExamSession } from "@/app/course/[id]/exam/_components/exam-session";
 import { ExamReportView } from "@/app/course/[id]/exam/_components/exam-report";
@@ -81,10 +99,47 @@ import { ProblemEditorModal } from "./components/problem-editor-modal";
 
 type DetailTab = "practice" | "chapters" | "papers" | "problems" | "wrong" | "history";
 
+const VALID_DETAIL_TABS: readonly DetailTab[] = [
+  "practice",
+  "chapters",
+  "papers",
+  "problems",
+  "wrong",
+  "history",
+];
+
+function SetDetailSearchParamsSync({
+  onSync,
+}: {
+  onSync: (params: { tab: DetailTab | null; paperId: string | null; importJobId: string | null }) => void;
+}) {
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get("tab");
+  const paperParam = searchParams.get("paper");
+  const jobParam = searchParams.get("importJob");
+
+  useEffect(() => {
+    const validTab =
+      tabParam && (VALID_DETAIL_TABS as readonly string[]).includes(tabParam)
+        ? (tabParam as DetailTab)
+        : null;
+    if (validTab || paperParam || jobParam) {
+      onSync({
+        tab: validTab,
+        paperId: paperParam || null,
+        importJobId: jobParam || null,
+      });
+    }
+  }, [tabParam, paperParam, jobParam, onSync]);
+
+  return null;
+}
+
 export default function ProblemSetDetailPage() {
   const params = useParams<{ id: string }>();
   const setId = typeof params?.id === "string" ? params.id : "";
   const router = useRouter();
+  const pathname = usePathname();
   const t = useT();
   const tf = useTF();
   const { isAdmin, isGuest, roleReady, exitGuestMode } = useAuthRole();
@@ -97,7 +152,16 @@ export default function ProblemSetDetailPage() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<DetailTab>("practice");
   const [tabInitialized, setTabInitialized] = useState(false);
+  const [highlightedPaperId, setHighlightedPaperId] = useState<string | null>(null);
   const [showTodayAnchor, setShowTodayAnchor] = useState(false);
+
+  // 批量导入、Fork 与挂载到课程
+  const [importOpen, setImportOpen] = useState(false);
+  const [importJobId, setImportJobId] = useState<string | null>(null);
+  const [forking, setForking] = useState(false);
+  const [mountModalOpen, setMountModalOpen] = useState(false);
+  const [mountCourseId, setMountCourseId] = useState("");
+  const [mountingToCourse, setMountingToCourse] = useState(false);
 
   // 刷题筛选与进行中练习
   const [practiceStatus, setPracticeStatus] = useState<"all" | "unanswered" | "wrong" | "answered">("all");
@@ -144,6 +208,65 @@ export default function ProblemSetDetailPage() {
   const [togglingToday, setTogglingToday] = useState(false);
 
   const guestScopeKey = `set:${setId}`;
+
+  const handleSearchParamsSync = useCallback(
+    ({
+      tab,
+      paperId,
+      importJobId: detectedJobId,
+    }: {
+      tab: DetailTab | null;
+      paperId: string | null;
+      importJobId: string | null;
+    }) => {
+      if (tab) {
+        setActiveTab(tab);
+        setTabInitialized(true);
+      }
+      if (paperId) {
+        setHighlightedPaperId(paperId);
+        if (!tab) {
+          setActiveTab("papers");
+          setTabInitialized(true);
+        }
+      }
+      if (detectedJobId && !isGuest) {
+        setImportJobId(detectedJobId);
+        setImportOpen(true);
+      }
+    },
+    [isGuest],
+  );
+
+  const clearImportJobQueryParam = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    if (!sp.has("importJob")) return;
+    sp.delete("importJob");
+    const qs = sp.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }, [pathname, router]);
+
+  useEffect(() => {
+    if (isGuest || !setId) return;
+    const onOpenImportJob = (e: Event) => {
+      const evDetail = (e as CustomEvent<OpenImportJobEventDetail>).detail;
+      if (evDetail?.jobId && evDetail.problemSetId === setId) {
+        setImportJobId(evDetail.jobId);
+        setImportOpen(true);
+      }
+    };
+    window.addEventListener(OPEN_IMPORT_JOB_EVENT, onOpenImportJob);
+    return () => window.removeEventListener(OPEN_IMPORT_JOB_EVENT, onOpenImportJob);
+  }, [isGuest, setId]);
+
+  useEffect(() => {
+    if (!highlightedPaperId || activeTab !== "papers") return;
+    const el = document.getElementById(`paper-card-${highlightedPaperId}`);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [highlightedPaperId, activeTab, detail]);
 
   useEffect(() => {
     void getHealthStatus().then(setHealth).catch(() => {});
@@ -275,6 +398,41 @@ export default function ProblemSetDetailPage() {
       toast.error(err instanceof Error ? err.message : t("workshop.todayToggleFailed"));
     } finally {
       setTogglingToday(false);
+    }
+  };
+
+  const handleForkSet = async () => {
+    if (!detail || isGuest || forking) return;
+    setForking(true);
+    try {
+      const res = await forkProblemSet(detail.id);
+      toast.success(t("workshop.forkedToast"));
+      router.push(`/sets/${res.problem_set_id}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("workshop.actionFailed"));
+    } finally {
+      setForking(false);
+    }
+  };
+
+  const handleOpenMountModal = () => {
+    if (!mountCourseId && courses.length > 0) {
+      setMountCourseId(courses[0].id);
+    }
+    setMountModalOpen(true);
+  };
+
+  const handleMountToCourse = async () => {
+    if (!detail || !mountCourseId || mountingToCourse) return;
+    setMountingToCourse(true);
+    try {
+      await mountProblemSetToCourse(mountCourseId, detail.id);
+      toast.success(t("workshop.mountedToCourseToast"));
+      setMountModalOpen(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("workshop.actionFailed"));
+    } finally {
+      setMountingToCourse(false);
     }
   };
 
@@ -642,25 +800,66 @@ export default function ProblemSetDetailPage() {
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       {!isGuest && (
-                        <button
-                          type="button"
-                          disabled={togglingToday}
-                          onClick={() => void handleToggleToday()}
-                          title={t("workshop.todayToggleHint")}
-                          data-testid="toggle-today-queue-btn"
-                          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
-                            detail.include_in_today_queue
-                              ? "border-brand bg-brand/10 text-brand"
-                              : "border-border bg-background text-muted-foreground hover:text-foreground"
-                          }`}
-                        >
-                          <CalendarCheck2 className="size-3.5" />
-                          {t("workshop.todayToggleLabel")}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={togglingToday}
+                            onClick={() => void handleToggleToday()}
+                            title={t("workshop.todayToggleHint")}
+                            data-testid="toggle-today-queue-btn"
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                              detail.include_in_today_queue
+                                ? "border-brand bg-brand/10 text-brand"
+                                : "border-border bg-background text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            <CalendarCheck2 className="size-3.5" />
+                            {t("workshop.todayToggleLabel")}
+                          </button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={forking}
+                            data-testid="set-detail-fork-btn"
+                            onClick={() => void handleForkSet()}
+                            className="rounded-full gap-1"
+                          >
+                            <GitFork className="size-3.5" />
+                            {t("workshop.forkBtn")}
+                          </Button>
+                          {courses.length > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              data-testid="set-detail-mount-btn"
+                              onClick={handleOpenMountModal}
+                              className="rounded-full gap-1"
+                            >
+                              <Library className="size-3.5" />
+                              {t("workshop.mountToCourseBtn")}
+                            </Button>
+                          )}
+                        </>
                       )}
 
                       {detail.can_edit && (
                         <>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="set-detail-import-btn"
+                            onClick={() => {
+                              setImportJobId(null);
+                              setImportOpen(true);
+                            }}
+                            className="rounded-full gap-1 border-brand/40 text-brand hover:bg-brand/10"
+                          >
+                            <Upload className="size-3.5" />
+                            {t("workshop.batchImportBtn")}
+                          </Button>
                           <Button
                             type="button"
                             size="sm"
@@ -952,10 +1151,16 @@ export default function ProblemSetDetailPage() {
                       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                         {papers.map((sec) => {
                           const cfg = sec.paper_config ?? {};
+                          const isHighlighted = highlightedPaperId === sec.id;
                           return (
                             <div
                               key={sec.id}
-                              className="flex flex-col justify-between gap-3 rounded-2xl border border-border/60 bg-card p-4"
+                              id={`paper-card-${sec.id}`}
+                              className={`flex flex-col justify-between gap-3 rounded-2xl border bg-card p-4 transition-all ${
+                                isHighlighted
+                                  ? "border-brand ring-2 ring-brand/30"
+                                  : "border-border/60"
+                              }`}
                             >
                               <div className="space-y-1">
                                 <div className="flex items-center justify-between gap-2">
@@ -1294,6 +1499,74 @@ export default function ProblemSetDetailPage() {
           onSubmit={(payload) => handleSaveEditProblem(payload as ProblemSetProblemUpdatePayload)}
         />
       )}
+
+      <Suspense fallback={null}>
+        <SetDetailSearchParamsSync onSync={handleSearchParamsSync} />
+      </Suspense>
+
+      {detail && detail.can_edit && (
+        <UnifiedImportDialog
+          open={importOpen}
+          courseId={null}
+          defaultTargetMode="existing_set"
+          targetProblemSetId={detail.id}
+          targetProblemSetTitle={detail.title}
+          initialJobId={importJobId}
+          aiActionsEnabled={health ? health.llm_available : true}
+          onOpenChange={(next) => {
+            setImportOpen(next);
+            if (!next) {
+              setImportJobId(null);
+              clearImportJobQueryParam();
+            }
+          }}
+          onApplied={async () => {
+            await Promise.all([loadDetail(), loadProblems()]);
+          }}
+        />
+      )}
+
+      <Dialog open={mountModalOpen} onOpenChange={setMountModalOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t("workshop.mountModalTitle")}</DialogTitle>
+            <DialogDescription>{t("workshop.mountModalDesc")}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <label className="text-xs font-medium text-foreground block">
+              {t("workshop.mountSelectCourseLabel")}
+            </label>
+            <select
+              value={mountCourseId}
+              onChange={(e) => setMountCourseId(e.target.value)}
+              className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs text-foreground"
+            >
+              {courses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setMountModalOpen(false)}
+              disabled={mountingToCourse}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void handleMountToCourse()}
+              disabled={!mountCourseId || mountingToCourse}
+            >
+              {t("workshop.mountConfirmBtn")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

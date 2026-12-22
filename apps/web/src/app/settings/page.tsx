@@ -117,7 +117,7 @@ export default function SettingsPage() {
           <div className="flex items-center justify-center gap-3">
             <button
               type="button"
-              onClick={() => router.push("/")}
+              onClick={() => router.push("/sets")}
               className="rounded-full bg-brand px-4 py-2 text-sm font-medium text-brand-foreground"
             >
               {t("settings.back")}

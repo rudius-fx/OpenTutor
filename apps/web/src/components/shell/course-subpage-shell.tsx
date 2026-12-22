@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useAuthRole } from "@/hooks/use-auth-role";
 import { useT } from "@/lib/i18n-context";
 import { useCourseStore } from "@/store/course";
@@ -59,8 +59,9 @@ export function CourseSubpageShell({
   children,
 }: CourseSubpageShellProps) {
   const params = useParams();
+  const router = useRouter();
   const courseId = params.id as string;
-  const { isAdmin = false, isGuest, aiAvailable } = useAuthRole();
+  const { isAdmin = false, isGuest, roleReady = true, aiAvailable } = useAuthRole();
   const [chatOpen, setChatOpen] = useState(false);
   const [fallbackDoneId, setFallbackDoneId] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthStatus | null>(
@@ -72,8 +73,15 @@ export function CourseSubpageShell({
     useCourseStore();
 
   useEffect(() => {
+    if (roleReady && isGuest) {
+      router.replace("/sets");
+    }
+  }, [isGuest, roleReady, router]);
+
+  useEffect(() => {
+    if (!roleReady || isGuest) return;
     if (courses.length === 0) void fetchCourses();
-  }, [courses.length, fetchCourses]);
+  }, [courses.length, fetchCourses, isGuest, roleReady]);
 
   useEffect(() => {
     const matched = courses.find((c) => c.id === courseId);
@@ -87,6 +95,7 @@ export function CourseSubpageShell({
     null;
 
   useEffect(() => {
+    if (!roleReady || isGuest) return;
     if (course || loading || !courseId || fallbackFetchedRef.current === courseId) return;
     fallbackFetchedRef.current = courseId;
     let cancelled = false;
@@ -134,6 +143,14 @@ export function CourseSubpageShell({
   const aiActionsEnabled = !isGuest && (aiAvailable ?? healthReady);
 
   const isNotFound = course === null && !loading && fallbackDoneId === courseId;
+
+  if (!roleReady || isGuest) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center text-sm text-muted-foreground">
+        {fallbackTitle}
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-background flex flex-col">

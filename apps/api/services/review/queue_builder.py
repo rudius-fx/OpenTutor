@@ -118,6 +118,8 @@ def _resolve_problem_concept_bucket(
     problem: PracticeProblem,
     course_id_str: str,
     meta: dict[str, Any],
+    *,
+    effective_content_node_id: uuid.UUID | None = None,
 ) -> tuple[tuple[str, str], str | None]:
     """为单道题目生成同课程内安全规范化的概念桶键与可读标签。"""
     kp_list = _clean_concept_list(problem.knowledge_points)
@@ -131,8 +133,9 @@ def _resolve_problem_concept_bucket(
         if cc and cc.lower() not in _PLACEHOLDER_CONCEPTS:
             return (course_id_str, f"cc:{cc.lower()}"), cc
 
-    if problem.content_node_id is not None:
-        return (course_id_str, f"node:{problem.content_node_id}"), None
+    node_id = effective_content_node_id if effective_content_node_id is not None else problem.content_node_id
+    if node_id is not None:
+        return (course_id_str, f"node:{node_id}"), None
 
     return (course_id_str, f"id:{problem.id}"), None
 
@@ -153,6 +156,7 @@ def _serialize_problem(
     is_suspended: bool,
     concept_label: str | None,
     problem_set: Any | None = None,
+    effective_content_node_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
     next_review = as_utc(srs.next_review_at) if srs.next_review_at else None
     overdue, overdue_days = _lateness(next_review, now)
@@ -161,6 +165,7 @@ def _serialize_problem(
     # D11: "no evidence" is null, never 0.
     accuracy = (srs.total_correct / reviews) if reviews else None
     is_standalone_set = course is None and problem_set is not None
+    eff_node = effective_content_node_id if course is not None else None
 
     return {
         "kind": "problem",
@@ -173,7 +178,7 @@ def _serialize_problem(
             else (str(problem.problem_set_id) if problem.problem_set_id else None)
         ),
         "course_name": course.name if course is not None else (problem_set.title if problem_set is not None else ""),
-        "content_node_id": str(problem.content_node_id) if problem.content_node_id else None,
+        "content_node_id": str(eff_node) if eff_node is not None else None,
         "question_type": problem.question_type,
         "question": problem.question,
         "options": problem.options,
@@ -451,56 +456,11 @@ async def build_today_queue(
         effective_mode: Literal["concept", "problem", "mixed"] = "problem"
         fc_srs_map: dict[Any, Any] = {}
     else:
-        all_course_stmt = select(Course)
+        # v0.45.0 公共课程已退役，课程轨严格仅查当前用户自有课程
+        all_course_stmt = select(Course).where(Course.user_id == user_id)
         if course_id is not None:
             all_course_stmt = all_course_stmt.where(Course.id == course_id)
-        all_candidate_courses = list((await db.execute(all_course_stmt)).scalars().all())
-        readable_courses = [
-            c
-            for c in all_candidate_courses
-            if c.user_id == user_id or get_course_visibility(c) in ("internal_public", "guest_public")
-        ]
-
-        if course_id is not None:
-            active_courses = readable_courses
-        else:
-            own_ids = {c.id for c in readable_courses if c.user_id == user_id}
-            public_ids = [c.id for c in readable_courses if c.user_id != user_id]
-            engaged_public_ids: set[uuid.UUID] = set()
-            if public_ids:
-                # P6 隔离铁律：移除 PracticeResult JOIN PracticeProblem.course_id 分支，
-                # 避免用户在工坊刷原公开课升格的题集时误把他人公开课拉入今日队列
-                p_srs_cids = (
-                    await db.execute(
-                        select(ProblemSRS.course_id).where(
-                            ProblemSRS.user_id == user_id,
-                            ProblemSRS.course_id.in_(public_ids),
-                        )
-                    )
-                ).scalars().all()
-                fc_srs_cids = (
-                    await db.execute(
-                        select(UserFlashcardSRS.course_id).where(
-                            UserFlashcardSRS.user_id == user_id,
-                            UserFlashcardSRS.course_id.in_(public_ids),
-                        )
-                    )
-                ).scalars().all()
-                cm_cids = (
-                    await db.execute(
-                        select(KnowledgeNode.course_id)
-                        .join(ConceptMastery, ConceptMastery.knowledge_node_id == KnowledgeNode.id)
-                        .where(
-                            ConceptMastery.user_id == user_id,
-                            KnowledgeNode.course_id.in_(public_ids),
-                        )
-                    )
-                ).scalars().all()
-                engaged_public_ids = {cid for cid in (*p_srs_cids, *fc_srs_cids, *cm_cids) if cid is not None}
-            active_courses = [
-                c for c in readable_courses if c.id in own_ids or c.id in engaged_public_ids
-            ]
-
+        active_courses = list((await db.execute(all_course_stmt)).scalars().all())
         active_course_ids = [c.id for c in active_courses]
         course_by_id = {c.id: c for c in active_courses}
 
@@ -521,81 +481,48 @@ async def build_today_queue(
         else:
             effective_mode = "problem"
 
-        # --- Step 1: 只读查询 + 前置过滤（轨道 A1 自有课挂载+直连兜底 / 轨道 A2 历史公开课直连 / 轨道 B 独立开启题集） ---
+        # --- Step 1: 只读查询 + 前置过滤（轨道 A 自有课挂载+无题集直连兜底 / 轨道 B 独立开启题集） ---
         if problem_course_ids:
-            own_problem_cids = [cid for cid in problem_course_ids if course_by_id[cid].user_id == user_id]
-            public_problem_cids = [cid for cid in problem_course_ids if course_by_id[cid].user_id != user_id]
+            own_problem_cids = list(problem_course_ids)
+            mount_rows = (
+                await db.execute(
+                    select(CourseProblemSet.course_id, CourseProblemSet.problem_set_id)
+                    .join(ProblemSet, CourseProblemSet.problem_set_id == ProblemSet.id)
+                    .where(
+                        CourseProblemSet.course_id.in_(own_problem_cids),
+                        ProblemSet.is_archived.is_(False),
+                        or_(
+                            ProblemSet.owner_id == user_id,
+                            ProblemSet.visibility.in_(("internal_public", "guest_public")),
+                        ),
+                    )
+                    .order_by(CourseProblemSet.sort_order.asc(), CourseProblemSet.created_at.asc())
+                )
+            ).all()
+            courses_by_set: dict[uuid.UUID, list[uuid.UUID]] = {}
+            for m_cid, m_psid in mount_rows:
+                covered_mounted_set_ids.add(m_psid)
+                courses_by_set.setdefault(m_psid, []).append(m_cid)
 
-            # 轨道 A1：用户自有课程 — 挂载可读未归档题集（实时可见性复检 + 排除单题隐藏）∪ 历史直连兜底
-            if own_problem_cids:
-                mount_rows = (
+            hidden_pairs: set[tuple[uuid.UUID, uuid.UUID]] = set()
+            if covered_mounted_set_ids:
+                h_rows = (
                     await db.execute(
-                        select(CourseProblemSet.course_id, CourseProblemSet.problem_set_id)
-                        .join(ProblemSet, CourseProblemSet.problem_set_id == ProblemSet.id)
-                        .where(
-                            CourseProblemSet.course_id.in_(own_problem_cids),
-                            ProblemSet.is_archived.is_(False),
-                            or_(
-                                ProblemSet.owner_id == user_id,
-                                ProblemSet.visibility.in_(("internal_public", "guest_public")),
-                            ),
+                        select(CourseProblemBinding.course_id, CourseProblemBinding.problem_id).where(
+                            CourseProblemBinding.course_id.in_(own_problem_cids),
+                            CourseProblemBinding.is_hidden.is_(True),
                         )
-                        .order_by(CourseProblemSet.sort_order.asc(), CourseProblemSet.created_at.asc())
                     )
                 ).all()
-                courses_by_set: dict[uuid.UUID, list[uuid.UUID]] = {}
-                for m_cid, m_psid in mount_rows:
-                    covered_mounted_set_ids.add(m_psid)
-                    courses_by_set.setdefault(m_psid, []).append(m_cid)
+                hidden_pairs = {(cid, pid) for cid, pid in h_rows}
 
-                hidden_pairs: set[tuple[uuid.UUID, uuid.UUID]] = set()
-                if covered_mounted_set_ids:
-                    h_rows = (
-                        await db.execute(
-                            select(CourseProblemBinding.course_id, CourseProblemBinding.problem_id).where(
-                                CourseProblemBinding.course_id.in_(own_problem_cids),
-                                CourseProblemBinding.is_hidden.is_(True),
-                            )
-                        )
-                    ).all()
-                    hidden_pairs = {(cid, pid) for cid, pid in h_rows}
-
-                    mounted_srs_rows = (
-                        await db.execute(
-                            select(ProblemSRS, PracticeProblem)
-                            .join(PracticeProblem, ProblemSRS.problem_id == PracticeProblem.id)
-                            .where(
-                                ProblemSRS.user_id == user_id,
-                                PracticeProblem.problem_set_id.in_(list(covered_mounted_set_ids)),
-                                ProblemSRS.next_review_at.isnot(None),
-                                ProblemSRS.next_review_at <= horizon,
-                                PracticeProblem.is_archived.is_(False),
-                            )
-                            .order_by(ProblemSRS.next_review_at.asc(), ProblemSRS.fsrs_stability.asc())
-                        )
-                    ).all()
-                    for srs, prob in mounted_srs_rows:
-                        if prob.id in emitted_problem_ids or prob.problem_set_id is None:
-                            continue
-                        chosen_cid: uuid.UUID | None = None
-                        for cand_cid in courses_by_set.get(prob.problem_set_id, []):
-                            if (cand_cid, prob.id) not in hidden_pairs:
-                                chosen_cid = cand_cid
-                                break
-                        if chosen_cid is not None:
-                            emitted_problem_ids.add(prob.id)
-                            problem_rows.append((srs, prob, course_by_id[chosen_cid]))
-
-                # 直连兜底：兼容未建 CourseProblemSet 的历史/单测数据（如 tests/test_today_queue.py）
-                direct_own_rows = (
+                mounted_srs_rows = (
                     await db.execute(
-                        select(ProblemSRS, PracticeProblem, Course)
+                        select(ProblemSRS, PracticeProblem)
                         .join(PracticeProblem, ProblemSRS.problem_id == PracticeProblem.id)
-                        .join(Course, ProblemSRS.course_id == Course.id)
                         .where(
                             ProblemSRS.user_id == user_id,
-                            ProblemSRS.course_id.in_(own_problem_cids),
-                            PracticeProblem.course_id == ProblemSRS.course_id,
+                            PracticeProblem.problem_set_id.in_(list(covered_mounted_set_ids)),
                             ProblemSRS.next_review_at.isnot(None),
                             ProblemSRS.next_review_at <= horizon,
                             PracticeProblem.is_archived.is_(False),
@@ -603,37 +530,43 @@ async def build_today_queue(
                         .order_by(ProblemSRS.next_review_at.asc(), ProblemSRS.fsrs_stability.asc())
                     )
                 ).all()
-                for srs, prob, c_obj in direct_own_rows:
-                    if prob.id in emitted_problem_ids:
+                for srs, prob in mounted_srs_rows:
+                    if prob.id in emitted_problem_ids or prob.problem_set_id is None:
                         continue
-                    if (c_obj.id, prob.id) in hidden_pairs:
-                        continue
-                    emitted_problem_ids.add(prob.id)
-                    problem_rows.append((srs, prob, c_obj))
+                    chosen_cid: uuid.UUID | None = None
+                    for cand_cid in courses_by_set.get(prob.problem_set_id, []):
+                        if (cand_cid, prob.id) not in hidden_pairs:
+                            chosen_cid = cand_cid
+                            break
+                    if chosen_cid is not None:
+                        emitted_problem_ids.add(prob.id)
+                        problem_rows.append((srs, prob, course_by_id[chosen_cid]))
 
-            # 轨道 A2：历史他人公开课 — 严禁按 CourseProblemSet 扩展，仅查显式绑定该课的 ProblemSRS
-            if public_problem_cids:
-                pub_rows = (
-                    await db.execute(
-                        select(ProblemSRS, PracticeProblem, Course)
-                        .join(PracticeProblem, ProblemSRS.problem_id == PracticeProblem.id)
-                        .join(Course, ProblemSRS.course_id == Course.id)
-                        .where(
-                            ProblemSRS.user_id == user_id,
-                            ProblemSRS.course_id.in_(public_problem_cids),
-                            PracticeProblem.course_id == ProblemSRS.course_id,
-                            ProblemSRS.next_review_at.isnot(None),
-                            ProblemSRS.next_review_at <= horizon,
-                            PracticeProblem.is_archived.is_(False),
-                        )
-                        .order_by(ProblemSRS.next_review_at.asc(), ProblemSRS.fsrs_stability.asc())
+            # 直连兜底：仅兼容无 problem_set_id 的历史/单测数据，防止已归档/卸载题集通过残留 course_id 漏入
+            direct_own_rows = (
+                await db.execute(
+                    select(ProblemSRS, PracticeProblem, Course)
+                    .join(PracticeProblem, ProblemSRS.problem_id == PracticeProblem.id)
+                    .join(Course, ProblemSRS.course_id == Course.id)
+                    .where(
+                        ProblemSRS.user_id == user_id,
+                        ProblemSRS.course_id.in_(own_problem_cids),
+                        PracticeProblem.course_id == ProblemSRS.course_id,
+                        PracticeProblem.problem_set_id.is_(None),
+                        ProblemSRS.next_review_at.isnot(None),
+                        ProblemSRS.next_review_at <= horizon,
+                        PracticeProblem.is_archived.is_(False),
                     )
-                ).all()
-                for srs, prob, c_obj in pub_rows:
-                    if prob.id in emitted_problem_ids:
-                        continue
-                    emitted_problem_ids.add(prob.id)
-                    problem_rows.append((srs, prob, c_obj))
+                    .order_by(ProblemSRS.next_review_at.asc(), ProblemSRS.fsrs_stability.asc())
+                )
+            ).all()
+            for srs, prob, c_obj in direct_own_rows:
+                if prob.id in emitted_problem_ids:
+                    continue
+                if (c_obj.id, prob.id) in hidden_pairs:
+                    continue
+                emitted_problem_ids.add(prob.id)
+                problem_rows.append((srs, prob, c_obj))
 
         # 轨道 B：未挂载到自有课、但用户主动开启「加入今日复习」的独立题集（仅全局首页模式）
         if course_id is None:
@@ -745,6 +678,23 @@ async def build_today_queue(
                 )
             )
 
+    # 批量加载课程轨题目的 CourseProblemBinding，确保序列化与概念分桶使用课程有效章节
+    from services.practice.problem_repo import effective_problem_content_node_id
+
+    course_binding_by_pair: dict[tuple[uuid.UUID, uuid.UUID], CourseProblemBinding] = {}
+    if problem_rows:
+        pr_cids = list({c.id for _, _, c in problem_rows})
+        pr_pids = list({p.id for _, p, _ in problem_rows})
+        b_rows = (
+            await db.execute(
+                select(CourseProblemBinding).where(
+                    CourseProblemBinding.course_id.in_(pr_cids),
+                    CourseProblemBinding.problem_id.in_(pr_pids),
+                )
+            )
+        ).scalars().all()
+        course_binding_by_pair = {(b.course_id, b.problem_id): b for b in b_rows}
+
     for srs, problem, course in problem_rows:
         meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
         if not is_daily_eligible_priority(problem.source, meta):
@@ -763,7 +713,12 @@ async def build_today_queue(
         # 仅在过滤通过后再注册冲刺状态，避免已暂停/超纲题目误点亮冲刺横幅
         info = sprint_of(course)
         cid_str = str(course.id)
-        concept_key, concept_label = _resolve_problem_concept_bucket(problem, cid_str, meta)
+        eff_nid = effective_problem_content_node_id(
+            course.id, problem, course_binding_by_pair.get((course.id, problem.id))
+        )
+        concept_key, concept_label = _resolve_problem_concept_bucket(
+            problem, cid_str, meta, effective_content_node_id=eff_nid
+        )
         item = _serialize_problem(
             srs,
             problem,
@@ -771,6 +726,7 @@ async def build_today_queue(
             now,
             is_suspended=is_suspended,
             concept_label=concept_label,
+            effective_content_node_id=eff_nid,
         )
         item["sprint"] = info.active
         item["days_to_exam"] = info.days_left

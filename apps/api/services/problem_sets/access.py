@@ -176,20 +176,14 @@ async def ensure_course_default_problem_set(
     if existing_ps is not None:
         return existing_ps
 
-    # 继承课程可见性（与历史迁移口径一致）
-    raw_vis = getattr(course, "visibility", None)
-    vis = normalize_problem_set_visibility(raw_vis)
-    meta = getattr(course, "metadata_", None)
-    if vis == "private" and isinstance(meta, dict) and meta.get("guest_accessible") is True:
-        vis = "guest_public"
-
+    # v0.45.0 起新建课程始终私有，默认题集亦为私有（随时可在工坊发布共享）
     ps = ProblemSet(
         owner_id=course.user_id,
         title=(course.name or "Untitled Problem Set")[:200],
         description=course.description,
         organization_mode="flat",
-        visibility=vis,
-        is_featured=(vis == "guest_public"),
+        visibility="private",
+        is_featured=False,
         is_course_default=True,
         metadata_={"default_for_course_id": str(course.id)},
     )

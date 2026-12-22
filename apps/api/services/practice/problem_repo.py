@@ -9,7 +9,10 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import and_, exists, or_, select
+from datetime import datetime, timezone
+from sqlalchemy import and_, case, exists, func, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from libs.exceptions import NotFoundError, ValidationError
@@ -37,25 +40,236 @@ from services.practice.source_policy import (
 )
 
 
-def course_visible_problem_filter(course_id: uuid.UUID):
-    """统一课程可见题目过滤条件：经由 course_problem_sets 挂载解析（兼容直连 course_id）并排除课程单题隐藏。"""
-    mounted_subq = select(CourseProblemSet.problem_set_id).where(
-        CourseProblemSet.course_id == course_id
+def course_visible_problem_filter(course_id: uuid.UUID, *, include_hidden: bool = False):
+    """统一课程可见题目过滤条件：实时复检挂载题集未归档与可读性，兼容无题集历史直连题，并默认排除本课单题隐藏。"""
+    readable_mounted_set_ids = (
+        select(CourseProblemSet.problem_set_id)
+        .join(ProblemSet, ProblemSet.id == CourseProblemSet.problem_set_id)
+        .join(Course, Course.id == CourseProblemSet.course_id)
+        .where(
+            CourseProblemSet.course_id == course_id,
+            ProblemSet.is_archived.is_(False),
+            or_(
+                ProblemSet.owner_id == Course.user_id,
+                ProblemSet.visibility.in_(("internal_public", "guest_public")),
+            ),
+        )
+        .correlate(None)
     )
+    in_course_scope = or_(
+        PracticeProblem.problem_set_id.in_(readable_mounted_set_ids),
+        and_(PracticeProblem.course_id == course_id, PracticeProblem.problem_set_id.is_(None)),
+    )
+    if include_hidden:
+        return in_course_scope
     hidden_exists = exists(
-        select(1).where(
+        select(1)
+        .where(
             CourseProblemBinding.course_id == course_id,
             CourseProblemBinding.problem_id == PracticeProblem.id,
             CourseProblemBinding.is_hidden.is_(True),
         )
+        .correlate(PracticeProblem)
     )
-    return and_(
-        or_(
-            PracticeProblem.problem_set_id.in_(mounted_subq),
-            PracticeProblem.course_id == course_id,
+    return and_(in_course_scope, ~hidden_exists)
+
+
+def left_join_course_binding(stmt, course_id: uuid.UUID):
+    """为基于 PracticeProblem 的查询左连接本课 CourseProblemBinding。"""
+    return stmt.outerjoin(
+        CourseProblemBinding,
+        and_(
+            CourseProblemBinding.course_id == course_id,
+            CourseProblemBinding.problem_id == PracticeProblem.id,
         ),
-        ~hidden_exists,
     )
+
+
+def effective_content_node_expr(course_id: uuid.UUID):
+    """课程维度有效章节节点 SQL 表达式（外部挂载题仅认本课绑定，绝不泄露他课节点）。"""
+    return func.coalesce(
+        CourseProblemBinding.content_node_id,
+        case(
+            (PracticeProblem.course_id == course_id, PracticeProblem.content_node_id),
+            else_=None,
+        ),
+    )
+
+
+async def load_course_problem_bindings(
+    db: AsyncSession,
+    course_id: uuid.UUID,
+    problem_ids: Sequence[uuid.UUID],
+) -> dict[uuid.UUID, CourseProblemBinding]:
+    """批量加载指定课程下题目绑定记录。"""
+    unique_ids = list(dict.fromkeys(problem_ids))
+    if not unique_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(CourseProblemBinding).where(
+                CourseProblemBinding.course_id == course_id,
+                CourseProblemBinding.problem_id.in_(unique_ids),
+            )
+        )
+    ).scalars().all()
+    return {row.problem_id: row for row in rows}
+
+
+def effective_problem_content_node_id(
+    course_id: uuid.UUID,
+    problem: PracticeProblem,
+    binding: CourseProblemBinding | None = None,
+) -> uuid.UUID | None:
+    """内存态计算题目在指定课程下的有效章节 ID。"""
+    if binding is not None and binding.content_node_id is not None:
+        return binding.content_node_id
+    if problem.course_id == course_id:
+        return problem.content_node_id
+    return None
+
+
+async def resolve_effective_content_node_id(
+    db: AsyncSession,
+    course_id: uuid.UUID | None,
+    problem: PracticeProblem,
+) -> uuid.UUID | None:
+    """查询单道题目在指定课程下的有效章节 ID。"""
+    if course_id is None:
+        return None
+    binding = (
+        await db.execute(
+            select(CourseProblemBinding).where(
+                CourseProblemBinding.course_id == course_id,
+                CourseProblemBinding.problem_id == problem.id,
+            )
+        )
+    ).scalar_one_or_none()
+    return effective_problem_content_node_id(course_id, problem, binding)
+
+
+async def upsert_course_problem_binding(
+    db: AsyncSession,
+    *,
+    course_id: uuid.UUID,
+    problem_id: uuid.UUID,
+    set_chapter: bool = False,
+    content_node_id: uuid.UUID | None = None,
+    set_hidden: bool = False,
+    is_hidden: bool = False,
+) -> None:
+    """并发安全的局部列 Upsert（写章节不覆写隐藏位，写隐藏位不覆写章节）。"""
+    if not set_chapter and not set_hidden:
+        return
+    now = datetime.now(timezone.utc)
+    values: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "course_id": course_id,
+        "problem_id": problem_id,
+        "content_node_id": content_node_id if set_chapter else None,
+        "is_hidden": bool(is_hidden) if set_hidden else False,
+        "created_at": now,
+        "updated_at": now,
+    }
+    update_cols: dict[str, Any] = {"updated_at": now}
+    if set_chapter:
+        update_cols["content_node_id"] = content_node_id
+    if set_hidden:
+        update_cols["is_hidden"] = bool(is_hidden)
+
+    dialect_name = db.bind.dialect.name if db.bind is not None else "sqlite"
+    if dialect_name == "postgresql":
+        stmt = pg_insert(CourseProblemBinding).values(**values).on_conflict_do_update(
+            index_elements=["course_id", "problem_id"],
+            set_=update_cols,
+        )
+    else:
+        stmt = sqlite_insert(CourseProblemBinding).values(**values).on_conflict_do_update(
+            index_elements=["course_id", "problem_id"],
+            set_=update_cols,
+        )
+    await db.execute(stmt)
+
+
+async def set_course_problem_chapter(
+    db: AsyncSession,
+    *,
+    course_id: uuid.UUID,
+    problem: PracticeProblem,
+    content_node_id: uuid.UUID | None,
+    user_can_edit_problem: bool,
+    assignment_source: str | None = None,
+) -> None:
+    """更新题目在本课的章节映射：自有直属题同步写原题与已有绑定；外部题/独立题集仅写 CourseProblemBinding。"""
+    if problem.course_id == course_id and user_can_edit_problem:
+        problem.content_node_id = content_node_id
+        meta = dict(problem.problem_metadata or {})
+        meta["chapter_assignment_source"] = assignment_source or (
+            "manual" if content_node_id is not None else "auto"
+        )
+        problem.problem_metadata = meta
+        existing = (
+            await db.execute(
+                select(CourseProblemBinding).where(
+                    CourseProblemBinding.course_id == course_id,
+                    CourseProblemBinding.problem_id == problem.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            existing.content_node_id = content_node_id
+            existing.updated_at = datetime.now(timezone.utc)
+        return
+
+    await upsert_course_problem_binding(
+        db,
+        course_id=course_id,
+        problem_id=problem.id,
+        set_chapter=True,
+        content_node_id=content_node_id,
+    )
+
+
+async def set_course_problems_hidden(
+    db: AsyncSession,
+    *,
+    course_id: uuid.UUID,
+    problem_ids: Sequence[uuid.UUID],
+    is_hidden: bool,
+) -> dict[str, Any]:
+    """批量隐藏或取消隐藏当前课程可见题池内的题目（含外部挂载题）。"""
+    unique_ids = list(dict.fromkeys(problem_ids))
+    if not unique_ids or len(unique_ids) > 200:
+        raise ValidationError("problem_ids must contain between 1 and 200 items.")
+    visible_ids = set(
+        (
+            await db.execute(
+                select(PracticeProblem.id).where(
+                    course_visible_problem_filter(course_id, include_hidden=True),
+                    PracticeProblem.id.in_(unique_ids),
+                    PracticeProblem.is_archived.is_(False),
+                )
+            )
+        ).scalars().all()
+    )
+    updated_ids: list[str] = []
+    for pid in unique_ids:
+        if pid not in visible_ids:
+            continue
+        await upsert_course_problem_binding(
+            db,
+            course_id=course_id,
+            problem_id=pid,
+            set_hidden=True,
+            is_hidden=is_hidden,
+        )
+        updated_ids.append(str(pid))
+    return {
+        "updated_count": len(updated_ids),
+        "updated_ids": updated_ids,
+        "skipped_count": len(unique_ids) - len(updated_ids),
+        "is_hidden": bool(is_hidden),
+    }
 
 
 async def get_owned_problem_or_404(
@@ -65,7 +279,7 @@ async def get_owned_problem_or_404(
     *,
     include_archived: bool = False,
 ) -> PracticeProblem:
-    """按用户归属查询单道练习题（优先校验 ProblemSet.owner_id，兼容旧无题集课程题），不存在或无权抛 404。"""
+    """按用户归属查询单道练习题（优先校验未归档 ProblemSet.owner_id，兼容旧无题集课程题），不存在或无权抛 404。"""
     stmt = (
         select(PracticeProblem)
         .outerjoin(ProblemSet, PracticeProblem.problem_set_id == ProblemSet.id)
@@ -73,7 +287,10 @@ async def get_owned_problem_or_404(
         .where(
             PracticeProblem.id == problem_id,
             or_(
-                ProblemSet.owner_id == user_id,
+                and_(
+                    ProblemSet.owner_id == user_id,
+                    ProblemSet.is_archived.is_(False),
+                ),
                 and_(
                     PracticeProblem.problem_set_id.is_(None),
                     Course.user_id == user_id,
@@ -97,7 +314,7 @@ async def get_problem_with_scope_for_read_or_404(
     user,
     include_archived: bool = False,
 ) -> tuple[PracticeProblem, Course | None, ProblemSet | None]:
-    """按题目集优先 + 课程兜底的三档可见性查询单道可读练习题，返回 ``(problem, course, problem_set)``。"""
+    """按题目集唯一裁决 + 无题集历史课程兜底查询单道可读练习题，防止已归档题集穿透。"""
     from services.course_access import can_read_course
     from services.problem_sets.access import can_read_problem_set
 
@@ -114,8 +331,10 @@ async def get_problem_with_scope_for_read_or_404(
         raise NotFoundError("Problem", problem_id)
     problem, course, problem_set = row
 
-    if problem_set is not None and can_read_problem_set(problem_set, user):
-        return problem, course, problem_set
+    if problem_set is not None:
+        if can_read_problem_set(problem_set, user):
+            return problem, course, problem_set
+        raise NotFoundError("Problem", problem_id)
     if course is not None and can_read_course(course, user):
         return problem, course, problem_set
     raise NotFoundError("Problem", problem_id)
@@ -155,7 +374,7 @@ async def list_active_problems(
     """查询课程下未归档的练习题，支持按章节子树、未归属状态、批次、题源与笔记覆盖状态过滤。"""
     if content_node_id is not None and unassigned_only:
         raise ValidationError("Cannot combine content_node_id and unassigned_only filters.")
-    stmt = select(PracticeProblem).where(
+    stmt = left_join_course_binding(select(PracticeProblem), course_id).where(
         course_visible_problem_filter(course_id),
         PracticeProblem.is_archived.is_(False),
     )
@@ -176,8 +395,9 @@ async def list_active_problems(
     if coverage_status not in (None, "", "all") and coverage_status not in VALID_COVERAGE_FILTER_STATUSES:
         raise ValidationError(f"Unsupported coverage_status filter '{coverage_status}'.")
 
+    eff_node = effective_content_node_expr(course_id)
     if unassigned_only:
-        stmt = stmt.where(PracticeProblem.content_node_id.is_(None))
+        stmt = stmt.where(eff_node.is_(None))
     else:
         allowed_node_ids = await resolve_allowed_node_ids(
             db,
@@ -187,9 +407,9 @@ async def list_active_problems(
         )
         if allowed_node_ids is not None:
             if len(allowed_node_ids) == 1:
-                stmt = stmt.where(PracticeProblem.content_node_id == next(iter(allowed_node_ids)))
+                stmt = stmt.where(eff_node == next(iter(allowed_node_ids)))
             else:
-                stmt = stmt.where(PracticeProblem.content_node_id.in_(list(allowed_node_ids)))
+                stmt = stmt.where(eff_node.in_(list(allowed_node_ids)))
 
     stmt = stmt.order_by(PracticeProblem.order_index)
 
@@ -246,7 +466,10 @@ async def batch_archive_problems(
         .where(
             PracticeProblem.id.in_(list(problem_ids)),
             or_(
-                ProblemSet.owner_id == user_id,
+                and_(
+                    ProblemSet.owner_id == user_id,
+                    ProblemSet.is_archived.is_(False),
+                ),
                 and_(
                     PracticeProblem.problem_set_id.is_(None),
                     Course.user_id == user_id,
@@ -270,28 +493,34 @@ async def batch_update_problems(
     problem_ids: Sequence[uuid.UUID],
     fields_set: set[str],
     content_node_id: uuid.UUID | None = None,
+    clear_content_node: bool = False,
     source_priority: str | None = None,
     source_label: str | None = None,
+    user: Any | None = None,
 ) -> dict[str, Any]:
-    """批量更新课程内活跃练习题的章节归属、来源优先级与出处标签（不提交事务）。"""
+    """批量更新课程内可见练习题的章节归属（含外部挂载题，走 CourseProblemBinding）与作者元数据（仅可编辑题）。"""
+    from services.problem_sets.access import can_edit_problem_set
+
     raw_ids = list(problem_ids)
     if not raw_ids or len(raw_ids) > 200:
         raise ValidationError("problem_ids must contain between 1 and 200 items.")
     unique_ids = list(dict.fromkeys(raw_ids))
 
-    updatable_fields = fields_set & {"content_node_id", "source_priority", "source_label"}
-    if not updatable_fields:
+    update_chapter = ("content_node_id" in fields_set) or bool(clear_content_node)
+    target_node_id = None if clear_content_node else content_node_id
+    update_meta_fields = bool(fields_set & {"source_priority", "source_label"})
+    if not update_chapter and not update_meta_fields:
         raise ValidationError(
-            "At least one of content_node_id, source_priority, or source_label must be provided."
+            "At least one of content_node_id, clear_content_node, source_priority, or source_label must be provided."
         )
 
     if "source_priority" in fields_set and source_priority not in VALID_SOURCE_PRIORITIES:
         raise ValidationError(f"Invalid source_priority '{source_priority}'.")
 
-    if "content_node_id" in fields_set and content_node_id is not None:
+    if update_chapter and target_node_id is not None:
         node_result = await db.execute(
             select(CourseContentTree.id).where(
-                CourseContentTree.id == content_node_id,
+                CourseContentTree.id == target_node_id,
                 CourseContentTree.course_id == course.id,
                 CourseContentTree.retired_at.is_(None),
             )
@@ -302,51 +531,78 @@ async def batch_update_problems(
     cleaned_label = normalize_source_label(source_label) if "source_label" in fields_set else None
 
     result = await db.execute(
-        select(PracticeProblem).where(
-            PracticeProblem.course_id == course.id,
+        select(PracticeProblem, ProblemSet)
+        .outerjoin(ProblemSet, PracticeProblem.problem_set_id == ProblemSet.id)
+        .where(
+            course_visible_problem_filter(course.id, include_hidden=True),
             PracticeProblem.id.in_(unique_ids),
             PracticeProblem.is_archived.is_(False),
             PracticeProblem.is_diagnostic.is_(False),
         )
     )
-    by_id = {problem.id: problem for problem in result.scalars().all()}
+    by_id: dict[uuid.UUID, tuple[PracticeProblem, ProblemSet | None]] = {
+        problem.id: (problem, ps) for problem, ps in result.all()
+    }
 
     updated_ids: list[str] = []
+    skipped_external_count = 0
+    meta_updated_any = False
+
     for pid in unique_ids:
-        problem = by_id.get(pid)
-        if problem is None:
+        pair = by_id.get(pid)
+        if pair is None:
             continue
+        problem, ps = pair
+        can_edit = (
+            can_edit_problem_set(ps, user)
+            if (ps is not None and user is not None)
+            else (
+                (ps.owner_id == course.user_id and not ps.is_archived)
+                if ps is not None
+                else (problem.course_id == course.id)
+            )
+        )
+        did_update = False
 
-        meta = dict(problem.problem_metadata or {})
-        if "content_node_id" in fields_set:
-            if content_node_id is None:
-                problem.content_node_id = None
-                meta["chapter_assignment_source"] = "auto"
+        if update_chapter:
+            await set_course_problem_chapter(
+                db,
+                course_id=course.id,
+                problem=problem,
+                content_node_id=target_node_id,
+                user_can_edit_problem=can_edit,
+            )
+            did_update = True
+
+        if update_meta_fields:
+            if can_edit:
+                meta = dict(problem.problem_metadata or {})
+                if "source_priority" in fields_set:
+                    meta["source_priority"] = source_priority
+                if "source_label" in fields_set:
+                    if cleaned_label:
+                        meta["source_label"] = cleaned_label
+                    else:
+                        meta.pop("source_label", None)
+                problem.problem_metadata = meta
+                if getattr(problem, "source_owner", None) == "ai":
+                    problem.source_owner = "ai+user_edited"
+                did_update = True
+                meta_updated_any = True
             else:
-                problem.content_node_id = content_node_id
-                meta["chapter_assignment_source"] = "manual"
+                skipped_external_count += 1
 
-        if "source_priority" in fields_set:
-            meta["source_priority"] = source_priority
+        if did_update:
+            updated_ids.append(str(pid))
 
-        if "source_label" in fields_set:
-            if cleaned_label:
-                meta["source_label"] = cleaned_label
-            else:
-                meta.pop("source_label", None)
-
-        problem.problem_metadata = meta
-        if getattr(problem, "source_owner", None) == "ai":
-            problem.source_owner = "ai+user_edited"
-        updated_ids.append(str(pid))
-
-    if "source_label" in fields_set and cleaned_label and updated_ids:
+    if "source_label" in fields_set and cleaned_label and meta_updated_any:
         register_course_source_label(course, cleaned_label)
 
     return {
         "updated_count": len(updated_ids),
         "updated_ids": updated_ids,
         "skipped_count": len(unique_ids) - len(updated_ids),
+        "skipped_external_count": skipped_external_count,
     }
 
 
@@ -412,7 +668,23 @@ async def update_problem_fields(
         if payload.content_node_id is None:
             problem.content_node_id = None
             meta["chapter_assignment_source"] = "auto"
+            if problem.course_id is not None:
+                existing_binding = (
+                    await db.execute(
+                        select(CourseProblemBinding).where(
+                            CourseProblemBinding.course_id == problem.course_id,
+                            CourseProblemBinding.problem_id == problem.id,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if existing_binding is not None:
+                    existing_binding.content_node_id = None
+                    existing_binding.updated_at = datetime.now(timezone.utc)
         else:
+            if problem.course_id is None:
+                raise ValidationError(
+                    "Standalone problem set items must be mapped via course binding endpoint."
+                )
             node_result = await db.execute(
                 select(CourseContentTree.id).where(
                     CourseContentTree.id == payload.content_node_id,
@@ -424,6 +696,17 @@ async def update_problem_fields(
                 raise ValidationError("Target content_node_id does not belong to this course.")
             problem.content_node_id = payload.content_node_id
             meta["chapter_assignment_source"] = "manual"
+            existing_binding = (
+                await db.execute(
+                    select(CourseProblemBinding).where(
+                        CourseProblemBinding.course_id == problem.course_id,
+                        CourseProblemBinding.problem_id == problem.id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing_binding is not None:
+                existing_binding.content_node_id = payload.content_node_id
+                existing_binding.updated_at = datetime.now(timezone.utc)
         problem.problem_metadata = meta
 
     if "options" in fields_set or "correct_answer" in fields_set:

@@ -157,6 +157,12 @@ def _serialize_bank_item(
     stats_by_pid: dict[uuid.UUID, tuple[int, int, int]],
     known_canonicals: set[str],
     suspended_pids: set[uuid.UUID] | None = None,
+    effective_content_node_id: uuid.UUID | None = None,
+    problem_set_title: str | None = None,
+    section_title: str | None = None,
+    is_external: bool = False,
+    can_edit: bool = True,
+    is_hidden: bool = False,
 ) -> dict[str, Any]:
     """D23 零泄露序列化：列表项绝不返回 correct_answer / explanation 正文。"""
     total, correct, graded = stats_by_pid.get(problem.id, (0, 0, 0))
@@ -165,13 +171,20 @@ def _serialize_bank_item(
     priority = problem_source_priority(problem.source, meta)
     bank_status = problem_bank_status(problem.source, meta, total_attempts=total)
     kps = extract_problem_concept_names(problem.knowledge_points)
+    node_id = effective_content_node_id
 
     return {
         "id": str(problem.id),
         "course_id": str(problem.course_id) if problem.course_id else None,
         "problem_set_id": str(problem.problem_set_id) if problem.problem_set_id else None,
-        "content_node_id": str(problem.content_node_id) if problem.content_node_id else None,
-        "chapter_title": chapter_titles.get(problem.content_node_id) if problem.content_node_id else None,
+        "problem_set_title": problem_set_title,
+        "section_id": str(problem.section_id) if problem.section_id else None,
+        "section_title": section_title,
+        "is_external": is_external,
+        "can_edit": can_edit,
+        "is_hidden": is_hidden,
+        "content_node_id": str(node_id) if node_id else None,
+        "chapter_title": chapter_titles.get(node_id) if node_id else None,
         "question_type": normalize_question_type(problem.question_type),
         "question": problem.question,
         "options": normalize_question_options(problem.options),
@@ -208,11 +221,55 @@ def _type_sort_rank(qtype: str, custom_order: list[str] | None = None) -> int:
             return len(order)
 
 
+async def _load_course_problem_set_context(
+    db: AsyncSession,
+    course_id: uuid.UUID,
+    problem_set_ids: set[uuid.UUID],
+    section_ids: set[uuid.UUID],
+) -> tuple[uuid.UUID | None, dict[uuid.UUID, Any], dict[uuid.UUID, str]]:
+    """加载课程默认题集 ID、涉及到的 ProblemSet 对象映射与 Section 标题映射。"""
+    from models.problem_set import CourseProblemSet, ProblemSet, ProblemSetSection
+
+    default_ps_id = (
+        await db.execute(
+            select(CourseProblemSet.problem_set_id)
+            .where(
+                CourseProblemSet.course_id == course_id,
+                CourseProblemSet.is_default.is_(True),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    ps_by_id: dict[uuid.UUID, ProblemSet] = {}
+    if problem_set_ids:
+        rows = (
+            await db.execute(select(ProblemSet).where(ProblemSet.id.in_(list(problem_set_ids))))
+        ).scalars().all()
+        ps_by_id = {ps.id: ps for ps in rows}
+
+    sec_titles: dict[uuid.UUID, str] = {}
+    if section_ids:
+        sec_rows = (
+            await db.execute(
+                select(ProblemSetSection.id, ProblemSetSection.title).where(
+                    ProblemSetSection.id.in_(list(section_ids))
+                )
+            )
+        ).all()
+        sec_titles = {sid: title for sid, title in sec_rows}
+
+    return default_ps_id, ps_by_id, sec_titles
+
+
 async def list_question_bank(
     db: AsyncSession,
     *,
     user_id: uuid.UUID,
     course_id: uuid.UUID,
+    problem_set_id: uuid.UUID | None = None,
+    include_hidden: bool = False,
+    hidden_only: bool = False,
     content_node_id: uuid.UUID | None = None,
     include_descendants: bool = True,
     unassigned_chapter_only: bool = False,
@@ -229,15 +286,28 @@ async def list_question_bank(
     limit: int = 50,
     offset: int = 0,
     is_guest: bool = False,
+    user: Any | None = None,
 ) -> dict[str, Any]:
-    """查询课程独立题库（含组合筛选、单条 GROUP BY 作答统计、D23 零泄露）。"""
-    from services.practice.problem_repo import course_visible_problem_filter
+    """查询课程独立题库（含挂载题集、课程绑定章节、单题隐藏筛选、D23 零泄露）。"""
+    from models.problem_set import CourseProblemBinding
+    from services.practice.problem_repo import (
+        course_visible_problem_filter,
+        effective_content_node_expr,
+        effective_problem_content_node_id,
+        left_join_course_binding,
+        load_course_problem_bindings,
+    )
+    from services.problem_sets.access import can_edit_problem_set
 
-    stmt = select(PracticeProblem).where(
-        course_visible_problem_filter(course_id),
+    stmt = left_join_course_binding(select(PracticeProblem), course_id).where(
+        course_visible_problem_filter(course_id, include_hidden=(include_hidden or hidden_only)),
         PracticeProblem.is_archived.is_(False),
         PracticeProblem.is_diagnostic.is_(False),
     )
+    if problem_set_id is not None:
+        stmt = stmt.where(PracticeProblem.problem_set_id == problem_set_id)
+    if hidden_only:
+        stmt = stmt.where(CourseProblemBinding.is_hidden.is_(True))
 
     if question_type and question_type != "all":
         expanded_types = sorted(expand_question_type_aliases(question_type))
@@ -249,6 +319,7 @@ async def list_question_bank(
     if content_node_id is not None and unassigned_chapter_only:
         raise ValidationError("Cannot combine content_node_id and unassigned_chapter_only filters.")
 
+    eff_node = effective_content_node_expr(course_id)
     if unassigned_chapter_only:
         active_nodes_subq = select(CourseContentTree.id).where(
             CourseContentTree.course_id == course_id,
@@ -256,8 +327,8 @@ async def list_question_bank(
         )
         stmt = stmt.where(
             or_(
-                PracticeProblem.content_node_id.is_(None),
-                PracticeProblem.content_node_id.notin_(active_nodes_subq),
+                eff_node.is_(None),
+                eff_node.notin_(active_nodes_subq),
             )
         )
     else:
@@ -265,10 +336,18 @@ async def list_question_bank(
             db, course_id, content_node_id, include_descendants=include_descendants,
         )
         if allowed_node_ids is not None:
-            stmt = stmt.where(PracticeProblem.content_node_id.in_(list(allowed_node_ids)))
+            stmt = stmt.where(eff_node.in_(list(allowed_node_ids)))
 
     problems = list((await db.execute(stmt)).scalars().all())
     problem_ids = [p.id for p in problems]
+
+    bindings_by_pid = await load_course_problem_bindings(db, course_id, problem_ids)
+    default_ps_id, ps_by_id, sec_titles = await _load_course_problem_set_context(
+        db,
+        course_id,
+        {p.problem_set_id for p in problems if p.problem_set_id is not None},
+        {p.section_id for p in problems if p.section_id is not None},
+    )
 
     stats_by_pid = (
         {}
@@ -330,6 +409,19 @@ async def list_question_bank(
             if q_norm not in haystack and q_norm not in kp_text:
                 continue
 
+        binding = bindings_by_pid.get(p.id)
+        eff_nid = effective_problem_content_node_id(course_id, p, binding)
+        ps = ps_by_id.get(p.problem_set_id) if p.problem_set_id else None
+        is_ext = bool(p.problem_set_id and default_ps_id and p.problem_set_id != default_ps_id)
+        can_edit_prob = (
+            can_edit_problem_set(ps, user)
+            if (ps is not None and user is not None)
+            else (
+                (ps.owner_id == user_id and not ps.is_archived)
+                if ps is not None
+                else (not is_guest)
+            )
+        )
         items.append(
             _serialize_bank_item(
                 p,
@@ -337,6 +429,12 @@ async def list_question_bank(
                 stats_by_pid=stats_by_pid,
                 known_canonicals=known_canonicals,
                 suspended_pids=suspended_pids,
+                effective_content_node_id=eff_nid,
+                problem_set_title=ps.title if ps is not None else None,
+                section_title=sec_titles.get(p.section_id) if p.section_id else None,
+                is_external=is_ext,
+                can_edit=can_edit_prob,
+                is_hidden=bool(binding.is_hidden) if binding is not None else False,
             )
         )
 
@@ -372,18 +470,39 @@ async def get_question_bank_summary(
     is_guest: bool = False,
 ) -> dict[str, Any]:
     """返回课程题库概览统计与当前课程 D16 难度结构配置。"""
-    from services.practice.problem_repo import course_visible_problem_filter
+    from services.practice.problem_repo import (
+        course_visible_problem_filter,
+        load_course_problem_bindings,
+    )
 
-    problems = list(
+    all_course_problems = list(
         (
             await db.execute(
                 select(PracticeProblem).where(
-                    course_visible_problem_filter(course.id),
+                    course_visible_problem_filter(course.id, include_hidden=True),
                     PracticeProblem.is_archived.is_(False),
                     PracticeProblem.is_diagnostic.is_(False),
                 )
             )
         ).scalars().all()
+    )
+    bindings_by_pid = await load_course_problem_bindings(
+        db, course.id, [p.id for p in all_course_problems]
+    )
+    hidden_count = 0
+    problems: list[PracticeProblem] = []
+    for p in all_course_problems:
+        b = bindings_by_pid.get(p.id)
+        if b is not None and b.is_hidden:
+            hidden_count += 1
+        else:
+            problems.append(p)
+
+    default_ps_id, ps_by_id, _sec_titles = await _load_course_problem_set_context(
+        db,
+        course.id,
+        {p.problem_set_id for p in problems if p.problem_set_id is not None},
+        set(),
     )
     stats_by_pid = (
         {}
@@ -401,6 +520,7 @@ async def get_question_bank_summary(
     by_type: dict[str, int] = {}
     by_difficulty: dict[str, int] = {"1": 0, "2": 0, "3": 0}
     by_priority: dict[str, int] = {p: 0 for p in SOURCE_PRIORITY_ORDER}
+    by_set_counts: dict[uuid.UUID, int] = {}
 
     for p in problems:
         total, _, _ = stats_by_pid.get(p.id, (0, 0, 0))
@@ -411,6 +531,8 @@ async def get_question_bank_summary(
             continue
 
         in_bank_count += 1
+        if p.problem_set_id is not None:
+            by_set_counts[p.problem_set_id] = by_set_counts.get(p.problem_set_id, 0) + 1
         canon_qtype = normalize_question_type(p.question_type)
         by_type[canon_qtype] = by_type.get(canon_qtype, 0) + 1
         lvl_key = str(p.difficulty_layer if p.difficulty_layer in (1, 2, 3) else 2)
@@ -422,15 +544,29 @@ async def get_question_bank_summary(
         if _is_missing_solution_imported(p):
             missing_solution_count += 1
 
+    by_problem_set = [
+        {
+            "problem_set_id": str(ps_id),
+            "title": ps_by_id[ps_id].title if ps_id in ps_by_id else "",
+            "count": cnt,
+            "is_default": bool(default_ps_id and ps_id == default_ps_id),
+            "is_external": bool(default_ps_id and ps_id != default_ps_id),
+        }
+        for ps_id, cnt in by_set_counts.items()
+    ]
+    by_problem_set.sort(key=lambda x: (not x["is_default"], -x["count"], x["title"]))
+
     return {
         "course_id": str(course.id),
         "total_in_bank": in_bank_count,
         "staging_ai_count": staging_count,
+        "hidden_count": hidden_count,
         "unclassified_count": unclassified_count,
         "missing_solution_count": missing_solution_count,
         "by_type": by_type,
         "by_difficulty": by_difficulty,
         "by_priority": by_priority,
+        "by_problem_set": by_problem_set,
         "difficulty_structure": extract_difficulty_structure(course.metadata_),
     }
 
@@ -702,6 +838,7 @@ async def build_question_bank_practice_set(
     *,
     user_id: uuid.UUID,
     course_id: uuid.UUID,
+    problem_set_id: uuid.UUID | None = None,
     content_node_ids: list[uuid.UUID] | None = None,
     include_descendants: bool = True,
     concepts: list[str] | None = None,
@@ -736,13 +873,22 @@ async def build_question_bank_practice_set(
             "items": [],
         }
 
-    from services.practice.problem_repo import course_visible_problem_filter
+    from services.practice.problem_repo import (
+        course_visible_problem_filter,
+        effective_content_node_expr,
+        effective_problem_content_node_id,
+        left_join_course_binding,
+        load_course_problem_bindings,
+    )
 
-    stmt = select(PracticeProblem).where(
+    stmt = left_join_course_binding(select(PracticeProblem), course_id).where(
         course_visible_problem_filter(course_id),
         PracticeProblem.is_archived.is_(False),
         PracticeProblem.is_diagnostic.is_(False),
     )
+
+    if problem_set_id is not None:
+        stmt = stmt.where(PracticeProblem.problem_set_id == problem_set_id)
 
     if problem_ids is not None:
         deduped_pids = list(dict.fromkeys(problem_ids))
@@ -759,10 +905,17 @@ async def build_question_bank_practice_set(
         include_descendants=include_descendants,
     )
     if allowed_node_ids is not None:
-        stmt = stmt.where(PracticeProblem.content_node_id.in_(list(allowed_node_ids)))
+        stmt = stmt.where(effective_content_node_expr(course_id).in_(list(allowed_node_ids)))
 
     problems = list((await db.execute(stmt)).scalars().all())
     all_pids = [p.id for p in problems]
+    bindings_by_pid = await load_course_problem_bindings(db, course_id, all_pids)
+    default_ps_id, ps_by_id, sec_titles = await _load_course_problem_set_context(
+        db,
+        course_id,
+        {p.problem_set_id for p in problems if p.problem_set_id is not None},
+        {p.section_id for p in problems if p.section_id is not None},
+    )
 
     stats_by_pid = (
         {}
@@ -855,6 +1008,9 @@ async def build_question_bank_practice_set(
             excluded_ungradable_count += 1
             continue
 
+        binding = bindings_by_pid.get(p.id)
+        eff_nid = effective_problem_content_node_id(course_id, p, binding)
+        ps = ps_by_id.get(p.problem_set_id) if p.problem_set_id else None
         matched_items.append(
             _serialize_bank_item(
                 p,
@@ -862,6 +1018,12 @@ async def build_question_bank_practice_set(
                 stats_by_pid=stats_by_pid,
                 known_canonicals=known_canonicals,
                 suspended_pids=suspended_pids,
+                effective_content_node_id=eff_nid,
+                problem_set_title=ps.title if ps is not None else None,
+                section_title=sec_titles.get(p.section_id) if p.section_id else None,
+                is_external=bool(p.problem_set_id and default_ps_id and p.problem_set_id != default_ps_id),
+                can_edit=bool(ps is not None and ps.owner_id == user_id and not ps.is_archived) if ps is not None else (not is_guest),
+                is_hidden=bool(binding.is_hidden) if binding is not None else False,
             )
         )
 

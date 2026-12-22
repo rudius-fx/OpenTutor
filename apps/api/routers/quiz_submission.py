@@ -135,19 +135,50 @@ async def _resolve_effective_course_id(
     user: User,
     context: Literal["course", "problem_set"] | None,
     explicit_course_id: uuid.UUID | None,
+    allow_hidden: bool = False,
 ) -> uuid.UUID | None:
-    """统一解析单题交互的有效课程上下文（工坊上下文恒返回 None，杜绝污染他人课程 ID）。"""
+    """统一解析单题交互的有效课程上下文并严检挂载归属，杜绝跨课污染。"""
+    from services.practice.problem_repo import course_visible_problem_filter
+
     if context == "problem_set":
         return None
     if explicit_course_id is not None:
-        try:
-            await get_course_for_read_or_404(db, explicit_course_id, user=user)
-            return explicit_course_id
-        except NotFoundError:
-            return None
+        await get_course_for_read_or_404(db, explicit_course_id, user=user)
+        in_course = (
+            await db.execute(
+                select(PracticeProblem.id).where(
+                    PracticeProblem.id == problem.id,
+                    course_visible_problem_filter(explicit_course_id, include_hidden=allow_hidden),
+                )
+            )
+        ).scalar_one_or_none()
+        if in_course is None:
+            raise NotFoundError("Problem", problem.id)
+        return explicit_course_id
     if problem.course_id is not None and course is not None and can_read_course(course, user):
-        return problem.course_id
+        in_course = (
+            await db.execute(
+                select(PracticeProblem.id).where(
+                    PracticeProblem.id == problem.id,
+                    course_visible_problem_filter(problem.course_id, include_hidden=allow_hidden),
+                )
+            )
+        ).scalar_one_or_none()
+        if in_course is not None:
+            return problem.course_id
     return None
+
+
+def _resolve_authoritative_problem_set_id(
+    problem: PracticeProblem,
+    explicit_problem_set_id: uuid.UUID | None,
+) -> uuid.UUID | None:
+    """以题目真实 problem_set_id 为权威值，禁止客户端伪造不匹配的 problem_set_id 污染统计。"""
+    if problem.problem_set_id is not None:
+        if explicit_problem_set_id is not None and explicit_problem_set_id != problem.problem_set_id:
+            raise ValidationError("problem_set_id does not match the target problem.")
+        return problem.problem_set_id
+    return explicit_problem_set_id
 
 
 @router.get(
@@ -314,14 +345,16 @@ async def problem_srs_action(
         user=user,
         context=body.context,
         explicit_course_id=body.course_id,
+        allow_hidden=True,
     )
+    effective_set_id = _resolve_authoritative_problem_set_id(problem, body.problem_set_id)
     outcome = await apply_problem_srs_action(
         db,
         user_id=user.id,
         problem=problem,
         action=body.action,
         effective_course_id=effective_course_id,
-        problem_set_id=body.problem_set_id or problem.problem_set_id,
+        problem_set_id=effective_set_id,
     )
     await db.commit()
     return ProblemSrsActionResponse(**outcome)
@@ -428,9 +461,16 @@ async def list_problems(
             db, user_id=user.id, problem_ids=[p.id for p in problems]
         )
     )
+    from services.practice.problem_repo import (
+        effective_problem_content_node_id,
+        load_course_problem_bindings,
+    )
+
+    bindings = await load_course_problem_bindings(db, course_id, [p.id for p in problems])
     out: list[ProblemResponse] = []
     for p in problems:
         item = ProblemResponse.model_validate(p)
+        item.content_node_id = effective_problem_content_node_id(course_id, p, bindings.get(p.id))
         item.review_suspended = p.id in suspended_pids
         out.append(item)
     return out
@@ -570,8 +610,9 @@ async def submit_answer(
         user=user,
         context=body.context,
         explicit_course_id=body.course_id,
+        allow_hidden=False,
     )
-    effective_set_id = body.problem_set_id or problem.problem_set_id
+    effective_set_id = _resolve_authoritative_problem_set_id(problem, body.problem_set_id)
 
     spec = get_question_type_spec(problem.question_type)
     # An extended response needs a rubric; text equality is not a verdict.

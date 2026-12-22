@@ -15,6 +15,7 @@ vi.mock("@/lib/api", async () => {
   const actual = await vi.importActual<typeof import("@/lib/api")>("@/lib/api");
   return {
     listUploadedSources: (...args: unknown[]) => mockListUploadedSources(...args),
+    listProblemSets: vi.fn().mockResolvedValue({ items: [], total: 0 }),
     getImportCenterConfig: (...args: unknown[]) => mockGetImportCenterConfig(...args),
     uploadFileChunked: vi.fn(),
     startUnifiedImportJob: (...args: unknown[]) => mockStartUnifiedImportJob(...args),
@@ -25,6 +26,16 @@ vi.mock("@/lib/api", async () => {
     isSuspiciousChapterExplosion: actual.isSuspiciousChapterExplosion,
   };
 });
+
+vi.mock("@/hooks/use-auth-role", () => ({
+  useAuthRole: () => ({
+    role: "admin",
+    isAdmin: true,
+    isGuest: false,
+    roleReady: true,
+    userId: "u-admin",
+  }),
+}));
 
 vi.mock("sonner", () => ({
   toast: {

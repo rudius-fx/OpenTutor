@@ -23,7 +23,7 @@ router = APIRouter()
 
 
 class CreateUploadSessionRequest(BaseModel):
-    course_id: uuid.UUID
+    course_id: uuid.UUID | None = None
     filename: str = Field(..., min_length=1, max_length=255)
     total_size: int = Field(..., ge=1)
     content_type: str | None = Field(default=None, max_length=120)
@@ -94,9 +94,9 @@ async def delete_upload_session(
     )
 
 
-@router.get("/sources", summary="List uploaded large source files for a course")
+@router.get("/sources", summary="List uploaded large source files for a course or standalone workshop")
 async def get_uploaded_sources(
-    course_id: uuid.UUID = Query(...),
+    course_id: uuid.UUID | None = Query(default=None),
     limit: int = Query(default=30, ge=1, le=100),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),

@@ -106,14 +106,10 @@ export function DashboardSidebar({
                 key={course.id}
                 type="button"
                 onClick={() => onNavigate(`/course/${course.id}`)}
-                title={course.owner_name && course.is_owner === false ? `${course.name} (${course.owner_name})` : course.name}
+                title={course.name}
                 className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors"
               >
-                <span
-                  className={`size-1.5 rounded-full shrink-0 ${
-                    course.is_owner === false ? "bg-sky-500/80" : "bg-brand/70"
-                  }`}
-                />
+                <span className="size-1.5 rounded-full shrink-0 bg-brand/70" />
                 <span className="truncate">{course.name}</span>
               </button>
             ))}
