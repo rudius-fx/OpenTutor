@@ -35,7 +35,7 @@ export function CourseSubpageShell({
 }: CourseSubpageShellProps) {
   const params = useParams();
   const courseId = params.id as string;
-  const { isAdmin = false, isGuest } = useAuthRole();
+  const { isAdmin = false, isGuest, aiAvailable } = useAuthRole();
   const [chatOpen, setChatOpen] = useState(false);
   const [health, setHealth] = useState<HealthStatus | null>(
     () => ttlCache.get<HealthStatus>("course:health") ?? null,
@@ -99,10 +99,10 @@ export function CourseSubpageShell({
   const isOwner = !isGuest && Boolean(course && course.is_owner !== false);
   const canEditCourse = isOwner;
 
-  const aiActionsEnabled =
-    !isGuest &&
+  const healthReady =
     health?.llm_status !== "mock_fallback" &&
     health?.llm_status !== "configuration_required";
+  const aiActionsEnabled = !isGuest && (aiAvailable ?? healthReady);
 
   return (
     <div className="min-h-screen bg-background flex flex-col">

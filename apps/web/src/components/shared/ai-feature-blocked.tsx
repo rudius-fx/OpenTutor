@@ -35,7 +35,7 @@ export function AiFeatureBlocked({
           size="sm"
           variant="outline"
           className="h-7 border-amber-300 bg-transparent px-2 text-xs text-amber-950 hover:bg-amber-100"
-          onClick={() => router.push("/settings")}
+          onClick={() => router.push("/settings#settings-personal-ai")}
         >
           {t("featureGate.openSettings")}
         </Button>

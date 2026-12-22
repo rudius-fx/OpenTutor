@@ -205,16 +205,20 @@ async def generate_daily_brief(
     Returns markdown-formatted text.  Also persists the report to the
     ``reports`` table for archival.
     """
+    from libs.exceptions import LLMUnavailableError
     from services.llm.router import get_llm_client
 
     data = await _gather_report_data(user_id, db, days=days, course_id=course_id)
 
     try:
-        client = get_llm_client(tier="fast")
+        client = get_llm_client("fast")
         report_text, _ = await client.chat(
             DAILY_BRIEF_PROMPT,
             json.dumps(data, default=str),
         )
+    except LLMUnavailableError:
+        logger.debug("Daily brief falling back to rule summary: LLM unavailable")
+        report_text = _format_fallback_report(data, "daily")
     except (ConnectionError, TimeoutError, RuntimeError) as e:
         logger.exception("Daily brief LLM call failed")
         report_text = _format_fallback_report(data, "daily")
@@ -252,16 +256,20 @@ async def generate_weekly_report(
     Returns markdown-formatted text.  Also persists the report to the
     ``reports`` table for archival.
     """
+    from libs.exceptions import LLMUnavailableError
     from services.llm.router import get_llm_client
 
     data = await _gather_report_data(user_id, db, days=days, course_id=course_id)
 
     try:
-        client = get_llm_client(tier="standard")
+        client = get_llm_client("standard")
         report_text, _ = await client.chat(
             WEEKLY_REPORT_PROMPT,
             json.dumps(data, default=str),
         )
+    except LLMUnavailableError:
+        logger.debug("Weekly report falling back to rule summary: LLM unavailable")
+        report_text = _format_fallback_report(data, "weekly")
     except (ConnectionError, TimeoutError, RuntimeError) as e:
         logger.exception("Weekly report LLM call failed")
         report_text = _format_fallback_report(data, "weekly")

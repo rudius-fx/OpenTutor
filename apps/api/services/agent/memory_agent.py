@@ -100,8 +100,10 @@ async def categorize_uncategorized(
         for m in memories
     )
 
-    client = get_llm_client("fast")
+    from libs.exceptions import LLMUnavailableError
+
     try:
+        client = get_llm_client("fast")
         response, _ = await client.extract(
             "You are a memory organizer. Output valid JSON array.",
             CATEGORIZE_PROMPT.format(memories=mem_text),
@@ -132,6 +134,9 @@ async def categorize_uncategorized(
             await db.flush()
         return {"categorized": categorized}
 
+    except LLMUnavailableError:
+        logger.debug("Memory categorization skipped: LLM unavailable")
+        return {"categorized": 0}
     except (SQLAlchemyError, ConnectionError, TimeoutError, ValueError, json.JSONDecodeError, RuntimeError) as e:
         logger.exception("Memory categorization failed: %s", e)
         return {"categorized": 0}

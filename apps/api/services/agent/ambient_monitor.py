@@ -154,11 +154,12 @@ async def llm_deliberate(
 
     Returns the parsed action dict, or None if LLM is unavailable/fails.
     """
+    from libs.exceptions import LLMUnavailableError
     from services.llm.router import get_llm_client
 
     try:
-        client = get_llm_client(tier="fast")
-    except (ImportError, ConnectionError, RuntimeError):
+        client = get_llm_client("fast")
+    except (LLMUnavailableError, ImportError, ConnectionError, RuntimeError):
         logger.debug("LLM client unavailable for ambient monitor deliberation")
         return None
 

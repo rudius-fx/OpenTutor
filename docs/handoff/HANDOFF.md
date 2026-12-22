@@ -5,7 +5,7 @@
 > **不在本文的东西**：部署发版 → `docs/ops/DEPLOY.md`；三层信息架构 → `docs/design/INFORMATION-ARCHITECTURE.md`；规则 vs LLM 边界 → `docs/design/rule-vs-llm-boundary.md`；
 > 概念驱动调度 → `docs/design/CONCEPT-SCHEDULING-DESIGN.md`；多用户三期演进决策 → `docs/decisions/DECISIONS-2026-12-22.md`；历史快照与逐提交证据 → `docs/plans/HANDOFF-archive-2026-12.md`；
 > 所有文档的时效台账 → `docs/README.md`。
-> **最后核对 2026-12-22**：`v0.10.0`–`v0.27.0`（M1a–M1d、三层 IA/LOOM 转正、独立题库与模拟考、P2–P8 核心路线图）全部上线；`v0.31.0`–`v0.41.0` 落地了统一多文件导入中心、访客本地存储、题库页完整批量管理与多用户三期决策沉淀；**`v0.42.0` 已落地多用户核心底座与公开课独立云端学习（显式三角色与多管理员治理、三档注册模式与邀请码、三档课程可见性、`user_flashcard_srs` 与 `problem_srs.review_suspended` 按用户隔离、个人私有章节笔记及前端权限正交解耦，SQLite schema 推进至 `sqlite_20261222_01`）**。
+> **最后核对 2026-12-22**：`v0.10.0`–`v0.27.0`（M1a–M1d、三层 IA/LOOM 转正、独立题库与模拟考、P2–P8 核心路线图）全部上线；`v0.31.0`–`v0.41.0` 落地了统一多文件导入中心、访客本地存储、题库页完整批量管理与多用户三期决策沉淀；`v0.42.0` 落地多用户核心底座与公开课独立云端学习（`sqlite_20261222_01`）；**`v0.43.0` 已落地个人加密 BYOK（LLM/MinerU）、管理员按用户共享 AI 授权开关与 `contextvars` 全链路分人用量治理（SQLite schema 推进至 `sqlite_20261222_02`）**。
 
 ## 0. 一句话现状
 
@@ -14,8 +14,8 @@
 ```
 能跑通：上传/导入 → 出题 → 答题 → FSRS 排期 → 统计 → 今日队列（首页第一屏）
 已修好：题目级 FSRS（problem_srs），4 道题 = 4 条独立记忆状态
-已接通：GET /api/today 读双轨（problem_srs + user_flashcard_srs）+ 概念驱动调度 M1a–M1d（全局开关维持 False）+ 三层 IA/LOOM 合并 + 独立题库（/course/[id]/bank）完整批量管理与多维组合练习 + 模拟考试与试卷库（/course/[id]/exam）+ 统一多文件导入中心 + 访客本地存储隔离 + 统一题型与结构化 Rubric 判分 + 本地代码练习插件 + 多用户三角色治理/三档注册邀请码/三档课程可见性/公开课零污染独立云端进度与个人章节笔记（v0.42.0）
-剩余：多用户三期收尾（v0.43.0 个人加密 BYOK LLM/MinerU、管理员按用户共享 AI 开关与 contextvars 分人用量治理，详见 decisions/DECISIONS-2026-12-22.md）与少量运维部署债（见 ops/DEPLOY.md §0.1）
+已接通：GET /api/today 读双轨（problem_srs + user_flashcard_srs）+ 概念驱动调度 M1a–M1d（全局开关维持 False）+ 三层 IA/LOOM 合并 + 独立题库（/course/[id]/bank）完整批量管理与多维组合练习 + 模拟考试与试卷库（/course/[id]/exam）+ 统一多文件导入中心 + 访客本地存储隔离 + 统一题型与结构化 Rubric 判分 + 本地代码练习插件 + 多用户三角色治理/公开课零污染独立云端进度与个人章节笔记（v0.42.0）+ 个人加密 BYOK（LLM/MinerU）、单用户共享 AI 授权与 contextvars 全链路分人用量看板（v0.43.0）
+剩余：少量运维部署债（见 ops/DEPLOY.md §0.1）
 ```
 
 ## 1. 仓库关系（先搞清楚，否则一定推错地方）
@@ -82,9 +82,9 @@
 
 上游提交（`4530cb1` / `d1b6472`）拒绝 `free_response` 自动判分。本 fork 已按方案 ① 在 `v0.22.0`–`v0.23.0` 完成收口：计算题走独立注册的 `calculation` 题型（数值快路径 + `structured_grader.py` 逐条 Rubric 判分）；`free_response` 在题型注册表（`services/practice/question_types/registry.py`）中明确为 `supports_auto_grading=False`（`judge_mode="manual"`），前端提供「查看参考答案与解析」自测。
 
-### 3.4 LLM 全局配置已于 `v0.42.0` 收口至管理员，个人 BYOK 留待 `v0.43.0`
+### 3.4 LLM 全局配置与个人 BYOK 隔离架构（`v0.42.0`–`v0.43.0` 已闭环）
 
-`services/llm/local_config.py` 直接写 `apps/api/.env`（`set_key`）、改全局 `settings`、重置全局 `llm_router._registry`。`v0.42.0` 已将 `/api/preferences/runtime/*` 与全局访客开关严格收口至 `admin` 角色（`require_admin` / `require_jwt_admin`）；下一期 `v0.43.0` 将在此基础上落地个人加密 BYOK（LLM/MinerU）、按用户共享 AI 开关与 `contextvars` 分人用量统计（见 `docs/decisions/DECISIONS-2026-12-22.md`）。
+`services/llm/local_config.py` 负责站点全局共享 AI 配置，仅对 `admin` 开放（`require_admin` / `require_jwt_admin`）。`v0.43.0`（`sqlite_20261222_02`）已落地个人加密 BYOK（`user_ai_credentials`，服务端 `ENCRYPTION_KEY` Fernet 严格 Fail-Closed 加密，仅允许云端/公网 HTTPS 自定义端点并配 `PublicHTTPTransport(allow_private=False, require_https=True)` 与 `skip_ping=True`）、管理员按用户共享 AI 开关（`users.allow_shared_ai`）、纯 ASGI 最内层 `LLMContextResetMiddleware` 与 `contextvars` 全链路（HTTP/SSE/Durable Task/异步导入/APScheduler/抓取循环）凭据注入，以及并发安全 `ScopedProviderRegistry` / `MeteredLLMClient` 和管理员分人用量看板（`GET /api/admin/usage/users`）。
 
 ## 4. 已完成：题目级 FSRS、今日队列、登录页
 

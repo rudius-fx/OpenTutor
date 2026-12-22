@@ -33,6 +33,7 @@ export {
   listAdminUsers,
   updateAdminUser,
   resetAdminUserPassword,
+  getAdminUsageByUsers,
 } from "./admin";
 
 export type {
@@ -41,6 +42,10 @@ export type {
   CreateInviteCodePayload,
   AdminUserItem,
   UpdateAdminUserPayload,
+  AdminUsageCredentialFilter,
+  AdminUsageSummary,
+  AdminUsageUserItem,
+  AdminUsageUsersResponse,
 } from "./admin";
 
 export {
@@ -294,6 +299,9 @@ export {
   getLlmRuntimeConfig,
   updateLlmRuntimeConfig,
   testLlmRuntimeConnection,
+  getPersonalAiConfig,
+  updatePersonalAiConfig,
+  testPersonalAiConnection,
   getOllamaModels,
   listPreferenceSignals,
   dismissPreference,
@@ -312,6 +320,10 @@ export type {
   LearningProfile,
   LlmRuntimeConfig,
   LlmConnectionTestResult,
+  PersonalLlmProviderStatus,
+  PersonalAiConfig,
+  PersonalAiConfigUpdate,
+  PersonalAiTestRequest,
   OllamaModel,
   PreferenceSignal,
   SchedulingPreferences,

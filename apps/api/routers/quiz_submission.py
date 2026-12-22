@@ -396,33 +396,45 @@ async def list_problems(
 
 async def _auto_derive_diagnostic(wrong_answer_id: uuid.UUID, user_id: uuid.UUID) -> None:
     """Background task: auto-generate a diagnostic pair for a wrong answer."""
-    try:
-        async with async_session() as db:
-            from models.ingestion import WrongAnswer
-            from models.practice import PracticeProblem as PP
-            result = await db.execute(
-                select(WrongAnswer, PP)
-                .join(PP, WrongAnswer.problem_id == PP.id)
-                .where(WrongAnswer.id == wrong_answer_id, WrongAnswer.user_id == user_id)
-            )
-            row = result.one_or_none()
-            if not row:
-                return
-            wa, problem = row
-            # Skip if diagnostic pair already exists
-            existing = await db.execute(
-                select(PP.id).where(PP.parent_problem_id == problem.id, PP.is_diagnostic == True)
-            )
-            if existing.scalar_one_or_none():
-                return
-            if problem.is_diagnostic or (problem.difficulty_layer and problem.difficulty_layer < 2):
-                return
+    from libs.exceptions import LLMUnavailableError
+    from services.llm.context import bind_user_llm_context_by_id
 
-            from services.diagnosis.derive import derive_diagnostic
-            await derive_diagnostic(db, wa, problem)
-            await db.commit()
-            logger.info("Auto-generated diagnostic pair for wrong answer %s", wrong_answer_id)
-    except (SQLAlchemyError, ValueError, KeyError, TypeError):
+    try:
+        async with bind_user_llm_context_by_id(
+            async_session,
+            user_id,
+            call_source="quiz_diagnostic",
+        ) as llm_ctx:
+            if llm_ctx.credential_source == "none":
+                return
+            async with async_session() as db:
+                from models.ingestion import WrongAnswer
+                from models.practice import PracticeProblem as PP
+                result = await db.execute(
+                    select(WrongAnswer, PP)
+                    .join(PP, WrongAnswer.problem_id == PP.id)
+                    .where(WrongAnswer.id == wrong_answer_id, WrongAnswer.user_id == user_id)
+                )
+                row = result.one_or_none()
+                if not row:
+                    return
+                wa, problem = row
+                # Skip if diagnostic pair already exists
+                existing = await db.execute(
+                    select(PP.id).where(PP.parent_problem_id == problem.id, PP.is_diagnostic == True)
+                )
+                if existing.scalar_one_or_none():
+                    return
+                if problem.is_diagnostic or (problem.difficulty_layer and problem.difficulty_layer < 2):
+                    return
+
+                from services.diagnosis.derive import derive_diagnostic
+                await derive_diagnostic(db, wa, problem)
+                await db.commit()
+                logger.info("Auto-generated diagnostic pair for wrong answer %s", wrong_answer_id)
+    except LLMUnavailableError:
+        logger.debug("Auto-derive diagnostic skipped (LLM unavailable for user %s)", user_id)
+    except (SQLAlchemyError, ValueError, KeyError, TypeError, RuntimeError):
         logger.exception("Auto-derive diagnostic failed (best-effort)")
 
 

@@ -9,7 +9,7 @@ import { recordSessionVisit } from "@/lib/learner-persona";
 import { useAuthRole } from "@/hooks/use-auth-role";
 
 export function useCourseData(courseId: string) {
-  const { isAdmin = false, isGuest, roleReady = true } = useAuthRole();
+  const { isAdmin = false, isGuest, roleReady = true, aiAvailable } = useAuthRole();
   const [health, setHealth] = useState<HealthStatus | null>(
     () => ttlCache.get<HealthStatus>("course:health") ?? null,
   );
@@ -94,10 +94,10 @@ export function useCourseData(courseId: string) {
     recordSessionVisit();
   }, [courseId]);
 
-  const aiActionsEnabled =
-    !isGuest &&
+  const healthReady =
     health?.llm_status !== "mock_fallback" &&
     health?.llm_status !== "configuration_required";
+  const aiActionsEnabled = !isGuest && (aiAvailable ?? healthReady);
 
   const courseResolved = course !== null || (!loading && fallbackDoneId === courseId);
 

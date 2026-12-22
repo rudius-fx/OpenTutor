@@ -22,7 +22,31 @@ async def dispatch_task(
     user_id: uuid.UUID,
     payload: JsonObject,
 ) -> tuple[JsonObject, str | None]:
-    """Route a task to the correct handler based on task_type."""
+    """Route a task to the correct handler based on task_type (with per-user LLM context)."""
+    from services.llm.context import bind_user_llm_context_by_id
+
+    course_id = _normalize_uuid(payload.get("course_id"))
+    async with bind_user_llm_context_by_id(
+        async_session,
+        user_id,
+        course_id=course_id,
+        call_source=f"agent_task:{task_type}",
+    ):
+        return await _dispatch_task_inner(
+            task_id=task_id,
+            task_type=task_type,
+            user_id=user_id,
+            payload=payload,
+        )
+
+
+async def _dispatch_task_inner(
+    *,
+    task_id: uuid.UUID,
+    task_type: str,
+    user_id: uuid.UUID,
+    payload: JsonObject,
+) -> tuple[JsonObject, str | None]:
     from services.activity.engine_multistep import _run_multi_step_plan
 
     async with async_session() as db:

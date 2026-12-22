@@ -7,11 +7,13 @@ Records every LLM call and provides aggregation queries for dashboards.
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.usage_event import UsageEvent
+from models.user import User
 
 logger = logging.getLogger(__name__)
 
@@ -84,25 +86,40 @@ def estimate_cost(model_name: str, input_tokens: int, output_tokens: int) -> flo
 
 
 # Local model providers that should not be tracked for usage/cost
-_LOCAL_PROVIDERS = {"lmstudio", "lm_studio", "lm-studio", "ollama", "local"}
+_LOCAL_PROVIDERS = {"lmstudio", "lm_studio", "lm-studio", "ollama", "local", "vllm", "textgenwebui", "mock"}
 _CLOUD_PROVIDERS = {
     "groq", "openai", "anthropic", "deepseek", "openrouter",
-    "gemini", "together", "fireworks", "azure", "bedrock",
+    "gemini", "together", "fireworks", "azure", "bedrock", "custom",
 }
 _LOCAL_MODEL_PATTERNS = ("qwen", "llama", "mistral", "phi", "gemma", "yi-", "codestral")
 
 
-def _is_local_model(model_provider: str, model_name: str) -> bool:
+def _is_local_model(
+    model_provider: str,
+    model_name: str,
+    *,
+    credential_source: str | None = None,
+) -> bool:
     """Check if a model is local (free) and should skip usage recording."""
-    provider_lower = model_provider.lower()
+    provider_lower = (model_provider or "").lower()
     if provider_lower in _LOCAL_PROVIDERS:
         return True
+    # 个人 BYOK 仅允许公网云端端点，严禁被本地模型名启发式误跳过
+    if credential_source == "personal":
+        return False
     # Known cloud providers always incur cost, even for open-weight models
     if provider_lower in _CLOUD_PROVIDERS:
         return False
     # Unknown provider: fall back to model name heuristic
-    name_lower = model_name.lower()
+    name_lower = (model_name or "").lower()
     return any(p in name_lower for p in _LOCAL_MODEL_PATTERNS)
+
+
+def _extract_credential_source(metadata: dict | None) -> str:
+    """从 UsageEvent.metadata_json 解析凭据归属（历史无字段事件默认归入 shared）。"""
+    if isinstance(metadata, dict) and metadata.get("credential_source") == "personal":
+        return "personal"
+    return "shared"
 
 
 async def record_usage(
@@ -119,8 +136,9 @@ async def record_usage(
     tool_calls: int = 0,
     metadata: dict | None = None,
 ) -> UsageEvent | None:
-    """Record a single LLM usage event. Skips local models (ollama, lmstudio)."""
-    if _is_local_model(model_provider, model_name):
+    """Record a single LLM usage event. Skips local models (ollama, lmstudio, vllm, mock)."""
+    cred_source = (metadata or {}).get("credential_source") if isinstance(metadata, dict) else None
+    if _is_local_model(model_provider, model_name, credential_source=cred_source):
         logger.debug("Skipping usage recording for local model: %s/%s", model_provider, model_name)
         return None
 
@@ -165,32 +183,181 @@ async def get_usage_summary(
     period: str = "day",
     course_id: uuid.UUID | None = None,
 ) -> dict:
-    """Get aggregate usage summary for a time period."""
+    """Get aggregate usage summary for a time period (with shared vs personal split)."""
     start = _period_start(period)
 
     q = (
         select(
-            func.count(UsageEvent.id).label("total_calls"),
-            func.coalesce(func.sum(UsageEvent.input_tokens), 0).label("total_input_tokens"),
-            func.coalesce(func.sum(UsageEvent.output_tokens), 0).label("total_output_tokens"),
-            func.coalesce(func.sum(UsageEvent.estimated_cost_usd), 0).label("total_cost_usd"),
-            func.coalesce(func.sum(UsageEvent.tool_calls), 0).label("total_tool_calls"),
+            UsageEvent.input_tokens,
+            UsageEvent.output_tokens,
+            UsageEvent.estimated_cost_usd,
+            UsageEvent.tool_calls,
+            UsageEvent.metadata_json,
         )
         .where(UsageEvent.user_id == user_id, UsageEvent.created_at >= start)
     )
     if course_id:
         q = q.where(UsageEvent.course_id == course_id)
 
-    result = await db.execute(q)
-    row = result.one()
+    rows = (await db.execute(q)).all()
+
+    total_calls = len(rows)
+    total_input = 0
+    total_output = 0
+    total_cost = 0.0
+    total_tool_calls = 0
+    shared_calls = 0
+    personal_calls = 0
+    shared_cost = 0.0
+    personal_cost = 0.0
+
+    for in_tok, out_tok, cost_usd, tool_cnt, meta in rows:
+        in_val = int(in_tok or 0)
+        out_val = int(out_tok or 0)
+        cost_val = float(cost_usd or 0.0)
+        total_input += in_val
+        total_output += out_val
+        total_cost += cost_val
+        total_tool_calls += int(tool_cnt or 0)
+        if _extract_credential_source(meta) == "personal":
+            personal_calls += 1
+            personal_cost += cost_val
+        else:
+            shared_calls += 1
+            shared_cost += cost_val
 
     return {
         "period": period,
-        "total_calls": row.total_calls,
-        "total_input_tokens": row.total_input_tokens,
-        "total_output_tokens": row.total_output_tokens,
-        "total_cost_usd": round(float(row.total_cost_usd), 4),
-        "total_tool_calls": row.total_tool_calls,
+        "total_calls": total_calls,
+        "total_input_tokens": total_input,
+        "total_output_tokens": total_output,
+        "total_cost_usd": round(total_cost, 4),
+        "total_tool_calls": total_tool_calls,
+        "shared_calls": shared_calls,
+        "personal_calls": personal_calls,
+        "shared_cost_usd": round(shared_cost, 4),
+        "personal_cost_usd": round(personal_cost, 4),
+    }
+
+
+async def get_admin_usage_by_users(
+    db: AsyncSession,
+    *,
+    days: int = 30,
+    credential_source: Literal["all", "personal", "shared"] = "all",
+) -> dict:
+    """管理员全站分人用量聚合查询（支持按时间窗与凭据来源过滤）。"""
+    start = datetime.now(timezone.utc) - timedelta(days=days)
+
+    rows = (
+        await db.execute(
+            select(
+                UsageEvent.user_id,
+                UsageEvent.input_tokens,
+                UsageEvent.output_tokens,
+                UsageEvent.estimated_cost_usd,
+                UsageEvent.metadata_json,
+                UsageEvent.created_at,
+                User.name,
+                User.email,
+                User.role,
+                User.allow_shared_ai,
+            )
+            .join(User, User.id == UsageEvent.user_id)
+            .where(UsageEvent.created_at >= start)
+        )
+    ).all()
+
+    by_user: dict[str, dict] = {}
+    site_total_cost = 0.0
+    site_shared_cost = 0.0
+    site_personal_cost = 0.0
+    site_total_calls = 0
+    site_shared_calls = 0
+    site_personal_calls = 0
+    site_total_tokens = 0
+
+    for uid, in_tok, out_tok, cost_usd, meta, created_at, uname, uemail, urole, u_shared in rows:
+        src = _extract_credential_source(meta)
+        if credential_source != "all" and src != credential_source:
+            continue
+
+        in_val = int(in_tok or 0)
+        out_val = int(out_tok or 0)
+        cost_val = float(cost_usd or 0.0)
+        tok_val = in_val + out_val
+
+        site_total_calls += 1
+        site_total_tokens += tok_val
+        site_total_cost += cost_val
+        if src == "personal":
+            site_personal_calls += 1
+            site_personal_cost += cost_val
+        else:
+            site_shared_calls += 1
+            site_shared_cost += cost_val
+
+        uid_str = str(uid)
+        bucket = by_user.get(uid_str)
+        if bucket is None:
+            bucket = {
+                "user_id": uid_str,
+                "name": uname or "",
+                "email": uemail,
+                "role": urole or "user",
+                "allow_shared_ai": bool(u_shared),
+                "calls": 0,
+                "shared_calls": 0,
+                "personal_calls": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "cost_usd": 0.0,
+                "shared_cost_usd": 0.0,
+                "personal_cost_usd": 0.0,
+                "_last_active_dt": None,
+            }
+            by_user[uid_str] = bucket
+
+        bucket["calls"] += 1
+        bucket["input_tokens"] += in_val
+        bucket["output_tokens"] += out_val
+        bucket["total_tokens"] += tok_val
+        bucket["cost_usd"] += cost_val
+        if src == "personal":
+            bucket["personal_calls"] += 1
+            bucket["personal_cost_usd"] += cost_val
+        else:
+            bucket["shared_calls"] += 1
+            bucket["shared_cost_usd"] += cost_val
+        if created_at is not None and (
+            bucket["_last_active_dt"] is None or created_at > bucket["_last_active_dt"]
+        ):
+            bucket["_last_active_dt"] = created_at
+
+    user_items = []
+    for item in sorted(by_user.values(), key=lambda x: (-x["cost_usd"], -x["calls"], x["name"])):
+        last_dt = item.pop("_last_active_dt")
+        item["cost_usd"] = round(item["cost_usd"], 4)
+        item["shared_cost_usd"] = round(item["shared_cost_usd"], 4)
+        item["personal_cost_usd"] = round(item["personal_cost_usd"], 4)
+        item["last_active_at"] = last_dt.isoformat() if last_dt is not None else None
+        user_items.append(item)
+
+    return {
+        "days": days,
+        "credential_source": credential_source,
+        "summary": {
+            "total_calls": site_total_calls,
+            "shared_calls": site_shared_calls,
+            "personal_calls": site_personal_calls,
+            "total_tokens": site_total_tokens,
+            "total_cost_usd": round(site_total_cost, 4),
+            "shared_cost_usd": round(site_shared_cost, 4),
+            "personal_cost_usd": round(site_personal_cost, 4),
+            "active_users": len(user_items),
+        },
+        "users": user_items,
     }
 
 

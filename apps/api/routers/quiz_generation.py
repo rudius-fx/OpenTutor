@@ -462,9 +462,17 @@ async def extract_quiz_async(
     user_id = user.id
 
     async def _run_bg() -> None:
+        from services.llm.context import bind_user_llm_context_by_id
+
         try:
-            async with factory() as bg_db:
-                res = await _execute_extract_quiz(bg_db, body, user_id)
+            async with bind_user_llm_context_by_id(
+                factory,
+                user_id,
+                course_id=body.course_id,
+                call_source="quiz_extract",
+            ):
+                async with factory() as bg_db:
+                    res = await _execute_extract_quiz(bg_db, body, user_id)
             created = int(res.get("problems_created") or 0)
             await finish_center_task(
                 task_id,

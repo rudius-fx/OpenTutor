@@ -58,33 +58,40 @@ async def _broadcast_report_job(
     dedup_key = f"{category}:{dedup_bucket}"
 
     async def _send(user_id: uuid.UUID) -> bool:
-        async with sem, async_session() as db:
-            content = await generator(user_id, db)
-            if content:
-                action_url = "/analytics" if category == "weekly_report" else "/"
-                stored = await _push_notification(
-                    user_id=user_id,
-                    title=title,
-                    body=content,
-                    category=category,
-                    dedup_key=dedup_key,
-                    action_label=action_label,
-                    action_url=action_url,
-                    data={
-                        "report_category": category,
-                        "report_name": name,
-                        "dedup_bucket": dedup_bucket,
-                    },
-                )
-                if stored:
-                    logger.debug(
-                        "Report generated and notified for user %s [%s]: %s",
-                        user_id,
-                        category,
-                        content[:100],
+        from services.llm.context import bind_user_llm_context_by_id
+
+        async with sem, bind_user_llm_context_by_id(
+            async_session,
+            user_id,
+            call_source=f"scheduler:{category}",
+        ):
+            async with async_session() as db:
+                content = await generator(user_id, db)
+                if content:
+                    action_url = "/analytics" if category == "weekly_report" else "/"
+                    stored = await _push_notification(
+                        user_id=user_id,
+                        title=title,
+                        body=content,
+                        category=category,
+                        dedup_key=dedup_key,
+                        action_label=action_label,
+                        action_url=action_url,
+                        data={
+                            "report_category": category,
+                            "report_name": name,
+                            "dedup_bucket": dedup_bucket,
+                        },
                     )
-                return stored
-            return False
+                    if stored:
+                        logger.debug(
+                            "Report generated and notified for user %s [%s]: %s",
+                            user_id,
+                            category,
+                            content[:100],
+                        )
+                    return stored
+                return False
 
     results = await asyncio.gather(
         *[_send(uid) for uid in user_ids],

@@ -67,8 +67,9 @@ class PublicHTTPTransport(httpx.AsyncBaseTransport):
     answers. The default keeps every non-global address blocked.
     """
 
-    def __init__(self, *, allow_private: bool = False) -> None:
+    def __init__(self, *, allow_private: bool = False, require_https: bool = False) -> None:
         self._allow_private = allow_private
+        self._require_https = require_https
         self._transports: dict[
             tuple[str, str, int | None], httpx.AsyncHTTPTransport
         ] = {}
@@ -142,10 +143,14 @@ class PublicHTTPTransport(httpx.AsyncBaseTransport):
         return self._allow_private and (address.is_loopback or address.is_private)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        if request.url.scheme not in {"http", "https"} or not request.url.host:
-            raise httpx.ConnectError(
-                "Only public HTTP(S) destinations are allowed", request=request
+        allowed_schemes = {"https"} if self._require_https else {"http", "https"}
+        if request.url.scheme not in allowed_schemes or not request.url.host:
+            detail = (
+                "Only public HTTPS destinations are allowed"
+                if self._require_https
+                else "Only public HTTP(S) destinations are allowed"
             )
+            raise httpx.ConnectError(detail, request=request)
         target = _fetch_target(request)
         if request.extensions.get("validated_public_ips"):
             addresses = self._pinned_addresses(request)

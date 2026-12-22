@@ -59,13 +59,16 @@ async def get_current_user(
         )
         user = result.scalar_one_or_none()
         if not user:
-            user = User(name="Owner", role="admin")
+            user = User(name="Owner", role="admin", allow_shared_ai=True)
             db.add(user)
             await db.commit()
             await db.refresh(user)
         if request is not None:
             request.state.user_id = str(user.id)
             request.state.deployment_mode = settings.deployment_mode
+        from services.llm.context import bind_request_llm_context
+
+        await bind_request_llm_context(db, user, request=request)
         return user
 
     if not settings.auth_enabled:
@@ -134,6 +137,9 @@ async def get_current_user(
             request.state.deployment_mode = settings.deployment_mode
             request.state.auth_method = "device_token"
             request.state.device_token_id = str(token_id)
+        from services.llm.context import bind_request_llm_context
+
+        await bind_request_llm_context(db, user, request=request)
         return user
 
     from services.auth.jwt import JWTError, decode_token
@@ -161,6 +167,9 @@ async def get_current_user(
         request.state.auth_method = "jwt"
         if is_guest_user(user):
             enforce_guest_route_policy(request, user)
+    from services.llm.context import bind_request_llm_context
+
+    await bind_request_llm_context(db, user, request=request)
     return user
 
 

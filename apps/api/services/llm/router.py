@@ -16,8 +16,12 @@ import asyncio
 import threading
 import time
 import logging
+from typing import Any, AsyncIterator
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from config import settings
+from libs.exceptions import LLMUnavailableError
 
 # ── Re-exports (backward compatibility) ──────────────────────
 from services.llm.circuit_breaker import (  # noqa: F401
@@ -287,6 +291,248 @@ class ProviderRegistry:
             return {name: d["healthy"] for name, d in self._probe_cache.items()}
         return {name: client.is_healthy for name, client in self._providers.items()}
 
+    async def aclose(self) -> None:
+        """关闭注册表内所有去重客户端的底层 HTTP 连接池。"""
+        seen: set[int] = set()
+        for client in (*self._providers.values(), *self._model_variants.values()):
+            cid = id(client)
+            if cid in seen:
+                continue
+            seen.add(cid)
+            close_fn = getattr(client, "aclose", None)
+            if callable(close_fn):
+                try:
+                    await close_fn()
+                except Exception:
+                    logger.debug(
+                        "Ignoring client.aclose() error for %s",
+                        getattr(client, "provider_name", type(client).__name__),
+                    )
+
+
+PERSONAL_AI_UNAVAILABLE_MESSAGE = (
+    "AI features are unavailable for your account. "
+    "Configure your personal AI API key in Settings, or ask an administrator to enable shared AI access."
+)
+
+
+class RestrictedProviderRegistry(ProviderRegistry):
+    """无 AI 凭据权限时的受限空注册表：所有 .get() 均拒绝并抛出 LLMUnavailableError。"""
+
+    def get(self, name: str | None = None) -> LLMClient:
+        raise LLMUnavailableError(PERSONAL_AI_UNAVAILABLE_MESSAGE)
+
+
+async def _record_usage_detached(
+    *,
+    db_factory: Any,
+    user_id: Any,
+    course_id: Any,
+    call_source: str,
+    credential_source: str,
+    model_provider: str,
+    model_name: str,
+    input_tokens: int,
+    output_tokens: int,
+    tool_calls: int = 0,
+) -> None:
+    """以独立异步短事务持久化单次 LLM 调用账单，严禁异常干扰主业务流或测试清理。"""
+    try:
+        from services.llm.usage import record_usage
+
+        async with db_factory() as db:
+            await record_usage(
+                db,
+                user_id=user_id,
+                course_id=course_id,
+                agent_name=call_source,
+                model_provider=model_provider,
+                model_name=model_name,
+                input_tokens=int(input_tokens or 0),
+                output_tokens=int(output_tokens or 0),
+                tool_calls=int(tool_calls or 0),
+                metadata={
+                    "credential_source": credential_source,
+                    "call_source": call_source,
+                },
+            )
+    except asyncio.CancelledError:
+        return
+    except (SQLAlchemyError, RuntimeError, OSError, ConnectionError, TimeoutError, ValueError) as exc:
+        logger.debug("Metered usage recording skipped: %s", exc)
+
+
+class MeteredLLMClient:
+    """并发安全的 LLMClient 计量代理：按请求级上下文异步记账，不篡改底层单例状态。"""
+
+    def __init__(self, inner: LLMClient, ctx: Any):
+        self._inner = inner
+        self._ctx = ctx
+
+    def _schedule_record(self, input_tokens: int, output_tokens: int, tool_calls: int = 0) -> None:
+        user_id = getattr(self._ctx, "user_id", None)
+        if user_id is None:
+            return
+        db_factory = getattr(self._ctx, "db_factory", None)
+        if db_factory is None:
+            import database as database_module
+
+            db_factory = database_module.async_session
+        try:
+            loop = asyncio.get_running_loop()
+            if loop.is_closed():
+                return
+            from services.agent.background_runtime import track_background_task
+
+            task = loop.create_task(
+                _record_usage_detached(
+                    db_factory=db_factory,
+                    user_id=user_id,
+                    course_id=getattr(self._ctx, "course_id", None),
+                    call_source=getattr(self._ctx, "call_source", "api") or "api",
+                    credential_source=getattr(self._ctx, "credential_source", "shared") or "shared",
+                    model_provider=getattr(self._inner, "provider_name", "unknown") or "unknown",
+                    model_name=getattr(self._inner, "model", "unknown") or "unknown",
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    tool_calls=tool_calls,
+                )
+            )
+            track_background_task(task)
+        except RuntimeError:
+            pass
+
+    async def chat(
+        self,
+        system_prompt: str,
+        user_message: str,
+        images: list[dict] | None = None,
+        *,
+        temperature: float | None = None,
+    ) -> tuple[str, dict]:
+        if temperature is not None:
+            text, usage = await self._inner.chat(
+                system_prompt, user_message, images, temperature=temperature
+            )
+        else:
+            text, usage = await self._inner.chat(system_prompt, user_message, images)
+        usage_dict = usage if isinstance(usage, dict) else {}
+        self._schedule_record(
+            int(usage_dict.get("input_tokens", 0) or 0),
+            int(usage_dict.get("output_tokens", 0) or 0),
+        )
+        return text, usage
+
+    async def extract(self, system_prompt: str, user_message: str) -> tuple[str, dict]:
+        # 直接委托底层 extract() 仅记账 1 次，避免内部调 chat() 触发双倍计费
+        text, usage = await self._inner.extract(system_prompt, user_message)
+        usage_dict = usage if isinstance(usage, dict) else {}
+        self._schedule_record(
+            int(usage_dict.get("input_tokens", 0) or 0),
+            int(usage_dict.get("output_tokens", 0) or 0),
+        )
+        return text, usage
+
+    async def _metered_chat_with_tools(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+    ) -> tuple[str, list[dict], dict]:
+        text, tool_calls, usage = await self._inner.chat_with_tools(messages, tools)
+        usage_dict = usage if isinstance(usage, dict) else {}
+        self._schedule_record(
+            int(usage_dict.get("input_tokens", 0) or 0),
+            int(usage_dict.get("output_tokens", 0) or 0),
+            tool_calls=len(tool_calls) if isinstance(tool_calls, list) else 0,
+        )
+        return text, tool_calls, usage
+
+    async def stream_chat(
+        self,
+        system_prompt: str,
+        user_message: str,
+        images: list[dict] | None = None,
+    ) -> AsyncIterator[str]:
+        reset_fn = getattr(self._inner, "_reset_task_usage", None)
+        if callable(reset_fn):
+            reset_fn()
+        yielded_chunks = 0
+        completed = False
+        try:
+            async for chunk in self._inner.stream_chat(system_prompt, user_message, images):
+                yielded_chunks += 1
+                yield chunk
+            completed = True
+        finally:
+            get_usage_fn = getattr(self._inner, "get_call_usage", None)
+            usage = get_usage_fn() if callable(get_usage_fn) else {}
+            in_tok = int(usage.get("input_tokens", 0) or 0) if isinstance(usage, dict) else 0
+            out_tok = int(usage.get("output_tokens", 0) or 0) if isinstance(usage, dict) else 0
+            # 有真实 token 或流正常产出内容（兼容不返回 chunk.usage 的 custom 网关）时记录 1 次调用；
+            # 异常中断且无 usage 时绝不误记陈旧账单；不清空 ContextVar 以便上游读取 get_last_usage()
+            if in_tok > 0 or out_tok > 0 or (completed and yielded_chunks > 0):
+                self._schedule_record(in_tok, out_tok)
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "chat_with_tools":
+            if hasattr(self._inner, "chat_with_tools"):
+                return self._metered_chat_with_tools
+            raise AttributeError(name)
+        return getattr(self._inner, name)
+
+
+def _wrap_metered_client(client: LLMClient, ctx: Any) -> Any:
+    if isinstance(client, (MockLLMClient, MeteredLLMClient)):
+        return client
+    if getattr(client, "provider_name", None) == "mock":
+        return client
+    if getattr(ctx, "user_id", None) is None:
+        return client
+    return MeteredLLMClient(client, ctx)
+
+
+class ScopedProviderRegistry:
+    """只读轻量包装器：动态按当前请求上下文包装计量代理，绝不修改共享/缓存 ProviderRegistry。"""
+
+    def __init__(self, inner: ProviderRegistry, ctx: Any):
+        self._inner = inner
+        self._ctx = ctx
+
+    def get(self, name: str | None = None) -> Any:
+        client = self._inner.get(name)
+        return _wrap_metered_client(client, self._ctx)
+
+    @property
+    def available_providers(self) -> list[str]:
+        return self._inner.available_providers
+
+    @property
+    def primary_name(self) -> str | None:
+        return self._inner.primary_name
+
+    @property
+    def provider_health(self) -> dict[str, bool]:
+        return self._inner.provider_health
+
+    @property
+    def provider_health_cached(self) -> dict[str, dict]:
+        return self._inner.provider_health_cached
+
+    async def ping_all(self) -> dict[str, bool]:
+        return await self._inner.ping_all()
+
+    def reset_all_circuit_breakers(self) -> int:
+        return self._inner.reset_all_circuit_breakers()
+
+    def get_last_failure_snapshot(self, name: str | None = None) -> dict | None:
+        return self._inner.get_last_failure_snapshot(name)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
 
 # ──────────────────────────────────────────────────────────────
 # Registry builder and global singleton
@@ -437,28 +683,40 @@ def _build_registry() -> ProviderRegistry:
     return registry
 
 
-def get_llm_client(provider: str | None = None) -> LLMClient:
-    """Get or create LLM client from the Provider Registry.
-
-    With circuit breaker fallback: if primary is down, automatically
-    tries the next available provider.  Thread-safe initialization.
-    """
-    global _registry
-    if _registry is None:
-        with _registry_lock:
-            if _registry is None:
-                _registry = _build_registry()
-    return _registry.get(provider)
-
-
-def get_registry() -> ProviderRegistry:
-    """Get the global provider registry (thread-safe)."""
+def get_global_registry() -> ProviderRegistry:
+    """获取站点全局 ProviderRegistry 单例（忽略请求级 contextvars）。"""
     global _registry
     if _registry is None:
         with _registry_lock:
             if _registry is None:
                 _registry = _build_registry()
     return _registry
+
+
+def get_llm_client(provider: str | None = None) -> LLMClient:
+    """Get or create LLM client from the effective Provider Registry (context-aware).
+
+    - 请求级上下文为 none → 抛 LLMUnavailableError
+    - 请求级上下文为 personal → 返回带计量代理的个人 BYOK 客户端（绝不回退站长 Key）
+    - 请求级上下文为 shared → 返回带计量代理的站点全局客户端
+    - 无请求级上下文 → 返回站点全局客户端
+    """
+    return get_registry().get(provider)
+
+
+def get_registry(*, use_context: bool = True) -> ProviderRegistry:
+    """Get the effective provider registry (context-aware by default)."""
+    if use_context:
+        from services.llm.context import get_llm_context
+
+        ctx = get_llm_context()
+        if ctx is not None:
+            if ctx.credential_source == "none":
+                return RestrictedProviderRegistry()
+            if ctx.credential_source == "personal" and ctx.personal_registry is not None:
+                return ScopedProviderRegistry(ctx.personal_registry, ctx)  # type: ignore[return-value]
+            return ScopedProviderRegistry(get_global_registry(), ctx)  # type: ignore[return-value]
+    return get_global_registry()
 
 
 def reset_llm_circuit_breakers() -> int:

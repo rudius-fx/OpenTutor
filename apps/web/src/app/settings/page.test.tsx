@@ -49,6 +49,8 @@ vi.mock("./sections", () => ({
   SchedulingSettingsSection: () => <div data-testid="mock-scheduling" />,
   RegistrationAdminSection: () => <div data-testid="mock-admin-registration" />,
   UserManagementSection: () => <div data-testid="mock-admin-users" />,
+  PersonalAiSection: () => <div data-testid="mock-personal-ai" />,
+  AdminUsageSection: () => <div data-testid="mock-admin-usage" />,
 }));
 
 vi.mock("@/components/shared/runtime-alert", () => ({
@@ -101,6 +103,8 @@ describe("SettingsPage role split (v0.42.0)", () => {
     expect(screen.queryByTestId("mock-providers")).not.toBeInTheDocument();
     expect(screen.queryByTestId("mock-admin-registration")).not.toBeInTheDocument();
     expect(screen.queryByTestId("mock-admin-users")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("mock-admin-usage")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mock-personal-ai")).toBeInTheDocument();
     expect(screen.getByTestId("mock-account")).toBeInTheDocument();
   });
 
@@ -121,5 +125,7 @@ describe("SettingsPage role split (v0.42.0)", () => {
     expect(screen.getByTestId("mock-providers")).toBeInTheDocument();
     expect(screen.getByTestId("mock-admin-registration")).toBeInTheDocument();
     expect(screen.getByTestId("mock-admin-users")).toBeInTheDocument();
+    expect(screen.getByTestId("mock-admin-usage")).toBeInTheDocument();
+    expect(screen.getByTestId("mock-personal-ai")).toBeInTheDocument();
   });
 });

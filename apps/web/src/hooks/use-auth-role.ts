@@ -12,6 +12,20 @@ let cachedKey: string | null = null;
 let cachedRole: UserRole | null = null;
 let cachedUser: CurrentUserInfo | null = null;
 let inflightMe: Promise<{ role: UserRole; user: CurrentUserInfo | null }> | null = null;
+let authRoleVersion = 0;
+const authRoleListeners = new Set<() => void>();
+
+function notifyAuthRoleListeners(): void {
+  authRoleVersion += 1;
+  authRoleListeners.forEach((listener) => listener());
+}
+
+function subscribeAuthRole(listener: () => void): () => void {
+  authRoleListeners.add(listener);
+  return () => {
+    authRoleListeners.delete(listener);
+  };
+}
 
 const emptySubscribe = () => () => {};
 
@@ -49,6 +63,41 @@ export function resetAuthRoleCache(): void {
   cachedRole = null;
   cachedUser = null;
   inflightMe = null;
+  notifyAuthRoleListeners();
+}
+
+export async function refreshAuthRole(): Promise<CurrentUserInfo | null> {
+  const token = getAccessToken();
+  if (!token && isOnLoginPage()) {
+    resetAuthRoleCache();
+    return null;
+  }
+  const key = token ?? LOCAL_PROBE_KEY;
+  cachedKey = key;
+  inflightMe = (
+    token
+      ? getCurrentUser({ silent: true })
+      : getCurrentUser({ recoverAuth: false, silent: true })
+  )
+    .then((me) => {
+      const nextRole = normalizeRole(me?.role);
+      cachedRole = nextRole;
+      cachedUser = me ?? null;
+      notifyAuthRoleListeners();
+      return { role: nextRole, user: cachedUser };
+    })
+    .catch(() => {
+      const fallbackRole: UserRole = token ? decodeRoleFromAccessToken() : "user";
+      cachedRole = fallbackRole;
+      cachedUser = null;
+      notifyAuthRoleListeners();
+      return { role: fallbackRole, user: null };
+    })
+    .finally(() => {
+      inflightMe = null;
+    });
+  const resolved = await inflightMe;
+  return resolved.user;
 }
 
 function isOnLoginPage(): boolean {
@@ -61,6 +110,11 @@ export function useAuthRole() {
     emptySubscribe,
     () => true,
     () => false,
+  );
+  const storeVersion = useSyncExternalStore(
+    subscribeAuthRole,
+    () => authRoleVersion,
+    () => 0,
   );
   const [verified, setVerified] = useState<{
     key: string;
@@ -94,12 +148,14 @@ export function useAuthRole() {
           const nextRole = normalizeRole(me?.role);
           cachedRole = nextRole;
           cachedUser = me ?? null;
+          notifyAuthRoleListeners();
           return { role: nextRole, user: cachedUser };
         })
         .catch(() => {
           const fallbackRole: UserRole = token ? decodeRoleFromAccessToken() : "user";
           cachedRole = fallbackRole;
           cachedUser = null;
+          notifyAuthRoleListeners();
           return { role: fallbackRole, user: null };
         })
         .finally(() => {
@@ -116,7 +172,7 @@ export function useAuthRole() {
     return () => {
       cancelled = true;
     };
-  }, [hydrated]);
+  }, [hydrated, storeVersion]);
 
   let role: UserRole = "user";
   let user: CurrentUserInfo | null = null;
@@ -164,6 +220,11 @@ export function useAuthRole() {
     isAdmin: role === "admin",
     isGuest: role === "guest",
     roleReady,
+    aiAvailable: user ? user.ai_available : undefined,
+    allowSharedAi: Boolean(user?.allow_shared_ai),
+    hasPersonalLlm: Boolean(user?.has_personal_llm),
+    hasPersonalMineru: Boolean(user?.has_personal_mineru),
+    refreshAuthRole,
     exitGuestMode,
   };
 }
