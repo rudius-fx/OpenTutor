@@ -452,6 +452,8 @@ async def extract_answer_entries_with_llm(
     on_progress: Callable[[int, int, int], Awaitable[None]] | None = None,
     is_cancelled: Callable[[], bool] | None = None,
     raise_on_llm_unavailable: bool = False,
+    max_concurrency: int | None = None,
+    semaphore: asyncio.Semaphore | None = None,
 ) -> tuple[list[AnswerEntry], list[str]]:
     """使用轻量 fast LLM 按白名单 SectionSpan 并发结构化提取答案本（与题本拆题对称）。
 
@@ -494,8 +496,14 @@ async def extract_answer_entries_with_llm(
             ["llm_answer_parser_unavailable_fallback_to_rules"],
         )
 
+    from config import resolve_import_llm_concurrency
+
     total_chunks = len(work_items)
-    semaphore = asyncio.Semaphore(max(1, ANSWER_LLM_CHUNK_CONCURRENCY))
+    sem = (
+        semaphore
+        if semaphore is not None
+        else asyncio.Semaphore(resolve_import_llm_concurrency(max_concurrency))
+    )
     state_lock = asyncio.Lock()
     progress_lock = asyncio.Lock()
     last_progress_ts = 0.0
@@ -522,89 +530,91 @@ async def extract_answer_entries_with_llm(
 
     async def _process_chunk(idx: int, span: SectionSpan, chunk_text: str) -> None:
         nonlocal llm_succeeded_chunks, completed_chunks, extracted_total
-        async with semaphore:
-            _check_cancel()
-            last_exc: Exception | None = None
-            parsed_list: list[dict[str, Any]] | None = None
+        _check_cancel()
+        last_exc: Exception | None = None
+        parsed_list: list[dict[str, Any]] | None = None
 
-            for attempt in range(max(1, ANSWER_LLM_CHUNK_MAX_ATTEMPTS)):
-                _check_cancel()
-                try:
+        for attempt in range(max(1, ANSWER_LLM_CHUNK_MAX_ATTEMPTS)):
+            _check_cancel()
+            try:
+                # 单点加锁契约：仅在单次 LLM 请求期间占用并发槽位
+                async with sem:
+                    _check_cancel()
                     raw, _ = await asyncio.wait_for(
                         client.chat(_ANSWER_EXTRACT_LLM_PROMPT, chunk_text, temperature=0.0),
                         timeout=ANSWER_LLM_CHUNK_TIMEOUT_SECONDS,
                     )
-                    parsed = parse_llm_json(raw) if isinstance(raw, str) else None
-                    if isinstance(parsed, dict):
-                        for key in ("answers", "items", "entries", "results"):
-                            if isinstance(parsed.get(key), list):
-                                parsed = parsed[key]
-                                break
-                    if isinstance(parsed, list):
-                        parsed_list = [it for it in parsed if isinstance(it, dict)]
-                    else:
-                        raise ValueError("LLM answer response is not a JSON array")
-                    last_exc = None
-                    break
-                except ImportJobCancelledError:
-                    raise
-                except Exception as exc:
-                    last_exc = exc
-                    logger.warning(
-                        "LLM answer chunk %d/%d attempt %d failed (%s)",
-                        idx + 1,
-                        total_chunks,
-                        attempt + 1,
-                        type(exc).__name__,
-                    )
-                    if attempt + 1 < ANSWER_LLM_CHUNK_MAX_ATTEMPTS:
-                        delay = ANSWER_LLM_RETRY_BASE_SECONDS * (2**attempt)
-                        if delay > 0:
-                            await asyncio.sleep(delay)
-
-            _check_cancel()
-            span_chapter = span.chapter_title or default_chapter
-            span_ch_key = normalize_chapter_key(span_chapter or "")
-            span_sec_type = normalize_section_type(span.section_type) or None
-            span_sub_group = span.sub_group
-
-            built_entries: list[AnswerEntry] = []
-            if last_exc is None and parsed_list is not None:
-                for item in parsed_list:
-                    qno = normalize_question_no(str(item.get("question_no") or ""))
-                    if not qno:
-                        continue
-                    raw_ans = str(item.get("answer") or "").strip()
-                    raw_exp = str(item.get("explanation") or "").strip() if item.get("explanation") is not None else ""
-                    if not raw_ans and raw_exp:
-                        raw_ans = raw_exp
-                        raw_exp = ""
-                    if not raw_ans:
-                        continue
-                    built_entries.append(
-                        AnswerEntry(
-                            chapter_hint=span_chapter,
-                            chapter_key=span_ch_key,
-                            question_no=qno,
-                            answer=raw_ans[:5000],
-                            explanation=raw_exp[:5000] if raw_exp else None,
-                            section_type=span_sec_type,
-                            sub_group=span_sub_group,
-                        )
-                    )
-
-            async with state_lock:
-                if last_exc is None and parsed_list is not None:
-                    llm_succeeded_chunks += 1
-                    chunk_results[idx] = built_entries
-                    extracted_total += len(built_entries)
+                parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+                if isinstance(parsed, dict):
+                    for key in ("answers", "items", "entries", "results"):
+                        if isinstance(parsed.get(key), list):
+                            parsed = parsed[key]
+                            break
+                if isinstance(parsed, list):
+                    parsed_list = [it for it in parsed if isinstance(it, dict)]
                 else:
-                    failed_indices.append(idx)
-                completed_chunks += 1
-                snap_done = completed_chunks
-                snap_total = extracted_total
+                    raise ValueError("LLM answer response is not a JSON array")
+                last_exc = None
+                break
+            except ImportJobCancelledError:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                logger.warning(
+                    "LLM answer chunk %d/%d attempt %d failed (%s)",
+                    idx + 1,
+                    total_chunks,
+                    attempt + 1,
+                    type(exc).__name__,
+                )
+                if attempt + 1 < ANSWER_LLM_CHUNK_MAX_ATTEMPTS:
+                    delay = ANSWER_LLM_RETRY_BASE_SECONDS * (2**attempt)
+                    if delay > 0:
+                        await asyncio.sleep(delay)
 
-            await _emit_progress(snap_done, total_chunks, snap_total)
+        _check_cancel()
+        span_chapter = span.chapter_title or default_chapter
+        span_ch_key = normalize_chapter_key(span_chapter or "")
+        span_sec_type = normalize_section_type(span.section_type) or None
+        span_sub_group = span.sub_group
+
+        built_entries: list[AnswerEntry] = []
+        if last_exc is None and parsed_list is not None:
+            for item in parsed_list:
+                qno = normalize_question_no(str(item.get("question_no") or ""))
+                if not qno:
+                    continue
+                raw_ans = str(item.get("answer") or "").strip()
+                raw_exp = str(item.get("explanation") or "").strip() if item.get("explanation") is not None else ""
+                if not raw_ans and raw_exp:
+                    raw_ans = raw_exp
+                    raw_exp = ""
+                if not raw_ans:
+                    continue
+                built_entries.append(
+                    AnswerEntry(
+                        chapter_hint=span_chapter,
+                        chapter_key=span_ch_key,
+                        question_no=qno,
+                        answer=raw_ans[:5000],
+                        explanation=raw_exp[:5000] if raw_exp else None,
+                        section_type=span_sec_type,
+                        sub_group=span_sub_group,
+                    )
+                )
+
+        async with state_lock:
+            if last_exc is None and parsed_list is not None:
+                llm_succeeded_chunks += 1
+                chunk_results[idx] = built_entries
+                extracted_total += len(built_entries)
+            else:
+                failed_indices.append(idx)
+            completed_chunks += 1
+            snap_done = completed_chunks
+            snap_total = extracted_total
+
+        await _emit_progress(snap_done, total_chunks, snap_total)
 
     tasks = [
         asyncio.create_task(_process_chunk(i, sp, ch_txt))
@@ -612,7 +622,7 @@ async def extract_answer_entries_with_llm(
     ]
     try:
         await asyncio.gather(*tasks)
-    except ImportJobCancelledError:
+    except BaseException:
         for t in tasks:
             if not t.done():
                 t.cancel()
@@ -1027,6 +1037,8 @@ async def match_remaining_with_llm(
     prefer_external_answers: bool = False,
     is_cancelled: Callable[[], bool] | None = None,
     raise_on_llm_unavailable: bool = False,
+    max_concurrency: int | None = None,
+    semaphore: asyncio.Semaphore | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
     """对前 5 级确定性匹配后剩余的未匹配题与未匹配答案执行三阶段 LLM 语义补配：
 
@@ -1070,7 +1082,13 @@ async def match_remaining_with_llm(
         if is_cancelled is not None and is_cancelled():
             raise ImportJobCancelledError("Semantic QA matching was cancelled.")
 
-    semaphore = asyncio.Semaphore(3)
+    from config import resolve_import_llm_concurrency
+
+    sem = (
+        semaphore
+        if semaphore is not None
+        else asyncio.Semaphore(resolve_import_llm_concurrency(max_concurrency))
+    )
     semantic_matched = 0
     overwritten = int(new_report.get("overwritten_llm_answers") or 0)
 
@@ -1079,67 +1097,68 @@ async def match_remaining_with_llm(
         p_idxs: list[int],
         a_idxs: list[int],
     ) -> tuple[int, set[int], set[int], list[dict[str, Any]]]:
-        async with semaphore:
-            _check_cancel()
-            q_payload = []
-            for pi in p_idxs:
-                p = updated[pi]
-                opts = p.get("options")
-                opts_preview = (
-                    {str(k): str(v)[:60] for k, v in list(opts.items())[:6]}
-                    if isinstance(opts, dict) and opts
-                    else None
-                )
-                q_payload.append(
-                    {
-                        "p_idx": pi,
-                        "type": normalize_section_type(p.get("section_type") or p.get("question_type")) or "unknown",
-                        "no": str(p.get("question_no") or ""),
-                        "chapter": str(p.get("chapter_hint") or ""),
-                        "stem": str(p.get("question") or "")[:360],
-                        "options": opts_preview,
-                    }
-                )
-            a_payload = []
-            for ai in a_idxs:
-                ae = answers[ai]
-                a_payload.append(
-                    {
-                        "a_idx": ai,
-                        "type": normalize_section_type(ae.section_type) or "unknown",
-                        "no": ae.question_no,
-                        "chapter": ae.chapter_hint or "",
-                        "answer": (ae.answer or "")[:260],
-                        "exp": (ae.explanation or "")[:240],
-                    }
-                )
-            user_msg = json.dumps({"questions": q_payload, "answers": a_payload}, ensure_ascii=False)
-            try:
+        _check_cancel()
+        q_payload = []
+        for pi in p_idxs:
+            p = updated[pi]
+            opts = p.get("options")
+            opts_preview = (
+                {str(k): str(v)[:60] for k, v in list(opts.items())[:6]}
+                if isinstance(opts, dict) and opts
+                else None
+            )
+            q_payload.append(
+                {
+                    "p_idx": pi,
+                    "type": normalize_section_type(p.get("section_type") or p.get("question_type")) or "unknown",
+                    "no": str(p.get("question_no") or ""),
+                    "chapter": str(p.get("chapter_hint") or ""),
+                    "stem": str(p.get("question") or "")[:360],
+                    "options": opts_preview,
+                }
+            )
+        a_payload = []
+        for ai in a_idxs:
+            ae = answers[ai]
+            a_payload.append(
+                {
+                    "a_idx": ai,
+                    "type": normalize_section_type(ae.section_type) or "unknown",
+                    "no": ae.question_no,
+                    "chapter": ae.chapter_hint or "",
+                    "answer": (ae.answer or "")[:260],
+                    "exp": (ae.explanation or "")[:240],
+                }
+            )
+        user_msg = json.dumps({"questions": q_payload, "answers": a_payload}, ensure_ascii=False)
+        try:
+            async with sem:
+                _check_cancel()
                 raw, _ = await asyncio.wait_for(
                     client.chat(_SEMANTIC_MATCH_LLM_PROMPT, user_msg, temperature=0.0),
                     timeout=90.0,
                 )
-                parsed = parse_llm_json(raw) if isinstance(raw, str) else None
-                if isinstance(parsed, dict):
-                    for key in ("matches", "pairs", "items", "results"):
-                        if isinstance(parsed.get(key), list):
-                            parsed = parsed[key]
-                            break
-                pairs = [it for it in parsed if isinstance(it, dict)] if isinstance(parsed, list) else []
-                return order, set(p_idxs), set(a_idxs), pairs
-            except ImportJobCancelledError:
-                raise
-            except Exception as exc:
-                logger.warning("LLM semantic QA matching bucket %d failed (%s), skipping", order, type(exc).__name__)
-                if raise_on_llm_unavailable:
-                    last_cat = getattr(client, "last_error_category", None)
-                    if getattr(client, "_circuit_open", False) or last_cat in {"quota_exhausted", "auth", "model_not_found"}:
-                        from libs.exceptions import LLMUnavailableError
+            parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+            if isinstance(parsed, dict):
+                for key in ("matches", "pairs", "items", "results"):
+                    if isinstance(parsed.get(key), list):
+                        parsed = parsed[key]
+                        break
+            pairs = [it for it in parsed if isinstance(it, dict)] if isinstance(parsed, list) else []
+            return order, set(p_idxs), set(a_idxs), pairs
+        except ImportJobCancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("LLM semantic QA matching bucket %d failed (%s), skipping", order, type(exc).__name__)
+            if raise_on_llm_unavailable:
+                last_cat = getattr(client, "last_error_category", None)
+                if getattr(client, "_circuit_open", False) or last_cat in {"quota_exhausted", "auth", "model_not_found"}:
+                    from libs.exceptions import LLMUnavailableError
 
-                        raise LLMUnavailableError(
-                            f"LLM semantic QA matching interrupted ({last_cat or 'circuit_open'})."
-                        ) from exc
-                return order, set(p_idxs), set(a_idxs), []
+                    raise LLMUnavailableError(
+                        f"LLM semantic QA matching interrupted ({last_cat or 'circuit_open'})."
+                    ) from exc
+            return order, set(p_idxs), set(a_idxs), []
 
     def _commit_results(
         bucket_results: list[tuple[int, set[int], set[int], list[dict[str, Any]]]],
@@ -1212,7 +1231,7 @@ async def match_remaining_with_llm(
         coros = [asyncio.create_task(_run_bucket(order, p_idxs, a_idxs)) for order, p_idxs, a_idxs in work_tasks]
         try:
             bucket_results = await asyncio.gather(*coros)
-        except Exception:
+        except BaseException:
             for t in coros:
                 if not t.done():
                     t.cancel()

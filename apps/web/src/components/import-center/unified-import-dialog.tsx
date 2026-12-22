@@ -16,6 +16,7 @@ import {
 import {
   applyUnifiedImportJob,
   cancelUnifiedImportJob,
+  getImportCenterConfig,
   getUnifiedImportJob,
   isSuspiciousChapterExplosion,
   listUploadedSources,
@@ -30,6 +31,37 @@ import {
 import { notifyTaskCenterUpdated } from "@/components/shell/task-center-drawer";
 import { useT } from "@/lib/i18n-context";
 import { UnifiedImportReviewPanel } from "./unified-import-review-panel";
+
+const LLM_CONCURRENCY_STORAGE_KEY = "opentutor.import.llm_concurrency";
+const CONCURRENCY_PRESETS = [4, 8, 16, 32, 64] as const;
+
+function clampConcurrency(value: number, maxCap: number): number {
+  const safeMax = Math.max(1, Math.floor(maxCap || 128));
+  if (!Number.isFinite(value)) return Math.min(8, safeMax);
+  return Math.max(1, Math.min(safeMax, Math.floor(value)));
+}
+
+function readStoredConcurrency(): number | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const raw = window.localStorage.getItem(LLM_CONCURRENCY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed >= 1 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredConcurrency(val: number): void {
+  try {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(LLM_CONCURRENCY_STORAGE_KEY, String(val));
+    }
+  } catch {
+    // 隐私模式或存储受限时静默忽略
+  }
+}
 
 interface SelectedSourceItem {
   source: UploadedSourceInfo;
@@ -70,6 +102,10 @@ export function UnifiedImportDialog({
   const [extractFlashcards, setExtractFlashcards] = useState(false);
   const [reorderByFile, setReorderByFile] = useState(false);
   const [useLlmParser, setUseLlmParser] = useState(true);
+  const [maxLlmConcurrency, setMaxLlmConcurrency] = useState(128);
+  const [llmConcurrency, setLlmConcurrency] = useState(8);
+  const [pausedConcurrency, setPausedConcurrency] = useState(8);
+  const [pausedConcurrencyDirty, setPausedConcurrencyDirty] = useState(false);
   const [sourcePriority, setSourcePriority] = useState<SourcePriority>("exercise");
   const [sourceLabel, setSourceLabel] = useState("");
 
@@ -90,6 +126,11 @@ export function UnifiedImportDialog({
   const [error, setError] = useState<string | null>(null);
 
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const userEditedConcurrencyRef = useRef(false);
+  const maxLlmConcurrencyRef = useRef(maxLlmConcurrency);
+  const llmConcurrencyRef = useRef(llmConcurrency);
+  maxLlmConcurrencyRef.current = maxLlmConcurrency;
+  llmConcurrencyRef.current = llmConcurrency;
 
   useEffect(() => {
     if (!open) {
@@ -98,12 +139,63 @@ export function UnifiedImportDialog({
       setError(null);
       setApplyChapters(true);
       setCreateNewChapters(true);
+      setPausedConcurrencyDirty(false);
+      userEditedConcurrencyRef.current = false;
       return;
     }
     if (initialJobId) {
       setActiveJobId(initialJobId);
     }
   }, [open, initialJobId]);
+
+  // 弹窗打开时拉取服务端并发配置（非破坏性合并，不覆盖用户修改或本地记忆值）
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const stored = readStoredConcurrency();
+    if (stored !== null) {
+      setLlmConcurrency((prev) => (userEditedConcurrencyRef.current ? prev : stored));
+    }
+    (async () => {
+      try {
+        const cfg = await getImportCenterConfig();
+        if (cancelled || !cfg) return;
+        const nextMax = Math.max(1, Math.min(4096, Math.floor(Number(cfg.max_llm_concurrency) || 128)));
+        const nextDefault = clampConcurrency(Number(cfg.default_llm_concurrency) || 8, nextMax);
+        setMaxLlmConcurrency(nextMax);
+        setLlmConcurrency((prev) =>
+          stored === null && !userEditedConcurrencyRef.current
+            ? nextDefault
+            : clampConcurrency(prev, nextMax),
+        );
+        setPausedConcurrency((prev) => clampConcurrency(prev, nextMax));
+      } catch {
+        // 降级保留默认 8 / 128
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  const handleChangeLlmConcurrency = useCallback(
+    (nextVal: number) => {
+      const clamped = clampConcurrency(nextVal, maxLlmConcurrency);
+      userEditedConcurrencyRef.current = true;
+      setLlmConcurrency(clamped);
+      saveStoredConcurrency(clamped);
+    },
+    [maxLlmConcurrency],
+  );
+
+  const handleChangePausedConcurrency = useCallback(
+    (nextVal: number) => {
+      const clamped = clampConcurrency(nextVal, maxLlmConcurrency);
+      setPausedConcurrency(clamped);
+      setPausedConcurrencyDirty(true);
+    },
+    [maxLlmConcurrency],
+  );
 
   // 弹窗打开时拉取已上传源文件列表
   useEffect(() => {
@@ -155,6 +247,14 @@ export function UnifiedImportDialog({
           return;
         }
         if (snap.status === "paused") {
+          const cap = maxLlmConcurrencyRef.current;
+          const jobConcurrency = Number(snap.options?.llm_concurrency);
+          const initPaused =
+            Number.isFinite(jobConcurrency) && jobConcurrency >= 1
+              ? clampConcurrency(jobConcurrency, cap)
+              : clampConcurrency(llmConcurrencyRef.current, cap);
+          setPausedConcurrency(initPaused);
+          setPausedConcurrencyDirty(false);
           notifyTaskCenterUpdated();
           return;
         }
@@ -246,6 +346,10 @@ export function UnifiedImportDialog({
         extract_flashcards: extractFlashcards,
         reorder_by_file: reorderByFile,
         use_llm_parser: aiActionsEnabled && useLlmParser,
+        llm_concurrency:
+          aiActionsEnabled && useLlmParser
+            ? clampConcurrency(llmConcurrency, maxLlmConcurrency)
+            : undefined,
         source_priority: sourcePriority,
         source_label: sourceLabel.trim() || null,
       });
@@ -319,7 +423,15 @@ export function UnifiedImportDialog({
     setResumingMode(mode);
     setError(null);
     try {
-      const resumed = await resumeUnifiedImportJob(job.job_id, mode);
+      const shouldSendConcurrency = mode === "retry_llm" && pausedConcurrencyDirty;
+      const nextConcurrency = clampConcurrency(pausedConcurrency, maxLlmConcurrency);
+      const resumed = shouldSendConcurrency
+        ? await resumeUnifiedImportJob(job.job_id, mode, nextConcurrency)
+        : await resumeUnifiedImportJob(job.job_id, mode);
+      if (shouldSendConcurrency) {
+        saveStoredConcurrency(nextConcurrency);
+      }
+      setPausedConcurrencyDirty(false);
       setJob(resumed);
       setPollEpoch((v) => v + 1);
       notifyTaskCenterUpdated();
@@ -586,6 +698,50 @@ export function UnifiedImportDialog({
                   ) : null}
                 </div>
 
+                {aiActionsEnabled && useLlmParser ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-border/60">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      {t("importCenter.concurrencyLabel")}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {CONCURRENCY_PRESETS.filter((preset) => preset <= maxLlmConcurrency).map(
+                        (preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            data-testid={`unified-import-concurrency-preset-${preset}`}
+                            onClick={() => handleChangeLlmConcurrency(preset)}
+                            className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                              llmConcurrency === preset
+                                ? "border-brand bg-brand/15 text-brand font-medium"
+                                : "border-border bg-background text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        ),
+                      )}
+                    </div>
+                    <input
+                      type="number"
+                      min={1}
+                      max={maxLlmConcurrency}
+                      value={llmConcurrency}
+                      data-testid="unified-import-concurrency-input"
+                      onChange={(e) => {
+                        const raw = Number.parseInt(e.target.value, 10);
+                        if (Number.isFinite(raw)) {
+                          handleChangeLlmConcurrency(raw);
+                        }
+                      }}
+                      className="w-16 rounded-md border border-border bg-background px-2 py-0.5 text-xs font-mono"
+                    />
+                    <span className="text-[11px] text-muted-foreground">
+                      {t("importCenter.concurrencyHint").replace("{max}", String(maxLlmConcurrency))}
+                    </span>
+                  </div>
+                ) : null}
+
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   <label className="space-y-1">
                     <span className="text-[11px] text-muted-foreground">
@@ -679,6 +835,49 @@ export function UnifiedImportDialog({
                   .replace("{problems}", String(job.pause_info?.saved_problems_count ?? job.problem_count ?? 0))
                   .replace("{answers}", String(job.pause_info?.saved_answers_count ?? 0))}
               </p>
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/30 bg-background/70 px-2.5 py-2">
+                <span className="text-[11px] font-medium text-foreground">
+                  {t("importCenter.concurrencyLabel")}
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {CONCURRENCY_PRESETS.filter((preset) => preset <= maxLlmConcurrency).map(
+                    (preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        data-testid={`unified-import-paused-preset-${preset}`}
+                        disabled={Boolean(resumingMode) || cancelling}
+                        onClick={() => handleChangePausedConcurrency(preset)}
+                        className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                          pausedConcurrency === preset
+                            ? "border-brand bg-brand/15 text-brand font-medium"
+                            : "border-border bg-background text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ),
+                  )}
+                </div>
+                <input
+                  type="number"
+                  min={1}
+                  max={maxLlmConcurrency}
+                  value={pausedConcurrency}
+                  disabled={Boolean(resumingMode) || cancelling}
+                  data-testid="unified-import-paused-concurrency-input"
+                  onChange={(e) => {
+                    const raw = Number.parseInt(e.target.value, 10);
+                    if (Number.isFinite(raw)) {
+                      handleChangePausedConcurrency(raw);
+                    }
+                  }}
+                  className="w-16 rounded-md border border-border bg-background px-2 py-0.5 text-xs font-mono"
+                />
+                <span className="text-[11px] text-muted-foreground">
+                  {t("importCenter.pausedConcurrencyHint")}
+                </span>
+              </div>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <Button
                   type="button"

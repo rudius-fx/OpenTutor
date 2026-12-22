@@ -40,8 +40,8 @@ class OpenAIClient(LLMClient):
         kwargs = {"api_key": api_key}
         if base_url:
             kwargs["base_url"] = base_url
-        # Timeout: 10s connect, 120s read (streaming), 30s write, 10s pool
-        kwargs["timeout"] = httpx.Timeout(connect=10, read=120, write=30, pool=10)
+        # Timeout: 10s connect, 120s read (streaming), 30s write, 60s pool (适配高并发导入排队)
+        kwargs["timeout"] = httpx.Timeout(connect=10, read=120, write=30, pool=60)
         self.client = AsyncOpenAI(**kwargs)
         self.model = model
 
