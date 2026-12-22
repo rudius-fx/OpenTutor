@@ -4,6 +4,7 @@ import { LocaleProvider } from "@/lib/i18n-context";
 import { UnifiedImportDialog } from "./unified-import-dialog";
 
 const mockListUploadedSources = vi.fn();
+const mockGetImportCenterConfig = vi.fn();
 const mockStartUnifiedImportJob = vi.fn();
 const mockGetUnifiedImportJob = vi.fn();
 const mockApplyUnifiedImportJob = vi.fn();
@@ -14,6 +15,7 @@ vi.mock("@/lib/api", async () => {
   const actual = await vi.importActual<typeof import("@/lib/api")>("@/lib/api");
   return {
     listUploadedSources: (...args: unknown[]) => mockListUploadedSources(...args),
+    getImportCenterConfig: (...args: unknown[]) => mockGetImportCenterConfig(...args),
     uploadFileChunked: vi.fn(),
     startUnifiedImportJob: (...args: unknown[]) => mockStartUnifiedImportJob(...args),
     getUnifiedImportJob: (...args: unknown[]) => mockGetUnifiedImportJob(...args),
@@ -35,6 +37,11 @@ vi.mock("sonner", () => ({
 describe("UnifiedImportDialog", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
+    mockGetImportCenterConfig.mockResolvedValue({
+      default_llm_concurrency: 8,
+      max_llm_concurrency: 128,
+    });
     mockListUploadedSources.mockResolvedValue([
       {
         source_id: "src-1",
@@ -656,5 +663,156 @@ describe("UnifiedImportDialog", () => {
     fireEvent.click(screen.getByTestId("diag-filter-answer_subgroup_missing"));
     expect(screen.getByText(/答案池分组 advanced 缺失/)).toBeInTheDocument();
     expect(screen.queryByText(/同章答案池存在分组/)).toBeNull();
+  });
+
+  it("allows configuring AI concurrency with non-destructive server config merge and submits llm_concurrency", async () => {
+    let resolveConfig!: (val: { default_llm_concurrency: number; max_llm_concurrency: number }) => void;
+    mockGetImportCenterConfig.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveConfig = resolve;
+        }),
+    );
+    mockStartUnifiedImportJob.mockResolvedValue({
+      job_id: "job-conc",
+      course_id: "c1",
+      status: "running",
+      phase: "准备分析...",
+      completed_steps: 0,
+      total_steps: 3,
+      options: { llm_concurrency: 32 },
+      sources_summary: [],
+      problem_count: 0,
+      problem_previews: [],
+      flashcard_count: 0,
+      warnings: [],
+    });
+    mockGetUnifiedImportJob.mockResolvedValue({
+      job_id: "job-conc",
+      course_id: "c1",
+      status: "ready_for_review",
+      phase: "分析完成，等待确认应用",
+      completed_steps: 3,
+      total_steps: 3,
+      options: { llm_concurrency: 32 },
+      sources_summary: [],
+      problem_count: 0,
+      problem_previews: [],
+      flashcard_count: 0,
+      warnings: [],
+    });
+
+    render(
+      <LocaleProvider>
+        <UnifiedImportDialog
+          open={true}
+          courseId="c1"
+          onOpenChange={vi.fn()}
+          onApplied={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    // 用户先于异步 config 返回点击 32 档位，随后 config 返回默认值 16 不得覆盖用户选择
+    fireEvent.click(screen.getByTestId("unified-import-concurrency-preset-32"));
+    expect((screen.getByTestId("unified-import-concurrency-input") as HTMLInputElement).value).toBe("32");
+
+    resolveConfig({ default_llm_concurrency: 16, max_llm_concurrency: 64 });
+    await waitFor(() => {
+      expect(mockGetImportCenterConfig).toHaveBeenCalledTimes(1);
+    });
+    expect((screen.getByTestId("unified-import-concurrency-input") as HTMLInputElement).value).toBe("32");
+    expect(window.localStorage.getItem("opentutor.import.llm_concurrency")).toBe("32");
+
+    // 选中一个已有文件并启动分析，验证 payload 携带 llm_concurrency: 32
+    await waitFor(() => {
+      expect(screen.getByText(/workbook\.pdf/)).toBeInTheDocument();
+    });
+    const selectEl = screen.getByTestId("unified-import-reuse-select");
+    fireEvent.change(selectEl, { target: { value: "src-1" } });
+
+    fireEvent.click(screen.getByTestId("unified-import-start-btn"));
+    await waitFor(() => {
+      expect(mockStartUnifiedImportJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          course_id: "c1",
+          use_llm_parser: true,
+          llm_concurrency: 32,
+        }),
+      );
+    });
+  });
+
+  it("allows lowering AI concurrency in paused banner before resuming with retry_llm", async () => {
+    const pausedSnap = {
+      job_id: "job-paused-rl",
+      course_id: "c1",
+      center_task_id: "t-rl",
+      status: "paused" as const,
+      phase: "LLM 调用中断，等待处理",
+      completed_steps: 1,
+      total_steps: 3,
+      error: null,
+      options: { llm_concurrency: 32 },
+      sources_summary: [],
+      chapter_plan: null,
+      qa_match_report: null,
+      qa_verification: null,
+      pause_info: {
+        stage: "file_parsing",
+        category: "rate_limit",
+        status_code: 429,
+        message: "429 Too Many Requests",
+        detail: "Rate limit exceeded",
+        saved_problems_count: 20,
+        saved_answers_count: 0,
+      },
+      diagnostic_log: null,
+      problem_count: 20,
+      problem_previews: [],
+      flashcard_count: 0,
+      warnings: [],
+      apply_result: null,
+    };
+
+    mockGetUnifiedImportJob
+      .mockResolvedValueOnce(pausedSnap)
+      .mockResolvedValueOnce({ ...pausedSnap, status: "ready_for_review", pause_info: null });
+    mockResumeUnifiedImportJob.mockResolvedValueOnce({
+      ...pausedSnap,
+      status: "running",
+      options: { llm_concurrency: 4 },
+      pause_info: null,
+    });
+
+    render(
+      <LocaleProvider>
+        <UnifiedImportDialog
+          open={true}
+          courseId="c1"
+          initialJobId="job-paused-rl"
+          onOpenChange={vi.fn()}
+          onApplied={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("unified-import-paused-banner")).toBeInTheDocument();
+    });
+    expect(
+      (screen.getByTestId("unified-import-paused-concurrency-input") as HTMLInputElement).value,
+    ).toBe("32");
+
+    // 调低并发至 4 再续跑，应向 resumeUnifiedImportJob 传入第 3 参数 4
+    fireEvent.click(screen.getByTestId("unified-import-paused-preset-4"));
+    expect(
+      (screen.getByTestId("unified-import-paused-concurrency-input") as HTMLInputElement).value,
+    ).toBe("4");
+
+    fireEvent.click(screen.getByTestId("unified-import-resume-llm-btn"));
+    await waitFor(() => {
+      expect(mockResumeUnifiedImportJob).toHaveBeenCalledWith("job-paused-rl", "retry_llm", 4);
+    });
   });
 });

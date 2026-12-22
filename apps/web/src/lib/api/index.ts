@@ -468,6 +468,7 @@ export type {
 } from "./uploads";
 
 export {
+  getImportCenterConfig,
   startUnifiedImportJob,
   getUnifiedImportJob,
   applyUnifiedImportJob,
@@ -477,6 +478,7 @@ export {
 } from "./import-center";
 
 export type {
+  ImportCenterConfig,
   UnifiedImportSourceRole,
   UnifiedImportSourceSpec,
   UnifiedImportCreatePayload,
