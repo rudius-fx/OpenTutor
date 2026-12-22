@@ -19,6 +19,10 @@ export interface CurrentUserInfo {
   name: string;
   is_active: boolean;
   role: UserRole;
+  allow_shared_ai?: boolean;
+  has_personal_llm?: boolean;
+  has_personal_mineru?: boolean;
+  ai_available?: boolean;
 }
 
 export interface GuestSettings {

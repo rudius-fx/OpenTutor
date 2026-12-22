@@ -27,6 +27,8 @@ import {
   SchedulingSettingsSection,
   RegistrationAdminSection,
   UserManagementSection,
+  PersonalAiSection,
+  AdminUsageSection,
 } from "./sections";
 import { RuntimeAlert } from "@/components/shared/runtime-alert";
 
@@ -147,6 +149,12 @@ export default function SettingsPage() {
           aria-label={t("settings.nav.label")}
           className="ml-auto flex flex-wrap items-center gap-1.5 text-xs"
         >
+          <a
+            href="#settings-personal-ai"
+            className="rounded-lg px-2.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+          >
+            {t("settings.nav.personalAi")}
+          </a>
           {isAdmin ? (
             <a
               href="#settings-ai"
@@ -188,6 +196,10 @@ export default function SettingsPage() {
 
       <div className="max-w-4xl mx-auto p-6 md:p-8 space-y-8">
         {isAdmin ? <RuntimeAlert health={health} /> : null}
+
+        <div id="settings-personal-ai" className="scroll-mt-20">
+          <PersonalAiSection />
+        </div>
 
         {isAdmin ? (
           <div id="settings-ai" className="scroll-mt-20 space-y-8">
@@ -239,6 +251,7 @@ export default function SettingsPage() {
           <div id="settings-admin" className="scroll-mt-20 space-y-8">
             <RegistrationAdminSection />
             <UserManagementSection />
+            <AdminUsageSection />
           </div>
         ) : null}
 

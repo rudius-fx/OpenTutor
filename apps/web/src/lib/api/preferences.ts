@@ -193,6 +193,65 @@ export async function testLlmRuntimeConnection(body: LlmRuntimeConnectionTestReq
   });
 }
 
+// ── Personal BYOK AI / MinerU Config (v0.43.0) ──
+
+export interface PersonalLlmProviderStatus {
+  provider: string;
+  has_key: boolean;
+  masked_key: string | null;
+  default_model?: string;
+}
+
+export interface PersonalAiConfig {
+  encryption_configured: boolean;
+  allow_shared_ai: boolean;
+  effective_source: "personal" | "shared" | "none";
+  effective_mineru_source: "personal" | "shared" | "none";
+  provider: string | null;
+  model: string | null;
+  base_url: string | null;
+  providers: PersonalLlmProviderStatus[];
+  has_personal_llm: boolean;
+  mineru_configured: boolean;
+  mineru_masked_token: string | null;
+  mineru_model_version: "vlm" | "pipeline" | string;
+  has_personal_mineru: boolean;
+}
+
+export interface PersonalAiConfigUpdate {
+  provider?: string | null;
+  model?: string | null;
+  base_url?: string | null;
+  provider_keys?: Record<string, string | null>;
+  mineru_api_token?: string | null;
+  mineru_model_version?: "vlm" | "pipeline";
+}
+
+export interface PersonalAiTestRequest {
+  provider: string;
+  model?: string | null;
+  api_key?: string | null;
+  base_url?: string | null;
+}
+
+export async function getPersonalAiConfig(): Promise<PersonalAiConfig> {
+  return request("/preferences/personal/ai");
+}
+
+export async function updatePersonalAiConfig(body: PersonalAiConfigUpdate): Promise<PersonalAiConfig> {
+  return request("/preferences/personal/ai", {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function testPersonalAiConnection(body: PersonalAiTestRequest): Promise<LlmConnectionTestResult> {
+  return request("/preferences/personal/ai/test", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
 // ── Ollama ──
 
 export interface OllamaModel {

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useCallback } from "react";
 import { EMPTY_CONTENT_TREE, useCourseStore } from "@/store/course";
+import { useAuthRole } from "@/hooks/use-auth-role";
 import { useChatStore } from "@/store/chat";
 import { useWorkspaceStore } from "@/store/workspace";
 import {
@@ -25,6 +26,7 @@ import {
 } from "./unit-utils";
 
 export function useUnitData(courseId: string, nodeId: string) {
+  const { isGuest, aiAvailable } = useAuthRole();
   const { courses, fetchCourses, activeCourse, setActiveCourse, fetchContentTree } = useCourseStore();
   const contentTree = useCourseStore((s) => s.contentTrees[courseId] ?? EMPTY_CONTENT_TREE);
   const contentTreeLoaded = useCourseStore((s) => Object.prototype.hasOwnProperty.call(s.contentTrees, courseId));
@@ -40,9 +42,10 @@ export function useUnitData(courseId: string, nodeId: string) {
   const [lectorEnabled, setLectorEnabled] = useState(false);
   const [loadedSignalsKey, setLoadedSignalsKey] = useState<string | null>(null);
 
-  const aiActionsEnabled =
+  const healthReady =
     health?.llm_status !== "mock_fallback" &&
     health?.llm_status !== "configuration_required";
+  const aiActionsEnabled = !isGuest && (aiAvailable ?? healthReady);
 
   useEffect(() => {
     if (courses.length === 0) void fetchCourses();

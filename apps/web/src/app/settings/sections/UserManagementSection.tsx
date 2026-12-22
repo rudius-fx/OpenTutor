@@ -55,6 +55,25 @@ export function UserManagementSection() {
     [busyUserId, t],
   );
 
+  const handleToggleSharedAi = useCallback(
+    async (target: AdminUserItem) => {
+      if (busyUserId) return;
+      setBusyUserId(target.id);
+      try {
+        const updated = await updateAdminUser(target.id, {
+          allow_shared_ai: !target.allow_shared_ai,
+        });
+        setUsers((prev) => prev.map((u) => (u.id === target.id ? updated : u)));
+        toast.success(t("admin.userUpdatedToast"));
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : t("admin.saveFailed"));
+      } finally {
+        setBusyUserId(null);
+      }
+    },
+    [busyUserId, t],
+  );
+
   const handleToggleActive = useCallback(
     async (target: AdminUserItem) => {
       if (busyUserId) return;
@@ -142,6 +161,16 @@ export function UserManagementSection() {
                           {t("admin.userDisabled")}
                         </span>
                       )}
+                      {item.has_personal_llm && (
+                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                          {t("admin.badgePersonalLlm")}
+                        </span>
+                      )}
+                      {item.has_personal_mineru && (
+                        <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
+                          {t("admin.badgePersonalMineru")}
+                        </span>
+                      )}
                       {isSelf && (
                         <span className="text-[11px] text-muted-foreground">
                           ({t("admin.currentAccount")})
@@ -155,6 +184,19 @@ export function UserManagementSection() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {item.role !== "admin" && (
+                      <Button
+                        type="button"
+                        variant={item.allow_shared_ai ? "default" : "outline"}
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void handleToggleSharedAi(item)}
+                      >
+                        {item.allow_shared_ai
+                          ? t("admin.sharedAiEnabled")
+                          : t("admin.sharedAiDisabled")}
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="outline"

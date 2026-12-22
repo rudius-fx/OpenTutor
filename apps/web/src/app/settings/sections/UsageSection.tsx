@@ -34,35 +34,49 @@ export function UsageSection() {
         {usageLoading ? (
           <div className="h-4 w-32 bg-muted animate-pulse rounded" />
         ) : usage ? (
-          <div className="grid grid-cols-3 gap-4 text-center">
-            <div>
-              <div className="text-2xl font-semibold text-foreground">
-                ${usage.total_cost_usd.toFixed(2)}
+          <div className="space-y-3">
+            <div className="grid grid-cols-3 gap-4 text-center">
+              <div>
+                <div className="text-2xl font-semibold text-foreground">
+                  ${usage.total_cost_usd.toFixed(2)}
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {t("settings.costMonth")}
+                </div>
               </div>
-              <div className="text-xs text-muted-foreground">
-                {t("settings.costMonth")}
+              <div>
+                <div className="text-2xl font-semibold text-foreground">
+                  {(
+                    (usage.total_input_tokens + usage.total_output_tokens) /
+                    1000
+                  ).toFixed(1)}
+                  k
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {t("settings.tokens")}
+                </div>
+              </div>
+              <div>
+                <div className="text-2xl font-semibold text-foreground">
+                  {usage.total_calls}
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {t("settings.apiCalls")}
+                </div>
               </div>
             </div>
-            <div>
-              <div className="text-2xl font-semibold text-foreground">
-                {(
-                  (usage.total_input_tokens + usage.total_output_tokens) /
-                  1000
-                ).toFixed(1)}
-                k
+            {(usage.shared_calls !== undefined || usage.personal_calls !== undefined) && (
+              <div className="flex flex-wrap items-center justify-center gap-4 border-t border-border/60 pt-2 text-xs text-muted-foreground">
+                <span>
+                  {t("settings.usageSharedSplit")}: {usage.shared_calls ?? 0} · $
+                  {(usage.shared_cost_usd ?? 0).toFixed(4)}
+                </span>
+                <span>
+                  {t("settings.usagePersonalSplit")}: {usage.personal_calls ?? 0} · $
+                  {(usage.personal_cost_usd ?? 0).toFixed(4)}
+                </span>
               </div>
-              <div className="text-xs text-muted-foreground">
-                {t("settings.tokens")}
-              </div>
-            </div>
-            <div>
-              <div className="text-2xl font-semibold text-foreground">
-                {usage.total_calls}
-              </div>
-              <div className="text-xs text-muted-foreground">
-                {t("settings.apiCalls")}
-              </div>
-            </div>
+            )}
           </div>
         ) : (
           <p className="text-sm text-muted-foreground">
