@@ -127,6 +127,14 @@ async def _execute_command(
         return f"focus_topic({node.title!r})"
 
     if command_type == "set_layout":
+        from sqlalchemy import select
+        from models.course import Course
+
+        owner_id = (
+            await db.execute(select(Course.user_id).where(Course.id == ctx.course_id))
+        ).scalar_one_or_none()
+        if owner_id != ctx.user_id:
+            return None
         emitted: list[str] = []
         if "chat_height" in cmd:
             h = float(cmd["chat_height"])

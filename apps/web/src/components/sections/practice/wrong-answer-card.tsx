@@ -23,6 +23,7 @@ interface WrongAnswerCardProps {
   markingId: string | null;
   derivingId: string | null;
   aiActionsEnabled: boolean;
+  canDerive?: boolean;
   onMarkMastered: (item: WrongAnswer) => void;
   onDerive: (wrongAnswerId: string) => void;
   onDiagnosticAnswer: (wrongAnswerId: string, answer: string) => void;
@@ -35,6 +36,7 @@ export function WrongAnswerCard({
   markingId,
   derivingId,
   aiActionsEnabled,
+  canDerive = true,
   onMarkMastered,
   onDerive,
   onDiagnosticAnswer,
@@ -72,6 +74,7 @@ export function WrongAnswerCard({
           >
             {markingId === item.id ? "..." : "\u2713"}
           </Button>
+          {canDerive ? (
           <Button
             data-testid={`derive-${item.id}`}
             size="sm"
@@ -82,6 +85,7 @@ export function WrongAnswerCard({
           >
             {derivingId === item.id ? "..." : t("wrongAnswers.deriveAction")}
           </Button>
+          ) : null}
         </div>
       </div>
 

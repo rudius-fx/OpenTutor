@@ -18,6 +18,7 @@ interface PracticeSectionProps {
   courseId: string;
   showReview?: boolean;
   aiActionsEnabled?: boolean;
+  canEditCourse?: boolean;
   defaultTab?: PracticeTab;
   initialProblemId?: string;
   contentNodeId?: string;
@@ -37,6 +38,7 @@ export function PracticeSection({
   courseId,
   showReview = true,
   aiActionsEnabled = true,
+  canEditCourse = true,
   defaultTab = "quiz",
   initialProblemId,
   contentNodeId,
@@ -84,6 +86,7 @@ export function PracticeSection({
             <QuizView
               courseId={courseId}
               aiActionsEnabled={aiActionsEnabled}
+              canEditCourse={canEditCourse}
               initialProblemId={initialProblemId}
               contentNodeId={contentNodeId}
               includeDescendants={includeDescendants}
@@ -98,6 +101,7 @@ export function PracticeSection({
             <FlashcardView
               courseId={courseId}
               aiActionsEnabled={aiActionsEnabled}
+              canEditCourse={canEditCourse}
               contentNodeId={contentNodeId}
               includeDescendants={includeDescendants}
             />
@@ -106,6 +110,7 @@ export function PracticeSection({
             <ReviewView
               courseId={courseId}
               aiActionsEnabled={aiActionsEnabled}
+              canEditCourse={canEditCourse}
               contentNodeId={contentNodeId}
               includeDescendants={includeDescendants}
             />

@@ -17,6 +17,7 @@ import QuestionBankPage from "./page";
 let mockShellState = {
   courseId: "course-1",
   isGuest: false,
+  canEditCourse: true,
   aiActionsEnabled: true,
 };
 
@@ -47,6 +48,7 @@ vi.mock("@/components/shell/course-subpage-shell", () => ({
     children: (ctx: {
       courseId: string;
       isGuest: boolean;
+      canEditCourse: boolean;
       aiActionsEnabled: boolean;
     }) => ReactNode;
   }) => <>{children(mockShellState)}</>,
@@ -154,7 +156,7 @@ function makeItem(id: string, overrides: Partial<QuestionBankItem> = {}): Questi
 describe("QuestionBankPage v0.41.0 batch management", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockShellState = { courseId: "course-1", isGuest: false, aiActionsEnabled: true };
+    mockShellState = { courseId: "course-1", isGuest: false, canEditCourse: true, aiActionsEnabled: true };
     lastQuizImportProps = null;
     mockGetSummary.mockResolvedValue({
       course_id: "course-1",
@@ -377,7 +379,7 @@ describe("QuestionBankPage v0.41.0 batch management", () => {
   });
 
   it("keeps item checkboxes in guest mode while hiding top write buttons and batch action bar", async () => {
-    mockShellState = { courseId: "course-1", isGuest: true, aiActionsEnabled: false };
+    mockShellState = { courseId: "course-1", isGuest: true, canEditCourse: false, aiActionsEnabled: false };
 
     render(<QuestionBankPage />);
     await waitFor(() => expect(screen.getByText("Question p1")).toBeInTheDocument());
@@ -387,5 +389,21 @@ describe("QuestionBankPage v0.41.0 batch management", () => {
     fireEvent.click(screen.getByTestId("bank-select-all-checkbox"));
     expect(screen.getByTestId("bank-selected-count")).toBeInTheDocument();
     expect(screen.queryByTestId("bank-batch-action-bar")).not.toBeInTheDocument();
+  });
+
+  it("hides course edit buttons for signed-in non-owner on public course while allowing selected practice", async () => {
+    mockShellState = { courseId: "course-1", isGuest: false, canEditCourse: false, aiActionsEnabled: true };
+
+    render(<QuestionBankPage />);
+    await waitFor(() => expect(screen.getByText("Question p1")).toBeInTheDocument());
+
+    expect(screen.queryByTestId("bank-unified-import-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("bank-reconcile-chapters-btn")).not.toBeInTheDocument();
+    expect(screen.getByText("publicCourse.bankReadOnlyHint")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("bank-select-all-checkbox"));
+    expect(screen.getByTestId("bank-selected-count")).toBeInTheDocument();
+    expect(screen.queryByTestId("bank-batch-action-bar")).not.toBeInTheDocument();
+    expect(screen.getByTestId("bank-practice-mode-btn")).toBeInTheDocument();
   });
 });

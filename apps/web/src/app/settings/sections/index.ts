@@ -10,3 +10,5 @@ export { TemplatesSection } from "./TemplatesSection";
 export { AccountSection } from "./AccountSection";
 export { DeviceTokensSection } from "./DeviceTokensSection";
 export { SchedulingSettingsSection } from "./SchedulingSettingsSection";
+export { RegistrationAdminSection } from "./RegistrationAdminSection";
+export { UserManagementSection } from "./UserManagementSection";

@@ -32,7 +32,7 @@ from models.user import User
 from schemas.chat import ChatRequest
 from services.agent.orchestrator import orchestrate_stream
 from services.auth.dependency import get_current_user
-from services.course_access import get_course_or_404
+from services.course_access import get_course_for_read_or_404
 from services.llm.readiness import ensure_llm_ready
 from config import settings
 from utils.serializers import serialize_model
@@ -146,7 +146,7 @@ async def chat_stream(
     if body.interrupt:
         body.message = f"[User interrupted the previous response to say:] {body.message}"
 
-    course = await get_course_or_404(db, body.course_id, user_id=user.id)
+    course = await get_course_for_read_or_404(db, body.course_id, user=user)
     await ensure_llm_ready("Chat tutoring")
     session_factory = getattr(request.app.state, "test_session_factory", None) or async_session
 
@@ -279,7 +279,7 @@ async def get_greeting(
     Uses LOOM mastery graph and LECTOR review state to craft a context-aware
     greeting that tells the student what to focus on.
     """
-    course = await get_course_or_404(db, course_id, user_id=user.id)
+    course = await get_course_for_read_or_404(db, course_id, user=user)
 
     # Gather learning state
     greeting_parts = [f"Welcome back to **{course.name}**!"]

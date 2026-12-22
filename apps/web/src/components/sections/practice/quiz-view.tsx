@@ -29,6 +29,7 @@ import { useQuizSession } from "./use-quiz-session";
 interface QuizViewProps {
   courseId: string;
   aiActionsEnabled?: boolean;
+  canEditCourse?: boolean;
   initialProblemId?: string;
   contentNodeId?: string;
   includeDescendants?: boolean;
@@ -48,6 +49,7 @@ function layerBadgeClass(layer: number): string {
 export function QuizView({
   courseId,
   aiActionsEnabled = true,
+  canEditCourse = true,
   initialProblemId,
   contentNodeId,
   includeDescendants = true,
@@ -171,6 +173,7 @@ export function QuizView({
         </button>
       ) : null}
 
+      {canEditCourse ? (
       <div className="ml-auto flex items-center gap-1">
         {!contentNodeId ? (
           <Button
@@ -232,6 +235,7 @@ export function QuizView({
           {t("quiz.import.action")}
         </Button>
       </div>
+      ) : null}
     </div>
   );
 
@@ -260,7 +264,8 @@ export function QuizView({
               <p className="text-xs text-muted-foreground max-w-xs">
                 {contentNodeId ? t("quiz.emptyChapter") : t("quiz.empty")}
               </p>
-              {!aiActionsEnabled ? <AiFeatureBlocked compact className="mt-3 w-full max-w-sm text-left" /> : null}
+              {canEditCourse && !aiActionsEnabled ? <AiFeatureBlocked compact className="mt-3 w-full max-w-sm text-left" /> : null}
+              {canEditCourse ? (
               <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
                 <Button size="sm" onClick={() => void session.handleExtract()} disabled={!aiActionsEnabled || session.extracting}>
                   {session.extracting ? `${t("quiz.generating")}...` : t("quiz.generate")}
@@ -270,6 +275,7 @@ export function QuizView({
                   {t("quiz.import.action")}
                 </Button>
               </div>
+              ) : null}
               {session.generateError !== null ? (
                 <div role="alert" data-testid="quiz-generate-error" className="mt-3 max-w-xs">
                   <p className="text-xs text-destructive">{t("quiz.generateFailed")}</p>
@@ -325,6 +331,7 @@ export function QuizView({
         <span className="ml-auto text-xs text-muted-foreground">
           {t("quiz.question")} {safeIdx + 1} {t("quiz.of")} {session.problems.length}
         </span>
+        {canEditCourse ? (
         <Button
           type="button"
           variant="ghost"
@@ -338,7 +345,8 @@ export function QuizView({
         >
           <ListChecks className="size-3.5" />
         </Button>
-        {aiActionsEnabled && !hideInlineGenerate ? (
+        ) : null}
+        {canEditCourse && aiActionsEnabled && !hideInlineGenerate ? (
           <Button
             type="button"
             variant="ghost"
@@ -495,6 +503,7 @@ export function QuizView({
               {t("quiz.bloom").replace("{level}", bloomLevel)}
             </Badge>
           ) : null}
+          {canEditCourse ? (
           <div className="ml-auto flex items-center gap-0.5">
             <button
               type="button"
@@ -519,6 +528,7 @@ export function QuizView({
               <Trash2 className="size-3.5" />
             </button>
           </div>
+          ) : null}
         </div>
 
         <QuizCoverageBanner

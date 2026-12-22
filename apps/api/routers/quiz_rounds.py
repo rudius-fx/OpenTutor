@@ -17,7 +17,7 @@ from schemas.quiz import (
     QuizRoundSummaryResponse,
 )
 from services.auth.dependency import get_current_user
-from services.course_access import get_course_or_404
+from services.course_access import get_course_for_read_or_404
 from services.practice.quiz_rounds import (
     abandon_quiz_round,
     get_active_round,
@@ -34,7 +34,7 @@ async def create_round(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, body.course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, body.course_id, user=user)
     detail = await start_quiz_round(
         db,
         user_id=user.id,
@@ -59,7 +59,7 @@ async def fetch_active_round(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     detail, mutated = await get_active_round(
         db,
         user_id=user.id,
@@ -83,7 +83,7 @@ async def fetch_past_rounds(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     items = await list_past_rounds(
         db,
         user_id=user.id,

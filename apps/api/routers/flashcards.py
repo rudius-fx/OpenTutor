@@ -32,18 +32,24 @@ from schemas.flashcards import (
 from services.auth.dependency import get_current_user
 from services.content.chapter_assignment import AssignableItem, match_items_to_chapters
 from services.content.subtree import resolve_allowed_node_ids
-from services.course_access import get_course_or_404
+from services.course_access import get_course_for_read_or_404, get_course_or_404
 from services.llm.readiness import ensure_llm_ready
 from services.spaced_repetition.flashcard_store import (
     archive_card,
     batch_archive_cards,
     get_active_card_or_404,
+    get_readable_active_card_or_404,
     iter_active_cards,
     list_active_flashcard_batches,
     normalize_node_id_set,
     parse_card_due,
     persist_card_fsrs,
     update_card_in_place,
+)
+from services.spaced_repetition.user_flashcard_srs import (
+    load_user_flashcard_srs_map,
+    overlay_user_fsrs_on_card,
+    upsert_user_flashcard_srs,
 )
 
 logger = logging.getLogger(__name__)
@@ -90,10 +96,10 @@ async def get_flashcard_concept_coverage(
 ):
     from services.spaced_repetition.flashcards import get_concept_flashcard_coverage
 
-    course = await get_course_or_404(db, course_id, user_id=user.id)
+    course = await get_course_for_read_or_404(db, course_id, user=user)
     return await get_concept_flashcard_coverage(
         db,
-        user_id=user.id,
+        user_id=course.user_id,
         course=course,
         content_node_id=content_node_id,
         include_descendants=include_descendants,
@@ -143,42 +149,61 @@ async def review_flashcard_endpoint(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Review a flashcard and get FSRS scheduling result."""
+    """Review a flashcard and persist per-user FSRS state without mutating shared deck JSON."""
     from services.spaced_repetition.flashcards import review_flashcard
 
-    # 在触发任何事件或掌握度副作用前先校验目标持久卡片存在且未归档
-    target_ctx = None
+    effective_course_id: uuid.UUID | None = None
+    effective_card_meta: dict = body.card
+
     if body.batch_id is not None and body.card_index is not None:
-        target_ctx = await get_active_card_or_404(
+        target_asset, _target_content, _target_cards, target_card = await get_readable_active_card_or_404(
             db,
             batch_id=body.batch_id,
             card_index=body.card_index,
+            user=user,
+        )
+        assert target_asset.course_id is not None
+        srs_map = await load_user_flashcard_srs_map(
+            db, user_id=user.id, batch_ids=[target_asset.batch_id]
+        )
+        authoritative_card = overlay_user_fsrs_on_card(
+            target_card,
+            srs_map.get((target_asset.batch_id, body.card_index)),
+        )
+        updated_card = review_flashcard(authoritative_card, body.rating)
+        await upsert_user_flashcard_srs(
+            db,
             user_id=user.id,
+            course_id=target_asset.course_id,
+            batch_id=target_asset.batch_id,
+            card_index=body.card_index,
+            updated_fsrs=updated_card.get("fsrs", {}),
+            rating=body.rating,
         )
-
-    updated_card = review_flashcard(body.card, body.rating)
-
-    if target_ctx is not None and body.card_index is not None:
-        target_asset, target_content, target_cards, _ = target_ctx
-        persist_card_fsrs(
-            target_asset,
-            target_content,
-            target_cards,
-            body.card_index,
-            updated_card.get("fsrs", {}),
-        )
+        # 强制使用服务端权威 course_id 与服务端卡片元数据，防止伪造私有课事件
+        effective_course_id = target_asset.course_id
+        effective_card_meta = target_card
+    else:
+        raw_cid = body.card.get("course_id")
+        if raw_cid:
+            try:
+                parsed_cid = uuid.UUID(str(raw_cid))
+            except (ValueError, TypeError) as exc:
+                raise ValidationError("Invalid course_id in card payload.") from exc
+            await get_course_for_read_or_404(db, parsed_cid, user=user)
+            effective_course_id = parsed_cid
+        updated_card = review_flashcard(body.card, body.rating)
 
     # Emit standardized learning event for analytics + plugin hooks
     try:
         from services.analytics.events import emit_flashcard_reviewed
 
-        card_id = body.card.get("id") or body.card.get("front", "unknown")[:40]
-        course_id = body.card.get("course_id")
-        if course_id:
+        card_id = effective_card_meta.get("id") or effective_card_meta.get("front", "unknown")[:40]
+        if effective_course_id is not None:
             await emit_flashcard_reviewed(
                 db,
                 user_id=user.id,
-                course_id=uuid.UUID(course_id) if isinstance(course_id, str) else course_id,
+                course_id=effective_course_id,
                 card_id=str(card_id),
                 rating=body.rating,
             )
@@ -186,22 +211,20 @@ async def review_flashcard_endpoint(
         logger.exception("Flashcard learning event emission failed (best-effort)")
 
     # Sync flashcard review to LOOM concept mastery (bridges flashcard <-> knowledge graph)
-    concept_names = body.card.get("knowledge_points") or body.card.get("concepts") or []
+    concept_names = effective_card_meta.get("knowledge_points") or effective_card_meta.get("concepts") or []
     if isinstance(concept_names, str):
         concept_names = [concept_names]
-    course_id = body.card.get("course_id")
-    if concept_names and course_id:
+    if concept_names and effective_course_id is not None:
         try:
             from services.loom_mastery import update_concept_mastery
 
             is_correct = body.rating >= 3  # Good or Easy = correct recall
-            cid = uuid.UUID(course_id) if isinstance(course_id, str) else course_id
             for concept in concept_names[:5]:  # Cap to avoid excessive DB ops
                 await update_concept_mastery(
                     db,
                     user.id,
                     str(concept),
-                    cid,
+                    effective_course_id,
                     correct=is_correct,
                     question_type="free_response",
                     advance_schedule=False,
@@ -500,16 +523,48 @@ async def list_generated_flashcards(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, course_id, user_id=user.id)
+    course = await get_course_for_read_or_404(db, course_id, user=user)
 
     from services.generated_assets import list_generated_asset_batches
 
-    return await list_generated_asset_batches(
+    raw_batches = await list_generated_asset_batches(
         db,
-        user_id=user.id,
+        user_id=course.user_id,
         course_id=course_id,
         asset_type="flashcards",
     )
+    batch_uuids: list[uuid.UUID] = []
+    for item in raw_batches:
+        raw_bid = item.get("batch_id")
+        if raw_bid:
+            try:
+                batch_uuids.append(uuid.UUID(str(raw_bid)))
+            except (ValueError, TypeError):
+                pass
+    srs_map = await load_user_flashcard_srs_map(db, user_id=user.id, batch_ids=batch_uuids)
+
+    overlaid: list[dict] = []
+    for item in raw_batches:
+        preview = item.get("preview")
+        raw_bid = item.get("batch_id")
+        bid: uuid.UUID | None = None
+        if raw_bid:
+            try:
+                bid = uuid.UUID(str(raw_bid))
+            except (ValueError, TypeError):
+                bid = None
+        if isinstance(preview, dict) and isinstance(preview.get("cards"), list) and bid is not None:
+            new_cards = [
+                overlay_user_fsrs_on_card(card, srs_map.get((bid, idx)))
+                if isinstance(card, dict)
+                else card
+                for idx, card in enumerate(preview["cards"])
+            ]
+            # 构造新字典，严禁原地修改 ORM asset.content 引用
+            overlaid.append({**item, "preview": {**preview, "cards": new_cards}})
+        else:
+            overlaid.append(dict(item))
+    return overlaid
 
 
 @router.get("/lector-order/{course_id}", summary="Get LECTOR-ordered flashcards", description="Return due flashcards ordered by LECTOR semantic priority instead of FSRS due date.")
@@ -527,7 +582,7 @@ async def get_lector_ordered_flashcards(
     """
     from services.lector import get_smart_review_session
 
-    await get_course_or_404(db, course_id, user_id=user.id)
+    course = await get_course_for_read_or_404(db, course_id, user=user)
     if content_node_id is not None and unassigned_only:
         raise ValidationError("Cannot combine content_node_id and unassigned_only filters.")
     allowed_node_ids = normalize_node_id_set(
@@ -557,17 +612,21 @@ async def get_lector_ordered_flashcards(
         review_items = await build_structured_session(review_items, max_items=30)
 
     concept_priority = {item.concept_name.lower(): (i, item) for i, item in enumerate(review_items)}
-    batches = await list_active_flashcard_batches(db, user_id=user.id, course_id=course_id)
+    batches = await list_active_flashcard_batches(db, user_id=course.user_id, course_id=course_id)
+    srs_map = await load_user_flashcard_srs_map(
+        db, user_id=user.id, batch_ids=[b.batch_id for b in batches]
+    )
 
     now = datetime.now(timezone.utc)
     scored_cards: list[tuple[float, int, dict]] = []
 
     for batch in batches:
-        for idx, card in iter_active_cards(
+        for idx, raw_card in iter_active_cards(
             batch,
             allowed_node_ids=allowed_node_ids,
             unassigned_only=unassigned_only,
         ):
+            card = overlay_user_fsrs_on_card(raw_card, srs_map.get((batch.batch_id, idx)))
             due_dt = parse_card_due(card)
             if due_dt is not None and due_dt > now:
                 continue
@@ -617,7 +676,7 @@ async def get_due_flashcards(
     Scans all active flashcard batches and returns cards whose FSRS `due` date
     is at or before the current time, plus any new cards (no FSRS data yet).
     """
-    await get_course_or_404(db, course_id, user_id=user.id)
+    course = await get_course_for_read_or_404(db, course_id, user=user)
     if content_node_id is not None and unassigned_only:
         raise ValidationError("Cannot combine content_node_id and unassigned_only filters.")
     allowed_node_ids = normalize_node_id_set(
@@ -629,16 +688,20 @@ async def get_due_flashcards(
         )
     )
 
-    batches = await list_active_flashcard_batches(db, user_id=user.id, course_id=course_id)
+    batches = await list_active_flashcard_batches(db, user_id=course.user_id, course_id=course_id)
+    srs_map = await load_user_flashcard_srs_map(
+        db, user_id=user.id, batch_ids=[b.batch_id for b in batches]
+    )
     now = datetime.now(timezone.utc)
     due_cards: list[dict] = []
 
     for batch in batches:
-        for idx, card in iter_active_cards(
+        for idx, raw_card in iter_active_cards(
             batch,
             allowed_node_ids=allowed_node_ids,
             unassigned_only=unassigned_only,
         ):
+            card = overlay_user_fsrs_on_card(raw_card, srs_map.get((batch.batch_id, idx)))
             due_dt = parse_card_due(card)
             if due_dt is not None and due_dt > now:
                 continue
@@ -670,7 +733,7 @@ async def get_confusion_pairs(
     db: AsyncSession = Depends(get_db),
 ):
     """Get confused concept pairs for side-by-side comparison review."""
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
 
     from services.loom_confusion import get_confused_concepts
 

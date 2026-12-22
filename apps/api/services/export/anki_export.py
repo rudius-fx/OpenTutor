@@ -45,7 +45,7 @@ async def export_flashcards_to_anki(
 
     batches = await list_active_flashcard_batches(
         db,
-        user_id=user_id,
+        user_id=course.user_id if course else user_id,
         course_id=course_id,
         batch_id=batch_id,
     )

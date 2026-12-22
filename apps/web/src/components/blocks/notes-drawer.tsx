@@ -13,6 +13,8 @@ interface NotesDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   aiActionsEnabled?: boolean;
+  isGuest?: boolean;
+  canEditCourse?: boolean;
 }
 
 /** True when viewport is below the md breakpoint (768px). */
@@ -33,7 +35,14 @@ function useIsMobile() {
  * Right-side sliding panel for notes, mirroring the ChatDrawer pattern.
  * Mobile (< md): bottom sheet. Desktop (>= md): side drawer.
  */
-export function NotesDrawer({ courseId, open, onOpenChange, aiActionsEnabled = true }: NotesDrawerProps) {
+export function NotesDrawer({
+  courseId,
+  open,
+  onOpenChange,
+  aiActionsEnabled = true,
+  isGuest = false,
+  canEditCourse = true,
+}: NotesDrawerProps) {
   const t = useT();
   const drawerRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
@@ -56,7 +65,14 @@ export function NotesDrawer({ courseId, open, onOpenChange, aiActionsEnabled = t
       {isMobile && (
         <BottomSheet open={open} onOpenChange={onOpenChange} title={t("course.notes")}>
           <div className="h-[75dvh]">
-            {open && <NotesSection courseId={courseId} aiActionsEnabled={aiActionsEnabled} />}
+            {open && (
+              <NotesSection
+                courseId={courseId}
+                aiActionsEnabled={aiActionsEnabled}
+                isGuest={isGuest}
+                canEditCourse={canEditCourse}
+              />
+            )}
           </div>
         </BottomSheet>
       )}
@@ -89,7 +105,12 @@ export function NotesDrawer({ courseId, open, onOpenChange, aiActionsEnabled = t
         {/* Notes content */}
         {open && (
           <div className="flex-1 min-h-0 overflow-hidden">
-            <NotesSection courseId={courseId} aiActionsEnabled={aiActionsEnabled} />
+            <NotesSection
+              courseId={courseId}
+              aiActionsEnabled={aiActionsEnabled}
+              isGuest={isGuest}
+              canEditCourse={canEditCourse}
+            />
           </div>
         )}
       </div>

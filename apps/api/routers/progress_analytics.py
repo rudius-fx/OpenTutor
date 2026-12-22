@@ -14,7 +14,8 @@ from models.progress import LearningProgress
 from models.user import User
 from services.progress.analytics import has_progress_evidence
 from services.auth.dependency import get_current_user
-from services.course_access import get_course_or_404
+from services.auth.roles import require_admin
+from services.course_access import get_course_for_read_or_404, get_course_or_404
 
 router = APIRouter()
 
@@ -35,7 +36,7 @@ async def get_learning_trends(
     db: AsyncSession = Depends(get_db),
 ):
     """Get daily learning trends for charts: mastery, study time, quiz accuracy."""
-    await get_course_or_404(db, course_id, user_id=user.id)
+    await get_course_for_read_or_404(db, course_id, user=user)
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
 
     session_result = await db.execute(
@@ -186,8 +187,14 @@ async def get_memory_timeline(
     from services.loom_mastery import extract_problem_concept_names
     from services.spaced_repetition.retention import resolve_user_scheduling_prefs
 
+    from services.course_access import list_readable_courses
+
     if course_id is not None:
-        await get_course_or_404(db, course_id, user_id=user.id)
+        await get_course_for_read_or_404(db, course_id, user=user)
+        readable_course_ids = [course_id]
+    else:
+        readable_courses = await list_readable_courses(db, user=user)
+        readable_course_ids = [c.id for c in readable_courses]
 
     now = datetime.now(timezone.utc)
     prefs = await resolve_user_scheduling_prefs(db, user.id)
@@ -197,26 +204,26 @@ async def get_memory_timeline(
     today = study_day_for(now, tz_name=tz_name, cutoff_hour=cutoff_hour)
     start_day = today - timedelta(days=days - 1)
 
-    # 第一段：全量历史作答投影（不限时间窗口、不排除 is_archived=True）
-    stmt = (
-        select(
-            PracticeResult.answered_at,
-            PracticeResult.is_correct,
-            PracticeProblem.course_id,
-            Course.name,
-            PracticeProblem.knowledge_points,
+    if not readable_course_ids:
+        all_rows = []
+    else:
+        # 第一段：全量历史作答投影（不限时间窗口、不排除 is_archived=True）
+        stmt = (
+            select(
+                PracticeResult.answered_at,
+                PracticeResult.is_correct,
+                PracticeProblem.course_id,
+                Course.name,
+                PracticeProblem.knowledge_points,
+            )
+            .join(PracticeProblem, PracticeResult.problem_id == PracticeProblem.id)
+            .join(Course, PracticeProblem.course_id == Course.id)
+            .where(
+                PracticeResult.user_id == user.id,
+                PracticeProblem.course_id.in_(readable_course_ids),
+            )
         )
-        .join(PracticeProblem, PracticeResult.problem_id == PracticeProblem.id)
-        .join(Course, PracticeProblem.course_id == Course.id)
-        .where(
-            PracticeResult.user_id == user.id,
-            Course.user_id == user.id,
-        )
-    )
-    if course_id is not None:
-        stmt = stmt.where(PracticeProblem.course_id == course_id)
-
-    all_rows = (await db.execute(stmt)).all()
+        all_rows = (await db.execute(stmt)).all()
 
     first_study_day: dict[tuple[uuid.UUID, str], date] = {}
     parsed_window_rows: list[tuple[date, bool, uuid.UUID, str, list[tuple[str, str]]]] = []
@@ -241,19 +248,19 @@ async def get_memory_timeline(
             parsed_window_rows.append((day, bool(is_correct), cid, cname or "", canon_pairs))
 
     # 读取概念节点与掌握度用于丰富当前 stability / due_date / mastery_score
-    kn_stmt = (
-        select(KnowledgeNode, ConceptMastery)
-        .outerjoin(
-            ConceptMastery,
-            (ConceptMastery.knowledge_node_id == KnowledgeNode.id)
-            & (ConceptMastery.user_id == user.id),
+    if not readable_course_ids:
+        kn_rows = []
+    else:
+        kn_stmt = (
+            select(KnowledgeNode, ConceptMastery)
+            .outerjoin(
+                ConceptMastery,
+                (ConceptMastery.knowledge_node_id == KnowledgeNode.id)
+                & (ConceptMastery.user_id == user.id),
+            )
+            .where(KnowledgeNode.course_id.in_(readable_course_ids))
         )
-        .join(Course, KnowledgeNode.course_id == Course.id)
-        .where(Course.user_id == user.id)
-    )
-    if course_id is not None:
-        kn_stmt = kn_stmt.where(KnowledgeNode.course_id == course_id)
-    kn_rows = (await db.execute(kn_stmt)).all()
+        kn_rows = (await db.execute(kn_stmt)).all()
 
     meta_by_key: dict[tuple[uuid.UUID, str], dict] = {}
     for kn, cm in kn_rows:
@@ -500,7 +507,10 @@ async def apply_template(
 
 
 @router.post("/templates/seed", summary="Seed built-in templates", description="Seed built-in learning templates into the database.")
-async def seed_templates(db: AsyncSession = Depends(get_db)):
+async def seed_templates(
+    _admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
     """Seed built-in learning templates (run once on setup)."""
     from services.templates.system import seed_builtin_templates
 

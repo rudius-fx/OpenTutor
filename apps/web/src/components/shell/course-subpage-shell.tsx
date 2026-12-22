@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useParams } from "next/navigation";
 import { useAuthRole } from "@/hooks/use-auth-role";
 import { useCourseStore } from "@/store/course";
 import { WorkspaceHeader } from "@/components/shell/workspace-header";
 import { ChatFab } from "@/components/chat/chat-fab";
 import { ChatDrawer } from "@/components/chat/chat-drawer";
-import { getHealthStatus, type Course, type HealthStatus } from "@/lib/api";
+import { getCourse, getHealthStatus, type Course, type HealthStatus } from "@/lib/api";
 import { ttlCache } from "@/lib/cache";
 
 export interface CourseSubpageShellContext {
@@ -15,6 +15,9 @@ export interface CourseSubpageShellContext {
   course: Course | null;
   aiActionsEnabled: boolean;
   isGuest: boolean;
+  isOwner: boolean;
+  canEditCourse: boolean;
+  isAdmin: boolean;
 }
 
 interface CourseSubpageShellProps {
@@ -32,13 +35,15 @@ export function CourseSubpageShell({
 }: CourseSubpageShellProps) {
   const params = useParams();
   const courseId = params.id as string;
-  const { isGuest } = useAuthRole();
+  const { isAdmin = false, isGuest } = useAuthRole();
   const [chatOpen, setChatOpen] = useState(false);
   const [health, setHealth] = useState<HealthStatus | null>(
     () => ttlCache.get<HealthStatus>("course:health") ?? null,
   );
+  const fallbackFetchedRef = useRef<string | null>(null);
 
-  const { activeCourse, courses, fetchCourses, setActiveCourse } = useCourseStore();
+  const { activeCourse, courses, loading, fetchCourses, setActiveCourse, upsertCourse } =
+    useCourseStore();
 
   useEffect(() => {
     if (courses.length === 0) void fetchCourses();
@@ -48,6 +53,30 @@ export function CourseSubpageShell({
     const matched = courses.find((c) => c.id === courseId);
     if (matched) setActiveCourse(matched);
   }, [courseId, courses, setActiveCourse]);
+
+  // 严格校验 activeCourse.id === courseId，防止跨课导航时短暂串用上一门课对象
+  const course =
+    (activeCourse?.id === courseId ? activeCourse : null) ??
+    courses.find((c) => c.id === courseId) ??
+    null;
+
+  useEffect(() => {
+    if (course || loading || !courseId || fallbackFetchedRef.current === courseId) return;
+    fallbackFetchedRef.current = courseId;
+    let cancelled = false;
+    getCourse(courseId)
+      .then((fetched) => {
+        if (cancelled) return;
+        upsertCourse(fetched);
+        setActiveCourse(fetched);
+      })
+      .catch(() => {
+        // 404 or network failure handled by subpage requests
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [course, courseId, loading, setActiveCourse, upsertCourse]);
 
   useEffect(() => {
     let cancelled = false;
@@ -67,11 +96,8 @@ export function CourseSubpageShell({
     };
   }, [logTag]);
 
-  // 严格校验 activeCourse.id === courseId，防止跨课导航时短暂串用上一门课对象
-  const course =
-    (activeCourse?.id === courseId ? activeCourse : null) ??
-    courses.find((c) => c.id === courseId) ??
-    null;
+  const isOwner = !isGuest && Boolean(course && course.is_owner !== false);
+  const canEditCourse = isOwner;
 
   const aiActionsEnabled =
     !isGuest &&
@@ -82,7 +108,7 @@ export function CourseSubpageShell({
     <div className="min-h-screen bg-background flex flex-col">
       <WorkspaceHeader courseName={course?.name || fallbackTitle} courseId={courseId} />
       <main className={mainClassName}>
-        {children({ courseId, course, aiActionsEnabled, isGuest })}
+        {children({ courseId, course, aiActionsEnabled, isGuest, isOwner, canEditCourse, isAdmin })}
       </main>
       {!isGuest && (
         <>

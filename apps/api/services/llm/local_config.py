@@ -86,14 +86,13 @@ def _mask_secret(secret: str) -> str | None:
     return _CONFIGURED_KEY_MASK
 
 
-def ensure_single_user_runtime_config() -> None:
+def ensure_single_user_runtime_config(*, allow_admin: bool = False) -> None:
     """Shared provider keys live in the process environment and ``.env``.
 
-    Single-user mode is the local owner configuring their own machine. There
-    is no admin role, so a multi-user deployment must not let any logged-in
-    account read or rewrite those values.
+    默认保持 Fail-Closed（兼容既有安全回归测试）；仅已通过 ``require_admin`` 校验的
+    管理员路由显式传入 ``allow_admin=True`` 放行。
     """
-    if settings.deployment_mode == "single_user":
+    if settings.deployment_mode == "single_user" or allow_admin:
         return
     raise PermissionDeniedError(
         "LLM runtime configuration is only available in single-user mode"
@@ -159,8 +158,8 @@ def _get_provider_secret(provider: str) -> str:
     return str(getattr(settings, field, "") or "")
 
 
-def get_llm_runtime_config() -> dict[str, Any]:
-    ensure_single_user_runtime_config()
+def get_llm_runtime_config(*, allow_admin: bool = False) -> dict[str, Any]:
+    ensure_single_user_runtime_config(allow_admin=allow_admin)
     env_values = dotenv_values(_env_path())
     providers = []
     for provider in (*PROVIDER_KEY_FIELDS.keys(), *LOCAL_PROVIDERS):
@@ -257,8 +256,8 @@ def _unset_env_key(env_path: Path, env_key: str) -> None:
         _rewrite_env_in_place(env_path, env_key, None)
 
 
-def update_llm_runtime_config(payload: dict[str, Any]) -> dict[str, Any]:
-    ensure_single_user_runtime_config()
+def update_llm_runtime_config(payload: dict[str, Any], *, allow_admin: bool = False) -> dict[str, Any]:
+    ensure_single_user_runtime_config(allow_admin=allow_admin)
     env_path = _env_path()
 
     updates: dict[str, Any] = {}
@@ -327,15 +326,17 @@ def update_llm_runtime_config(payload: dict[str, Any]) -> dict[str, Any]:
 
     if llm_changed:
         _refresh_llm_registry()
-    return get_llm_runtime_config()
+    return get_llm_runtime_config(allow_admin=allow_admin)
 
 
 async def test_llm_connection(
     provider: str,
     model: str | None = None,
     api_key: str | None = None,
+    *,
+    allow_admin: bool = False,
 ) -> dict[str, Any]:
-    ensure_single_user_runtime_config()
+    ensure_single_user_runtime_config(allow_admin=allow_admin)
     provider = _reject_single_line(provider.strip().lower(), "provider")
     if api_key is not None:
         api_key = _reject_single_line(api_key, "api_key")

@@ -39,6 +39,7 @@ interface ExamBuilderProps {
   courseId: string;
   course: Course | null;
   history: ExamHistoryItem[];
+  canEditCourse?: boolean;
   onCourseUpdated: (course: Course) => void;
   onExamStarted: (round: ExamRoundActive) => void;
   onOpenHistoryReport: (roundId: string) => void;
@@ -48,6 +49,7 @@ export function ExamBuilder({
   courseId,
   course,
   history,
+  canEditCourse = true,
   onCourseUpdated,
   onExamStarted,
   onOpenHistoryReport,
@@ -199,7 +201,8 @@ export function ExamBuilder({
 
   return (
     <div className="space-y-6">
-      {/* 1. 冲刺设置与考后一键重排卡片 (P4) */}
+      {/* 1. 冲刺设置与考后一键重排卡片 (P4，仅课程所有者可修改课程元数据) */}
+      {canEditCourse && (
       <section className="rounded-2xl border border-border/60 bg-card/60 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -315,6 +318,7 @@ export function ExamBuilder({
           </div>
         )}
       </section>
+      )}
 
       {/* 2. D20 模拟考试组卷配置 */}
       <section className="rounded-2xl border border-border/60 bg-card/60 p-5 space-y-5">

@@ -150,9 +150,7 @@ class ProblemResponse(BaseModel):
             if "has_explanation" not in data:
                 data["has_explanation"] = bool((data.get("explanation") or "").strip())
             if "review_suspended" not in data:
-                data["review_suspended"] = (
-                    isinstance(metadata, dict) and metadata.get("review_suspended") is True
-                )
+                data["review_suspended"] = False
             if "note_coverage" not in data:
                 data["note_coverage"] = extract_note_coverage(metadata)
             return data
@@ -180,7 +178,7 @@ class ProblemResponse(BaseModel):
                 "bank_status": problem_bank_status(source, metadata),
                 "source_weight": problem_source_weight(source, metadata),
                 "has_explanation": bool((explanation or "").strip()),
-                "review_suspended": isinstance(metadata, dict) and metadata.get("review_suspended") is True,
+                "review_suspended": False,
                 "note_coverage": extract_note_coverage(metadata),
             }
             # 若目标模型是 ProblemDetailResponse，则补充可编辑详情字段

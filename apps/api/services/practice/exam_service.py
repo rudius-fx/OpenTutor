@@ -973,6 +973,10 @@ async def submit_exam_round(
             db.add(pr)
             continue
 
+        course_owner_id = (
+            await db.execute(select(Course.user_id).where(Course.id == round_obj.course_id))
+        ).scalar_one_or_none()
+
         _, effect_warnings = await apply_problem_attempt_effects(
             db,
             user_id=user_id,
@@ -984,6 +988,7 @@ async def submit_exam_round(
             error_detail=None,
             agent_name="exam_service",
             emit_analytics=True,
+            is_owner=(course_owner_id == user_id),
         )
         for warning in effect_warnings:
             if warning not in all_warnings:

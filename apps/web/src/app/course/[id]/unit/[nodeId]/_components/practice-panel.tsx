@@ -24,6 +24,7 @@ interface PracticePanelProps {
   effectiveDifficulty: QuizDifficulty;
   quizModeHint: "course_following" | "self_paced" | "exam_prep";
   aiActionsEnabled: boolean;
+  canEditCourse?: boolean;
   generatingQuiz: boolean;
   focusNewestTrigger: number;
   onGenerateQuiz: () => Promise<void>;
@@ -40,6 +41,7 @@ export function PracticePanel({
   effectiveDifficulty,
   quizModeHint,
   aiActionsEnabled,
+  canEditCourse = true,
   generatingQuiz,
   focusNewestTrigger,
   onGenerateQuiz,
@@ -86,7 +88,7 @@ export function PracticePanel({
           </button>
         </div>
 
-        {activeTab === "quiz" ? (
+        {canEditCourse && activeTab === "quiz" ? (
           <div className="ml-auto flex items-center gap-1.5">
             <select
               value={difficultyChoice}
@@ -125,6 +127,7 @@ export function PracticePanel({
             courseId={courseId}
             showReview={false}
             aiActionsEnabled={aiActionsEnabled}
+            canEditCourse={canEditCourse}
             defaultTab="quiz"
             contentNodeId={scope === "chapter" ? nodeId : undefined}
             includeDescendants={true}

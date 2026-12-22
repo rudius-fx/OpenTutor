@@ -38,6 +38,7 @@ async def apply_problem_attempt_effects(
     error_detail: dict[str, Any] | None = None,
     agent_name: str = "quiz_router",
     emit_analytics: bool = True,
+    is_owner: bool = True,
 ) -> tuple[WrongAnswer | None, list[str]]:
     """执行主用户单题作答后的统一副作用并返回 ``(wrong_answer, warnings)``。
 
@@ -56,8 +57,9 @@ async def apply_problem_attempt_effects(
     if practice_result is not None:
         db.add(practice_result)
 
-    # D15: AI 题首次作答后自动由 staging 升格为 in_bank
-    promote_staging_problem_if_needed(problem)
+    # D15: 仅课程作者本人首答时将 AI 草稿题升格为 in_bank，避免非作者学习公开课时篡改作者题库
+    if is_owner:
+        promote_staging_problem_if_needed(problem)
 
     wa: WrongAnswer | None = None
     if not is_correct:

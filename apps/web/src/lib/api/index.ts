@@ -10,15 +10,56 @@ export type { JsonObject, NullableDateTime } from "./client";
 
 export {
   getCurrentUser,
+  changePassword,
   guestLogin,
   getGuestSettings,
   updateGuestSettings,
 } from "./auth";
 
-export type { UserRole, CurrentUserInfo, GuestSettings } from "./auth";
+export type {
+  UserRole,
+  RegistrationMode,
+  AuthStatus,
+  CurrentUserInfo,
+  GuestSettings,
+} from "./auth";
+
+export {
+  getRegistrationSettings,
+  updateRegistrationSettings,
+  listInviteCodes,
+  createInviteCode,
+  revokeInviteCode,
+  listAdminUsers,
+  updateAdminUser,
+  resetAdminUserPassword,
+} from "./admin";
+
+export type {
+  RegistrationSettings,
+  InviteCodeItem,
+  CreateInviteCodePayload,
+  AdminUserItem,
+  UpdateAdminUserPayload,
+} from "./admin";
+
+export {
+  listPersonalNotes,
+  getPersonalNote,
+  savePersonalNote,
+  deletePersonalNote,
+} from "./notes";
+
+export type {
+  PersonalNoteSummary,
+  PersonalNoteListResponse,
+  PersonalChapterNote,
+  DeletePersonalNoteResponse,
+} from "./notes";
 
 export {
   listCourseOverview,
+  getCourse,
   getHealthStatus,
   createCourse,
   updateCourse,
@@ -41,6 +82,7 @@ export type {
   CourseWorkspaceFeatures,
   CourseAutoScrapeSettings,
   CourseMetadata,
+  CourseVisibility,
   Course,
   CourseOverviewCard,
   HealthStatus,

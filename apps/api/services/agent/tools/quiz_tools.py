@@ -44,7 +44,22 @@ async def generate_quiz_tool(parameters: dict[str, Any], ctx: Any, db: AsyncSess
         reraise_as_app_error(e, f"generate_quiz failed: {e}")
 
 
+async def _is_ctx_course_owner(db: AsyncSession, ctx: Any) -> bool:
+    from models.course import Course
+
+    owner_id = (
+        await db.execute(select(Course.user_id).where(Course.id == ctx.course_id))
+    ).scalar_one_or_none()
+    return owner_id is not None and owner_id == ctx.user_id
+
+
 async def _generate_quiz(parameters: dict[str, Any], ctx: Any, db: AsyncSession) -> ToolResult:
+    if not await _is_ctx_course_owner(db, ctx):
+        return ToolResult(
+            success=False,
+            output="",
+            error="Read-only public course: only the course owner can add generated questions to this course.",
+        )
     topic = parameters.get("topic", "").strip()
     count = min(max(int(parameters.get("count", 3)), 1), 10)
 
@@ -104,6 +119,12 @@ async def derive_diagnostic_tool(parameters: dict[str, Any], ctx: Any, db: Async
 
 
 async def _derive_diagnostic(parameters: dict[str, Any], ctx: Any, db: AsyncSession) -> ToolResult:
+    if not await _is_ctx_course_owner(db, ctx):
+        return ToolResult(
+            success=False,
+            output="",
+            error="Read-only public course: only the course owner can add diagnostic questions to this course.",
+        )
     import uuid as uuid_mod
 
     from models.ingestion import WrongAnswer

@@ -28,6 +28,7 @@ async def compute_velocity(
     db: AsyncSession,
     course_id: uuid.UUID,
     *,
+    user_id: uuid.UUID | None = None,
     window_days: int = 7,
 ) -> dict:
     """Compute learning velocity stats for a course over a time window.
@@ -46,8 +47,8 @@ async def compute_velocity(
     now = datetime.now(timezone.utc)
     window_start = now - timedelta(days=window_days)
 
-    # Current mastery state (join through KnowledgeNode to filter by course)
-    result = await db.execute(
+    # Current mastery state (join through KnowledgeNode to filter by course and user)
+    mastery_stmt = (
         select(
             func.count(ConceptMastery.id),
             func.sum(
@@ -59,8 +60,11 @@ async def compute_velocity(
             func.avg(ConceptMastery.mastery_score),
         )
         .join(KnowledgeNode, ConceptMastery.knowledge_node_id == KnowledgeNode.id)
-        .where(KnowledgeNode.course_id == str(course_id))
+        .where(KnowledgeNode.course_id == course_id)
     )
+    if user_id is not None:
+        mastery_stmt = mastery_stmt.where(ConceptMastery.user_id == user_id)
+    result = await db.execute(mastery_stmt)
     row = result.one()
     total = row[0] or 0
     mastered = row[1] or 0
@@ -78,14 +82,17 @@ async def compute_velocity(
         }
 
     # Compute mastery gain over the window using snapshots
-    snapshots = await db.execute(
+    snap_stmt = (
         select(MasterySnapshot)
         .where(
-            MasterySnapshot.course_id == str(course_id),
+            MasterySnapshot.course_id == course_id,
             MasterySnapshot.recorded_at >= window_start,
         )
         .order_by(MasterySnapshot.recorded_at.asc())
     )
+    if user_id is not None:
+        snap_stmt = snap_stmt.where(MasterySnapshot.user_id == user_id)
+    snapshots = await db.execute(snap_stmt)
     snap_rows = snapshots.scalars().all()
 
     concepts_per_day = 0.0

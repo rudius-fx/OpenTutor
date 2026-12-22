@@ -26,7 +26,7 @@ import { TodayQueueSection } from "@/components/sections/today-queue-section";
 export default function DashboardPage() {
   const { locale } = useLocale();
   const {
-    router, t, tf, isGuest, roleReady, exitGuestMode, courses, loading, error, health,
+    router, t, tf, isAdmin, isGuest, roleReady, exitGuestMode, courses, loading, error, health,
     reviewSummaries, notifications, pendingTasks, actingTasks,
     modeRecommendations, actingModeCourses, upcomingDeadlines,
     dailyDigest, knowledgeDensity, weeklyReport, masteryOverview,
@@ -61,7 +61,7 @@ export default function DashboardPage() {
 
         <main className="flex-1 overflow-y-auto scrollbar-thin">
           <div className="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6 md:px-10 md:py-8">
-            {!isGuest && <RuntimeAlert health={health} />}
+            {isAdmin && !isGuest && <RuntimeAlert health={health} />}
 
             {isGuest && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
@@ -109,7 +109,13 @@ export default function DashboardPage() {
             {/* Course Spaces brought directly into the first viewport */}
             {loading && <CourseCardsSkeleton />}
             {courses.length > 0 && (
-              <CourseSpacesSection courses={courses} locale={locale} onNavigate={navigate} t={t} />
+              <CourseSpacesSection
+                courses={courses}
+                locale={locale}
+                isGuest={isGuest}
+                onNavigate={navigate}
+                t={t}
+              />
             )}
             {!loading && courses.length === 0 && (
               isGuest ? (

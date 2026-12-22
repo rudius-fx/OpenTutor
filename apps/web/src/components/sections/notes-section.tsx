@@ -13,6 +13,10 @@ import {
   restructureNotes,
   saveGeneratedNotes,
   getAiNoteForNode,
+  listPersonalNotes,
+  getPersonalNote,
+  savePersonalNote,
+  deletePersonalNote,
   type AiNoteForNode,
 } from "@/lib/api";
 import { stabilizeMarkdownMermaidBlocks } from "@/lib/markdown/mermaid";
@@ -26,6 +30,8 @@ import { toast } from "sonner";
 interface NotesSectionProps {
   courseId: string;
   aiActionsEnabled?: boolean;
+  isGuest?: boolean;
+  canEditCourse?: boolean;
 }
 
 interface GeneratedNoteDraft {
@@ -82,6 +88,8 @@ function normalizeAiNote(note: AiNoteForNode | null): AiNoteForNode | null {
 export function NotesSection({
   courseId,
   aiActionsEnabled = true,
+  isGuest = false,
+  canEditCourse = true,
 }: NotesSectionProps) {
   const t = useT();
   const contentTree = useCourseStore((s) => s.contentTrees[courseId] ?? EMPTY_CONTENT_TREE);
@@ -98,12 +106,21 @@ export function NotesSection({
   const setSelectedNodeId = useWorkspaceStore((s) => s.setSelectedNodeId);
   const [draft, setDraft] = useState<GeneratedNoteDraft | null>(null);
   const [generating, setGenerating] = useState(false);
-  const [viewMode, setViewMode] = useState<"ai" | "source">("source");
+  const [viewMode, setViewMode] = useState<"ai" | "source" | "personal">("source");
   const [aiNote, setAiNote] = useState<AiNoteForNode | null>(null);
   const [aiNoteLoading, setAiNoteLoading] = useState(false);
   const [aiNoteError, setAiNoteError] = useState<string | null>(null);
   const [aiNoteRetryTick, setAiNoteRetryTick] = useState(0);
+  const [personalNoteNodes, setPersonalNoteNodes] = useState<Set<string>>(() => new Set());
+  const [personalMarkdown, setPersonalMarkdown] = useState("");
+  const [personalExists, setPersonalExists] = useState(false);
+  const [personalLoading, setPersonalLoading] = useState(false);
+  const [personalSaving, setPersonalSaving] = useState(false);
+  const [personalEditing, setPersonalEditing] = useState(true);
+  const tRef = useRef(t);
+  tRef.current = t;
   const aiFetchRequestRef = useRef(0);
+  const personalFetchRequestRef = useRef(0);
   const generateRequestRef = useRef(0);
 
   const contentNodes = useMemo(() => collectContentNodes(contentTree), [contentTree]);
@@ -190,6 +207,97 @@ export function NotesSection({
       });
     return () => { cancelled = true; };
   }, [courseId, selectedNodeForFetch, aiNoteRetryTick, t]);
+
+  // 加载本课已有个人笔记的章节集合（仅已登录非访客用户）
+  useEffect(() => {
+    if (isGuest) {
+      setPersonalNoteNodes(new Set());
+      return;
+    }
+    let cancelled = false;
+    listPersonalNotes(courseId)
+      .then((res) => {
+        if (cancelled) return;
+        setPersonalNoteNodes(new Set((res.items ?? []).map((item) => item.content_node_id)));
+      })
+      .catch(() => {
+        // 忽略首次静默拉取失败，进入「我的笔记」Tab 时会按节点拉取
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [courseId, isGuest]);
+
+  // 切换章节或进入「我的笔记」Tab 时拉取当前章节个人私有笔记
+  useEffect(() => {
+    if (isGuest || viewMode !== "personal" || !selectedNodeForFetch) {
+      return;
+    }
+    const requestId = ++personalFetchRequestRef.current;
+    let cancelled = false;
+    setPersonalLoading(true);
+    getPersonalNote(courseId, selectedNodeForFetch)
+      .then((res) => {
+        if (cancelled || requestId !== personalFetchRequestRef.current) return;
+        setPersonalMarkdown(res.markdown ?? "");
+        setPersonalExists(Boolean(res.exists));
+        setPersonalEditing(!res.exists);
+      })
+      .catch((err: unknown) => {
+        if (cancelled || requestId !== personalFetchRequestRef.current) return;
+        toast.error(err instanceof Error ? err.message : tRef.current("notes.personalLoadFailed"));
+      })
+      .finally(() => {
+        if (!cancelled && requestId === personalFetchRequestRef.current) {
+          setPersonalLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [courseId, isGuest, selectedNodeForFetch, viewMode]);
+
+  const handleSavePersonalNote = useCallback(async () => {
+    if (isGuest || !selectedNodeForFetch || personalSaving) return;
+    setPersonalSaving(true);
+    try {
+      const saved = await savePersonalNote(courseId, selectedNodeForFetch, personalMarkdown);
+      setPersonalMarkdown(saved.markdown ?? "");
+      setPersonalExists(Boolean(saved.exists));
+      setPersonalNoteNodes((prev) => {
+        const next = new Set(prev);
+        if (saved.exists) next.add(selectedNodeForFetch);
+        else next.delete(selectedNodeForFetch);
+        return next;
+      });
+      toast.success(saved.exists ? t("notes.personalSavedToast") : t("notes.personalClearedToast"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("notes.personalSaveFailed"));
+    } finally {
+      setPersonalSaving(false);
+    }
+  }, [courseId, isGuest, personalMarkdown, personalSaving, selectedNodeForFetch, t]);
+
+  const handleDeletePersonalNote = useCallback(async () => {
+    if (isGuest || !selectedNodeForFetch || personalSaving) return;
+    setPersonalSaving(true);
+    try {
+      await deletePersonalNote(courseId, selectedNodeForFetch);
+      setPersonalMarkdown("");
+      setPersonalExists(false);
+      setPersonalEditing(true);
+      setPersonalNoteNodes((prev) => {
+        const next = new Set(prev);
+        next.delete(selectedNodeForFetch);
+        return next;
+      });
+      toast.success(t("notes.personalClearedToast"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("notes.personalSaveFailed"));
+    } finally {
+      setPersonalSaving(false);
+    }
+  }, [courseId, isGuest, personalSaving, selectedNodeForFetch, t]);
 
   const handleGenerate = useCallback(async () => {
     if (!selectedNode) {
@@ -302,6 +410,21 @@ export function NotesSection({
             >
               {t("notes.aiTab")}
             </button>
+            {!isGuest && (
+              <button
+                type="button"
+                data-testid="notes-personal-tab"
+                aria-pressed={viewMode === "personal" ? "true" : "false"}
+                className={`px-2 py-0.5 text-xs rounded ${
+                  viewMode === "personal"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+                onClick={() => setViewMode("personal")}
+              >
+                {t("notes.personalTab")}
+              </button>
+            )}
           </div>
 
           <div className="ml-auto flex items-center gap-2">
@@ -325,6 +448,7 @@ export function NotesSection({
                 >
                   {contentNodes.map((n, i) => (
                     <option key={n.id} value={n.id}>
+                      {personalNoteNodes.has(n.id) ? "★ " : ""}
                       {n.title || `Section ${i + 1}`}
                     </option>
                   ))}
@@ -345,7 +469,7 @@ export function NotesSection({
                 {selectedNode.title}
               </Badge>
             ) : null}
-            {draft && latestBatch?.is_active ? (
+            {canEditCourse && draft && latestBatch?.is_active ? (
               <Button
                 size="sm"
                 variant="outline"
@@ -356,7 +480,7 @@ export function NotesSection({
                 {t("notes.replaceLatest")}
               </Button>
             ) : null}
-            {draft ? (
+            {canEditCourse && draft ? (
               <Button
                 size="sm"
                 variant="outline"
@@ -367,23 +491,93 @@ export function NotesSection({
                 {t("notes.saveNew")}
               </Button>
             ) : null}
-            <Button
-              data-testid="notes-generate"
-              size="sm"
-              className="h-6 px-2 text-xs"
-              onClick={() => void handleGenerate()}
-              disabled={!aiActionsEnabled || generating || saving || !selectedNode}
-            >
-              {generating ? <span className="animate-pulse mr-1">...</span> : null}
-              {t("notes.regenerate")}
-            </Button>
+            {canEditCourse ? (
+              <Button
+                data-testid="notes-generate"
+                size="sm"
+                className="h-6 px-2 text-xs"
+                onClick={() => void handleGenerate()}
+                disabled={!aiActionsEnabled || generating || saving || !selectedNode}
+              >
+                {generating ? <span className="animate-pulse mr-1">...</span> : null}
+                {t("notes.regenerate")}
+              </Button>
+            ) : null}
           </div>
         </div>
 
-        {!aiActionsEnabled ? <AiFeatureBlocked compact className="mx-4 mt-4" /> : null}
+        {canEditCourse && !aiActionsEnabled ? <AiFeatureBlocked compact className="mx-4 mt-4" /> : null}
 
         <ScrollArea className="flex-1 p-4 scrollbar-thin">
-          {viewMode === "ai" ? (
+          {viewMode === "personal" && !isGuest ? (
+            <div data-testid="personal-note-panel" className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-medium text-foreground">
+                    {selectedNode?.title || t("notes.personalTab")}
+                  </p>
+                  <p className="text-xs text-muted-foreground">{t("notes.personalHint")}</p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2.5 text-xs"
+                    onClick={() => setPersonalEditing((prev) => !prev)}
+                  >
+                    {personalEditing ? t("notes.personalPreview") : t("notes.personalEdit")}
+                  </Button>
+                  {personalExists && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2.5 text-xs text-destructive hover:text-destructive"
+                      disabled={personalSaving || personalLoading}
+                      onClick={() => void handleDeletePersonalNote()}
+                    >
+                      {t("notes.personalClear")}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="personal-note-save-btn"
+                    className="h-7 px-3 text-xs"
+                    disabled={personalSaving || personalLoading || !selectedNodeForFetch}
+                    onClick={() => void handleSavePersonalNote()}
+                  >
+                    {personalSaving ? t("auth.submitting") : t("notes.personalSave")}
+                  </Button>
+                </div>
+              </div>
+
+              {personalLoading ? (
+                <BlockSkeleton type="notes" />
+              ) : personalEditing ? (
+                <textarea
+                  data-testid="personal-note-textarea"
+                  value={personalMarkdown}
+                  onChange={(e) => setPersonalMarkdown(e.target.value)}
+                  placeholder={t("notes.personalPlaceholder")}
+                  rows={14}
+                  className="w-full rounded-xl border border-border bg-background p-3 font-mono text-xs text-foreground outline-none focus:border-brand resize-y"
+                />
+              ) : personalMarkdown.trim() ? (
+                <div className="rounded-2xl border border-border/60 bg-muted/20 p-4">
+                  <MarkdownRenderer
+                    content={personalMarkdown}
+                    className="prose prose-sm max-w-none dark:prose-invert"
+                  />
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
+                  {t("notes.personalEmpty")}
+                </div>
+              )}
+            </div>
+          ) : viewMode === "ai" ? (
             <>
               {aiNoteLoading ? (
                 <BlockSkeleton type="notes" />
@@ -430,13 +624,15 @@ export function NotesSection({
                   <p className="text-sm text-muted-foreground">
                     {t("notes.noAiYet")}
                   </p>
-                  <Button
-                    size="sm"
-                    onClick={() => void handleGenerate()}
-                    disabled={!aiActionsEnabled || generating || !selectedNode}
-                  >
-                    {generating ? `${t("notes.generating")}...` : t("notes.generateAi")}
-                  </Button>
+                  {canEditCourse ? (
+                    <Button
+                      size="sm"
+                      onClick={() => void handleGenerate()}
+                      disabled={!aiActionsEnabled || generating || !selectedNode}
+                    >
+                      {generating ? `${t("notes.generating")}...` : t("notes.generateAi")}
+                    </Button>
+                  ) : null}
                 </div>
               )}
             </>

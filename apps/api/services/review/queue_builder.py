@@ -372,15 +372,79 @@ async def build_today_queue(
 
     study_day = study_day_for(now, tz_name=tz_name, cutoff_hour=cutoff_hour)
 
-    # --- Step 0: 按课程开关分流（auto=按课程覆盖/全局开关，problem/concept=强制模式供影子对账） ---
-    course_stmt = select(Course).where(Course.user_id == user_id)
+    # --- Step 0: 加载当前用户可读且活跃的课程，并按课程开关分流 ---
+    from models.knowledge_graph import ConceptMastery, KnowledgeNode
+    from models.practice import PracticeResult
+    from models.user_flashcard_srs import UserFlashcardSRS
+    from services.course_access import get_course_visibility
+    from services.spaced_repetition.user_flashcard_srs import (
+        load_user_flashcard_srs_map,
+        overlay_user_fsrs_on_card,
+    )
+
+    all_course_stmt = select(Course)
     if course_id is not None:
-        course_stmt = course_stmt.where(Course.id == course_id)
-    user_courses = list((await db.execute(course_stmt)).scalars().all())
+        all_course_stmt = all_course_stmt.where(Course.id == course_id)
+    all_candidate_courses = list((await db.execute(all_course_stmt)).scalars().all())
+    readable_courses = [
+        c
+        for c in all_candidate_courses
+        if c.user_id == user_id or get_course_visibility(c) in ("internal_public", "guest_public")
+    ]
+
+    if course_id is not None:
+        active_courses = readable_courses
+    else:
+        own_ids = {c.id for c in readable_courses if c.user_id == user_id}
+        public_ids = [c.id for c in readable_courses if c.user_id != user_id]
+        engaged_public_ids: set[uuid.UUID] = set()
+        if public_ids:
+            p_srs_cids = (
+                await db.execute(
+                    select(ProblemSRS.course_id).where(
+                        ProblemSRS.user_id == user_id,
+                        ProblemSRS.course_id.in_(public_ids),
+                    )
+                )
+            ).scalars().all()
+            fc_srs_cids = (
+                await db.execute(
+                    select(UserFlashcardSRS.course_id).where(
+                        UserFlashcardSRS.user_id == user_id,
+                        UserFlashcardSRS.course_id.in_(public_ids),
+                    )
+                )
+            ).scalars().all()
+            pr_cids = (
+                await db.execute(
+                    select(PracticeProblem.course_id)
+                    .join(PracticeResult, PracticeResult.problem_id == PracticeProblem.id)
+                    .where(
+                        PracticeResult.user_id == user_id,
+                        PracticeProblem.course_id.in_(public_ids),
+                    )
+                )
+            ).scalars().all()
+            cm_cids = (
+                await db.execute(
+                    select(KnowledgeNode.course_id)
+                    .join(ConceptMastery, ConceptMastery.knowledge_node_id == KnowledgeNode.id)
+                    .where(
+                        ConceptMastery.user_id == user_id,
+                        KnowledgeNode.course_id.in_(public_ids),
+                    )
+                )
+            ).scalars().all()
+            engaged_public_ids = set(p_srs_cids) | set(fc_srs_cids) | set(pr_cids) | set(cm_cids)
+        active_courses = [
+            c for c in readable_courses if c.id in own_ids or c.id in engaged_public_ids
+        ]
+
+    active_course_ids = [c.id for c in active_courses]
 
     concept_courses: list[Course] = []
     problem_course_ids: list[uuid.UUID] = []
-    for c in user_courses:
+    for c in active_courses:
         use_concept = (
             scheduling_mode == "concept"
             or (scheduling_mode == "auto" and is_concept_scheduling_enabled(c))
@@ -406,7 +470,6 @@ async def build_today_queue(
             .join(Course, ProblemSRS.course_id == Course.id)
             .where(
                 ProblemSRS.user_id == user_id,
-                Course.user_id == user_id,
                 ProblemSRS.course_id.in_(problem_course_ids),
                 PracticeProblem.course_id == ProblemSRS.course_id,
                 ProblemSRS.next_review_at.isnot(None),
@@ -417,19 +480,25 @@ async def build_today_queue(
         )
         problem_rows = list((await db.execute(stmt)).all())
 
-    asset_stmt = (
-        select(GeneratedAsset, Course)
-        .join(Course, GeneratedAsset.course_id == Course.id)
-        .where(
-            GeneratedAsset.user_id == user_id,
-            Course.user_id == user_id,
-            GeneratedAsset.asset_type.in_(FLASHCARD_ASSET_TYPES),
-            GeneratedAsset.is_archived.is_(False),
+    asset_rows: list[Any] = []
+    if active_course_ids:
+        asset_stmt = (
+            select(GeneratedAsset, Course)
+            .join(Course, GeneratedAsset.course_id == Course.id)
+            .where(
+                GeneratedAsset.user_id == Course.user_id,
+                GeneratedAsset.course_id.in_(active_course_ids),
+                GeneratedAsset.asset_type.in_(FLASHCARD_ASSET_TYPES),
+                GeneratedAsset.is_archived.is_(False),
+            )
         )
+        asset_rows = list((await db.execute(asset_stmt)).all())
+
+    fc_srs_map = await load_user_flashcard_srs_map(
+        db,
+        user_id=user_id,
+        batch_ids=[asset.batch_id for asset, _course in asset_rows],
     )
-    if course_id is not None:
-        asset_stmt = asset_stmt.where(GeneratedAsset.course_id == course_id)
-    asset_rows = (await db.execute(asset_stmt)).all()
 
     sprint_by_course: dict[str, SprintInfo] = {}
     sprint_names: dict[str, str | None] = {}
@@ -479,7 +548,7 @@ async def build_today_queue(
         meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
         if not is_daily_eligible_priority(problem.source, meta):
             continue
-        is_suspended = meta.get("review_suspended") is True
+        is_suspended = bool(getattr(srs, "review_suspended", False))
         if exclude_suspended and is_suspended:
             suspended_excluded += 1
             continue
@@ -528,7 +597,10 @@ async def build_today_queue(
 
         # 有效闪卡资产保持既有注册行为（即使卡片都排在未来，冲刺横幅也能展示该课程）
         info = sprint_of(course)
-        for index, card in iter_active_cards(asset):
+        for index, raw_card in iter_active_cards(asset):
+            card = overlay_user_fsrs_on_card(
+                raw_card, fc_srs_map.get((asset.batch_id, index))
+            )
             due_at = parse_card_due(card)
             if due_at is not None and due_at > horizon:
                 continue

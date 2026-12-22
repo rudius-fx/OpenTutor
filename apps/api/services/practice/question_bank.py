@@ -20,6 +20,7 @@ from models.content import CourseContentTree
 from models.course import Course
 from models.knowledge_graph import ConceptAnchor, KnowledgeNode
 from models.practice import PracticeProblem, PracticeResult
+from models.problem_srs import ProblemSRS
 from models.quiz_round import QuizRound
 from services.content.subtree import resolve_allowed_node_ids, resolve_allowed_node_ids_multi
 from services.knowledge.concept_extractor import canonicalize_concept_name
@@ -128,12 +129,34 @@ def _is_missing_solution_imported(problem: PracticeProblem) -> bool:
     return (not has_answer) or (not has_exp)
 
 
+async def _load_user_suspended_problem_ids(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    problem_ids: list[uuid.UUID],
+) -> set[uuid.UUID]:
+    """按用户批量查询在 ProblemSRS 中标记为暂停复习的题目 ID 集合。"""
+    if not problem_ids:
+        return set()
+    rows = (
+        await db.execute(
+            select(ProblemSRS.problem_id).where(
+                ProblemSRS.user_id == user_id,
+                ProblemSRS.problem_id.in_(problem_ids),
+                ProblemSRS.review_suspended.is_(True),
+            )
+        )
+    ).scalars().all()
+    return set(rows)
+
+
 def _serialize_bank_item(
     problem: PracticeProblem,
     *,
     chapter_titles: dict[uuid.UUID, str],
     stats_by_pid: dict[uuid.UUID, tuple[int, int, int]],
     known_canonicals: set[str],
+    suspended_pids: set[uuid.UUID] | None = None,
 ) -> dict[str, Any]:
     """D23 零泄露序列化：列表项绝不返回 correct_answer / explanation 正文。"""
     total, correct, graded = stats_by_pid.get(problem.id, (0, 0, 0))
@@ -163,7 +186,7 @@ def _serialize_bank_item(
         "has_answer": bool((problem.correct_answer or "").strip()),
         "has_explanation": bool((problem.explanation or "").strip()),
         "is_unclassified": _is_unclassified_problem(problem, known_canonicals),
-        "review_suspended": bool(meta.get("review_suspended") is True),
+        "review_suspended": bool(suspended_pids and problem.id in suspended_pids),
         "note_coverage": extract_note_coverage(meta),
         "total_attempts": total,
         "correct_attempts": correct,
@@ -249,6 +272,11 @@ async def list_question_bank(
         if is_guest
         else await _load_user_problem_stats(db, user_id=user_id, problem_ids=problem_ids)
     )
+    suspended_pids = (
+        set()
+        if is_guest
+        else await _load_user_suspended_problem_ids(db, user_id=user_id, problem_ids=problem_ids)
+    )
     known_canonicals = await _load_course_concept_canonicals(db, course_id)
 
     chapter_rows = (
@@ -305,6 +333,7 @@ async def list_question_bank(
                 chapter_titles=chapter_titles,
                 stats_by_pid=stats_by_pid,
                 known_canonicals=known_canonicals,
+                suspended_pids=suspended_pids,
             )
         )
 
@@ -462,6 +491,9 @@ async def pull_problems_for_concept(
     stats_by_pid = await _load_user_problem_stats(
         db, user_id=user_id, problem_ids=[p.id for p in all_probs]
     )
+    suspended_pids = await _load_user_suspended_problem_ids(
+        db, user_id=user_id, problem_ids=[p.id for p in all_probs]
+    )
 
     # 筛选该概念下：作答 0 次 + 日常可用（非真题/押题/模拟题）+ 非 free_response
     unanswered_by_lvl: dict[str, list[PracticeProblem]] = {"1": [], "2": [], "3": []}
@@ -471,7 +503,7 @@ async def pull_problems_for_concept(
         meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
         if not is_daily_eligible_priority(p.source, meta):
             continue
-        if meta.get("review_suspended") is True:
+        if p.id in suspended_pids:
             continue
         total, _, _ = stats_by_pid.get(p.id, (0, 0, 0))
         if total > 0:
@@ -722,6 +754,11 @@ async def build_question_bank_practice_set(
         if is_guest
         else await _load_user_problem_stats(db, user_id=user_id, problem_ids=all_pids)
     )
+    suspended_pids = (
+        set()
+        if is_guest
+        else await _load_user_suspended_problem_ids(db, user_id=user_id, problem_ids=all_pids)
+    )
     known_canonicals = await _load_course_concept_canonicals(db, course_id)
 
     chapter_rows = (
@@ -809,6 +846,7 @@ async def build_question_bank_practice_set(
                 chapter_titles=chapter_titles,
                 stats_by_pid=stats_by_pid,
                 known_canonicals=known_canonicals,
+                suspended_pids=suspended_pids,
             )
         )
 

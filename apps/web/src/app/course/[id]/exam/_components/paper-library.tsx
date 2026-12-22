@@ -36,6 +36,7 @@ interface PaperLibraryProps {
   courseId: string;
   papers: ExamPaperSummary[];
   sourceLabels: SourceLabelItem[];
+  isGuest?: boolean;
   readOnly?: boolean;
   onSourceLabelsUpdated: (labels: SourceLabelItem[]) => void;
   onPapersChanged: () => void;
@@ -56,6 +57,7 @@ export function PaperLibrary({
   courseId,
   papers,
   sourceLabels,
+  isGuest = false,
   readOnly = false,
   onSourceLabelsUpdated,
   onPapersChanged,
@@ -168,7 +170,7 @@ export function PaperLibrary({
     setBusyPaperId(paperId);
     setError(null);
     try {
-      if (readOnly) {
+      if (isGuest) {
         const existing = getGuestActiveExam(courseId);
         if (existing) {
           setError(t("exam.guestActiveExamExists"));
@@ -176,7 +178,7 @@ export function PaperLibrary({
         }
       }
       const round = await startExamFromPaper(paperId, { replace_active_exam: false });
-      if (readOnly) {
+      if (isGuest) {
         saveGuestActiveExam(courseId, round);
       }
       onExamStarted(round);
@@ -205,7 +207,7 @@ export function PaperLibrary({
     setBusyPaperId(paperId);
     setError(null);
     try {
-      if (readOnly && includeAnswers) {
+      if (isGuest && includeAnswers) {
         const active = getGuestActiveExam(courseId);
         if (active && (!active.paper_id || active.paper_id === paperId)) {
           setError(t("exam.guestExportBlockedInExam"));
