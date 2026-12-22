@@ -23,6 +23,10 @@ import {
 interface ExamSessionProps {
   exam: ExamRoundActive;
   isGuest?: boolean;
+  guestScopeKey?: string;
+  submitExamFn?: typeof submitExam;
+  abandonExamFn?: typeof abandonExam;
+  gradeGuestFn?: typeof gradeGuestExamPaper;
   onSubmitted: (report: ExamReport) => void;
   onAbandoned: () => void;
 }
@@ -38,10 +42,20 @@ function formatTimer(seconds: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-export function ExamSession({ exam, isGuest = false, onSubmitted, onAbandoned }: ExamSessionProps) {
+export function ExamSession({
+  exam,
+  isGuest = false,
+  guestScopeKey,
+  submitExamFn = submitExam,
+  abandonExamFn = abandonExam,
+  gradeGuestFn = gradeGuestExamPaper,
+  onSubmitted,
+  onAbandoned,
+}: ExamSessionProps) {
   const t = useT();
   const tf = useTF();
   const storageKey = `opentutor:exam-draft:${exam.id}`;
+  const effectiveGuestScope = guestScopeKey ?? exam.course_id ?? "";
 
   const [answers, setAnswers] = useState<Record<string, string>>(() => {
     if (typeof window === "undefined") return {};
@@ -85,19 +99,22 @@ export function ExamSession({ exam, isGuest = false, onSubmitted, onAbandoned }:
       }));
       let report: ExamReport;
       if (isGuest) {
-        if (!exam.paper_id) {
+        const targetPaperId = exam.paper_id ?? exam.section_id;
+        if (!targetPaperId) {
           throw new Error(t("exam.guestMissingPaperId"));
         }
-        report = await gradeGuestExamPaper(exam.paper_id, {
+        report = await gradeGuestFn(targetPaperId, {
           round_id: exam.id,
           started_at: exam.created_at,
           duration_minutes: exam.time_limit_minutes,
           answers: payload,
         });
-        saveGuestExamReport(exam.course_id, report);
-        clearGuestActiveExam(exam.course_id);
+        if (effectiveGuestScope) {
+          saveGuestExamReport(effectiveGuestScope, report);
+          clearGuestActiveExam(effectiveGuestScope);
+        }
       } else {
-        report = await submitExam(exam.id, payload);
+        report = await submitExamFn(exam.id, payload);
       }
       try {
         window.sessionStorage.removeItem(storageKey);
@@ -111,15 +128,18 @@ export function ExamSession({ exam, isGuest = false, onSubmitted, onAbandoned }:
       setError(err instanceof Error ? err.message : t("exam.submitFailed"));
     }
   }, [
-    exam.course_id,
+    effectiveGuestScope,
     exam.created_at,
     exam.id,
     exam.items,
     exam.paper_id,
+    exam.section_id,
     exam.time_limit_minutes,
+    gradeGuestFn,
     isGuest,
     onSubmitted,
     storageKey,
+    submitExamFn,
     t,
   ]);
 
@@ -144,9 +164,11 @@ export function ExamSession({ exam, isGuest = false, onSubmitted, onAbandoned }:
     setError(null);
     try {
       if (isGuest) {
-        abandonGuestActiveExam(exam.course_id);
+        if (effectiveGuestScope) {
+          abandonGuestActiveExam(effectiveGuestScope);
+        }
       } else {
-        await abandonExam(exam.id);
+        await abandonExamFn(exam.id);
       }
       try {
         window.sessionStorage.removeItem(storageKey);

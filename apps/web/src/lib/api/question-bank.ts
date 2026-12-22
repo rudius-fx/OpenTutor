@@ -19,7 +19,8 @@ export type BankStatus = "in_bank" | "staging";
 
 export interface QuestionBankItem {
   id: string;
-  course_id: string;
+  course_id: string | null;
+  problem_set_id?: string | null;
   content_node_id: string | null;
   chapter_title: string | null;
   question_type: string;
@@ -255,7 +256,8 @@ export interface BankPracticeSetRequest {
 }
 
 export interface BankPracticeSetResponse {
-  course_id: string;
+  course_id: string | null;
+  problem_set_id?: string | null;
   total_matched: number;
   excluded_ungradable_count: number;
   selected_count: number;

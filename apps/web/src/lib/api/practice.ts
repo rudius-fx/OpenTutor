@@ -567,13 +567,24 @@ export async function updateProblemCoverage(
   });
 }
 
+export interface ProblemSrsActionOptions {
+  context?: "course" | "problem_set";
+  courseId?: string;
+  problemSetId?: string;
+}
+
 export async function applyProblemSrsAction(
   problemId: string,
   action: ProblemSrsAction,
+  options?: ProblemSrsActionOptions,
 ): Promise<ProblemSrsActionResult> {
+  const payload: Record<string, unknown> = { action };
+  if (options?.context) payload.context = options.context;
+  if (options?.courseId) payload.course_id = options.courseId;
+  if (options?.problemSetId) payload.problem_set_id = options.problemSetId;
   return request(`/quiz/problems/${problemId}/srs-action`, {
     method: "POST",
-    body: JSON.stringify({ action }),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -741,7 +752,12 @@ export async function submitAnswer(
   answer: string,
   answerTimeMs?: number,
   roundId?: string,
-  options?: { executionEvidence?: ExecutionEvidencePayload },
+  options?: {
+    executionEvidence?: ExecutionEvidencePayload;
+    context?: "course" | "problem_set";
+    courseId?: string;
+    problemSetId?: string;
+  },
 ): Promise<AnswerResult> {
   const payload: Record<string, unknown> = {
     problem_id: problemId,
@@ -753,6 +769,15 @@ export async function submitAnswer(
   }
   if (options?.executionEvidence) {
     payload.execution_evidence = options.executionEvidence;
+  }
+  if (options?.context) {
+    payload.context = options.context;
+  }
+  if (options?.courseId) {
+    payload.course_id = options.courseId;
+  }
+  if (options?.problemSetId) {
+    payload.problem_set_id = options.problemSetId;
   }
   return request("/quiz/submit", {
     method: "POST",

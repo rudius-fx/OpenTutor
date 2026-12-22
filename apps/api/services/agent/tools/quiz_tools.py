@@ -78,8 +78,10 @@ async def _generate_quiz(parameters: dict[str, Any], ctx: Any, db: AsyncSession)
     ctx.emit_progress("generate_quiz", "Generating questions...", step=2, total=3)
 
     from services.parser.quiz import extract_questions
+    from services.problem_sets.access import ensure_course_default_problem_set_id
 
-    problems = await extract_questions(content, title, ctx.course_id)
+    default_set_id = await ensure_course_default_problem_set_id(db, ctx.course_id)
+    problems = await extract_questions(content, title, ctx.course_id, problem_set_id=default_set_id)
     if not problems:
         return ToolResult(success=True, output="No questions could be extracted from the content.")
 

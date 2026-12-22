@@ -1,0 +1,180 @@
+"""题目集（ProblemSet）工坊请求与响应 Pydantic Schema（v0.44.0）。"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+OrganizationModeLiteral = Literal["flat", "workbook", "past_papers"]
+SectionTypeLiteral = Literal["chapter", "paper"]
+VisibilityLiteral = Literal["private", "internal_public", "guest_public"]
+
+
+class ProblemSetPaperSectionConfig(BaseModel):
+    """套卷大题配置。"""
+
+    id: str | None = None
+    title: str = Field(..., min_length=1, max_length=200)
+    question_type: str = Field(default="mc", max_length=30)
+    points_per_question: float = Field(default=1.0, gt=0, le=200)
+    problem_ids: list[uuid.UUID] = Field(default_factory=list)
+
+
+class ProblemSetPaperConfig(BaseModel):
+    """section_type='paper' 的套卷元数据配置。"""
+
+    duration_minutes: int | None = Field(default=None, ge=5, le=600)
+    total_points: float | None = Field(default=None, ge=0, le=10000)
+    year: int | None = Field(default=None, ge=1900, le=2100)
+    source_label: str | None = Field(default=None, max_length=120)
+    origin: str | None = Field(default="manual", max_length=30)
+    legacy_asset_id: str | None = None
+    sections: list[ProblemSetPaperSectionConfig] = Field(default_factory=list)
+
+
+class ProblemSetCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=4000)
+    organization_mode: OrganizationModeLiteral = "flat"
+    visibility: VisibilityLiteral = "private"
+    tags: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("title")
+    @classmethod
+    def strip_title(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Title cannot be empty.")
+        return cleaned
+
+
+class ProblemSetUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=4000)
+    organization_mode: OrganizationModeLiteral | None = None
+    visibility: VisibilityLiteral | None = None
+    is_featured: bool | None = None
+    tags: list[str] | None = Field(default=None, max_length=20)
+
+
+class ProblemSetSectionCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    section_type: SectionTypeLiteral = "chapter"
+    parent_id: uuid.UUID | None = None
+    description: str | None = Field(default=None, max_length=2000)
+    order_index: int | None = None
+    paper_config: ProblemSetPaperConfig | None = None
+
+
+class ProblemSetSectionUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    parent_id: uuid.UUID | None = None
+    clear_parent: bool = False
+    description: str | None = Field(default=None, max_length=2000)
+    order_index: int | None = None
+    paper_config: ProblemSetPaperConfig | None = None
+
+
+class ProblemSetSectionResponse(BaseModel):
+    id: uuid.UUID
+    problem_set_id: uuid.UUID
+    parent_id: uuid.UUID | None = None
+    section_type: str
+    title: str
+    description: str | None = None
+    order_index: int = 0
+    problem_count: int = 0
+    paper_config: dict[str, Any] | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProblemSetSummaryResponse(BaseModel):
+    id: uuid.UUID
+    owner_id: uuid.UUID
+    owner_name: str | None = None
+    title: str
+    description: str | None = None
+    organization_mode: str
+    visibility: str
+    is_featured: bool = False
+    is_course_default: bool = False
+    tags: list[str] = Field(default_factory=list)
+    problem_count: int = 0
+    chapter_count: int = 0
+    paper_count: int = 0
+    mounted_course_count: int = 0
+    include_in_today_queue: bool = False
+    user_answered_count: int = 0
+    user_wrong_count: int = 0
+    can_edit: bool = False
+    can_moderate: bool = False
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProblemSetListResponse(BaseModel):
+    total: int
+    items: list[ProblemSetSummaryResponse] = Field(default_factory=list)
+
+
+class ProblemSetDetailResponse(ProblemSetSummaryResponse):
+    can_publish_guest: bool = False
+    sections: list[ProblemSetSectionResponse] = Field(default_factory=list)
+    by_question_type: dict[str, int] = Field(default_factory=dict)
+    by_difficulty: dict[str, int] = Field(default_factory=dict)
+    knowledge_points: list[str] = Field(default_factory=list)
+
+
+class ProblemSetProblemCreateRequest(BaseModel):
+    question_type: str = Field(..., min_length=1, max_length=30)
+    question: str = Field(..., min_length=1, max_length=10000)
+    options: dict[str, str] | None = None
+    correct_answer: str | None = Field(default=None, max_length=5000)
+    explanation: str | None = Field(default=None, max_length=10000)
+    difficulty_layer: int | None = Field(default=None, ge=1, le=3)
+    knowledge_points: list[str] = Field(default_factory=list)
+    section_id: uuid.UUID | None = None
+
+
+class ProblemSetProblemUpdateRequest(BaseModel):
+    question_type: str | None = Field(default=None, min_length=1, max_length=30)
+    question: str | None = Field(default=None, min_length=1, max_length=10000)
+    options: dict[str, str] | None = None
+    correct_answer: str | None = Field(default=None, max_length=5000)
+    explanation: str | None = Field(default=None, max_length=10000)
+    difficulty_layer: int | None = Field(default=None, ge=1, le=3)
+    knowledge_points: list[str] | None = None
+    section_id: uuid.UUID | None = None
+    clear_section: bool = False
+
+
+class ProblemSetPracticeRequest(BaseModel):
+    section_id: uuid.UUID | None = None
+    question_types: list[str] | None = None
+    difficulty_layers: list[int] | None = None
+    knowledge_point: str | None = None
+    status: Literal["all", "unanswered", "answered", "wrong", "mastered"] = "all"
+    limit: int = Field(default=20, ge=1, le=200)
+    shuffle: bool = True
+
+
+class ProblemSetPreferenceRequest(BaseModel):
+    include_in_today_queue: bool
+
+
+class ProblemSetPreferenceResponse(BaseModel):
+    problem_set_id: uuid.UUID
+    include_in_today_queue: bool
+
+
+class ProblemSetExamStartRequest(BaseModel):
+    force_restart: bool = False
+    time_limit_minutes: int | None = Field(default=None, ge=5, le=600)
+
+
+class WrongAnswerMasterRequest(BaseModel):
+    mastered: bool = True

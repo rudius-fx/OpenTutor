@@ -2640,6 +2640,9 @@ async def import_practice_problems(
     auto_assign_problem_ids: set[uuid.UUID] = set()
     coverage_summary = {"covered": 0, "uncovered": 0}
 
+    from services.problem_sets.access import ensure_course_default_problem_set_id
+
+    _default_ps_id = await ensure_course_default_problem_set_id(db, course_id)
     for offset, item in enumerate(final_accepted, start=1):
         meta: dict[str, Any] = {
             "question_type": item.question_type,
@@ -2666,6 +2669,7 @@ async def import_practice_problems(
         problem = PracticeProblem(
             id=uuid.uuid4(),
             course_id=course_id,
+            problem_set_id=_default_ps_id,
             content_node_id=item.content_node_id,
             question_type=item.question_type,
             question=item.question,

@@ -1,0 +1,1280 @@
+"""题目集（ProblemSet）核心 CRUD、分组（章节/套卷）管理、题目列表与用户偏好服务。"""
+
+from __future__ import annotations
+
+import uuid
+from collections import defaultdict
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from libs.datetime_utils import as_utc
+from libs.exceptions import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
+from models.ingestion import WrongAnswer
+from models.practice import PracticeProblem, PracticeResult
+from models.problem_set import (
+    CourseProblemSet,
+    ProblemSet,
+    ProblemSetSection,
+    UserProblemSetPreference,
+)
+from models.problem_srs import ProblemSRS
+from models.user import User
+from services.auth.guest import is_guest_user
+from services.auth.roles import is_admin_user
+from services.loom_mastery import extract_problem_concept_names
+from services.practice.annotation import (
+    build_practice_problem,
+    normalize_mc_answer,
+    normalize_question_options,
+    normalize_tf_answer,
+)
+from services.practice.question_types import (
+    expand_question_types_aliases,
+    get_question_type_spec,
+    normalize_question_type,
+)
+from services.practice.source_policy import (
+    SOURCE_IMPORTED,
+    extract_note_coverage,
+    is_daily_eligible_priority,
+    problem_bank_status,
+    problem_source_category,
+    problem_source_label,
+    problem_source_priority,
+    problem_source_weight,
+)
+from services.problem_sets.access import (
+    VALID_ORGANIZATION_MODES,
+    VALID_SECTION_TYPES,
+    can_edit_problem_set,
+    can_moderate_problem_set,
+    get_problem_set_for_edit_or_404,
+    get_problem_set_for_moderate_or_404,
+    get_problem_set_for_read_or_404,
+    validate_visibility_change,
+)
+
+
+def _clean_tags(tags: list[str] | None) -> list[str]:
+    if not tags:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for t in tags:
+        s = str(t or "").strip()[:40]
+        if s and s.lower() not in seen:
+            seen.add(s.lower())
+            out.append(s)
+    return out[:20]
+
+
+def _normalize_paper_config(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    sections_in = raw.get("sections") if isinstance(raw.get("sections"), list) else []
+    cleaned_sections: list[dict[str, Any]] = []
+    computed_total = 0.0
+    for idx, sec in enumerate(sections_in, start=1):
+        if not isinstance(sec, dict):
+            continue
+        pids: list[str] = []
+        seen_pids: set[str] = set()
+        for raw_pid in sec.get("problem_ids") or []:
+            try:
+                pid_str = str(uuid.UUID(str(raw_pid)))
+            except ValueError:
+                continue
+            if pid_str not in seen_pids:
+                seen_pids.add(pid_str)
+                pids.append(pid_str)
+        pts = round(float(sec.get("points_per_question", 1.0) or 1.0), 2)
+        computed_total += len(pids) * pts
+        cleaned_sections.append(
+            {
+                "id": str(sec.get("id") or f"sec-{idx}"),
+                "title": str(sec.get("title") or f"Section {idx}")[:200],
+                "question_type": normalize_question_type(str(sec.get("question_type") or "mc")),
+                "points_per_question": pts,
+                "problem_ids": pids,
+            }
+        )
+    total_pts = raw.get("total_points")
+    if total_pts is None:
+        total_pts = round(computed_total, 2)
+    else:
+        total_pts = round(float(total_pts), 2)
+    return {
+        "duration_minutes": raw.get("duration_minutes"),
+        "total_points": total_pts,
+        "year": raw.get("year"),
+        "source_label": raw.get("source_label"),
+        "origin": raw.get("origin") or "manual",
+        "legacy_asset_id": raw.get("legacy_asset_id"),
+        "sections": cleaned_sections,
+    }
+
+
+def _count_paper_section_problems(sec: ProblemSetSection, direct_count: int) -> int:
+    if sec.section_type == "paper" and isinstance(sec.paper_config, dict):
+        secs = sec.paper_config.get("sections")
+        if isinstance(secs, list) and secs:
+            unique_pids: set[str] = set()
+            for s in secs:
+                if isinstance(s, dict):
+                    for pid in s.get("problem_ids") or []:
+                        unique_pids.add(str(pid))
+            if unique_pids:
+                return len(unique_pids)
+    return direct_count
+
+
+async def _batch_load_set_metrics(
+    db: AsyncSession,
+    *,
+    sets: list[ProblemSet],
+    user: User | None,
+) -> dict[uuid.UUID, dict[str, Any]]:
+    """零 N+1 批量聚合题目数、章节/套卷数、作者名、挂载数、用户今日队列偏好与作答进度。"""
+    if not sets:
+        return {}
+    set_ids = [ps.id for ps in sets]
+    owner_ids = list({ps.owner_id for ps in sets})
+    guest = is_guest_user(user)
+
+    owner_rows = (
+        await db.execute(select(User.id, User.name).where(User.id.in_(owner_ids)))
+    ).all()
+    owner_names = {uid: name for uid, name in owner_rows}
+
+    prob_counts_rows = (
+        await db.execute(
+            select(PracticeProblem.problem_set_id, func.count(PracticeProblem.id))
+            .where(
+                PracticeProblem.problem_set_id.in_(set_ids),
+                PracticeProblem.is_archived.is_(False),
+                PracticeProblem.is_diagnostic.is_(False),
+            )
+            .group_by(PracticeProblem.problem_set_id)
+        )
+    ).all()
+    prob_counts = {psid: int(cnt) for psid, cnt in prob_counts_rows if psid is not None}
+
+    sec_counts_rows = (
+        await db.execute(
+            select(
+                ProblemSetSection.problem_set_id,
+                ProblemSetSection.section_type,
+                func.count(ProblemSetSection.id),
+            )
+            .where(ProblemSetSection.problem_set_id.in_(set_ids))
+            .group_by(ProblemSetSection.problem_set_id, ProblemSetSection.section_type)
+        )
+    ).all()
+    chapter_counts: dict[uuid.UUID, int] = defaultdict(int)
+    paper_counts: dict[uuid.UUID, int] = defaultdict(int)
+    for psid, stype, cnt in sec_counts_rows:
+        if stype == "paper":
+            paper_counts[psid] = int(cnt)
+        else:
+            chapter_counts[psid] = int(cnt)
+
+    mounted_counts: dict[uuid.UUID, int] = defaultdict(int)
+    today_prefs: dict[uuid.UUID, bool] = {}
+    answered_counts: dict[uuid.UUID, int] = defaultdict(int)
+    wrong_counts: dict[uuid.UUID, int] = defaultdict(int)
+
+    if user is not None and not guest:
+        # 当前用户的挂载次数（经课程 owner 过滤）
+        from models.course import Course
+
+        m_rows = (
+            await db.execute(
+                select(CourseProblemSet.problem_set_id, func.count(CourseProblemSet.id))
+                .join(Course, Course.id == CourseProblemSet.course_id)
+                .where(
+                    Course.user_id == user.id,
+                    CourseProblemSet.problem_set_id.in_(set_ids),
+                )
+                .group_by(CourseProblemSet.problem_set_id)
+            )
+        ).all()
+        for psid, cnt in m_rows:
+            mounted_counts[psid] = int(cnt)
+
+        pref_rows = (
+            await db.execute(
+                select(
+                    UserProblemSetPreference.problem_set_id,
+                    UserProblemSetPreference.include_in_today_queue,
+                ).where(
+                    UserProblemSetPreference.user_id == user.id,
+                    UserProblemSetPreference.problem_set_id.in_(set_ids),
+                )
+            )
+        ).all()
+        for psid, inc in pref_rows:
+            today_prefs[psid] = bool(inc)
+
+        ans_rows = (
+            await db.execute(
+                select(
+                    PracticeProblem.problem_set_id,
+                    func.count(func.distinct(PracticeResult.problem_id)),
+                )
+                .join(PracticeProblem, PracticeProblem.id == PracticeResult.problem_id)
+                .where(
+                    PracticeResult.user_id == user.id,
+                    PracticeProblem.problem_set_id.in_(set_ids),
+                    PracticeProblem.is_archived.is_(False),
+                    PracticeProblem.is_diagnostic.is_(False),
+                )
+                .group_by(PracticeProblem.problem_set_id)
+            )
+        ).all()
+        for psid, cnt in ans_rows:
+            if psid is not None:
+                answered_counts[psid] = int(cnt)
+
+        wa_rows = (
+            await db.execute(
+                select(
+                    PracticeProblem.problem_set_id,
+                    func.count(func.distinct(WrongAnswer.problem_id)),
+                )
+                .join(PracticeProblem, PracticeProblem.id == WrongAnswer.problem_id)
+                .where(
+                    WrongAnswer.user_id == user.id,
+                    WrongAnswer.mastered.is_(False),
+                    PracticeProblem.problem_set_id.in_(set_ids),
+                    PracticeProblem.is_archived.is_(False),
+                )
+                .group_by(PracticeProblem.problem_set_id)
+            )
+        ).all()
+        for psid, cnt in wa_rows:
+            if psid is not None:
+                wrong_counts[psid] = int(cnt)
+
+    out: dict[uuid.UUID, dict[str, Any]] = {}
+    for ps in sets:
+        out[ps.id] = {
+            "owner_name": owner_names.get(ps.owner_id),
+            "problem_count": prob_counts.get(ps.id, 0),
+            "chapter_count": chapter_counts.get(ps.id, 0),
+            "paper_count": paper_counts.get(ps.id, 0),
+            "mounted_course_count": mounted_counts.get(ps.id, 0),
+            "include_in_today_queue": today_prefs.get(ps.id, False),
+            "user_answered_count": answered_counts.get(ps.id, 0),
+            "user_wrong_count": wrong_counts.get(ps.id, 0),
+        }
+    return out
+
+
+def _serialize_set_summary(
+    ps: ProblemSet,
+    metrics: dict[str, Any],
+    user: User | None,
+) -> dict[str, Any]:
+    return {
+        "id": ps.id,
+        "owner_id": ps.owner_id,
+        "owner_name": metrics.get("owner_name"),
+        "title": ps.title,
+        "description": ps.description,
+        "organization_mode": ps.organization_mode,
+        "visibility": ps.visibility,
+        "is_featured": bool(ps.is_featured),
+        "is_course_default": bool(ps.is_course_default),
+        "tags": list(ps.tags) if isinstance(ps.tags, list) else [],
+        "problem_count": metrics.get("problem_count", 0),
+        "chapter_count": metrics.get("chapter_count", 0),
+        "paper_count": metrics.get("paper_count", 0),
+        "mounted_course_count": metrics.get("mounted_course_count", 0),
+        "include_in_today_queue": bool(metrics.get("include_in_today_queue", False)),
+        "user_answered_count": metrics.get("user_answered_count", 0),
+        "user_wrong_count": metrics.get("user_wrong_count", 0),
+        "can_edit": can_edit_problem_set(ps, user),
+        "can_moderate": can_moderate_problem_set(ps, user),
+        "created_at": as_utc(ps.created_at),
+        "updated_at": as_utc(ps.updated_at),
+    }
+
+
+async def list_problem_sets(
+    db: AsyncSession,
+    *,
+    user: User | None,
+    scope: str = "discover",
+    mode: str | None = None,
+    visibility: str | None = None,
+    featured_only: bool = False,
+    q: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    guest = is_guest_user(user) or user is None
+    stmt = select(ProblemSet).where(ProblemSet.is_archived.is_(False))
+
+    if scope == "mine":
+        if guest or user is None:
+            return {"total": 0, "items": []}
+        stmt = stmt.where(ProblemSet.owner_id == user.id)
+    else:
+        # discover 广场：访客仅 guest_public；登录用户可见 internal_public + guest_public
+        if guest:
+            stmt = stmt.where(ProblemSet.visibility == "guest_public")
+        else:
+            stmt = stmt.where(ProblemSet.visibility.in_(("internal_public", "guest_public")))
+
+    if mode:
+        cleaned_mode = mode.strip().lower()
+        if cleaned_mode in VALID_ORGANIZATION_MODES:
+            stmt = stmt.where(ProblemSet.organization_mode == cleaned_mode)
+
+    if visibility:
+        cleaned_vis = visibility.strip().lower()
+        if guest and cleaned_vis != "guest_public":
+            return {"total": 0, "items": []}
+        stmt = stmt.where(ProblemSet.visibility == cleaned_vis)
+
+    if featured_only:
+        stmt = stmt.where(ProblemSet.is_featured.is_(True))
+
+    if q and q.strip():
+        kw = f"%{q.strip()}%"
+        stmt = stmt.where(or_(ProblemSet.title.ilike(kw), ProblemSet.description.ilike(kw)))
+
+    total = int(
+        (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
+    )
+    if scope == "mine":
+        stmt = stmt.order_by(ProblemSet.updated_at.desc(), ProblemSet.created_at.desc())
+    else:
+        stmt = stmt.order_by(
+            ProblemSet.is_featured.desc(),
+            ProblemSet.updated_at.desc(),
+            ProblemSet.created_at.desc(),
+        )
+
+    rows = list((await db.execute(stmt.offset(offset).limit(limit))).scalars().all())
+    metrics_map = await _batch_load_set_metrics(db, sets=rows, user=user)
+    items = [_serialize_set_summary(ps, metrics_map.get(ps.id, {}), user) for ps in rows]
+    return {"total": total, "items": items}
+
+
+async def _serialize_problem_set_detail(
+    db: AsyncSession,
+    *,
+    ps: ProblemSet,
+    user: User | None,
+) -> dict[str, Any]:
+    metrics_map = await _batch_load_set_metrics(db, sets=[ps], user=user)
+    summary = _serialize_set_summary(ps, metrics_map.get(ps.id, {}), user)
+
+    sec_rows = list(
+        (
+            await db.execute(
+                select(ProblemSetSection)
+                .where(ProblemSetSection.problem_set_id == ps.id)
+                .order_by(ProblemSetSection.order_index.asc(), ProblemSetSection.created_at.asc())
+            )
+        ).scalars().all()
+    )
+
+    sec_direct_counts_rows = (
+        await db.execute(
+            select(PracticeProblem.section_id, func.count(PracticeProblem.id))
+            .where(
+                PracticeProblem.problem_set_id == ps.id,
+                PracticeProblem.is_archived.is_(False),
+                PracticeProblem.is_diagnostic.is_(False),
+                PracticeProblem.section_id.isnot(None),
+            )
+            .group_by(PracticeProblem.section_id)
+        )
+    ).all()
+    direct_counts = {sid: int(cnt) for sid, cnt in sec_direct_counts_rows if sid is not None}
+
+    sections_payload = [
+        {
+            "id": sec.id,
+            "problem_set_id": sec.problem_set_id,
+            "parent_id": sec.parent_id,
+            "section_type": sec.section_type,
+            "title": sec.title,
+            "description": sec.description,
+            "order_index": sec.order_index,
+            "problem_count": _count_paper_section_problems(sec, direct_counts.get(sec.id, 0)),
+            "paper_config": sec.paper_config if isinstance(sec.paper_config, dict) else None,
+            "created_at": as_utc(sec.created_at),
+            "updated_at": as_utc(sec.updated_at),
+        }
+        for sec in sec_rows
+    ]
+
+    # 聚合题型、难度、知识点分布
+    prob_meta_rows = (
+        await db.execute(
+            select(
+                PracticeProblem.question_type,
+                PracticeProblem.difficulty_layer,
+                PracticeProblem.knowledge_points,
+            ).where(
+                PracticeProblem.problem_set_id == ps.id,
+                PracticeProblem.is_archived.is_(False),
+                PracticeProblem.is_diagnostic.is_(False),
+            )
+        )
+    ).all()
+    by_qtype: dict[str, int] = defaultdict(int)
+    by_diff: dict[str, int] = defaultdict(int)
+    kp_counter: dict[str, int] = defaultdict(int)
+    for qtype, diff, raw_kps in prob_meta_rows:
+        canon = normalize_question_type(qtype)
+        by_qtype[canon] += 1
+        by_diff[str(diff or 2)] += 1
+        for kp in extract_problem_concept_names(raw_kps):
+            kp_counter[kp] += 1
+
+    sorted_kps = [kp for kp, _ in sorted(kp_counter.items(), key=lambda x: (-x[1], x[0]))[:100]]
+
+    return {
+        **summary,
+        "can_publish_guest": is_admin_user(user),
+        "sections": sections_payload,
+        "by_question_type": dict(by_qtype),
+        "by_difficulty": dict(by_diff),
+        "knowledge_points": sorted_kps,
+    }
+
+
+async def get_problem_set_detail(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    user: User | None,
+) -> dict[str, Any]:
+    ps = await get_problem_set_for_read_or_404(db, problem_set_id, user)
+    return await _serialize_problem_set_detail(db, ps=ps, user=user)
+
+
+async def create_problem_set(
+    db: AsyncSession,
+    *,
+    user: User,
+    title: str,
+    description: str | None = None,
+    organization_mode: str = "flat",
+    visibility: str = "private",
+    tags: list[str] | None = None,
+) -> dict[str, Any]:
+    if is_guest_user(user):
+        raise PermissionDeniedError("Guest users cannot create problem sets.")
+    if organization_mode not in VALID_ORGANIZATION_MODES:
+        raise ValidationError(f"Unsupported organization_mode: {organization_mode}")
+
+    # 构造临时对象校验可见性（如普通用户禁止直接建 guest_public）
+    temp = ProblemSet(owner_id=user.id, visibility="private", is_featured=False)
+    target_vis, _ = validate_visibility_change(
+        temp, user, new_visibility=visibility, new_featured=False
+    )
+
+    ps = ProblemSet(
+        owner_id=user.id,
+        title=title.strip()[:200],
+        description=description.strip() if isinstance(description, str) and description.strip() else None,
+        organization_mode=organization_mode,
+        visibility=target_vis,
+        is_featured=False,
+        is_course_default=False,
+        tags=_clean_tags(tags),
+        is_archived=False,
+    )
+    db.add(ps)
+    await db.flush()
+    return await get_problem_set_detail(db, problem_set_id=ps.id, user=user)
+
+
+async def update_problem_set(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    user: User,
+    title: str | None = None,
+    description: str | None = None,
+    organization_mode: str | None = None,
+    visibility: str | None = None,
+    is_featured: bool | None = None,
+    tags: list[str] | None = None,
+    fields_set: set[str] | None = None,
+) -> dict[str, Any]:
+    ps = await get_problem_set_for_moderate_or_404(db, problem_set_id, user)
+    is_owner = can_edit_problem_set(ps, user)
+    provided = fields_set or set()
+
+    # 管理员对他人公开题集仅允许治理 visibility / is_featured，严禁篡改题集内容元信息
+    content_fields = {"title", "description", "organization_mode", "tags"}
+    if not is_owner and (provided & content_fields):
+        raise PermissionDeniedError(
+            "Administrators can only moderate visibility and featured status of another user's problem set."
+        )
+
+    if is_owner:
+        if "title" in provided and title is not None:
+            cleaned = title.strip()
+            if not cleaned:
+                raise ValidationError("Title cannot be empty.")
+            ps.title = cleaned[:200]
+        if "description" in provided:
+            ps.description = description.strip() if isinstance(description, str) and description.strip() else None
+        if "organization_mode" in provided and organization_mode is not None:
+            if organization_mode not in VALID_ORGANIZATION_MODES:
+                raise ValidationError(f"Unsupported organization_mode: {organization_mode}")
+            ps.organization_mode = organization_mode
+        if "tags" in provided:
+            ps.tags = _clean_tags(tags)
+
+    if "visibility" in provided or "is_featured" in provided:
+        target_vis, target_featured = validate_visibility_change(
+            ps,
+            user,
+            new_visibility=visibility if "visibility" in provided else None,
+            new_featured=is_featured if "is_featured" in provided else None,
+        )
+        ps.visibility = target_vis
+        ps.is_featured = target_featured
+
+    ps.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    return await _serialize_problem_set_detail(db, ps=ps, user=user)
+
+
+async def delete_problem_set(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    user: User,
+) -> None:
+    ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
+    # 严守方案约束：动态检查 CourseProblemSet(is_default=True) 而非静态 ps.is_course_default，
+    # 保证删课后原默认题集可正常软归档。
+    active_default_link = (
+        await db.execute(
+            select(CourseProblemSet.id)
+            .where(
+                CourseProblemSet.problem_set_id == ps.id,
+                CourseProblemSet.is_default.is_(True),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if active_default_link is not None:
+        raise ConflictError(
+            "This problem set is still bound as the default set of an active course; delete the course first."
+        )
+
+    ps.is_archived = True
+    ps.visibility = "private"
+    ps.is_featured = False
+    ps.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+
+
+async def create_section(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    user: User,
+    title: str,
+    section_type: str = "chapter",
+    parent_id: uuid.UUID | None = None,
+    description: str | None = None,
+    order_index: int | None = None,
+    paper_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
+    if section_type not in VALID_SECTION_TYPES:
+        raise ValidationError(f"Unsupported section_type: {section_type}")
+    if parent_id is not None:
+        parent = (
+            await db.execute(
+                select(ProblemSetSection).where(
+                    ProblemSetSection.id == parent_id,
+                    ProblemSetSection.problem_set_id == ps.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if parent is None:
+            raise NotFoundError("ProblemSetSection", parent_id)
+
+    if order_index is None:
+        max_ord = (
+            await db.execute(
+                select(func.max(ProblemSetSection.order_index)).where(
+                    ProblemSetSection.problem_set_id == ps.id
+                )
+            )
+        ).scalar_one_or_none()
+        order_index = (int(max_ord) + 1) if max_ord is not None else 0
+
+    sec = ProblemSetSection(
+        problem_set_id=ps.id,
+        parent_id=parent_id if section_type == "chapter" else None,
+        section_type=section_type,
+        title=title.strip()[:200],
+        description=description.strip() if isinstance(description, str) and description.strip() else None,
+        order_index=order_index,
+        paper_config=_normalize_paper_config(paper_config) if section_type == "paper" else None,
+    )
+    db.add(sec)
+    ps.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    return {
+        "id": sec.id,
+        "problem_set_id": sec.problem_set_id,
+        "parent_id": sec.parent_id,
+        "section_type": sec.section_type,
+        "title": sec.title,
+        "description": sec.description,
+        "order_index": sec.order_index,
+        "problem_count": _count_paper_section_problems(sec, 0),
+        "paper_config": sec.paper_config,
+        "created_at": as_utc(sec.created_at),
+        "updated_at": as_utc(sec.updated_at),
+    }
+
+
+async def update_section(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    section_id: uuid.UUID,
+    user: User,
+    title: str | None = None,
+    parent_id: uuid.UUID | None = None,
+    clear_parent: bool = False,
+    description: str | None = None,
+    order_index: int | None = None,
+    paper_config: dict[str, Any] | None = None,
+    fields_set: set[str] | None = None,
+) -> dict[str, Any]:
+    ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
+    sec = (
+        await db.execute(
+            select(ProblemSetSection).where(
+                ProblemSetSection.id == section_id,
+                ProblemSetSection.problem_set_id == ps.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if sec is None:
+        raise NotFoundError("ProblemSetSection", section_id)
+
+    provided = fields_set or set()
+    if "title" in provided and title is not None:
+        cleaned = title.strip()
+        if not cleaned:
+            raise ValidationError("Section title cannot be empty.")
+        sec.title = cleaned[:200]
+    if "description" in provided:
+        sec.description = description.strip() if isinstance(description, str) and description.strip() else None
+    if "order_index" in provided and order_index is not None:
+        sec.order_index = order_index
+    if clear_parent:
+        sec.parent_id = None
+    elif "parent_id" in provided and parent_id is not None:
+        if parent_id == sec.id:
+            raise ValidationError("A section cannot be its own parent.")
+        parent = (
+            await db.execute(
+                select(ProblemSetSection).where(
+                    ProblemSetSection.id == parent_id,
+                    ProblemSetSection.problem_set_id == ps.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if parent is None:
+            raise NotFoundError("ProblemSetSection", parent_id)
+        sec.parent_id = parent_id
+    if "paper_config" in provided and sec.section_type == "paper":
+        sec.paper_config = _normalize_paper_config(paper_config)
+
+    now_utc = datetime.now(timezone.utc)
+    sec.updated_at = now_utc
+    ps.updated_at = now_utc
+    await db.flush()
+
+    direct_count = int(
+        (
+            await db.execute(
+                select(func.count(PracticeProblem.id)).where(
+                    PracticeProblem.problem_set_id == ps.id,
+                    PracticeProblem.section_id == sec.id,
+                    PracticeProblem.is_archived.is_(False),
+                    PracticeProblem.is_diagnostic.is_(False),
+                )
+            )
+        ).scalar_one()
+    )
+    return {
+        "id": sec.id,
+        "problem_set_id": sec.problem_set_id,
+        "parent_id": sec.parent_id,
+        "section_type": sec.section_type,
+        "title": sec.title,
+        "description": sec.description,
+        "order_index": sec.order_index,
+        "problem_count": _count_paper_section_problems(sec, direct_count),
+        "paper_config": sec.paper_config,
+        "created_at": as_utc(sec.created_at),
+        "updated_at": as_utc(sec.updated_at),
+    }
+
+
+async def delete_section(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    section_id: uuid.UUID,
+    user: User,
+) -> None:
+    ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
+    sec = (
+        await db.execute(
+            select(ProblemSetSection).where(
+                ProblemSetSection.id == section_id,
+                ProblemSetSection.problem_set_id == ps.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if sec is None:
+        raise NotFoundError("ProblemSetSection", section_id)
+
+    # 删节不删题，显式清空题目与子节引用
+    await db.execute(
+        update(PracticeProblem)
+        .where(
+            PracticeProblem.problem_set_id == ps.id,
+            PracticeProblem.section_id == sec.id,
+        )
+        .values(section_id=None)
+    )
+    await db.execute(
+        update(ProblemSetSection)
+        .where(
+            ProblemSetSection.problem_set_id == ps.id,
+            ProblemSetSection.parent_id == sec.id,
+        )
+        .values(parent_id=None)
+    )
+    await db.delete(sec)
+    ps.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+
+
+async def resolve_section_subtree_ids(
+    db: AsyncSession,
+    problem_set_id: uuid.UUID,
+    section_id: uuid.UUID,
+) -> tuple[ProblemSetSection, list[uuid.UUID]]:
+    """返回目标分组及全部后代分组 ID（用于 workbook 树状章节筛选）。"""
+    all_secs = list(
+        (
+            await db.execute(
+                select(ProblemSetSection).where(
+                    ProblemSetSection.problem_set_id == problem_set_id
+                )
+            )
+        ).scalars().all()
+    )
+    by_id = {s.id: s for s in all_secs}
+    target = by_id.get(section_id)
+    if target is None:
+        raise NotFoundError("ProblemSetSection", section_id)
+
+    children: dict[uuid.UUID | None, list[uuid.UUID]] = defaultdict(list)
+    for s in all_secs:
+        children[s.parent_id].append(s.id)
+
+    result: list[uuid.UUID] = []
+    stack = [section_id]
+    seen: set[uuid.UUID] = set()
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        result.append(cur)
+        stack.extend(children.get(cur, []))
+    return target, result
+
+
+def extract_paper_problem_ids(sec: ProblemSetSection) -> list[uuid.UUID]:
+    """从 section_type='paper' 的 paper_config 提取去重有序 problem_ids。"""
+    if sec.section_type != "paper" or not isinstance(sec.paper_config, dict):
+        return []
+    raw_secs = sec.paper_config.get("sections")
+    if not isinstance(raw_secs, list):
+        return []
+    out: list[uuid.UUID] = []
+    seen: set[uuid.UUID] = set()
+    for s in raw_secs:
+        if not isinstance(s, dict):
+            continue
+        for raw_pid in s.get("problem_ids") or []:
+            try:
+                pid = uuid.UUID(str(raw_pid))
+            except ValueError:
+                continue
+            if pid not in seen:
+                seen.add(pid)
+                out.append(pid)
+    return out
+
+
+async def _load_user_problem_stats(
+    db: AsyncSession,
+    *,
+    user: User | None,
+    problem_ids: list[uuid.UUID],
+) -> tuple[dict[uuid.UUID, tuple[int, int, int]], set[uuid.UUID], set[uuid.UUID]]:
+    if not problem_ids or user is None or is_guest_user(user):
+        return {}, set(), set()
+
+    rows = (
+        await db.execute(
+            select(
+                PracticeResult.problem_id,
+                PracticeResult.is_correct,
+                PracticeResult.judge_mode,
+            ).where(
+                PracticeResult.user_id == user.id,
+                PracticeResult.problem_id.in_(problem_ids),
+            )
+        )
+    ).all()
+    counts: dict[uuid.UUID, list[int]] = {}
+    for pid, is_ok, jmode in rows:
+        bucket = counts.setdefault(pid, [0, 0, 0])
+        bucket[0] += 1
+        if jmode != "manual":
+            bucket[2] += 1
+            if is_ok:
+                bucket[1] += 1
+    stats = {pid: (v[0], v[1], v[2]) for pid, v in counts.items()}
+
+    suspended_pids = set(
+        (
+            await db.execute(
+                select(ProblemSRS.problem_id).where(
+                    ProblemSRS.user_id == user.id,
+                    ProblemSRS.problem_id.in_(problem_ids),
+                    ProblemSRS.review_suspended.is_(True),
+                )
+            )
+        ).scalars().all()
+    )
+
+    unmastered_wrong_pids = set(
+        (
+            await db.execute(
+                select(WrongAnswer.problem_id).where(
+                    WrongAnswer.user_id == user.id,
+                    WrongAnswer.problem_id.in_(problem_ids),
+                    WrongAnswer.mastered.is_(False),
+                )
+            )
+        ).scalars().all()
+    )
+    return stats, suspended_pids, unmastered_wrong_pids
+
+
+def serialize_set_problem_item(
+    problem: PracticeProblem,
+    *,
+    section_titles: dict[uuid.UUID, str],
+    stats_by_pid: dict[uuid.UUID, tuple[int, int, int]],
+    suspended_pids: set[uuid.UUID],
+) -> dict[str, Any]:
+    """D23 零答案泄漏序列化：绝不批量返回 correct_answer / explanation 正文。"""
+    total, correct, graded = stats_by_pid.get(problem.id, (0, 0, 0))
+    accuracy = round(correct / graded, 4) if graded > 0 else None
+    meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
+    priority = problem_source_priority(problem.source, meta)
+    bank_status = problem_bank_status(problem.source, meta, total_attempts=total)
+    kps = extract_problem_concept_names(problem.knowledge_points)
+
+    return {
+        "id": str(problem.id),
+        "course_id": str(problem.course_id) if problem.course_id else None,
+        "problem_set_id": str(problem.problem_set_id) if problem.problem_set_id else None,
+        "section_id": str(problem.section_id) if problem.section_id else None,
+        "section_title": section_titles.get(problem.section_id) if problem.section_id else None,
+        "content_node_id": str(problem.content_node_id) if problem.content_node_id else None,
+        "chapter_title": section_titles.get(problem.section_id) if problem.section_id else None,
+        "question_type": normalize_question_type(problem.question_type),
+        "question": problem.question,
+        "options": normalize_question_options(problem.options),
+        "difficulty_layer": problem.difficulty_layer or 2,
+        "knowledge_points": kps,
+        "source": problem.source,
+        "source_category": problem_source_category(problem.source),
+        "source_priority": priority,
+        "source_label": problem_source_label(meta),
+        "source_weight": problem_source_weight(problem.source, meta),
+        "bank_status": bank_status,
+        "is_daily_eligible": is_daily_eligible_priority(problem.source, meta),
+        "has_answer": bool((problem.correct_answer or "").strip()),
+        "has_explanation": bool((problem.explanation or "").strip()),
+        "is_unclassified": False,
+        "review_suspended": problem.id in suspended_pids,
+        "note_coverage": extract_note_coverage(meta),
+        "total_attempts": total,
+        "correct_attempts": correct,
+        "accuracy": accuracy,
+        "created_at": problem.created_at.isoformat() if problem.created_at else None,
+    }
+
+
+async def list_set_problems(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    user: User | None,
+    section_id: uuid.UUID | None = None,
+    question_type: str | None = None,
+    difficulty_layer: int | None = None,
+    knowledge_point: str | None = None,
+    status: str | None = None,
+    q: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    ps = await get_problem_set_for_read_or_404(db, problem_set_id, user)
+    stmt = select(PracticeProblem).where(
+        PracticeProblem.problem_set_id == ps.id,
+        PracticeProblem.is_archived.is_(False),
+        PracticeProblem.is_diagnostic.is_(False),
+    )
+
+    if section_id is not None:
+        sec, subtree_ids = await resolve_section_subtree_ids(db, ps.id, section_id)
+        paper_pids = extract_paper_problem_ids(sec)
+        if paper_pids:
+            stmt = stmt.where(
+                or_(
+                    PracticeProblem.id.in_(paper_pids),
+                    PracticeProblem.section_id.in_(subtree_ids),
+                )
+            )
+        else:
+            stmt = stmt.where(PracticeProblem.section_id.in_(subtree_ids))
+
+    if question_type and question_type.strip():
+        aliases = expand_question_types_aliases([question_type.strip()])
+        if aliases:
+            stmt = stmt.where(PracticeProblem.question_type.in_(aliases))
+
+    if difficulty_layer in (1, 2, 3):
+        stmt = stmt.where(PracticeProblem.difficulty_layer == difficulty_layer)
+
+    if q and q.strip():
+        kw = f"%{q.strip()}%"
+        stmt = stmt.where(PracticeProblem.question.ilike(kw))
+
+    all_rows = list(
+        (
+            await db.execute(
+                stmt.order_by(PracticeProblem.order_index.asc(), PracticeProblem.created_at.asc())
+            )
+        ).scalars().all()
+    )
+
+    if knowledge_point and knowledge_point.strip():
+        target_kp = knowledge_point.strip().lower()
+        all_rows = [
+            p
+            for p in all_rows
+            if any(kp.lower() == target_kp for kp in extract_problem_concept_names(p.knowledge_points))
+        ]
+
+    pids = [p.id for p in all_rows]
+    stats_by_pid, suspended_pids, unmastered_wrong_pids = await _load_user_problem_stats(
+        db, user=user, problem_ids=pids
+    )
+
+    # 访客忽略服务端状态筛选，避免与本地进度混淆
+    guest = is_guest_user(user) or user is None
+    if not guest and status and status != "all":
+        filtered_rows: list[PracticeProblem] = []
+        for p in all_rows:
+            total, correct, graded = stats_by_pid.get(p.id, (0, 0, 0))
+            if status == "unanswered" and total == 0:
+                filtered_rows.append(p)
+            elif status == "answered" and total > 0:
+                filtered_rows.append(p)
+            elif status == "wrong" and (p.id in unmastered_wrong_pids or (graded > 0 and correct < graded)):
+                filtered_rows.append(p)
+            elif status == "mastered" and graded > 0 and correct == graded and p.id not in unmastered_wrong_pids:
+                filtered_rows.append(p)
+        all_rows = filtered_rows
+
+    total_count = len(all_rows)
+    page_rows = all_rows[offset : offset + limit]
+
+    sec_rows = (
+        await db.execute(
+            select(ProblemSetSection.id, ProblemSetSection.title).where(
+                ProblemSetSection.problem_set_id == ps.id
+            )
+        )
+    ).all()
+    section_titles = {sid: title for sid, title in sec_rows}
+
+    items = [
+        serialize_set_problem_item(
+            p,
+            section_titles=section_titles,
+            stats_by_pid=stats_by_pid,
+            suspended_pids=suspended_pids,
+        )
+        for p in page_rows
+    ]
+    return {"total": total_count, "items": items}
+
+
+async def create_set_problem(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    user: User,
+    question_type: str,
+    question: str,
+    options: dict[str, str] | None = None,
+    correct_answer: str | None = None,
+    explanation: str | None = None,
+    difficulty_layer: int | None = None,
+    knowledge_points: list[str] | None = None,
+    section_id: uuid.UUID | None = None,
+) -> dict[str, Any]:
+    ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
+    if section_id is not None:
+        sec = (
+            await db.execute(
+                select(ProblemSetSection.id).where(
+                    ProblemSetSection.id == section_id,
+                    ProblemSetSection.problem_set_id == ps.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if sec is None:
+            raise NotFoundError("ProblemSetSection", section_id)
+
+    canon_qtype = normalize_question_type(question_type)
+    norm_opts = normalize_question_options(options)
+    norm_ans = correct_answer.strip() if isinstance(correct_answer, str) else None
+    if canon_qtype == "mc" and norm_ans:
+        norm_ans = normalize_mc_answer(norm_ans, norm_opts) or norm_ans
+    elif canon_qtype == "tf" and norm_ans:
+        norm_ans = normalize_tf_answer(norm_ans) or norm_ans
+
+    max_order = (
+        await db.execute(
+            select(func.max(PracticeProblem.order_index)).where(
+                PracticeProblem.problem_set_id == ps.id
+            )
+        )
+    ).scalar_one_or_none()
+    next_order = (int(max_order) + 1) if max_order is not None else 0
+
+    prob = build_practice_problem(
+        course_id=None,
+        problem_set_id=ps.id,
+        section_id=section_id,
+        content_node_id=None,
+        title=ps.title,
+        question={
+            "question_type": canon_qtype,
+            "question": question.strip(),
+            "options": norm_opts,
+            "correct_answer": norm_ans,
+            "explanation": explanation.strip() if isinstance(explanation, str) and explanation.strip() else None,
+            "difficulty_layer": difficulty_layer or 2,
+            "knowledge_points": [kp.strip() for kp in (knowledge_points or []) if str(kp).strip()],
+        },
+        order_index=next_order,
+        knowledge_points=[kp.strip() for kp in (knowledge_points or []) if str(kp).strip()],
+        source=SOURCE_IMPORTED,
+        difficulty_layer_default=difficulty_layer or 2,
+    )
+    prob.source_owner = "user"
+    db.add(prob)
+    ps.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+
+    sec_titles: dict[uuid.UUID, str] = {}
+    if section_id is not None:
+        sec_title = (
+            await db.execute(select(ProblemSetSection.title).where(ProblemSetSection.id == section_id))
+        ).scalar_one_or_none()
+        if sec_title:
+            sec_titles[section_id] = sec_title
+    return serialize_set_problem_item(
+        prob,
+        section_titles=sec_titles,
+        stats_by_pid={},
+        suspended_pids=set(),
+    )
+
+
+async def update_set_problem(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    problem_id: uuid.UUID,
+    user: User,
+    question_type: str | None = None,
+    question: str | None = None,
+    options: dict[str, str] | None = None,
+    correct_answer: str | None = None,
+    explanation: str | None = None,
+    difficulty_layer: int | None = None,
+    knowledge_points: list[str] | None = None,
+    section_id: uuid.UUID | None = None,
+    clear_section: bool = False,
+    fields_set: set[str] | None = None,
+) -> dict[str, Any]:
+    ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
+    prob = (
+        await db.execute(
+            select(PracticeProblem).where(
+                PracticeProblem.id == problem_id,
+                PracticeProblem.problem_set_id == ps.id,
+                PracticeProblem.is_archived.is_(False),
+            )
+        )
+    ).scalar_one_or_none()
+    if prob is None:
+        raise NotFoundError("Problem", problem_id)
+
+    provided = fields_set or set()
+    if "question_type" in provided and question_type is not None:
+        prob.question_type = normalize_question_type(question_type)
+    if "question" in provided and question is not None:
+        cleaned = question.strip()
+        if not cleaned:
+            raise ValidationError("Question text cannot be empty.")
+        prob.question = cleaned
+    if "options" in provided:
+        prob.options = normalize_question_options(options)
+    if "correct_answer" in provided:
+        norm_ans = correct_answer.strip() if isinstance(correct_answer, str) else None
+        if prob.question_type == "mc" and norm_ans:
+            norm_ans = normalize_mc_answer(norm_ans, prob.options) or norm_ans
+        elif prob.question_type == "tf" and norm_ans:
+            norm_ans = normalize_tf_answer(norm_ans) or norm_ans
+        prob.correct_answer = norm_ans
+    if "explanation" in provided:
+        prob.explanation = explanation.strip() if isinstance(explanation, str) and explanation.strip() else None
+    if "difficulty_layer" in provided and difficulty_layer in (1, 2, 3):
+        prob.difficulty_layer = difficulty_layer
+    if "knowledge_points" in provided and knowledge_points is not None:
+        prob.knowledge_points = [kp.strip() for kp in knowledge_points if str(kp).strip()]
+    if clear_section:
+        prob.section_id = None
+    elif "section_id" in provided and section_id is not None:
+        sec = (
+            await db.execute(
+                select(ProblemSetSection.id).where(
+                    ProblemSetSection.id == section_id,
+                    ProblemSetSection.problem_set_id == ps.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if sec is None:
+            raise NotFoundError("ProblemSetSection", section_id)
+        prob.section_id = section_id
+
+    prob.source_owner = "user" if prob.source_owner == "user" else "ai+user_edited"
+    ps.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+
+    sec_titles: dict[uuid.UUID, str] = {}
+    if prob.section_id is not None:
+        st = (
+            await db.execute(select(ProblemSetSection.title).where(ProblemSetSection.id == prob.section_id))
+        ).scalar_one_or_none()
+        if st:
+            sec_titles[prob.section_id] = st
+    stats_by_pid, suspended_pids, _ = await _load_user_problem_stats(
+        db, user=user, problem_ids=[prob.id]
+    )
+    return serialize_set_problem_item(
+        prob,
+        section_titles=sec_titles,
+        stats_by_pid=stats_by_pid,
+        suspended_pids=suspended_pids,
+    )
+
+
+async def delete_set_problem(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    problem_id: uuid.UUID,
+    user: User,
+) -> None:
+    ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
+    prob = (
+        await db.execute(
+            select(PracticeProblem).where(
+                PracticeProblem.id == problem_id,
+                PracticeProblem.problem_set_id == ps.id,
+                PracticeProblem.is_archived.is_(False),
+            )
+        )
+    ).scalar_one_or_none()
+    if prob is None:
+        raise NotFoundError("Problem", problem_id)
+    prob.is_archived = True
+    ps.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+
+
+async def update_user_set_preference(
+    db: AsyncSession,
+    *,
+    user: User,
+    problem_set_id: uuid.UUID,
+    include_in_today_queue: bool,
+) -> dict[str, Any]:
+    if is_guest_user(user):
+        raise PermissionDeniedError("Guest users cannot change today-queue preferences.")
+    ps = await get_problem_set_for_read_or_404(db, problem_set_id, user)
+
+    pref = (
+        await db.execute(
+            select(UserProblemSetPreference).where(
+                UserProblemSetPreference.user_id == user.id,
+                UserProblemSetPreference.problem_set_id == ps.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if pref is None:
+        pref = UserProblemSetPreference(
+            user_id=user.id,
+            problem_set_id=ps.id,
+            include_in_today_queue=bool(include_in_today_queue),
+        )
+        db.add(pref)
+    else:
+        pref.include_in_today_queue = bool(include_in_today_queue)
+        pref.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    return {
+        "problem_set_id": ps.id,
+        "include_in_today_queue": bool(pref.include_in_today_queue),
+    }

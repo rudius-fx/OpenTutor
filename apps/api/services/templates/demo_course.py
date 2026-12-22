@@ -249,10 +249,14 @@ async def seed_demo_course(db: AsyncSession) -> bool:
     await db.flush()
 
     # Seed quiz questions
+    from services.problem_sets.access import ensure_course_default_problem_set
+
+    default_ps = await ensure_course_default_problem_set(db, course)
     batch_id = uuid.uuid4()
     for i, q in enumerate(_QUIZ_QUESTIONS):
         problem = PracticeProblem(
             course_id=course.id,
+            problem_set_id=default_ps.id,
             question_type="mc",
             question=q["question"],
             options=q["options"],

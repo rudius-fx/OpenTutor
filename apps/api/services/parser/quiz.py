@@ -700,6 +700,7 @@ async def extract_questions(
     mode: str | None = None,
     difficulty: str | None = None,
     known_concepts: list[str] | None = None,
+    problem_set_id: uuid.UUID | None = None,
 ) -> QuizExtractionOutcome:
     """Extract practice questions from content using LLM.
 
@@ -781,6 +782,7 @@ async def extract_questions(
     for i, question in enumerate(prepared.questions):
         problem = build_practice_problem(
             course_id=course_id,
+            problem_set_id=problem_set_id,
             content_node_id=content_node_id,
             title=title,
             question=question,
@@ -805,6 +807,7 @@ async def extract_questions(
 async def extract_all_questions(
     nodes: list[dict],
     course_id: uuid.UUID,
+    problem_set_id: uuid.UUID | None = None,
 ) -> list[PracticeProblem]:
     """Extract questions from all content tree nodes that have content."""
     all_problems = []
@@ -815,6 +818,7 @@ async def extract_all_questions(
                 node["title"],
                 course_id,
                 content_node_id=node.get("id"),
+                problem_set_id=problem_set_id,
             )
             all_problems.extend(outcome.problems)
     return all_problems
@@ -850,6 +854,7 @@ async def generate_concept_questions(
     bank_status: str = "staging",
     source_label: str | None = None,
     attach_concept_tag: bool = True,
+    problem_set_id: uuid.UUID | None = None,
 ) -> tuple[list[PracticeProblem], list[str]]:
     """D16 / v0.17.0 专用精准缺口出题器（不改动既有 extract_questions 契约，调用时不持有 DB 写锁）。"""
     quotas: dict[int, int] = {}
@@ -971,6 +976,7 @@ async def generate_concept_questions(
             extra_meta["source_label"] = source_label
         prob = build_practice_problem(
             course_id=course_id,
+            problem_set_id=problem_set_id,
             content_node_id=content_node_id,
             title=concept_name,
             question=q_dict,

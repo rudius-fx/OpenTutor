@@ -9,13 +9,14 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from libs.exceptions import NotFoundError, ValidationError
 from models.content import CourseContentTree
 from models.course import Course
 from models.practice import PracticeProblem
+from models.problem_set import CourseProblemBinding, CourseProblemSet, ProblemSet
 from schemas.quiz import ProblemUpdateRequest
 from services.content.subtree import resolve_allowed_node_ids
 from services.practice.answers import parse_numeric_answer
@@ -36,6 +37,27 @@ from services.practice.source_policy import (
 )
 
 
+def course_visible_problem_filter(course_id: uuid.UUID):
+    """统一课程可见题目过滤条件：经由 course_problem_sets 挂载解析（兼容直连 course_id）并排除课程单题隐藏。"""
+    mounted_subq = select(CourseProblemSet.problem_set_id).where(
+        CourseProblemSet.course_id == course_id
+    )
+    hidden_exists = exists(
+        select(1).where(
+            CourseProblemBinding.course_id == course_id,
+            CourseProblemBinding.problem_id == PracticeProblem.id,
+            CourseProblemBinding.is_hidden.is_(True),
+        )
+    )
+    return and_(
+        or_(
+            PracticeProblem.problem_set_id.in_(mounted_subq),
+            PracticeProblem.course_id == course_id,
+        ),
+        ~hidden_exists,
+    )
+
+
 async def get_owned_problem_or_404(
     db: AsyncSession,
     problem_id: uuid.UUID,
@@ -43,13 +65,20 @@ async def get_owned_problem_or_404(
     *,
     include_archived: bool = False,
 ) -> PracticeProblem:
-    """按用户归属查询单道练习题，不存在或无权访问时抛 404。"""
+    """按用户归属查询单道练习题（优先校验 ProblemSet.owner_id，兼容旧无题集课程题），不存在或无权抛 404。"""
     stmt = (
         select(PracticeProblem)
-        .join(Course, PracticeProblem.course_id == Course.id)
+        .outerjoin(ProblemSet, PracticeProblem.problem_set_id == ProblemSet.id)
+        .outerjoin(Course, PracticeProblem.course_id == Course.id)
         .where(
             PracticeProblem.id == problem_id,
-            Course.user_id == user_id,
+            or_(
+                ProblemSet.owner_id == user_id,
+                and_(
+                    PracticeProblem.problem_set_id.is_(None),
+                    Course.user_id == user_id,
+                ),
+            ),
         )
     )
     if not include_archived:
@@ -61,19 +90,21 @@ async def get_owned_problem_or_404(
     return problem
 
 
-async def get_problem_for_read_or_404(
+async def get_problem_with_scope_for_read_or_404(
     db: AsyncSession,
     problem_id: uuid.UUID,
     *,
     user,
     include_archived: bool = False,
-) -> tuple[PracticeProblem, Course]:
-    """按课程三档可见性查询单道可读练习题，返回 ``(problem, course)``，无权访问统一抛 404。"""
+) -> tuple[PracticeProblem, Course | None, ProblemSet | None]:
+    """按题目集优先 + 课程兜底的三档可见性查询单道可读练习题，返回 ``(problem, course, problem_set)``。"""
     from services.course_access import can_read_course
+    from services.problem_sets.access import can_read_problem_set
 
     stmt = (
-        select(PracticeProblem, Course)
-        .join(Course, PracticeProblem.course_id == Course.id)
+        select(PracticeProblem, Course, ProblemSet)
+        .outerjoin(Course, PracticeProblem.course_id == Course.id)
+        .outerjoin(ProblemSet, PracticeProblem.problem_set_id == ProblemSet.id)
         .where(PracticeProblem.id == problem_id)
     )
     if not include_archived:
@@ -81,8 +112,27 @@ async def get_problem_for_read_or_404(
     row = (await db.execute(stmt)).first()
     if row is None:
         raise NotFoundError("Problem", problem_id)
-    problem, course = row
-    if not can_read_course(course, user):
+    problem, course, problem_set = row
+
+    if problem_set is not None and can_read_problem_set(problem_set, user):
+        return problem, course, problem_set
+    if course is not None and can_read_course(course, user):
+        return problem, course, problem_set
+    raise NotFoundError("Problem", problem_id)
+
+
+async def get_problem_for_read_or_404(
+    db: AsyncSession,
+    problem_id: uuid.UUID,
+    *,
+    user,
+    include_archived: bool = False,
+) -> tuple[PracticeProblem, Course]:
+    """向后兼容签名：返回 ``(problem, course)``；独立无课程题请改用 ``get_problem_with_scope_for_read_or_404``。"""
+    problem, course, _ps = await get_problem_with_scope_for_read_or_404(
+        db, problem_id, user=user, include_archived=include_archived
+    )
+    if course is None:
         raise NotFoundError("Problem", problem_id)
     return problem, course
 
@@ -106,7 +156,7 @@ async def list_active_problems(
     if content_node_id is not None and unassigned_only:
         raise ValidationError("Cannot combine content_node_id and unassigned_only filters.")
     stmt = select(PracticeProblem).where(
-        PracticeProblem.course_id == course_id,
+        course_visible_problem_filter(course_id),
         PracticeProblem.is_archived.is_(False),
     )
     if not include_diagnostic:
@@ -188,13 +238,20 @@ async def batch_archive_problems(
     user_id: uuid.UUID,
     problem_ids: Sequence[uuid.UUID],
 ) -> list[str]:
-    """批量软归档当前用户拥有的未归档练习题（不提交事务）。"""
+    """批量软归档当前用户拥有的未归档练习题（兼容独立题目集与课程题，不提交事务）。"""
     result = await db.execute(
         select(PracticeProblem)
-        .join(Course, PracticeProblem.course_id == Course.id)
+        .outerjoin(ProblemSet, PracticeProblem.problem_set_id == ProblemSet.id)
+        .outerjoin(Course, PracticeProblem.course_id == Course.id)
         .where(
             PracticeProblem.id.in_(list(problem_ids)),
-            Course.user_id == user_id,
+            or_(
+                ProblemSet.owner_id == user_id,
+                and_(
+                    PracticeProblem.problem_set_id.is_(None),
+                    Course.user_id == user_id,
+                ),
+            ),
             PracticeProblem.is_archived.is_(False),
         )
     )

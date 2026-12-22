@@ -584,8 +584,8 @@ def validate_question_payload(
 
 def build_practice_problem(
     *,
-    course_id: uuid.UUID,
-    content_node_id: uuid.UUID | None,
+    course_id: uuid.UUID | None = None,
+    content_node_id: uuid.UUID | None = None,
     title: str,
     question: dict[str, Any],
     order_index: int = 0,
@@ -598,6 +598,8 @@ def build_practice_problem(
     is_archived: bool = False,
     difficulty_layer_default: int | None = None,
     extra_metadata: dict[str, Any] | None = None,
+    problem_set_id: uuid.UUID | None = None,
+    section_id: uuid.UUID | None = None,
 ) -> PracticeProblem:
     """Build a PracticeProblem using the shared annotation contract."""
     normalized = normalize_problem_annotation(
@@ -628,6 +630,8 @@ def build_practice_problem(
 
     return PracticeProblem(
         course_id=course_id,
+        problem_set_id=problem_set_id,
+        section_id=section_id,
         content_node_id=content_node_id,
         question_type=normalized["question_type"],
         question=normalized["question"],

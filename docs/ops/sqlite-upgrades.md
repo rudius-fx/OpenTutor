@@ -88,3 +88,11 @@ Cannot backfill required column {table}.{column}; original data retained
 **健康检查**：`/api/health` 的 `migration_required` / `migration_current_revisions` / `migration_expected_revisions`。
 线上 2026-12-11 实测 `migration_current_revisions=["sqlite_20261029_01"]` —— 这条正是「线上还没吃到新迁移」的判据，
 部署那一节（`docs/ops/DEPLOY.md` §0.1）用的就是它。
+
+### 关键版本台账（2026-12-22 更新）
+
+| Revision | 对应版本 | 核心变更与幂等回填 |
+|---|---|---|
+| `sqlite_20261222_01` | `v0.42.0` | 多用户三角色、`courses.visibility`、`user_flashcard_srs`、`problem_srs.review_suspended` |
+| `sqlite_20261222_02` | `v0.43.0` | 个人加密 BYOK（`user_ai_credentials`）、`users.allow_shared_ai`、`usage_events.credential_source` |
+| `sqlite_20261222_03` | `v0.44.0` | 独立题目集底座（`problem_sets`、`problem_set_sections`、`course_problem_sets`、`course_problem_bindings`、`user_problem_set_preferences`）；放开 `practice_problems`/`problem_srs`/`wrong_answers`/`quiz_rounds` 的 `course_id` 可空与 `ON DELETE SET NULL`，新增 `problem_set_id`（按「先可空 → 回填写满 → 下版加 NOT NULL」铁律）、修复 `quiz_rounds` NULL 部分唯一索引；`_backfill_v0440_problem_sets()` 无损回填存量课程题库与作者试卷（显式不回填课程级 `quiz_rounds.problem_set_id`） |

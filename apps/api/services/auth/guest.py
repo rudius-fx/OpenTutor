@@ -45,6 +45,14 @@ _GUEST_ALLOWED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("GET", re.compile(rf"^/api/exams/{_UUID_RE}/history$")),
     ("POST", re.compile(rf"^/api/exams/papers/{_UUID_RE}/start$")),
     ("POST", re.compile(rf"^/api/exams/papers/{_UUID_RE}/grade-guest$")),
+    ("GET", re.compile(r"^/api/problem-sets/?$")),
+    ("GET", re.compile(rf"^/api/problem-sets/{_UUID_RE}$")),
+    ("GET", re.compile(rf"^/api/problem-sets/{_UUID_RE}/problems$")),
+    ("POST", re.compile(rf"^/api/problem-sets/{_UUID_RE}/practice-set$")),
+    ("GET", re.compile(rf"^/api/problem-sets/{_UUID_RE}/exams/active$")),
+    ("GET", re.compile(rf"^/api/problem-sets/{_UUID_RE}/exams/history$")),
+    ("POST", re.compile(rf"^/api/problem-sets/{_UUID_RE}/sections/{_UUID_RE}/exam/start$")),
+    ("POST", re.compile(rf"^/api/problem-sets/{_UUID_RE}/sections/{_UUID_RE}/exam/grade-guest$")),
 )
 
 
