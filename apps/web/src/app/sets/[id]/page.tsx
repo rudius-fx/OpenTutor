@@ -8,6 +8,7 @@ import {
   CalendarCheck2,
   CheckCircle2,
   Clock,
+  Download,
   FileText,
   GitFork,
   Globe,
@@ -34,12 +35,14 @@ import {
   deleteProblemSet,
   deleteProblemSetProblem,
   deleteProblemSetSection,
+  exportProblemSetPaperMarkdown,
   forkProblemSet,
   getActiveProblemSetExam,
   getHealthStatus,
   getProblemDetail,
   getProblemSetDetail,
   getProblemSetExamReport,
+  getProblemSetPaperDetail,
   gradeGuestProblemSetPaperExam,
   listProblemSetExamHistory,
   listProblemSetProblems,
@@ -57,6 +60,7 @@ import {
   type ExamRoundActive,
   type HealthStatus,
   type ProblemSetDetail,
+  type ProblemSetPaperDetail,
   type ProblemSetProblemCreatePayload,
   type ProblemSetProblemUpdatePayload,
   type ProblemSetSection,
@@ -91,6 +95,11 @@ import {
   type OpenImportJobEventDetail,
 } from "@/components/shell/task-center-drawer";
 import { UnifiedImportDialog } from "@/components/import-center/unified-import-dialog";
+import {
+  PaperComposerWorkbench,
+  PaperImportModal,
+  downloadMarkdownFile,
+} from "@/components/exam-workbench";
 import { BankPracticeRunner } from "@/app/course/[id]/bank/_components/bank-practice-runner";
 import { ExamSession } from "@/app/course/[id]/exam/_components/exam-session";
 import { ExamReportView } from "@/app/course/[id]/exam/_components/exam-report";
@@ -206,6 +215,12 @@ export default function ProblemSetDetailPage() {
   const [newPaperDuration, setNewPaperDuration] = useState("90");
   const [newPaperYear, setNewPaperYear] = useState("");
   const [togglingToday, setTogglingToday] = useState(false);
+
+  // v0.46.0 真题集双栏可视化组卷、整卷导入与套卷导出
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [editingSetPaper, setEditingSetPaper] = useState<ProblemSetPaperDetail | null>(null);
+  const [paperImportOpen, setPaperImportOpen] = useState(false);
+  const [busyPaperSecId, setBusyPaperSecId] = useState<string | null>(null);
 
   const guestScopeKey = `set:${setId}`;
 
@@ -633,6 +648,28 @@ export default function ProblemSetDetailPage() {
       show: detail?.organization_mode === "past_papers" || papers.length > 0 || examHistory.length > 0,
     },
   ];
+
+  if (detail && composerOpen && detail.can_edit) {
+    return (
+      <div className="min-h-screen bg-background">
+        <PaperComposerWorkbench
+          mode="problem_set"
+          problemSet={detail}
+          initialSetPaper={editingSetPaper}
+          onClose={() => {
+            setComposerOpen(false);
+            setEditingSetPaper(null);
+          }}
+          onSaved={() => {
+            setComposerOpen(false);
+            setEditingSetPaper(null);
+            void loadDetail();
+            void loadProblems();
+          }}
+        />
+      </div>
+    );
+  }
 
   // 独立全屏刷题/模考/成绩单视图
   if (detail && practiceItems) {
@@ -1105,41 +1142,78 @@ export default function ProblemSetDetailPage() {
                 {activeTab === "papers" && (
                   <section className="space-y-4">
                     {detail.can_edit && (
-                      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-border/60 bg-card p-4">
-                        <input
-                          type="text"
-                          value={newSectionTitle}
-                          onChange={(e) => setNewSectionTitle(e.target.value)}
-                          placeholder={t("workshop.paperTitlePlaceholder")}
-                          className="flex-1 min-w-[180px] rounded-xl border border-border bg-background px-3 py-1.5 text-xs text-foreground"
-                        />
-                        <input
-                          type="number"
-                          min={5}
-                          max={600}
-                          value={newPaperDuration}
-                          onChange={(e) => setNewPaperDuration(e.target.value)}
-                          placeholder={t("workshop.paperDurationLabel")}
-                          className="w-28 rounded-xl border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
-                        />
-                        <input
-                          type="number"
-                          min={1990}
-                          max={2100}
-                          value={newPaperYear}
-                          onChange={(e) => setNewPaperYear(e.target.value)}
-                          placeholder={t("workshop.paperYearLabel")}
-                          className="w-28 rounded-xl border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
-                        />
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={!newSectionTitle.trim()}
-                          onClick={() => void handleCreateSection("paper")}
-                        >
-                          <Plus className="size-3.5 mr-1" />
-                          {t("workshop.addPaperBtn")}
-                        </Button>
+                      <div className="space-y-3 rounded-2xl border border-border/60 bg-card p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs text-muted-foreground">
+                            {t("exam.workbench.setPapersToolbarHint")}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {detail.organization_mode === "past_papers" && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                data-testid="set-import-paper-btn"
+                                onClick={() => setPaperImportOpen(true)}
+                                className="gap-1.5"
+                              >
+                                <Upload className="size-3.5" />
+                                {t("exam.importPaperBtn")}
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              data-testid="set-open-workbench-btn"
+                              onClick={() => {
+                                setEditingSetPaper(null);
+                                setComposerOpen(true);
+                              }}
+                              className="gap-1.5"
+                            >
+                              <Plus className="size-3.5" />
+                              {t("exam.workbench.openWorkbenchBtn")}
+                            </Button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-3">
+                          <input
+                            type="text"
+                            value={newSectionTitle}
+                            onChange={(e) => setNewSectionTitle(e.target.value)}
+                            placeholder={t("workshop.paperTitlePlaceholder")}
+                            className="flex-1 min-w-[180px] rounded-xl border border-border bg-background px-3 py-1.5 text-xs text-foreground"
+                          />
+                          <input
+                            type="number"
+                            min={5}
+                            max={600}
+                            value={newPaperDuration}
+                            onChange={(e) => setNewPaperDuration(e.target.value)}
+                            placeholder={t("workshop.paperDurationLabel")}
+                            className="w-28 rounded-xl border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+                          />
+                          <input
+                            type="number"
+                            min={1990}
+                            max={2100}
+                            value={newPaperYear}
+                            onChange={(e) => setNewPaperYear(e.target.value)}
+                            placeholder={t("workshop.paperYearLabel")}
+                            className="w-28 rounded-xl border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+                          />
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={!newSectionTitle.trim()}
+                            onClick={() => void handleCreateSection("paper")}
+                          >
+                            <Plus className="size-3.5 mr-1" />
+                            {t("workshop.addPaperBtn")}
+                          </Button>
+                        </div>
                       </div>
                     )}
 
@@ -1187,7 +1261,7 @@ export default function ProblemSetDetailPage() {
                                 </div>
                               </div>
                               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3">
-                                <div className="flex items-center gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <Button
                                     type="button"
                                     size="sm"
@@ -1206,17 +1280,105 @@ export default function ProblemSetDetailPage() {
                                   >
                                     {t("workshop.practiceSectionBtn")}
                                   </Button>
-                                </div>
-                                {detail.can_edit && (
                                   <Button
                                     type="button"
                                     size="sm"
-                                    variant="ghost"
-                                    onClick={() => void handleDeleteSection(sec.id)}
-                                    className="text-destructive hover:text-destructive"
+                                    variant="outline"
+                                    disabled={sec.problem_count === 0 || busyPaperSecId === sec.id}
+                                    onClick={async () => {
+                                      setBusyPaperSecId(sec.id);
+                                      try {
+                                        const exp = await exportProblemSetPaperMarkdown(
+                                          detail.id,
+                                          sec.id,
+                                          false,
+                                        );
+                                        downloadMarkdownFile(exp.filename, exp.markdown);
+                                      } catch (err) {
+                                        toast.error(
+                                          err instanceof Error
+                                            ? err.message
+                                            : t("exam.exportFailed"),
+                                        );
+                                      } finally {
+                                        setBusyPaperSecId(null);
+                                      }
+                                    }}
                                   >
-                                    <Trash2 className="size-3.5" />
+                                    <Download className="size-3.5 mr-1" />
+                                    {t("exam.exportPaperBtn")}
                                   </Button>
+                                  {!isGuest && (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      disabled={sec.problem_count === 0 || busyPaperSecId === sec.id}
+                                      onClick={async () => {
+                                        setBusyPaperSecId(sec.id);
+                                        try {
+                                          const exp = await exportProblemSetPaperMarkdown(
+                                            detail.id,
+                                            sec.id,
+                                            true,
+                                          );
+                                          downloadMarkdownFile(exp.filename, exp.markdown);
+                                        } catch (err) {
+                                          toast.error(
+                                            err instanceof Error
+                                              ? err.message
+                                              : t("exam.exportFailed"),
+                                          );
+                                        } finally {
+                                          setBusyPaperSecId(null);
+                                        }
+                                      }}
+                                      className="text-xs"
+                                    >
+                                      {t("exam.exportWithAnswersBtn")}
+                                    </Button>
+                                  )}
+                                </div>
+                                {detail.can_edit && (
+                                  <div className="flex items-center gap-1">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={busyPaperSecId === sec.id}
+                                      onClick={async () => {
+                                        setBusyPaperSecId(sec.id);
+                                        try {
+                                          const paperDetail = await getProblemSetPaperDetail(
+                                            detail.id,
+                                            sec.id,
+                                          );
+                                          setEditingSetPaper(paperDetail);
+                                          setComposerOpen(true);
+                                        } catch (err) {
+                                          toast.error(
+                                            err instanceof Error
+                                              ? err.message
+                                              : t("exam.loadFailed"),
+                                          );
+                                        } finally {
+                                          setBusyPaperSecId(null);
+                                        }
+                                      }}
+                                    >
+                                      <Pencil className="size-3.5 mr-1" />
+                                      {t("exam.workbench.editStructureBtn")}
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      onClick={() => void handleDeleteSection(sec.id)}
+                                      className="text-destructive hover:text-destructive"
+                                    >
+                                      <Trash2 className="size-3.5" />
+                                    </Button>
+                                  </div>
                                 )}
                               </div>
                             </div>
@@ -1522,6 +1684,19 @@ export default function ProblemSetDetailPage() {
           }}
           onApplied={async () => {
             await Promise.all([loadDetail(), loadProblems()]);
+          }}
+        />
+      )}
+
+      {detail && detail.can_edit && detail.organization_mode === "past_papers" && (
+        <PaperImportModal
+          open={paperImportOpen}
+          onOpenChange={setPaperImportOpen}
+          mode="problem_set"
+          problemSetId={detail.id}
+          onImported={() => {
+            void loadDetail();
+            void loadProblems();
           }}
         />
       )}
