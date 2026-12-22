@@ -20,6 +20,7 @@ class ProblemSetPaperSectionConfig(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     question_type: str = Field(default="mc", max_length=30)
     points_per_question: float = Field(default=1.0, gt=0, le=200)
+    target_count: int | None = Field(default=None, ge=1, le=200)
     problem_ids: list[uuid.UUID] = Field(default_factory=list)
 
 
@@ -207,3 +208,96 @@ class SectionChapterMappingItem(BaseModel):
 class CourseSectionMappingRequest(BaseModel):
     mappings: list[SectionChapterMappingItem] = Field(..., min_length=1, max_length=500)
     overwrite_existing: bool = True
+
+
+class ProblemSetPaperProblemPreview(BaseModel):
+    """真题集套卷结构中的单题预览（D23 零答案解析，主键统一为 problem_id）。"""
+
+    problem_id: uuid.UUID
+    question_type: str
+    question: str
+    options: dict[str, str] | None = None
+    difficulty_layer: int | None = None
+    source_priority: str = "exercise"
+    source_label: str | None = None
+    knowledge_points: list[str] = Field(default_factory=list)
+    points: float
+    problem_set_id: uuid.UUID | None = None
+    section_id: uuid.UUID | None = None
+    is_archived: bool = False
+
+
+class ProblemSetPaperSectionPreview(BaseModel):
+    """真题集套卷大题预览（保留空大题与 target_count 供工作台编辑）。"""
+
+    id: str
+    title: str
+    question_type: str
+    points_per_question: float
+    target_count: int | None = None
+    problem_ids: list[uuid.UUID] = Field(default_factory=list)
+    problems: list[ProblemSetPaperProblemPreview] = Field(default_factory=list)
+
+
+class ProblemSetPaperDetailResponse(BaseModel):
+    """真题集套卷结构详情响应（D23 零答案解析）。"""
+
+    section_id: uuid.UUID
+    problem_set_id: uuid.UUID
+    title: str
+    description: str | None = None
+    duration_minutes: int | None = None
+    year: int | None = None
+    source_label: str | None = None
+    origin: str | None = None
+    total_questions: int = 0
+    total_points: float = 0.0
+    sections: list[ProblemSetPaperSectionPreview] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProblemSetPaperImportRequest(BaseModel):
+    """向真题集整卷导入（文本/JSON/CSV/Markdown）请求。"""
+
+    title: str = Field(..., min_length=1, max_length=200)
+    raw_text: str = Field(..., min_length=5, max_length=2000000)
+    input_format: Literal["auto", "json", "csv", "text"] = "auto"
+    duration_minutes: int | None = Field(default=120, ge=5, le=600)
+    year: int | None = Field(default=None, ge=1990, le=2100)
+    source_priority: Literal["past_exam", "predicted", "mock", "exercise", "ai_generated"] = "past_exam"
+    source_label: str | None = Field(default=None, max_length=120)
+    section_points_by_type: dict[str, float] | None = None
+    use_llm_parser: bool = True
+    auto_complete_solutions: bool = True
+
+
+class ProblemSetPaperImportFailure(BaseModel):
+    """整卷导入解析失败项。"""
+
+    index: int
+    reason: str
+    snippet: str = ""
+
+
+class ProblemSetPaperImportResponse(BaseModel):
+    """向真题集整卷导入响应。"""
+
+    section: ProblemSetSectionResponse
+    parsed_count: int = 0
+    created_count: int = 0
+    skipped_duplicates: int = 0
+    total_questions: int = 0
+    total_points: float = 0.0
+    warnings: list[str] = Field(default_factory=list)
+    failed_items: list[ProblemSetPaperImportFailure] = Field(default_factory=list)
+
+
+class ProblemSetPaperExportResponse(BaseModel):
+    """真题集套卷 Markdown 导出响应。"""
+
+    section_id: uuid.UUID
+    problem_set_id: uuid.UUID
+    filename: str
+    include_answers: bool
+    markdown: str

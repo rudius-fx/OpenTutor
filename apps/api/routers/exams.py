@@ -41,11 +41,17 @@ from schemas.exam_paper import (
     ExamTemplateCreateRequest,
     ExamTemplateResponse,
     ExamTemplateUpdateRequest,
+    PublishDraftPaperToSetRequest,
+    PublishPaperToSetRequest,
+    PublishPaperToSetResponse,
+    WorkbenchAutofillRequest,
+    WorkbenchAutofillResponse,
 )
 from services.auth.dependency import get_current_user
 from services.auth.guest import is_guest_user
 from services.course_access import get_course_for_read_or_404, get_course_or_404
 from services.practice.exam_papers import (
+    autofill_exam_paper_workbench,
     create_manual_exam_paper,
     delete_exam_paper,
     export_exam_paper_markdown,
@@ -55,6 +61,7 @@ from services.practice.exam_papers import (
     get_exam_paper_for_read_or_404,
     import_exam_paper,
     list_exam_papers,
+    publish_exam_paper_to_problem_set,
     serialize_exam_paper_detail,
     update_exam_paper,
 )
@@ -275,6 +282,52 @@ async def export_paper_markdown(
     return ExamPaperExportResponse(**out)
 
 
+@router.post(
+    "/papers/{paper_id}/publish-to-set",
+    response_model=PublishPaperToSetResponse,
+    summary="Publish a saved course exam paper to a past_papers problem set",
+)
+async def publish_saved_paper_to_set(
+    paper_id: uuid.UUID,
+    body: PublishPaperToSetRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    asset = await get_exam_paper_asset_or_404(db, user_id=user.id, paper_id=paper_id)
+    if asset.course_id is None:
+        raise ValidationError("Exam paper is not bound to a course.")
+    course = await get_course_or_404(db, asset.course_id, user_id=user.id)
+    content = asset.content if isinstance(asset.content, dict) else {}
+    meta = asset.metadata_ if isinstance(asset.metadata_, dict) else {}
+    raw_sections = content.get("sections") if isinstance(content.get("sections"), list) else []
+
+    out = await publish_exam_paper_to_problem_set(
+        db,
+        user=user,
+        course=course,
+        title=(body.paper_title or asset.title),
+        sections=raw_sections,
+        duration_minutes=(
+            body.duration_minutes
+            if body.duration_minutes is not None
+            else content.get("duration_minutes")
+        ),
+        source_label=(
+            body.source_label
+            if body.source_label is not None
+            else meta.get("source_label")
+        ),
+        target_problem_set_id=body.target_problem_set_id,
+        new_set_title=body.new_set_title,
+        new_set_description=body.new_set_description,
+        new_set_visibility=body.new_set_visibility,
+        mount_to_course=body.mount_to_course,
+        year=body.year,
+    )
+    await db.commit()
+    return PublishPaperToSetResponse(**out)
+
+
 # ── 3. 静态前缀：/rounds/* ──
 
 
@@ -436,6 +489,62 @@ async def create_course_manual_paper(
     )
     await db.commit()
     return ExamPaperDetailResponse(**detail)
+
+
+@router.post(
+    "/{course_id}/papers/workbench-autofill",
+    response_model=WorkbenchAutofillResponse,
+    summary="Auto-pick candidate problems from course visible pool for workbench gaps (read-only)",
+)
+async def workbench_autofill_course_paper(
+    course_id: uuid.UUID,
+    body: WorkbenchAutofillRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    course = await get_course_or_404(db, course_id, user_id=user.id)
+    out = await autofill_exam_paper_workbench(
+        db,
+        user_id=user.id,
+        course=course,
+        sections=[s.model_dump() for s in body.sections],
+        template_id=body.template_id,
+        problem_set_id=body.problem_set_id,
+        content_node_ids=body.content_node_ids,
+        unanswered_only=body.unanswered_only,
+    )
+    return WorkbenchAutofillResponse(**out)
+
+
+@router.post(
+    "/{course_id}/papers/publish-to-set",
+    response_model=PublishPaperToSetResponse,
+    summary="Publish an unsaved workbench draft directly to a past_papers problem set",
+)
+async def publish_draft_paper_to_set(
+    course_id: uuid.UUID,
+    body: PublishDraftPaperToSetRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    course = await get_course_or_404(db, course_id, user_id=user.id)
+    out = await publish_exam_paper_to_problem_set(
+        db,
+        user=user,
+        course=course,
+        title=(body.paper_title or body.title),
+        sections=[s.model_dump() for s in body.sections],
+        duration_minutes=body.duration_minutes,
+        source_label=body.source_label,
+        target_problem_set_id=body.target_problem_set_id,
+        new_set_title=body.new_set_title,
+        new_set_description=body.new_set_description,
+        new_set_visibility=body.new_set_visibility,
+        mount_to_course=body.mount_to_course,
+        year=body.year,
+    )
+    await db.commit()
+    return PublishPaperToSetResponse(**out)
 
 
 @router.post(

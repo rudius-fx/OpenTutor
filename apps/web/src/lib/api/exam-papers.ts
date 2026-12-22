@@ -108,6 +108,71 @@ export interface ExamPaperExportResponse {
   markdown: string;
 }
 
+export interface WorkbenchAutofillSectionInput {
+  id: string;
+  title?: string;
+  question_type: string;
+  points_per_question: number;
+  target_count: number;
+  existing_problem_ids: string[];
+  source_priorities?: SourcePriority[] | null;
+  source_labels?: string[] | null;
+  difficulty_layers?: number[] | null;
+  concept_mode?: ConceptMode | null;
+  concept_ids?: string[] | null;
+  concept_quotas?: ConceptQuotaSpec[] | null;
+}
+
+export interface WorkbenchAutofillRequest {
+  template_id?: string | null;
+  problem_set_id?: string | null;
+  content_node_ids?: string[] | null;
+  unanswered_only?: boolean;
+  sections: WorkbenchAutofillSectionInput[];
+}
+
+export interface WorkbenchAutofillSectionResult {
+  section_id: string;
+  added_problems: ExamPaperProblemPreview[];
+  remaining_gap: number;
+}
+
+export interface WorkbenchAutofillResponse {
+  sections: WorkbenchAutofillSectionResult[];
+  filled_count: number;
+  remaining_gap_total: number;
+  warnings: string[];
+}
+
+export interface PublishPaperToSetPayload {
+  target_problem_set_id?: string | null;
+  new_set_title?: string | null;
+  new_set_description?: string | null;
+  new_set_visibility?: "private" | "internal_public" | "guest_public";
+  mount_to_course?: boolean;
+  paper_title?: string | null;
+  year?: number | null;
+  duration_minutes?: number | null;
+  source_label?: string | null;
+}
+
+export interface PublishDraftPaperToSetPayload extends PublishPaperToSetPayload {
+  title: string;
+  sections: ExamPaperSectionInput[];
+}
+
+export interface PublishPaperToSetResponse {
+  problem_set_id: string;
+  problem_set_title: string;
+  section_id: string;
+  paper_title: string;
+  cloned_count: number;
+  reused_count: number;
+  total_questions: number;
+  total_points: number;
+  mounted_to_course: boolean;
+}
+
 export async function listExamTemplates(courseId: string): Promise<ExamTemplate[]> {
   return request(`/exams/${courseId}/templates`);
 }
@@ -314,4 +379,34 @@ export async function exportExamPaperMarkdown(
   return request(
     `/exams/papers/${paperId}/export?include_answers=${includeAnswers ? "true" : "false"}`,
   );
+}
+
+export async function autofillExamPaperWorkbench(
+  courseId: string,
+  payload: WorkbenchAutofillRequest,
+): Promise<WorkbenchAutofillResponse> {
+  return request(`/exams/${courseId}/papers/workbench-autofill`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function publishSavedExamPaperToSet(
+  paperId: string,
+  payload: PublishPaperToSetPayload,
+): Promise<PublishPaperToSetResponse> {
+  return request(`/exams/papers/${paperId}/publish-to-set`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function publishDraftExamPaperToSet(
+  courseId: string,
+  payload: PublishDraftPaperToSetPayload,
+): Promise<PublishPaperToSetResponse> {
+  return request(`/exams/${courseId}/papers/publish-to-set`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import math
 import uuid
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
+from libs.exceptions import ValidationError
 from models.user import User
 from schemas.exam import (
     ExamAbandonResponse,
@@ -25,6 +28,10 @@ from schemas.problem_set import (
     ProblemSetExamStartRequest,
     ProblemSetForkRequest,
     ProblemSetListResponse,
+    ProblemSetPaperDetailResponse,
+    ProblemSetPaperExportResponse,
+    ProblemSetPaperImportRequest,
+    ProblemSetPaperImportResponse,
     ProblemSetPracticeRequest,
     ProblemSetPreferenceRequest,
     ProblemSetPreferenceResponse,
@@ -41,6 +48,10 @@ from services.practice.exam_service import (
     get_exam_report,
     override_exam_round_scores,
     submit_exam_round,
+)
+from services.practice.importer import (
+    MAX_IMPORT_FILE_BYTES,
+    extract_text_from_upload_bytes,
 )
 from services.problem_sets.exam import (
     get_active_set_exam,
@@ -59,7 +70,10 @@ from services.problem_sets.service import (
     delete_problem_set,
     delete_section,
     delete_set_problem,
+    export_problem_set_paper_markdown,
     get_problem_set_detail,
+    get_problem_set_paper_detail,
+    import_problem_set_paper,
     list_problem_sets,
     list_set_problems,
     update_problem_set,
@@ -67,6 +81,7 @@ from services.problem_sets.service import (
     update_set_problem,
     update_user_set_preference,
 )
+from services.upload_utils import read_upload_bounded
 
 router = APIRouter()
 
@@ -240,6 +255,134 @@ async def remove_section(
     return {"status": "deleted", "id": str(section_id)}
 
 
+@router.get(
+    "/{set_id}/sections/{section_id}/paper",
+    response_model=ProblemSetPaperDetailResponse,
+    summary="Get past_papers section structure and problem previews (D23 answer-free)",
+)
+async def get_set_paper_detail(
+    set_id: uuid.UUID,
+    section_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    data = await get_problem_set_paper_detail(
+        db, problem_set_id=set_id, section_id=section_id, user=user
+    )
+    return ProblemSetPaperDetailResponse(**data)
+
+
+@router.get(
+    "/{set_id}/sections/{section_id}/export",
+    response_model=ProblemSetPaperExportResponse,
+    summary="Export a problem set paper section as Markdown",
+)
+async def export_set_paper_markdown(
+    set_id: uuid.UUID,
+    section_id: uuid.UUID,
+    include_answers: bool = Query(default=False),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    out = await export_problem_set_paper_markdown(
+        db,
+        problem_set_id=set_id,
+        section_id=section_id,
+        user=user,
+        include_answers=include_answers,
+    )
+    return ProblemSetPaperExportResponse(**out)
+
+
+@router.post(
+    "/{set_id}/papers/import",
+    response_model=ProblemSetPaperImportResponse,
+    summary="Import a complete exam paper into a past_papers problem set from text/JSON/CSV/Markdown",
+)
+async def post_import_set_paper(
+    set_id: uuid.UUID,
+    body: ProblemSetPaperImportRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    out = await import_problem_set_paper(
+        db,
+        problem_set_id=set_id,
+        user=user,
+        title=body.title,
+        raw_text=body.raw_text,
+        input_format=body.input_format,
+        duration_minutes=body.duration_minutes,
+        year=body.year,
+        source_priority=body.source_priority,
+        source_label=body.source_label,
+        section_points_by_type=body.section_points_by_type,
+        use_llm_parser=body.use_llm_parser,
+        auto_complete_solutions=body.auto_complete_solutions,
+    )
+    await db.commit()
+    return ProblemSetPaperImportResponse(**out)
+
+
+@router.post(
+    "/{set_id}/papers/import-file",
+    response_model=ProblemSetPaperImportResponse,
+    summary="Import a complete exam paper into a past_papers problem set from an uploaded file",
+)
+async def post_import_set_paper_file(
+    set_id: uuid.UUID,
+    file: UploadFile = File(...),
+    title: str = Form(..., min_length=1, max_length=200),
+    duration_minutes: int | None = Form(default=120, ge=5, le=600),
+    year: int | None = Form(default=None, ge=1990, le=2100),
+    source_priority: Literal[
+        "past_exam", "predicted", "mock", "exercise", "ai_generated"
+    ] = Form(default="past_exam"),
+    source_label: str | None = Form(default=None, max_length=120),
+    section_points_json: str | None = Form(default=None),
+    use_llm_parser: bool = Form(default=True),
+    auto_complete_solutions: bool = Form(default=True),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    data = await read_upload_bounded(file, max_bytes=MAX_IMPORT_FILE_BYTES)
+    raw_text, format_hint = await extract_text_from_upload_bytes(file.filename, data)
+    section_points: dict[str, float] | None = None
+    if section_points_json:
+        try:
+            loaded = json.loads(section_points_json)
+            if not isinstance(loaded, dict):
+                raise ValueError("must be a JSON object")
+            parsed_pts: dict[str, float] = {}
+            for k, v in loaded.items():
+                fv = float(v)
+                if not math.isfinite(fv) or fv <= 0 or fv > 200:
+                    raise ValueError(f"points out of range for {k}")
+                parsed_pts[str(k)] = round(fv, 2)
+            section_points = parsed_pts
+        except (ValueError, TypeError) as exc:
+            raise ValidationError("Invalid section_points_json payload.") from exc
+
+    out = await import_problem_set_paper(
+        db,
+        problem_set_id=set_id,
+        user=user,
+        title=title,
+        raw_text=raw_text,
+        input_format=format_hint,
+        duration_minutes=duration_minutes,
+        year=year,
+        source_priority=source_priority,
+        source_label=source_label,
+        section_points_by_type=section_points,
+        use_llm_parser=use_llm_parser,
+        auto_complete_solutions=auto_complete_solutions,
+        filename=file.filename,
+    )
+    await db.commit()
+    return ProblemSetPaperImportResponse(**out)
+
+
 @router.get("/{set_id}/problems")
 async def get_set_problems(
     set_id: uuid.UUID,
@@ -247,6 +390,10 @@ async def get_set_problems(
     question_type: str | None = Query(default=None),
     difficulty_layer: int | None = Query(default=None, ge=1, le=3),
     knowledge_point: str | None = Query(default=None),
+    source_priority: Literal[
+        "all", "past_exam", "predicted", "mock", "exercise", "ai_generated"
+    ] | None = Query(default=None),
+    exam_eligible_only: bool = Query(default=False),
     status: str | None = Query(default=None),
     q: str | None = Query(default=None, max_length=200),
     limit: int = Query(default=50, ge=1, le=200),
@@ -262,6 +409,8 @@ async def get_set_problems(
         question_type=question_type,
         difficulty_layer=difficulty_layer,
         knowledge_point=knowledge_point,
+        source_priority=source_priority,
+        exam_eligible_only=exam_eligible_only,
         status=status,
         q=q,
         limit=limit,

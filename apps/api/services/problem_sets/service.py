@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import math
 import uuid
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from libs.datetime_utils import as_utc
 from libs.exceptions import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
@@ -92,20 +94,23 @@ def _normalize_paper_config(raw: dict[str, Any] | None) -> dict[str, Any] | None
                 pids.append(pid_str)
         pts = round(float(sec.get("points_per_question", 1.0) or 1.0), 2)
         computed_total += len(pids) * pts
+        target_cnt = sec.get("target_count")
+        cleaned_target = int(target_cnt) if isinstance(target_cnt, int) and 1 <= target_cnt <= 200 else None
         cleaned_sections.append(
             {
                 "id": str(sec.get("id") or f"sec-{idx}"),
                 "title": str(sec.get("title") or f"Section {idx}")[:200],
                 "question_type": normalize_question_type(str(sec.get("question_type") or "mc")),
                 "points_per_question": pts,
+                "target_count": cleaned_target,
                 "problem_ids": pids,
             }
         )
-    total_pts = raw.get("total_points")
-    if total_pts is None:
+    if cleaned_sections:
         total_pts = round(computed_total, 2)
     else:
-        total_pts = round(float(total_pts), 2)
+        raw_total = raw.get("total_points")
+        total_pts = round(float(raw_total), 2) if raw_total is not None else 0.0
     return {
         "duration_minutes": raw.get("duration_minutes"),
         "total_points": total_pts,
@@ -117,7 +122,128 @@ def _normalize_paper_config(raw: dict[str, Any] | None) -> dict[str, Any] | None
     }
 
 
-def _count_paper_section_problems(sec: ProblemSetSection, direct_count: int) -> int:
+async def validate_and_normalize_paper_config(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    raw_config: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """严格校验并规范化 section_type='paper' 的 paper_config（归属、去重、数值范围与权威总分）。"""
+    if raw_config is None:
+        return None
+
+    duration = raw_config.get("duration_minutes")
+    if duration is not None:
+        if not isinstance(duration, int) or duration < 5 or duration > 600:
+            raise ValidationError("duration_minutes must be an integer between 5 and 600.")
+
+    year = raw_config.get("year")
+    if year is not None:
+        if not isinstance(year, int) or year < 1990 or year > 2100:
+            raise ValidationError("year must be an integer between 1990 and 2100.")
+
+    sections_in = raw_config.get("sections") if isinstance(raw_config.get("sections"), list) else []
+    cleaned_sections: list[dict[str, Any]] = []
+    global_seen: set[uuid.UUID] = set()
+    all_pids: list[uuid.UUID] = []
+    computed_total = 0.0
+
+    for idx, sec in enumerate(sections_in, start=1):
+        if not isinstance(sec, dict):
+            continue
+        sec_title = str(sec.get("title") or "").strip()[:200]
+        if not sec_title:
+            raise ValidationError(f"Paper section #{idx} title cannot be empty.")
+        raw_pts = sec.get("points_per_question", 1.0)
+        try:
+            pts = float(raw_pts)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("points_per_question must be a valid number.") from exc
+        if not math.isfinite(pts) or pts <= 0 or pts > 200:
+            raise ValidationError("points_per_question must be a finite number in (0, 200].")
+        pts = round(pts, 2)
+
+        raw_target = sec.get("target_count")
+        cleaned_target: int | None = None
+        if raw_target is not None:
+            if not isinstance(raw_target, int) or raw_target < 1 or raw_target > 200:
+                raise ValidationError("target_count must be an integer between 1 and 200.")
+            cleaned_target = raw_target
+
+        sec_pids: list[str] = []
+        for raw_pid in sec.get("problem_ids") or []:
+            try:
+                pid = uuid.UUID(str(raw_pid))
+            except ValueError as exc:
+                raise ValidationError(f"Invalid problem_id '{raw_pid}' in paper_config.") from exc
+            if pid in global_seen:
+                raise ValidationError(f"Duplicate problem_id '{pid}' across sections in the same paper.")
+            global_seen.add(pid)
+            all_pids.append(pid)
+            sec_pids.append(str(pid))
+
+        computed_total += len(sec_pids) * pts
+        cleaned_sections.append(
+            {
+                "id": str(sec.get("id") or f"sec-{idx}"),
+                "title": sec_title,
+                "question_type": normalize_question_type(str(sec.get("question_type") or "mc")),
+                "points_per_question": pts,
+                "target_count": cleaned_target,
+                "problem_ids": sec_pids,
+            }
+        )
+
+    if all_pids:
+        found_ids = set(
+            (
+                await db.execute(
+                    select(PracticeProblem.id).where(
+                        PracticeProblem.problem_set_id == problem_set_id,
+                        PracticeProblem.id.in_(all_pids),
+                        PracticeProblem.is_archived.is_(False),
+                        PracticeProblem.is_diagnostic.is_(False),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        missing = [str(pid) for pid in all_pids if pid not in found_ids]
+        if missing:
+            raise ValidationError(
+                f"Some problems do not belong to this problem set or are archived/diagnostic: {missing[:3]}"
+            )
+
+    if cleaned_sections:
+        total_pts = round(computed_total, 2)
+    else:
+        raw_total = raw_config.get("total_points")
+        if raw_total is not None:
+            try:
+                t_val = float(raw_total)
+            except (TypeError, ValueError) as exc:
+                raise ValidationError("total_points must be a valid number.") from exc
+            if not math.isfinite(t_val) or t_val < 0 or t_val > 10000:
+                raise ValidationError("total_points must be in [0, 10000].")
+            total_pts = round(t_val, 2)
+        else:
+            total_pts = 0.0
+
+    src_label = raw_config.get("source_label")
+    cleaned_label = str(src_label).strip()[:120] if isinstance(src_label, str) and src_label.strip() else None
+    return {
+        "duration_minutes": duration,
+        "total_points": total_pts,
+        "year": year,
+        "source_label": cleaned_label,
+        "origin": str(raw_config.get("origin") or "manual")[:30],
+        "legacy_asset_id": raw_config.get("legacy_asset_id"),
+        "sections": cleaned_sections,
+    }
+
+
+def count_paper_section_problems(sec: ProblemSetSection, direct_count: int) -> int:
     if sec.section_type == "paper" and isinstance(sec.paper_config, dict):
         secs = sec.paper_config.get("sections")
         if isinstance(secs, list) and secs:
@@ -129,6 +255,10 @@ def _count_paper_section_problems(sec: ProblemSetSection, direct_count: int) -> 
             if unique_pids:
                 return len(unique_pids)
     return direct_count
+
+
+_count_paper_section_problems = count_paper_section_problems
+_validate_and_normalize_paper_config = validate_and_normalize_paper_config
 
 
 async def _batch_load_set_metrics(
@@ -620,6 +750,13 @@ async def create_section(
         ).scalar_one_or_none()
         order_index = (int(max_ord) + 1) if max_ord is not None else 0
 
+    validated_paper_cfg = (
+        await _validate_and_normalize_paper_config(
+            db, problem_set_id=ps.id, raw_config=paper_config
+        )
+        if section_type == "paper"
+        else None
+    )
     sec = ProblemSetSection(
         problem_set_id=ps.id,
         parent_id=parent_id if section_type == "chapter" else None,
@@ -627,7 +764,7 @@ async def create_section(
         title=title.strip()[:200],
         description=description.strip() if isinstance(description, str) and description.strip() else None,
         order_index=order_index,
-        paper_config=_normalize_paper_config(paper_config) if section_type == "paper" else None,
+        paper_config=validated_paper_cfg,
     )
     db.add(sec)
     ps.updated_at = datetime.now(timezone.utc)
@@ -700,7 +837,10 @@ async def update_section(
             raise NotFoundError("ProblemSetSection", parent_id)
         sec.parent_id = parent_id
     if "paper_config" in provided and sec.section_type == "paper":
-        sec.paper_config = _normalize_paper_config(paper_config)
+        sec.paper_config = await _validate_and_normalize_paper_config(
+            db, problem_set_id=ps.id, raw_config=paper_config
+        )
+        flag_modified(sec, "paper_config")
 
     now_utc = datetime.now(timezone.utc)
     sec.updated_at = now_utc
@@ -948,11 +1088,15 @@ async def list_set_problems(
     question_type: str | None = None,
     difficulty_layer: int | None = None,
     knowledge_point: str | None = None,
+    source_priority: str | None = None,
+    exam_eligible_only: bool = False,
     status: str | None = None,
     q: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> dict[str, Any]:
+    from services.practice.exam_papers import is_exam_paper_eligible_problem
+
     ps = await get_problem_set_for_read_or_404(db, problem_set_id, user)
     stmt = select(PracticeProblem).where(
         PracticeProblem.problem_set_id == ps.id,
@@ -999,6 +1143,21 @@ async def list_set_problems(
             p
             for p in all_rows
             if any(kp.lower() == target_kp for kp in extract_problem_concept_names(p.knowledge_points))
+        ]
+
+    if source_priority and source_priority != "all":
+        all_rows = [
+            p
+            for p in all_rows
+            if problem_source_priority(p.source, p.problem_metadata) == source_priority
+        ]
+
+    if exam_eligible_only:
+        all_rows = [
+            p
+            for p in all_rows
+            if is_exam_paper_eligible_problem(p)
+            and problem_bank_status(p.source, p.problem_metadata) == "in_bank"
         ]
 
     pids = [p.id for p in all_rows]
@@ -1277,4 +1436,427 @@ async def update_user_set_preference(
     return {
         "problem_set_id": ps.id,
         "include_in_today_queue": bool(pref.include_in_today_queue),
+    }
+
+
+async def _get_paper_section_or_404(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    section_id: uuid.UUID,
+) -> ProblemSetSection:
+    sec = (
+        await db.execute(
+            select(ProblemSetSection).where(
+                ProblemSetSection.id == section_id,
+                ProblemSetSection.problem_set_id == problem_set_id,
+                ProblemSetSection.section_type == "paper",
+            )
+        )
+    ).scalar_one_or_none()
+    if sec is None:
+        raise NotFoundError("ProblemSetSection", section_id)
+    return sec
+
+
+async def get_problem_set_paper_detail(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    section_id: uuid.UUID,
+    user: User | None,
+) -> dict[str, Any]:
+    """获取真题集套卷大题结构与安全题面预览（保留空大题与 target_count，D23 零答案解析）。"""
+    ps = await get_problem_set_for_read_or_404(db, problem_set_id, user)
+    sec = await _get_paper_section_or_404(db, problem_set_id=ps.id, section_id=section_id)
+    cfg = sec.paper_config if isinstance(sec.paper_config, dict) else {}
+    raw_sections = cfg.get("sections") if isinstance(cfg.get("sections"), list) else []
+
+    sections_out: list[dict[str, Any]] = []
+    total_q = 0
+    total_pts = 0.0
+
+    if raw_sections:
+        all_pids: list[uuid.UUID] = []
+        for s in raw_sections:
+            if not isinstance(s, dict):
+                continue
+            for raw_pid in s.get("problem_ids") or []:
+                try:
+                    all_pids.append(uuid.UUID(str(raw_pid)))
+                except ValueError:
+                    continue
+        prob_map: dict[uuid.UUID, PracticeProblem] = {}
+        if all_pids:
+            prob_rows = (
+                await db.execute(
+                    select(PracticeProblem).where(
+                        PracticeProblem.problem_set_id == ps.id,
+                        PracticeProblem.id.in_(list(dict.fromkeys(all_pids))),
+                        PracticeProblem.is_archived.is_(False),
+                    )
+                )
+            ).scalars().all()
+            prob_map = {p.id: p for p in prob_rows}
+
+        for idx, s in enumerate(raw_sections, start=1):
+            if not isinstance(s, dict):
+                continue
+            pts = round(float(s.get("points_per_question", 1.0) or 1.0), 2)
+            kept_pids: list[uuid.UUID] = []
+            previews: list[dict[str, Any]] = []
+            for raw_pid in s.get("problem_ids") or []:
+                try:
+                    pid = uuid.UUID(str(raw_pid))
+                except ValueError:
+                    continue
+                p = prob_map.get(pid)
+                if p is None:
+                    continue
+                kept_pids.append(pid)
+                previews.append(
+                    {
+                        "problem_id": p.id,
+                        "question_type": normalize_question_type(p.question_type),
+                        "question": p.question,
+                        "options": normalize_question_options(p.options),
+                        "difficulty_layer": p.difficulty_layer,
+                        "source_priority": problem_source_priority(p.source, p.problem_metadata),
+                        "source_label": problem_source_label(p.problem_metadata),
+                        "knowledge_points": extract_problem_concept_names(p.knowledge_points),
+                        "points": pts,
+                        "problem_set_id": p.problem_set_id,
+                        "section_id": p.section_id,
+                        "is_archived": bool(p.is_archived),
+                    }
+                )
+            total_q += len(kept_pids)
+            total_pts += len(kept_pids) * pts
+            raw_target = s.get("target_count")
+            sections_out.append(
+                {
+                    "id": str(s.get("id") or f"sec-{idx}"),
+                    "title": str(s.get("title") or f"Section {idx}"),
+                    "question_type": normalize_question_type(str(s.get("question_type") or "mc")),
+                    "points_per_question": pts,
+                    "target_count": int(raw_target) if isinstance(raw_target, int) else None,
+                    "problem_ids": kept_pids,
+                    "problems": previews,
+                }
+            )
+    else:
+        # 回退：未配置 paper_config.sections 时按直属 section_id 题目按题型分组预览
+        direct_rows = (
+            await db.execute(
+                select(PracticeProblem)
+                .where(
+                    PracticeProblem.problem_set_id == ps.id,
+                    PracticeProblem.section_id == sec.id,
+                    PracticeProblem.is_archived.is_(False),
+                    PracticeProblem.is_diagnostic.is_(False),
+                )
+                .order_by(PracticeProblem.order_index.asc(), PracticeProblem.created_at.asc())
+            )
+        ).scalars().all()
+        grouped: dict[str, list[PracticeProblem]] = defaultdict(list)
+        for p in direct_rows:
+            grouped[normalize_question_type(p.question_type)].append(p)
+        for idx, (qtype, probs) in enumerate(grouped.items(), start=1):
+            spec = get_question_type_spec(qtype)
+            pts = round(float(spec.default_points), 2)
+            previews = [
+                {
+                    "problem_id": p.id,
+                    "question_type": normalize_question_type(p.question_type),
+                    "question": p.question,
+                    "options": normalize_question_options(p.options),
+                    "difficulty_layer": p.difficulty_layer,
+                    "source_priority": problem_source_priority(p.source, p.problem_metadata),
+                    "source_label": problem_source_label(p.problem_metadata),
+                    "knowledge_points": extract_problem_concept_names(p.knowledge_points),
+                    "points": pts,
+                    "problem_set_id": p.problem_set_id,
+                    "section_id": p.section_id,
+                    "is_archived": bool(p.is_archived),
+                }
+                for p in probs
+            ]
+            total_q += len(probs)
+            total_pts += len(probs) * pts
+            sections_out.append(
+                {
+                    "id": f"sec-{idx}",
+                    "title": spec.default_section_title if spec.canonical != "unknown" else qtype,
+                    "question_type": qtype,
+                    "points_per_question": pts,
+                    "target_count": len(probs),
+                    "problem_ids": [p.id for p in probs],
+                    "problems": previews,
+                }
+            )
+
+    return {
+        "section_id": sec.id,
+        "problem_set_id": ps.id,
+        "title": sec.title,
+        "description": sec.description,
+        "duration_minutes": cfg.get("duration_minutes"),
+        "year": cfg.get("year"),
+        "source_label": cfg.get("source_label"),
+        "origin": cfg.get("origin"),
+        "total_questions": total_q,
+        "total_points": round(total_pts, 2),
+        "sections": sections_out,
+        "created_at": as_utc(sec.created_at),
+        "updated_at": as_utc(sec.updated_at),
+    }
+
+
+async def export_problem_set_paper_markdown(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    section_id: uuid.UUID,
+    user: User | None,
+    include_answers: bool = False,
+) -> dict[str, Any]:
+    """将真题集套卷导出为 Markdown（严格 D23 防泄题与访客保护）。"""
+    from models.quiz_round import QuizRound
+    from services.practice.exam_papers import render_exam_paper_markdown
+    from services.practice.exam_service import EXAM_GRACE_SECONDS
+
+    ps = await get_problem_set_for_read_or_404(db, problem_set_id, user)
+    sec = await _get_paper_section_or_404(db, problem_set_id=ps.id, section_id=section_id)
+
+    guest = is_guest_user(user) or user is None
+    if include_answers and guest:
+        raise PermissionDeniedError("Guest users can only export question-only paper Markdown.")
+
+    if include_answers and user is not None:
+        # 命中部分唯一索引 uq_quiz_round_active_user_set_kind，Python 侧 as_utc + 宽限期判定
+        in_progress_rounds = (
+            await db.execute(
+                select(QuizRound).where(
+                    QuizRound.user_id == user.id,
+                    QuizRound.course_id.is_(None),
+                    QuizRound.problem_set_id == ps.id,
+                    QuizRound.section_id == sec.id,
+                    QuizRound.kind == "exam",
+                    QuizRound.status == "in_progress",
+                )
+            )
+        ).scalars().all()
+        now_utc = datetime.now(timezone.utc)
+        for r in in_progress_rounds:
+            if r.expires_at is None or (
+                as_utc(r.expires_at) + timedelta(seconds=EXAM_GRACE_SECONDS) > now_utc
+            ):
+                raise ConflictError(
+                    "Cannot export answer key while an exam based on this paper is in progress."
+                )
+
+    detail = await get_problem_set_paper_detail(
+        db, problem_set_id=ps.id, section_id=sec.id, user=user
+    )
+    all_pids: list[uuid.UUID] = []
+    render_sections: list[dict[str, Any]] = []
+    for s in detail["sections"]:
+        pids = list(s["problem_ids"])
+        all_pids.extend(pids)
+        render_sections.append(
+            {
+                "id": s["id"],
+                "title": s["title"],
+                "question_type": s["question_type"],
+                "points_per_question": s["points_per_question"],
+                "problem_ids": [str(pid) for pid in pids],
+            }
+        )
+
+    prob_map: dict[uuid.UUID, PracticeProblem] = {}
+    if all_pids:
+        prob_rows = (
+            await db.execute(
+                select(PracticeProblem).where(
+                    PracticeProblem.problem_set_id == ps.id,
+                    PracticeProblem.id.in_(list(dict.fromkeys(all_pids))),
+                    PracticeProblem.is_archived.is_(False),
+                )
+            )
+        ).scalars().all()
+        prob_map = {p.id: p for p in prob_rows}
+
+    filename, markdown = render_exam_paper_markdown(
+        title=sec.title,
+        sections=render_sections,
+        prob_map=prob_map,
+        duration_minutes=detail.get("duration_minutes"),
+        include_answers=include_answers,
+    )
+    return {
+        "section_id": sec.id,
+        "problem_set_id": ps.id,
+        "filename": filename,
+        "include_answers": include_answers,
+        "markdown": markdown,
+    }
+
+
+async def import_problem_set_paper(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    user: User,
+    title: str,
+    raw_text: str,
+    input_format: str = "auto",
+    duration_minutes: int | None = 120,
+    year: int | None = None,
+    source_priority: str = "past_exam",
+    source_label: str | None = None,
+    section_points_by_type: dict[str, float] | None = None,
+    use_llm_parser: bool = True,
+    auto_complete_solutions: bool = True,
+    filename: str | None = None,
+) -> dict[str, Any]:
+    """向真题集（past_papers）整卷导入（先无写锁 LLM 解析与题库入库，校验非空后再建套卷，service 层仅 flush）。"""
+    from services.practice.exam_papers import (
+        compute_paper_totals,
+        group_imported_problems_into_sections,
+    )
+    from services.practice.importer import import_practice_problems
+    from services.practice.source_policy import normalize_source_label
+
+    ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
+    if ps.organization_mode != "past_papers":
+        raise ValidationError(
+            "Full-paper import is only supported for problem sets with organization_mode='past_papers'."
+        )
+    cleaned_title = (title or "").strip()[:200]
+    if not cleaned_title:
+        raise ValidationError("Paper title cannot be empty.")
+    if duration_minutes is not None and (duration_minutes < 5 or duration_minutes > 600):
+        raise ValidationError("duration_minutes must be between 5 and 600.")
+    if year is not None and (year < 1990 or year > 2100):
+        raise ValidationError("year must be between 1990 and 2100.")
+    effective_label = normalize_source_label(source_label) or normalize_source_label(cleaned_title)
+
+    # 阶段 1：严格无写锁先完成切题、去重与补解（不提前 flush ProblemSetSection）
+    res = await import_practice_problems(
+        db,
+        course_id=None,
+        problem_set_id=ps.id,
+        section_id=None,
+        ignore_item_section_id=True,
+        write_course_id=False,
+        raw_text=raw_text,
+        input_format=input_format,
+        skip_duplicates=True,
+        dry_run=False,
+        check_coverage=False,
+        use_llm_parser=use_llm_parser,
+        auto_complete_solutions=auto_complete_solutions,
+        source_priority=source_priority,
+        source_label=effective_label,
+        filename=filename,
+    )
+
+    if not res.ordered_problem_ids:
+        await db.rollback()
+        raise ValidationError("No valid questions were parsed from the uploaded exam paper.")
+
+    prob_rows = (
+        await db.execute(
+            select(PracticeProblem).where(
+                PracticeProblem.problem_set_id == ps.id,
+                PracticeProblem.id.in_(res.ordered_problem_ids),
+                PracticeProblem.is_archived.is_(False),
+            )
+        )
+    ).scalars().all()
+    prob_by_id = {p.id: p for p in prob_rows}
+
+    sections = group_imported_problems_into_sections(
+        res.ordered_problem_ids,
+        prob_by_id,
+        section_points_by_type=section_points_by_type,
+    )
+    if not sections:
+        await db.rollback()
+        raise ValidationError("No exam-eligible questions were found in the imported paper.")
+
+    # 阶段 2：校验非空后再创建套卷 Section，并仅对本批新建题回填 section_id
+    max_ord = (
+        await db.execute(
+            select(func.max(ProblemSetSection.order_index)).where(
+                ProblemSetSection.problem_set_id == ps.id
+            )
+        )
+    ).scalar_one_or_none()
+    next_ord = (int(max_ord) + 1) if max_ord is not None else 0
+
+    raw_cfg = {
+        "duration_minutes": duration_minutes,
+        "year": year,
+        "source_label": effective_label,
+        "origin": "imported",
+        "sections": [
+            {
+                "id": s["id"],
+                "title": s["title"],
+                "question_type": s["question_type"],
+                "points_per_question": s["points_per_question"],
+                "target_count": s["target_count"],
+                "problem_ids": s["problem_ids"],
+            }
+            for s in sections
+        ],
+    }
+    norm_cfg = await _validate_and_normalize_paper_config(
+        db, problem_set_id=ps.id, raw_config=raw_cfg
+    )
+    paper_sec = ProblemSetSection(
+        problem_set_id=ps.id,
+        parent_id=None,
+        section_type="paper",
+        title=cleaned_title,
+        order_index=next_ord,
+        paper_config=norm_cfg,
+    )
+    db.add(paper_sec)
+    await db.flush()
+
+    for created_prob in res.created_problems:
+        created_prob.section_id = paper_sec.id
+
+    ps.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+
+    total_q, total_pts, _ = compute_paper_totals(sections)
+    section_payload = {
+        "id": paper_sec.id,
+        "problem_set_id": paper_sec.problem_set_id,
+        "parent_id": paper_sec.parent_id,
+        "section_type": paper_sec.section_type,
+        "title": paper_sec.title,
+        "description": paper_sec.description,
+        "order_index": paper_sec.order_index,
+        "problem_count": _count_paper_section_problems(paper_sec, len(res.created_problems)),
+        "paper_config": paper_sec.paper_config,
+        "created_at": as_utc(paper_sec.created_at),
+        "updated_at": as_utc(paper_sec.updated_at),
+    }
+    failed_items = [
+        {"index": f.index, "reason": f.reason, "snippet": f.snippet}
+        for f in (res.failed_items or [])
+    ]
+    return {
+        "section": section_payload,
+        "parsed_count": res.parsed_count,
+        "created_count": res.created_count,
+        "skipped_duplicates": res.skipped_duplicates,
+        "total_questions": total_q,
+        "total_points": total_pts,
+        "warnings": list(res.warnings or []),
+        "failed_items": failed_items,
     }
