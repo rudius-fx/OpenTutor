@@ -311,7 +311,7 @@ async def orchestrate_stream(
         from services.llm.providers.mock_client import MockLLMClient
         from services.llm.router import get_llm_client
         primary_client = get_llm_client()
-        if isinstance(primary_client, MockLLMClient):
+        if isinstance(primary_client, MockLLMClient) or getattr(primary_client, "provider_name", None) == "mock":
             ctx.metadata["is_mock"] = True
     except (ImportError, RuntimeError, ConnectionError, ValueError):
         pass
