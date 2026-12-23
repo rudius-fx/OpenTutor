@@ -26,8 +26,15 @@ from services.problem_sets.access import get_problem_set_for_read_or_404
 from services.problem_sets.service import (
     _load_user_problem_stats,
     extract_paper_problem_ids,
+    match_set_attempt_status,
     resolve_section_subtree_ids,
     serialize_set_problem_item,
+)
+from services.practice.exam_shield import compute_exam_shield_context
+from services.practice.source_policy import (
+    normalize_source_label,
+    problem_source_label,
+    problem_source_priority,
 )
 
 
@@ -43,14 +50,40 @@ async def build_set_practice_set(
     status: str = "all",
     limit: int = 20,
     shuffle: bool = True,
+    problem_ids: list[uuid.UUID] | None = None,
+    source_priorities: list[str] | None = None,
+    source_labels: list[str] | None = None,
+    q: str | None = None,
+    order: str | None = None,
+    include_exam_protected: bool = False,
+    unlocked_paper_ids: Any = (),
+    locked_paper_ids: Any = (),
+    preview_only: bool = False,
 ) -> dict[str, Any]:
-    """构建独立题目集刷题题单（响应结构严格对齐 BankPracticeSetResponse）。"""
+    """构建独立题目集刷题题单（响应结构严格对齐 BankPracticeSetResponse）。
+
+    ``problem_ids`` 显式传入时（刷已选 / 错题精准重刷）不再应用模考保护屏蔽，且按传入顺序。
+    """
     ps = await get_problem_set_for_read_or_404(db, problem_set_id, user)
     stmt = select(PracticeProblem).where(
         PracticeProblem.problem_set_id == ps.id,
         PracticeProblem.is_archived.is_(False),
         PracticeProblem.is_diagnostic.is_(False),
     )
+    explicit_ids: list[uuid.UUID] | None = None
+    if problem_ids is not None:
+        explicit_ids = list(dict.fromkeys(problem_ids))
+        if not explicit_ids:
+            return {
+                "course_id": None,
+                "problem_set_id": str(ps.id),
+                "total_matched": 0,
+                "selected_count": 0,
+                "excluded_ungradable_count": 0,
+                "excluded_exam_protected_count": 0,
+                "items": [],
+            }
+        stmt = stmt.where(PracticeProblem.id.in_(explicit_ids))
 
     ordered_paper_pids: list[uuid.UUID] = []
     if section_id is not None:
@@ -89,6 +122,21 @@ async def build_set_practice_set(
     if ordered_paper_pids:
         rank = {pid: idx for idx, pid in enumerate(ordered_paper_pids)}
         rows.sort(key=lambda p: (rank.get(p.id, 10**9), p.order_index))
+    if explicit_ids is not None:
+        rank_e = {pid: idx for idx, pid in enumerate(explicit_ids)}
+        rows.sort(key=lambda p: rank_e.get(p.id, 10**9))
+
+    if q and q.strip():
+        kw = q.strip().lower()
+        rows = [p for p in rows if kw in (p.question or "").lower()]
+
+    prio_set = {s.strip() for s in (source_priorities or []) if s and s.strip() and s.strip() != "all"}
+    if prio_set:
+        rows = [p for p in rows if problem_source_priority(p.source, p.problem_metadata) in prio_set]
+
+    label_set = {normalize_source_label(x).lower() for x in (source_labels or []) if normalize_source_label(x)}
+    if label_set:
+        rows = [p for p in rows if (problem_source_label(p.problem_metadata) or "").lower() in label_set]
 
     if knowledge_point and knowledge_point.strip():
         target_kp = knowledge_point.strip().lower()
@@ -105,18 +153,33 @@ async def build_set_practice_set(
 
     guest = is_guest_user(user) or user is None
     if not guest and status and status != "all":
-        filtered: list[PracticeProblem] = []
-        for p in rows:
-            total, correct, graded = stats_by_pid.get(p.id, (0, 0, 0))
-            if status == "unanswered" and total == 0:
-                filtered.append(p)
-            elif status == "answered" and total > 0:
-                filtered.append(p)
-            elif status == "wrong" and (p.id in unmastered_wrong_pids or (graded > 0 and correct < graded)):
-                filtered.append(p)
-            elif status == "mastered" and graded > 0 and correct == graded and p.id not in unmastered_wrong_pids:
-                filtered.append(p)
-        rows = filtered
+        rows = [
+            p
+            for p in rows
+            if match_set_attempt_status(
+                status,
+                total=stats_by_pid.get(p.id, (0, 0, 0))[0],
+                correct=stats_by_pid.get(p.id, (0, 0, 0))[1],
+                graded=stats_by_pid.get(p.id, (0, 0, 0))[2],
+                unmastered_wrong=p.id in unmastered_wrong_pids,
+            )
+        ]
+
+    excluded_protected = 0
+    if explicit_ids is None and not include_exam_protected:
+        shield_ctx = await compute_exam_shield_context(
+            db,
+            user_id=user.id if user is not None else None,
+            is_guest=guest,
+            problem_ids=[p.id for p in rows],
+            problem_set_ids=[ps.id],
+            unlocked_paper_ids=unlocked_paper_ids or (),
+            locked_paper_ids=locked_paper_ids or (),
+            preloaded_attempted_pids=None if guest else {pid for pid, st in stats_by_pid.items() if st[0] > 0},
+        )
+        kept = [p for p in rows if not shield_ctx.is_shielded(p.id)]
+        excluded_protected = len(rows) - len(kept)
+        rows = kept
 
     eligible: list[PracticeProblem] = []
     excluded_ungradable = 0
@@ -127,9 +190,32 @@ async def build_set_practice_set(
             excluded_ungradable += 1
 
     total_matched = len(eligible)
-    if shuffle and eligible:
+    clamped = max(1, min(limit, 1000))
+    if preview_only:
+        return {
+            "course_id": None,
+            "problem_set_id": str(ps.id),
+            "total_matched": total_matched,
+            "selected_count": min(total_matched, clamped),
+            "excluded_ungradable_count": excluded_ungradable,
+            "excluded_exam_protected_count": excluded_protected,
+            "items": [],
+        }
+    effective_order = order or ("random" if shuffle else "order_index")
+    if explicit_ids is None and effective_order == "random" and eligible:
         random.shuffle(eligible)
-    selected = eligible[: max(1, min(limit, 200))]
+    elif effective_order == "lowest_accuracy":
+
+        def _acc(p: PracticeProblem) -> tuple[bool, float]:
+            _t, c, g = stats_by_pid.get(p.id, (0, 0, 0))
+            return (g == 0, (c / g) if g else 2.0)
+
+        eligible.sort(key=_acc)
+    elif effective_order == "difficulty_asc":
+        eligible.sort(key=lambda p: p.difficulty_layer or 2)
+    elif effective_order == "difficulty_desc":
+        eligible.sort(key=lambda p: -(p.difficulty_layer or 2))
+    selected = eligible[:clamped]
 
     sec_rows = (
         await db.execute(
@@ -155,6 +241,7 @@ async def build_set_practice_set(
         "total_matched": total_matched,
         "selected_count": len(items),
         "excluded_ungradable_count": excluded_ungradable,
+        "excluded_exam_protected_count": excluded_protected,
         "items": items,
     }
 

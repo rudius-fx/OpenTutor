@@ -8,7 +8,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -40,13 +40,23 @@ from services.practice.question_types import (
 )
 from services.practice.source_policy import (
     SOURCE_IMPORTED,
+    SOURCE_PRIORITY_ORDER,
+    VALID_SOURCE_PRIORITIES,
     extract_note_coverage,
-    is_daily_eligible_priority,
+    normalize_source_label,
     problem_bank_status,
     problem_source_category,
     problem_source_label,
     problem_source_priority,
     problem_source_weight,
+)
+from services.practice.exam_shield import (
+    SHIELD_TARGET_SECTION,
+    clean_paper_kind_and_shield,
+    compute_exam_shield_context,
+    compute_paper_shield_states,
+    delete_paper_preferences,
+    extract_config_problem_ids,
 )
 from services.problem_sets.access import (
     VALID_ORGANIZATION_MODES,
@@ -118,6 +128,7 @@ def _normalize_paper_config(raw: dict[str, Any] | None) -> dict[str, Any] | None
         "source_label": raw.get("source_label"),
         "origin": raw.get("origin") or "manual",
         "legacy_asset_id": raw.get("legacy_asset_id"),
+        **clean_paper_kind_and_shield(raw),
         "sections": cleaned_sections,
     }
 
@@ -239,6 +250,7 @@ async def validate_and_normalize_paper_config(
         "source_label": cleaned_label,
         "origin": str(raw_config.get("origin") or "manual")[:30],
         "legacy_asset_id": raw_config.get("legacy_asset_id"),
+        **clean_paper_kind_and_shield(raw_config),
         "sections": cleaned_sections,
     }
 
@@ -259,6 +271,128 @@ def count_paper_section_problems(sec: ProblemSetSection, direct_count: int) -> i
 
 _count_paper_section_problems = count_paper_section_problems
 _validate_and_normalize_paper_config = validate_and_normalize_paper_config
+
+
+# ── v0.47.0：套卷死引用级联清理与 Fork 上游壓碑 ──
+
+
+async def prune_problem_ids_from_set_papers(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    removed_problem_ids: Any,
+) -> int:
+    """R4：从集内全部套卷 paper_config 剔除已删/已移出题目并重算总分，返回被更新的套卷数。"""
+    removed = {str(pid) for pid in (removed_problem_ids or []) if pid is not None}
+    if not removed:
+        return 0
+    papers = (
+        await db.execute(
+            select(ProblemSetSection).where(
+                ProblemSetSection.problem_set_id == problem_set_id,
+                ProblemSetSection.section_type == "paper",
+            )
+        )
+    ).scalars().all()
+    touched = 0
+    for sec in papers:
+        cfg = sec.paper_config if isinstance(sec.paper_config, dict) else None
+        if not cfg or not isinstance(cfg.get("sections"), list):
+            continue
+        changed = False
+        new_secs: list[dict[str, Any]] = []
+        total = 0.0
+        for s in cfg["sections"]:
+            if not isinstance(s, dict):
+                continue
+            pids = [str(p) for p in (s.get("problem_ids") or [])]
+            kept = [p for p in pids if p not in removed]
+            if len(kept) != len(pids):
+                changed = True
+            pts = float(s.get("points_per_question", 1.0) or 1.0)
+            total += len(kept) * pts
+            new_secs.append({**s, "problem_ids": kept})
+        if changed:
+            new_cfg = dict(cfg)
+            new_cfg["sections"] = new_secs
+            new_cfg["total_points"] = round(total, 2)
+            sec.paper_config = new_cfg
+            flag_modified(sec, "paper_config")
+            touched += 1
+    if touched:
+        await db.flush()
+    return touched
+
+
+def record_upstream_tombstones(
+    ps: ProblemSet,
+    *,
+    deleted_local_section_ids: Any = (),
+    ignored_upstream_problem_ids: Any = (),
+) -> bool:
+    """R9：在 Fork 副本的 upstream_sync 中记录删除壓碑，防止后续拉取上游时复活。非 Fork 集直接跳过。"""
+    meta = ps.metadata_ if isinstance(ps.metadata_, dict) else None
+    if not meta or not isinstance(meta.get("upstream_sync"), dict):
+        return False
+    sync = dict(meta["upstream_sync"])
+    changed = False
+    local_to_upstream = {
+        str(v): str(k) for k, v in (sync.get("section_map") or {}).items() if k and v
+    }
+    deleted = list(sync.get("deleted_section_ids") or [])
+    for local_id in deleted_local_section_ids or ():
+        up = local_to_upstream.get(str(local_id))
+        if up and up not in deleted:
+            deleted.append(up)
+            changed = True
+    ignored = list(sync.get("ignored_problem_ids") or [])
+    for up_pid in ignored_upstream_problem_ids or ():
+        if up_pid and str(up_pid) not in ignored:
+            ignored.append(str(up_pid))
+            changed = True
+    if changed:
+        sync["deleted_section_ids"] = deleted
+        sync["ignored_problem_ids"] = ignored
+        new_meta = dict(meta)
+        new_meta["upstream_sync"] = sync
+        ps.metadata_ = new_meta
+        flag_modified(ps, "metadata_")
+    return changed
+
+
+def upstream_problem_ids_of(problems: Any) -> list[str]:
+    out: list[str] = []
+    for p in problems or []:
+        meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
+        raw = meta.get("cloned_from_problem_id")
+        if raw:
+            out.append(str(raw))
+    return out
+
+
+async def cascade_after_problems_removed(
+    db: AsyncSession,
+    problems: Any,
+) -> None:
+    """删除/归档题目后按题集分组：清理套卷死引用 + 写入 Fork 壓碑。"""
+    by_set: dict[uuid.UUID, list[PracticeProblem]] = defaultdict(list)
+    for p in problems or []:
+        if p.problem_set_id is not None:
+            by_set[p.problem_set_id].append(p)
+    if not by_set:
+        return
+    sets = (
+        await db.execute(select(ProblemSet).where(ProblemSet.id.in_(list(by_set.keys()))))
+    ).scalars().all()
+    ps_by_id = {s.id: s for s in sets}
+    for set_id, probs in by_set.items():
+        await prune_problem_ids_from_set_papers(
+            db, problem_set_id=set_id, removed_problem_ids=[p.id for p in probs]
+        )
+        ps = ps_by_id.get(set_id)
+        if ps is not None:
+            record_upstream_tombstones(ps, ignored_upstream_problem_ids=upstream_problem_ids_of(probs))
+    await db.flush()
 
 
 async def _batch_load_set_metrics(
@@ -444,6 +578,7 @@ async def list_problem_sets(
     q: str | None = None,
     limit: int = 50,
     offset: int = 0,
+    include_empty_course_defaults: bool = False,
 ) -> dict[str, Any]:
     guest = is_guest_user(user) or user is None
     stmt = select(ProblemSet).where(ProblemSet.is_archived.is_(False))
@@ -452,6 +587,16 @@ async def list_problem_sets(
         if guest or user is None:
             return {"total": 0, "items": []}
         stmt = stmt.where(ProblemSet.owner_id == user.id)
+        if not include_empty_course_defaults:
+            # R10：SQL 层隐藏 0 题课程默认空壳，保证分页 total 精准
+            has_active_problem = exists(
+                select(PracticeProblem.id).where(
+                    PracticeProblem.problem_set_id == ProblemSet.id,
+                    PracticeProblem.is_archived.is_(False),
+                    PracticeProblem.is_diagnostic.is_(False),
+                )
+            )
+            stmt = stmt.where(or_(ProblemSet.is_course_default.is_(False), has_active_problem))
     else:
         # discover 广场：访客仅 guest_public；登录用户可见 internal_public + guest_public
         if guest:
@@ -528,6 +673,15 @@ async def _serialize_problem_set_detail(
     ).all()
     direct_counts = {sid: int(cnt) for sid, cnt in sec_direct_counts_rows if sid is not None}
 
+    shield_states: dict[uuid.UUID, dict[str, Any]] = {}
+    if any(sec.section_type == "paper" for sec in sec_rows):
+        shield_states = await compute_paper_shield_states(
+            db,
+            user_id=user.id if user is not None else None,
+            is_guest=is_guest_user(user) or user is None,
+            problem_set_ids=[ps.id],
+        )
+
     sections_payload = [
         {
             "id": sec.id,
@@ -539,6 +693,7 @@ async def _serialize_problem_set_detail(
             "order_index": sec.order_index,
             "problem_count": _count_paper_section_problems(sec, direct_counts.get(sec.id, 0)),
             "paper_config": sec.paper_config if isinstance(sec.paper_config, dict) else None,
+            "paper_shield": shield_states.get(sec.id),
             "created_at": as_utc(sec.created_at),
             "updated_at": as_utc(sec.updated_at),
         }
@@ -729,6 +884,8 @@ async def create_section(
     if section_type not in VALID_SECTION_TYPES:
         raise ValidationError(f"Unsupported section_type: {section_type}")
     if parent_id is not None:
+        if section_type == "paper":
+            raise ValidationError("A paper section cannot have a parent section.")
         parent = (
             await db.execute(
                 select(ProblemSetSection).where(
@@ -739,6 +896,8 @@ async def create_section(
         ).scalar_one_or_none()
         if parent is None:
             raise NotFoundError("ProblemSetSection", parent_id)
+        if parent.section_type != "chapter":
+            raise ValidationError("Parent section must be a chapter.")
 
     if order_index is None:
         max_ord = (
@@ -825,16 +984,27 @@ async def update_section(
     elif "parent_id" in provided and parent_id is not None:
         if parent_id == sec.id:
             raise ValidationError("A section cannot be its own parent.")
-        parent = (
+        if sec.section_type == "paper":
+            raise ValidationError("A paper section cannot have a parent section.")
+        all_secs = (
             await db.execute(
-                select(ProblemSetSection).where(
-                    ProblemSetSection.id == parent_id,
-                    ProblemSetSection.problem_set_id == ps.id,
-                )
+                select(ProblemSetSection).where(ProblemSetSection.problem_set_id == ps.id)
             )
-        ).scalar_one_or_none()
+        ).scalars().all()
+        by_id = {s.id: s for s in all_secs}
+        parent = by_id.get(parent_id)
         if parent is None:
             raise NotFoundError("ProblemSetSection", parent_id)
+        if parent.section_type != "chapter":
+            raise ValidationError("Parent section must be a chapter.")
+        # 环路检测：沿新父节点向上遍历，若回到自身即成环
+        cursor: ProblemSetSection | None = parent
+        guard = 0
+        while cursor is not None and guard <= len(by_id):
+            if cursor.id == sec.id:
+                raise ValidationError("Moving this section here would create a cycle.")
+            cursor = by_id.get(cursor.parent_id) if cursor.parent_id else None
+            guard += 1
         sec.parent_id = parent_id
     if "paper_config" in provided and sec.section_type == "paper":
         sec.paper_config = await _validate_and_normalize_paper_config(
@@ -874,13 +1044,59 @@ async def update_section(
     }
 
 
-async def delete_section(
+async def compute_paper_exclusive_problem_ids(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    section: ProblemSetSection,
+) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
+    """R4：返回 (该分组关联题, 该套卷严格独有题)。
+
+    独有题：关联于本卷（paper_config 引用或直属 section_id），且不归属任何 chapter / 其他 paper，
+    且不被集内其他任意套卷引用。章节分组无独有题语义。
+    """
+    rows = (
+        await db.execute(
+            select(PracticeProblem.id, PracticeProblem.section_id).where(
+                PracticeProblem.problem_set_id == problem_set_id,
+                PracticeProblem.is_archived.is_(False),
+                PracticeProblem.is_diagnostic.is_(False),
+            )
+        )
+    ).all()
+    if section.section_type != "paper":
+        return {pid for pid, sid in rows if sid == section.id}, set()
+    this_refs = extract_config_problem_ids(section.paper_config)
+    associated = {pid for pid, sid in rows if pid in this_refs or sid == section.id}
+    others = (
+        await db.execute(
+            select(ProblemSetSection).where(
+                ProblemSetSection.problem_set_id == problem_set_id,
+                ProblemSetSection.section_type == "paper",
+                ProblemSetSection.id != section.id,
+            )
+        )
+    ).scalars().all()
+    other_ids = {o.id for o in others}
+    other_refs: set[uuid.UUID] = set()
+    for o in others:
+        other_refs |= extract_config_problem_ids(o.paper_config)
+    other_refs |= {pid for pid, sid in rows if sid in other_ids}
+    exclusive = {
+        pid
+        for pid, sid in rows
+        if pid in associated and (sid is None or sid == section.id) and pid not in other_refs
+    }
+    return associated, exclusive
+
+
+async def get_section_delete_preview(
     db: AsyncSession,
     *,
     problem_set_id: uuid.UUID,
     section_id: uuid.UUID,
     user: User,
-) -> None:
+) -> dict[str, Any]:
     ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
     sec = (
         await db.execute(
@@ -892,6 +1108,54 @@ async def delete_section(
     ).scalar_one_or_none()
     if sec is None:
         raise NotFoundError("ProblemSetSection", section_id)
+    associated, exclusive = await compute_paper_exclusive_problem_ids(
+        db, problem_set_id=ps.id, section=sec
+    )
+    return {
+        "section_id": sec.id,
+        "section_type": sec.section_type,
+        "total_referenced_count": len(associated),
+        "exclusive_problem_count": len(exclusive),
+    }
+
+
+async def delete_section(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    section_id: uuid.UUID,
+    user: User,
+    archive_exclusive_problems: bool = False,
+) -> int:
+    """删除分组；套卷可选连同严格独有题一并归档，返回归档题数。"""
+    ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
+    sec = (
+        await db.execute(
+            select(ProblemSetSection).where(
+                ProblemSetSection.id == section_id,
+                ProblemSetSection.problem_set_id == ps.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if sec is None:
+        raise NotFoundError("ProblemSetSection", section_id)
+
+    archived_count = 0
+    # 必须在清空 section_id 之前计算独有题（整卷导入题的 section_id == 套卷 id）
+    if archive_exclusive_problems and sec.section_type == "paper":
+        _, exclusive = await compute_paper_exclusive_problem_ids(
+            db, problem_set_id=ps.id, section=sec
+        )
+        if exclusive:
+            probs = (
+                await db.execute(
+                    select(PracticeProblem).where(PracticeProblem.id.in_(list(exclusive)))
+                )
+            ).scalars().all()
+            for p in probs:
+                p.is_archived = True
+            archived_count = len(probs)
+            record_upstream_tombstones(ps, ignored_upstream_problem_ids=upstream_problem_ids_of(probs))
 
     # 删节不删题，显式清空题目与子节引用
     await db.execute(
@@ -910,9 +1174,13 @@ async def delete_section(
         )
         .values(parent_id=None)
     )
+    if sec.section_type == "paper":
+        await delete_paper_preferences(db, target_type=SHIELD_TARGET_SECTION, target_ids=[sec.id])
+    record_upstream_tombstones(ps, deleted_local_section_ids=[sec.id])
     await db.delete(sec)
     ps.updated_at = datetime.now(timezone.utc)
     await db.flush()
+    return archived_count
 
 
 async def resolve_section_subtree_ids(
@@ -1038,6 +1306,8 @@ def serialize_set_problem_item(
     section_titles: dict[uuid.UUID, str],
     stats_by_pid: dict[uuid.UUID, tuple[int, int, int]],
     suspended_pids: set[uuid.UUID],
+    can_edit: bool = False,
+    shield_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """D23 零答案泄漏序列化：绝不批量返回 correct_answer / explanation 正文。"""
     total, correct, graded = stats_by_pid.get(problem.id, (0, 0, 0))
@@ -1046,6 +1316,11 @@ def serialize_set_problem_item(
     priority = problem_source_priority(problem.source, meta)
     bank_status = problem_bank_status(problem.source, meta, total_attempts=total)
     kps = extract_problem_concept_names(problem.knowledge_points)
+    shield = shield_payload or {
+        "is_exam_protected": False,
+        "protected_paper_ids": [],
+        "protected_paper_titles": [],
+    }
 
     return {
         "id": str(problem.id),
@@ -1054,7 +1329,8 @@ def serialize_set_problem_item(
         "section_id": str(problem.section_id) if problem.section_id else None,
         "section_title": section_titles.get(problem.section_id) if problem.section_id else None,
         "content_node_id": str(problem.content_node_id) if problem.content_node_id else None,
-        "chapter_title": section_titles.get(problem.section_id) if problem.section_id else None,
+        # 独立题目集语境下不存在课程章节（分组名使用 section_title）
+        "chapter_title": None,
         "question_type": normalize_question_type(problem.question_type),
         "question": problem.question,
         "options": normalize_question_options(problem.options),
@@ -1066,7 +1342,11 @@ def serialize_set_problem_item(
         "source_label": problem_source_label(meta),
         "source_weight": problem_source_weight(problem.source, meta),
         "bank_status": bank_status,
-        "is_daily_eligible": is_daily_eligible_priority(problem.source, meta),
+        "is_daily_eligible": not shield["is_exam_protected"],
+        "is_exam_protected": shield["is_exam_protected"],
+        "protected_paper_ids": shield["protected_paper_ids"],
+        "protected_paper_titles": shield["protected_paper_titles"],
+        "can_edit": can_edit,
         "has_answer": bool((problem.correct_answer or "").strip()),
         "has_explanation": bool((problem.explanation or "").strip()),
         "is_unclassified": False,
@@ -1077,6 +1357,32 @@ def serialize_set_problem_item(
         "accuracy": accuracy,
         "created_at": problem.created_at.isoformat() if problem.created_at else None,
     }
+
+
+def match_set_attempt_status(
+    status: str | None,
+    *,
+    total: int,
+    correct: int,
+    graded: int,
+    unmastered_wrong: bool,
+    accuracy_threshold: float = 0.6,
+) -> bool:
+    """统一作答状态筛选（兼容题目集与课程题库两套枚举别名）。"""
+    s = (status or "all").strip().lower()
+    if s == "all":
+        return True
+    if s == "unanswered":
+        return total == 0
+    if s in ("answered", "attempted"):
+        return total > 0
+    if s in ("wrong", "wrong_ever"):
+        return unmastered_wrong or (graded > 0 and correct < graded)
+    if s == "low_accuracy":
+        return graded > 0 and (correct / graded) < accuracy_threshold
+    if s == "mastered":
+        return graded > 0 and correct == graded and not unmastered_wrong
+    return True
 
 
 async def list_set_problems(
@@ -1094,6 +1400,13 @@ async def list_set_problems(
     q: str | None = None,
     limit: int = 50,
     offset: int = 0,
+    source_label: str | None = None,
+    missing_solution_only: bool = False,
+    unassigned_section_only: bool = False,
+    include_exam_protected: bool = False,
+    unlocked_paper_ids: Any = (),
+    locked_paper_ids: Any = (),
+    sort_by: str = "order_index",
 ) -> dict[str, Any]:
     from services.practice.exam_papers import is_exam_paper_eligible_problem
 
@@ -1129,6 +1442,26 @@ async def list_set_problems(
         kw = f"%{q.strip()}%"
         stmt = stmt.where(PracticeProblem.question.ilike(kw))
 
+    if unassigned_section_only:
+        chapter_ids = list(
+            (
+                await db.execute(
+                    select(ProblemSetSection.id).where(
+                        ProblemSetSection.problem_set_id == ps.id,
+                        ProblemSetSection.section_type == "chapter",
+                    )
+                )
+            ).scalars().all()
+        )
+        # 未归入任何 chapter（整卷导入题 section_id == 套卷 id 也视为未归章，避免幽灵题）
+        if chapter_ids:
+            stmt = stmt.where(
+                or_(
+                    PracticeProblem.section_id.is_(None),
+                    PracticeProblem.section_id.notin_(chapter_ids),
+                )
+            )
+
     all_rows = list(
         (
             await db.execute(
@@ -1152,6 +1485,21 @@ async def list_set_problems(
             if problem_source_priority(p.source, p.problem_metadata) == source_priority
         ]
 
+    label_filter = normalize_source_label(source_label) if source_label else None
+    if label_filter:
+        all_rows = [
+            p
+            for p in all_rows
+            if (problem_source_label(p.problem_metadata) or "").lower() == label_filter.lower()
+        ]
+
+    if missing_solution_only:
+        all_rows = [
+            p
+            for p in all_rows
+            if not (p.correct_answer or "").strip() or not (p.explanation or "").strip()
+        ]
+
     if exam_eligible_only:
         all_rows = [
             p
@@ -1171,15 +1519,55 @@ async def list_set_problems(
         filtered_rows: list[PracticeProblem] = []
         for p in all_rows:
             total, correct, graded = stats_by_pid.get(p.id, (0, 0, 0))
-            if status == "unanswered" and total == 0:
-                filtered_rows.append(p)
-            elif status == "answered" and total > 0:
-                filtered_rows.append(p)
-            elif status == "wrong" and (p.id in unmastered_wrong_pids or (graded > 0 and correct < graded)):
-                filtered_rows.append(p)
-            elif status == "mastered" and graded > 0 and correct == graded and p.id not in unmastered_wrong_pids:
+            if match_set_attempt_status(
+                status,
+                total=total,
+                correct=correct,
+                graded=graded,
+                unmastered_wrong=p.id in unmastered_wrong_pids,
+            ):
                 filtered_rows.append(p)
         all_rows = filtered_rows
+
+    # R5 模考保护：组卷池（exam_eligible_only）与显式包含时不隐藏，仅标注
+    shield_ctx = await compute_exam_shield_context(
+        db,
+        user_id=user.id if user is not None else None,
+        is_guest=guest,
+        problem_ids=[p.id for p in all_rows],
+        problem_set_ids=[ps.id],
+        unlocked_paper_ids=unlocked_paper_ids or (),
+        locked_paper_ids=locked_paper_ids or (),
+        preloaded_attempted_pids=None if guest else {pid for pid, st in stats_by_pid.items() if st[0] > 0},
+    )
+    shielded_papers = shield_ctx.shielded_papers_summary(p.id for p in all_rows)
+    hidden_count = 0
+    if not (include_exam_protected or exam_eligible_only):
+        kept_rows = [p for p in all_rows if not shield_ctx.is_shielded(p.id)]
+        hidden_count = len(all_rows) - len(kept_rows)
+        all_rows = kept_rows
+
+    priority_rank = {p: idx for idx, p in enumerate(SOURCE_PRIORITY_ORDER)}
+    if sort_by == "question_type":
+        all_rows.sort(key=lambda p: (normalize_question_type(p.question_type), p.order_index or 0))
+    elif sort_by == "priority":
+        all_rows.sort(
+            key=lambda p: (
+                priority_rank.get(problem_source_priority(p.source, p.problem_metadata), 99),
+                p.order_index or 0,
+            )
+        )
+    elif sort_by == "difficulty":
+        all_rows.sort(key=lambda p: (p.difficulty_layer or 2, p.order_index or 0))
+    elif sort_by == "accuracy":
+
+        def _acc_key(p: PracticeProblem) -> tuple[bool, float, int]:
+            _t, c, g = stats_by_pid.get(p.id, (0, 0, 0))
+            return (g == 0, (c / g) if g else 2.0, p.order_index or 0)
+
+        all_rows.sort(key=_acc_key)
+    elif sort_by == "created_at":
+        all_rows.sort(key=lambda p: p.created_at.isoformat() if p.created_at else "", reverse=True)
 
     total_count = len(all_rows)
     page_rows = all_rows[offset : offset + limit]
@@ -1192,6 +1580,7 @@ async def list_set_problems(
         )
     ).all()
     section_titles = {sid: title for sid, title in sec_rows}
+    can_edit = can_edit_problem_set(ps, user) if user is not None else False
 
     items = [
         serialize_set_problem_item(
@@ -1199,10 +1588,20 @@ async def list_set_problems(
             section_titles=section_titles,
             stats_by_pid=stats_by_pid,
             suspended_pids=suspended_pids,
+            can_edit=can_edit,
+            shield_payload=shield_ctx.problem_payload(p.id),
         )
         for p in page_rows
     ]
-    return {"total": total_count, "items": items}
+    return {
+        "problem_set_id": str(ps.id),
+        "total": total_count,
+        "limit": limit,
+        "offset": offset,
+        "exam_protected_hidden_count": hidden_count,
+        "shielded_papers": shielded_papers,
+        "items": items,
+    }
 
 
 async def create_set_problem(
@@ -1218,6 +1617,8 @@ async def create_set_problem(
     difficulty_layer: int | None = None,
     knowledge_points: list[str] | None = None,
     section_id: uuid.UUID | None = None,
+    source_priority: str | None = None,
+    source_label: str | None = None,
 ) -> dict[str, Any]:
     ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
     if section_id is not None:
@@ -1270,6 +1671,7 @@ async def create_set_problem(
         difficulty_layer_default=difficulty_layer or 2,
     )
     prob.source_owner = "user"
+    _apply_source_fields(prob, source_priority=source_priority, source_label=source_label, provided={"source_priority", "source_label"})
     db.add(prob)
     ps.updated_at = datetime.now(timezone.utc)
     await db.flush()
@@ -1286,7 +1688,38 @@ async def create_set_problem(
         section_titles=sec_titles,
         stats_by_pid={},
         suspended_pids=set(),
+        can_edit=True,
     )
+
+
+def _apply_source_fields(
+    prob: PracticeProblem,
+    *,
+    source_priority: str | None,
+    source_label: str | None,
+    provided: set[str],
+    clear_source_label: bool = False,
+) -> None:
+    """写入单题出处优先级与出处标签（构造新 dict 触发脏检查）。"""
+    meta = dict(prob.problem_metadata) if isinstance(prob.problem_metadata, dict) else {}
+    changed = False
+    if "source_priority" in provided and source_priority:
+        if source_priority not in VALID_SOURCE_PRIORITIES:
+            raise ValidationError(f"Unsupported source_priority: {source_priority}")
+        meta["source_priority"] = source_priority
+        changed = True
+    if clear_source_label:
+        meta.pop("source_label", None)
+        changed = True
+    elif "source_label" in provided:
+        lbl = normalize_source_label(source_label)
+        if lbl:
+            meta["source_label"] = lbl
+        else:
+            meta.pop("source_label", None)
+        changed = True
+    if changed:
+        prob.problem_metadata = meta or None
 
 
 async def update_set_problem(
@@ -1305,6 +1738,8 @@ async def update_set_problem(
     section_id: uuid.UUID | None = None,
     clear_section: bool = False,
     fields_set: set[str] | None = None,
+    source_priority: str | None = None,
+    source_label: str | None = None,
 ) -> dict[str, Any]:
     ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
     prob = (
@@ -1357,6 +1792,7 @@ async def update_set_problem(
             raise NotFoundError("ProblemSetSection", section_id)
         prob.section_id = section_id
 
+    _apply_source_fields(prob, source_priority=source_priority, source_label=source_label, provided=provided)
     prob.source_owner = "user" if prob.source_owner == "user" else "ai+user_edited"
     ps.updated_at = datetime.now(timezone.utc)
     await db.flush()
@@ -1376,6 +1812,7 @@ async def update_set_problem(
         section_titles=sec_titles,
         stats_by_pid=stats_by_pid,
         suspended_pids=suspended_pids,
+        can_edit=True,
     )
 
 
@@ -1401,6 +1838,113 @@ async def delete_set_problem(
     prob.is_archived = True
     ps.updated_at = datetime.now(timezone.utc)
     await db.flush()
+    await cascade_after_problems_removed(db, [prob])
+
+
+async def _load_editable_set_problems(
+    db: AsyncSession,
+    *,
+    ps: ProblemSet,
+    problem_ids: list[uuid.UUID],
+) -> list[PracticeProblem]:
+    ids = list(dict.fromkeys(problem_ids))
+    if not ids:
+        return []
+    return list(
+        (
+            await db.execute(
+                select(PracticeProblem).where(
+                    PracticeProblem.problem_set_id == ps.id,
+                    PracticeProblem.id.in_(ids),
+                    PracticeProblem.is_archived.is_(False),
+                    PracticeProblem.is_diagnostic.is_(False),
+                )
+            )
+        ).scalars().all()
+    )
+
+
+async def batch_update_set_problems(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    user: User,
+    problem_ids: list[uuid.UUID],
+    fields_set: set[str],
+    section_id: uuid.UUID | None = None,
+    clear_section: bool = False,
+    difficulty_layer: int | None = None,
+    source_priority: str | None = None,
+    source_label: str | None = None,
+    clear_source_label: bool = False,
+    add_knowledge_points: list[str] | None = None,
+) -> dict[str, Any]:
+    """题目集内批量改章节/难度/出处/知识点（仅拥有者）。"""
+    ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
+    target_section: uuid.UUID | None = None
+    if not clear_section and "section_id" in fields_set and section_id is not None:
+        sec = (
+            await db.execute(
+                select(ProblemSetSection).where(
+                    ProblemSetSection.id == section_id,
+                    ProblemSetSection.problem_set_id == ps.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if sec is None:
+            raise NotFoundError("ProblemSetSection", section_id)
+        if sec.section_type != "chapter":
+            raise ValidationError("Problems can only be assigned to chapter sections.")
+        target_section = sec.id
+    probs = await _load_editable_set_problems(db, ps=ps, problem_ids=problem_ids)
+    add_kps = [kp.strip() for kp in (add_knowledge_points or []) if str(kp).strip()]
+    for p in probs:
+        if clear_section:
+            p.section_id = None
+        elif target_section is not None:
+            p.section_id = target_section
+        if difficulty_layer in (1, 2, 3):
+            p.difficulty_layer = difficulty_layer
+        _apply_source_fields(
+            p,
+            source_priority=source_priority,
+            source_label=source_label,
+            provided=fields_set,
+            clear_source_label=clear_source_label,
+        )
+        if add_kps:
+            existing = [str(k) for k in (p.knowledge_points or []) if str(k).strip()] if isinstance(p.knowledge_points, list) else []
+            merged = list(dict.fromkeys(existing + add_kps))
+            p.knowledge_points = merged
+    ps.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    return {
+        "updated": len(probs),
+        "skipped": len(set(problem_ids)) - len(probs),
+        "problem_ids": [str(p.id) for p in probs],
+    }
+
+
+async def batch_delete_set_problems(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    user: User,
+    problem_ids: list[uuid.UUID],
+) -> dict[str, Any]:
+    """批量软归档集内题目，并级联清理套卷死引用与 Fork 壓碑。"""
+    ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
+    probs = await _load_editable_set_problems(db, ps=ps, problem_ids=problem_ids)
+    for p in probs:
+        p.is_archived = True
+    ps.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    await cascade_after_problems_removed(db, probs)
+    return {
+        "updated": len(probs),
+        "skipped": len(set(problem_ids)) - len(probs),
+        "problem_ids": [str(p.id) for p in probs],
+    }
 
 
 async def update_user_set_preference(
@@ -1633,12 +2177,11 @@ async def export_problem_set_paper_markdown(
         raise PermissionDeniedError("Guest users can only export question-only paper Markdown.")
 
     if include_answers and user is not None:
-        # 命中部分唯一索引 uq_quiz_round_active_user_set_kind，Python 侧 as_utc + 宽限期判定
+        # 不区分课程/工坊作用域：任意场景下该套卷有进行中考试均禁止导出答案（R10 跨端防泄题）
         in_progress_rounds = (
             await db.execute(
                 select(QuizRound).where(
                     QuizRound.user_id == user.id,
-                    QuizRound.course_id.is_(None),
                     QuizRound.problem_set_id == ps.id,
                     QuizRound.section_id == sec.id,
                     QuizRound.kind == "exam",
@@ -1718,20 +2261,17 @@ async def import_problem_set_paper(
     use_llm_parser: bool = True,
     auto_complete_solutions: bool = True,
     filename: str | None = None,
+    paper_kind: str | None = None,
+    exam_shield: bool | None = None,
 ) -> dict[str, Any]:
-    """向真题集（past_papers）整卷导入（先无写锁 LLM 解析与题库入库，校验非空后再建套卷，service 层仅 flush）。"""
+    """向任意题目集整卷导入（R3 已解除组织模式硬锁；先无写锁 LLM 解析与题库入库，校验非空后再建套卷，service 层仅 flush）。"""
     from services.practice.exam_papers import (
         compute_paper_totals,
         group_imported_problems_into_sections,
     )
     from services.practice.importer import import_practice_problems
-    from services.practice.source_policy import normalize_source_label
 
     ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
-    if ps.organization_mode != "past_papers":
-        raise ValidationError(
-            "Full-paper import is only supported for problem sets with organization_mode='past_papers'."
-        )
     cleaned_title = (title or "").strip()[:200]
     if not cleaned_title:
         raise ValidationError("Paper title cannot be empty.")
@@ -1800,6 +2340,7 @@ async def import_problem_set_paper(
         "year": year,
         "source_label": effective_label,
         "origin": "imported",
+        **clean_paper_kind_and_shield({"paper_kind": paper_kind, "exam_shield": exam_shield}),
         "sections": [
             {
                 "id": s["id"],

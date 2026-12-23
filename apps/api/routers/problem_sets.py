@@ -22,7 +22,16 @@ from schemas.exam import (
     GuestExamGradeRequest,
 )
 from schemas.exam_paper import ExamScoreOverrideRequest
+from schemas.quiz import BatchCompleteSolutionsRequest, BatchCompleteSolutionsResponse
 from schemas.problem_set import (
+    PaperShieldPreferenceRequest,
+    PaperShieldStateResponse,
+    ProblemTransferRequest,
+    ProblemTransferResponse,
+    SectionDeletePreviewResponse,
+    SetProblemBatchIdsRequest,
+    SetProblemBatchResult,
+    SetProblemBatchUpdateRequest,
     ProblemSetCreateRequest,
     ProblemSetDetailResponse,
     ProblemSetExamStartRequest,
@@ -64,6 +73,8 @@ from services.problem_sets.practice import (
     list_set_wrong_answers,
 )
 from services.problem_sets.service import (
+    batch_delete_set_problems,
+    batch_update_set_problems,
     create_problem_set,
     create_section,
     create_set_problem,
@@ -73,6 +84,7 @@ from services.problem_sets.service import (
     export_problem_set_paper_markdown,
     get_problem_set_detail,
     get_problem_set_paper_detail,
+    get_section_delete_preview,
     import_problem_set_paper,
     list_problem_sets,
     list_set_problems,
@@ -96,6 +108,7 @@ async def get_problem_sets(
     q: str | None = Query(default=None, max_length=200),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    include_empty_course_defaults: bool = Query(default=False),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -109,7 +122,33 @@ async def get_problem_sets(
         q=q,
         limit=limit,
         offset=offset,
+        include_empty_course_defaults=include_empty_course_defaults,
     )
+
+
+@router.post("/problems/transfer", response_model=ProblemTransferResponse)
+async def post_transfer_problems(
+    body: ProblemTransferRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """R8：跨题目集复制 / 安全移动题目（移动仅限本人私有源题集）。"""
+    from services.problem_sets.transfer import transfer_problems
+
+    out = await transfer_problems(
+        db,
+        user=user,
+        mode=body.mode,
+        problem_ids=body.problem_ids,
+        target_problem_set_id=body.target_problem_set_id,
+        new_set_title=body.new_set_title,
+        target_section_id=body.target_section_id,
+        source_course_id=body.source_course_id,
+        mount_target_to_course=body.mount_target_to_course,
+        confirm_detach_papers=body.confirm_detach_papers,
+    )
+    await db.commit()
+    return ProblemTransferResponse(**out)
 
 
 @router.post("", response_model=ProblemSetDetailResponse)
@@ -191,6 +230,7 @@ async def post_fork_problem_set(
         title=payload.title,
         mount_course_id=payload.mount_course_id,
         replace_mount=payload.replace_mount,
+        focus_problem_id=payload.focus_problem_id,
     )
     await db.commit()
     return result
@@ -243,16 +283,80 @@ async def patch_section(
     return data
 
 
-@router.delete("/{set_id}/sections/{section_id}")
-async def remove_section(
+@router.get(
+    "/{set_id}/sections/{section_id}/delete-preview",
+    response_model=SectionDeletePreviewResponse,
+)
+async def get_section_delete_preview_route(
     set_id: uuid.UUID,
     section_id: uuid.UUID,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await delete_section(db, problem_set_id=set_id, section_id=section_id, user=user)
+    data = await get_section_delete_preview(
+        db, problem_set_id=set_id, section_id=section_id, user=user
+    )
+    return SectionDeletePreviewResponse(**data)
+
+
+@router.put(
+    "/{set_id}/sections/{section_id}/shield-preference",
+    response_model=PaperShieldStateResponse,
+)
+async def put_section_shield_preference(
+    set_id: uuid.UUID,
+    section_id: uuid.UUID,
+    body: PaperShieldPreferenceRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """R5：设置/清除个人对固定套卷的模考保护覆盖（访客存本地）。"""
+    from libs.exceptions import NotFoundError, PermissionDeniedError
+    from services.auth.guest import is_guest_user
+    from services.practice.exam_shield import (
+        SHIELD_TARGET_SECTION,
+        compute_paper_shield_states,
+        set_paper_shield_preference,
+    )
+    from services.problem_sets.access import get_problem_set_for_read_or_404
+    from services.problem_sets.exam import get_paper_section_or_404
+
+    if is_guest_user(user):
+        raise PermissionDeniedError("Guest shield preferences are stored locally in the browser.")
+    ps = await get_problem_set_for_read_or_404(db, set_id, user)
+    sec = await get_paper_section_or_404(db, problem_set_id=ps.id, section_id=section_id)
+    await set_paper_shield_preference(
+        db,
+        user_id=user.id,
+        target_type=SHIELD_TARGET_SECTION,
+        target_id=sec.id,
+        shield_override=body.shield_override,
+    )
     await db.commit()
-    return {"status": "deleted", "id": str(section_id)}
+    states = await compute_paper_shield_states(db, user_id=user.id, problem_set_ids=[ps.id])
+    state = states.get(sec.id)
+    if state is None:
+        raise NotFoundError("ProblemSetSection", section_id)
+    return PaperShieldStateResponse(**state)
+
+
+@router.delete("/{set_id}/sections/{section_id}")
+async def remove_section(
+    set_id: uuid.UUID,
+    section_id: uuid.UUID,
+    archive_exclusive_problems: bool = Query(default=False),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    archived = await delete_section(
+        db,
+        problem_set_id=set_id,
+        section_id=section_id,
+        user=user,
+        archive_exclusive_problems=archive_exclusive_problems,
+    )
+    await db.commit()
+    return {"status": "deleted", "id": str(section_id), "archived_problem_count": archived}
 
 
 @router.get(
@@ -319,6 +423,8 @@ async def post_import_set_paper(
         section_points_by_type=body.section_points_by_type,
         use_llm_parser=body.use_llm_parser,
         auto_complete_solutions=body.auto_complete_solutions,
+        paper_kind=body.paper_kind,
+        exam_shield=body.exam_shield,
     )
     await db.commit()
     return ProblemSetPaperImportResponse(**out)
@@ -342,6 +448,8 @@ async def post_import_set_paper_file(
     section_points_json: str | None = Form(default=None),
     use_llm_parser: bool = Form(default=True),
     auto_complete_solutions: bool = Form(default=True),
+    paper_kind: Literal["past_exam", "mock", "practice"] | None = Form(default=None),
+    exam_shield: bool | None = Form(default=None),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -378,6 +486,8 @@ async def post_import_set_paper_file(
         use_llm_parser=use_llm_parser,
         auto_complete_solutions=auto_complete_solutions,
         filename=file.filename,
+        paper_kind=paper_kind,
+        exam_shield=exam_shield,
     )
     await db.commit()
     return ProblemSetPaperImportResponse(**out)
@@ -395,12 +505,24 @@ async def get_set_problems(
     ] | None = Query(default=None),
     exam_eligible_only: bool = Query(default=False),
     status: str | None = Query(default=None),
+    attempt_status: str | None = Query(default=None),
     q: str | None = Query(default=None, max_length=200),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    source_label: str | None = Query(default=None, max_length=120),
+    missing_solution_only: bool = Query(default=False),
+    unassigned_section_only: bool = Query(default=False),
+    include_exam_protected: bool = Query(default=False),
+    unlocked_paper_ids: list[str] = Query(default_factory=list),
+    locked_paper_ids: list[str] = Query(default_factory=list),
+    sort_by: Literal[
+        "order_index", "question_type", "priority", "difficulty", "accuracy", "created_at"
+    ] = Query(default="order_index"),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    from services.practice.exam_shield import parse_client_paper_ids
+
     return await list_set_problems(
         db,
         problem_set_id=set_id,
@@ -411,10 +533,95 @@ async def get_set_problems(
         knowledge_point=knowledge_point,
         source_priority=source_priority,
         exam_eligible_only=exam_eligible_only,
-        status=status,
+        status=attempt_status or status,
         q=q,
         limit=limit,
         offset=offset,
+        source_label=source_label,
+        missing_solution_only=missing_solution_only,
+        unassigned_section_only=unassigned_section_only,
+        include_exam_protected=include_exam_protected,
+        unlocked_paper_ids=parse_client_paper_ids(unlocked_paper_ids),
+        locked_paper_ids=parse_client_paper_ids(locked_paper_ids),
+        sort_by=sort_by,
+    )
+
+
+@router.post("/{set_id}/problems/batch-update", response_model=SetProblemBatchResult)
+async def post_batch_update_set_problems(
+    set_id: uuid.UUID,
+    body: SetProblemBatchUpdateRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    out = await batch_update_set_problems(
+        db,
+        problem_set_id=set_id,
+        user=user,
+        problem_ids=body.problem_ids,
+        fields_set=set(body.model_fields_set),
+        section_id=body.section_id,
+        clear_section=body.clear_section,
+        difficulty_layer=body.difficulty_layer,
+        source_priority=body.source_priority,
+        source_label=body.source_label,
+        clear_source_label=body.clear_source_label,
+        add_knowledge_points=body.add_knowledge_points,
+    )
+    await db.commit()
+    return SetProblemBatchResult(**out)
+
+
+@router.post("/{set_id}/problems/batch-delete", response_model=SetProblemBatchResult)
+async def post_batch_delete_set_problems(
+    set_id: uuid.UUID,
+    body: SetProblemBatchIdsRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    out = await batch_delete_set_problems(
+        db, problem_set_id=set_id, user=user, problem_ids=body.problem_ids
+    )
+    await db.commit()
+    return SetProblemBatchResult(**out)
+
+
+@router.post(
+    "/{set_id}/problems/batch-complete-solutions",
+    response_model=BatchCompleteSolutionsResponse,
+)
+async def post_batch_complete_set_solutions(
+    set_id: uuid.UUID,
+    body: BatchCompleteSolutionsRequest | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from services.practice.explanation_service import complete_course_missing_solutions
+    from services.problem_sets.access import get_problem_set_for_edit_or_404
+
+    ps = await get_problem_set_for_edit_or_404(db, set_id, user)
+    req = body or BatchCompleteSolutionsRequest()
+    outcome = await complete_course_missing_solutions(
+        db,
+        None,
+        problem_set_id=ps.id,
+        problem_ids=req.problem_ids,
+        only_imported=req.only_imported,
+        max_problems=req.max_problems,
+    )
+    if outcome.updated_problems > 0:
+        await db.commit()
+    return BatchCompleteSolutionsResponse(
+        missing_found=outcome.missing_found,
+        checked=outcome.checked,
+        updated_problems=outcome.updated_problems,
+        filled_answers=outcome.filled_answers,
+        filled_explanations=outcome.filled_explanations,
+        skipped_complete=outcome.skipped_complete,
+        failed=outcome.failed,
+        remaining_missing=outcome.remaining_missing,
+        llm_calls=outcome.llm_calls,
+        warnings=outcome.warnings,
     )
 
 
@@ -437,6 +644,8 @@ async def post_set_problem(
         difficulty_layer=body.difficulty_layer,
         knowledge_points=body.knowledge_points,
         section_id=body.section_id,
+        source_priority=body.source_priority,
+        source_label=body.source_label,
     )
     await db.commit()
     return item
@@ -465,6 +674,8 @@ async def patch_set_problem(
         section_id=body.section_id,
         clear_section=body.clear_section,
         fields_set=set(body.model_fields_set),
+        source_priority=body.source_priority,
+        source_label=body.source_label,
     )
     await db.commit()
     return item
@@ -489,6 +700,8 @@ async def post_set_practice_set(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    from services.practice.exam_shield import parse_client_paper_ids
+
     return await build_set_practice_set(
         db,
         problem_set_id=set_id,
@@ -497,9 +710,18 @@ async def post_set_practice_set(
         question_types=body.question_types,
         difficulty_layers=body.difficulty_layers,
         knowledge_point=body.knowledge_point,
-        status=body.status,
+        status=body.attempt_status or body.status,
         limit=body.limit,
         shuffle=body.shuffle,
+        problem_ids=body.problem_ids,
+        source_priorities=body.source_priorities,
+        source_labels=body.source_labels,
+        q=body.q,
+        order=body.order,
+        include_exam_protected=body.include_exam_protected,
+        unlocked_paper_ids=parse_client_paper_ids(body.unlocked_paper_ids),
+        locked_paper_ids=parse_client_paper_ids(body.locked_paper_ids),
+        preview_only=body.preview_only,
     )
 
 

@@ -17,12 +17,13 @@ import re
 from typing import Any
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from libs.exceptions import LLMUnavailableError
 from libs.text_utils import parse_llm_json
 from models.content import CourseContentTree
+from models.course import Course
 from models.practice import PracticeProblem
 from services.llm.router import get_llm_client
 from services.practice.annotation import (
@@ -509,23 +510,55 @@ async def _load_course_titles_context(db: AsyncSession, course_id: uuid.UUID) ->
 
 async def complete_course_missing_solutions(
     db: AsyncSession,
-    course_id: uuid.UUID,
+    course_id: uuid.UUID | None,
     *,
     problem_ids: list[uuid.UUID] | None = None,
     only_imported: bool = False,
     max_problems: int = DEFAULT_COURSE_BACKFILL_MAX_PROBLEMS,
     batch_size: int = DEFAULT_BATCH_SOLUTION_SIZE,
+    owner_user_id: uuid.UUID | None = None,
+    problem_set_id: uuid.UUID | None = None,
 ) -> CourseBackfillOutcome:
-    """两阶段无锁批量补全课程存量题库中缺失的答案与解析（不主动 commit）。"""
-    stmt = (
-        select(PracticeProblem)
-        .where(
-            PracticeProblem.course_id == course_id,
-            PracticeProblem.is_archived.is_(False),
-            PracticeProblem.is_diagnostic.is_(False),
+    """两阶段无锁批量补全存量题库中缺失的答案与解析（不主动 commit）。
+
+    - 课程作用域（``course_id``）：覆盖课程可见的全部挂载题集，但**只修改课程所有者自有题集**中的题目，
+      绝不篡改第三方公开题集（R10）；
+    - 题目集作用域（``course_id is None`` 且 ``problem_set_id``）：仅该题集内题目（调用方须已校验编辑权）。
+    """
+    from models.problem_set import ProblemSet
+    from services.practice.problem_repo import course_visible_problem_filter
+
+    if course_id is not None:
+        if owner_user_id is None:
+            owner_user_id = (
+                await db.execute(select(Course.user_id).where(Course.id == course_id))
+            ).scalar_one_or_none()
+        stmt = (
+            select(PracticeProblem)
+            .outerjoin(ProblemSet, PracticeProblem.problem_set_id == ProblemSet.id)
+            .where(
+                course_visible_problem_filter(course_id),
+                PracticeProblem.is_archived.is_(False),
+                PracticeProblem.is_diagnostic.is_(False),
+                or_(
+                    PracticeProblem.problem_set_id.is_(None),
+                    ProblemSet.owner_id == owner_user_id,
+                ),
+            )
+            .order_by(PracticeProblem.order_index, PracticeProblem.created_at)
         )
-        .order_by(PracticeProblem.order_index, PracticeProblem.created_at)
-    )
+    elif problem_set_id is not None:
+        stmt = (
+            select(PracticeProblem)
+            .where(
+                PracticeProblem.problem_set_id == problem_set_id,
+                PracticeProblem.is_archived.is_(False),
+                PracticeProblem.is_diagnostic.is_(False),
+            )
+            .order_by(PracticeProblem.order_index, PracticeProblem.created_at)
+        )
+    else:
+        raise ValueError("course_id or problem_set_id is required")
     if problem_ids:
         stmt = stmt.where(PracticeProblem.id.in_(problem_ids))
     if only_imported:
@@ -554,7 +587,7 @@ async def complete_course_missing_solutions(
     effective_max = max(1, min(max_problems, 200))
     selected = missing_entries[:effective_max]
     remaining_missing = max(0, missing_found - len(selected))
-    course_context = await _load_course_titles_context(db, course_id)
+    course_context = await _load_course_titles_context(db, course_id) if course_id is not None else None
 
     targets: list[SolutionTarget] = []
     for problem, need_answer, need_explanation in selected:
