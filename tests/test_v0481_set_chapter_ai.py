@@ -452,3 +452,27 @@ def test_indefinite_choice_and_error_correction_headings_not_chapters():
     assert len(sel_spans) == 1
     assert sel_spans[0].section_type == "select_all"
     assert sel_spans[0].chapter_title is None
+
+
+def test_dedupe_key_and_fingerprint_normalize_cjk_spaces_and_fullwidth_parens():
+    from services.practice.annotation import (
+        build_problem_content_fingerprint,
+        build_question_dedupe_key,
+    )
+
+    q1 = "以下关于 HTTP 特点的描述中错误的是(    )"
+    q2 = "以下关于HTTP特点的描述中错误的是（）"
+    opts1 = {"A": "HTTP1.0 默认非持续连接", "B": "需要建立 TCP 连接"}
+    opts2 = {"A": "HTTP1.0默认非持续连接", "B": "需要建立TCP连接"}
+
+    assert build_question_dedupe_key(q1) == build_question_dedupe_key(q2)
+    assert build_problem_content_fingerprint(q1, opts1) == build_problem_content_fingerprint(
+        q2, opts2
+    )
+
+    # 下划线长度与全半角括号差异也应归一化为同一指纹，但数值差异绝不能碰撞
+    s1 = "如果一个C类网络用掩码255.255.255.192划分子网，那么会有____个可用的子网。(    )"
+    s2 = "如果一个C类网络用掩码255.255.255.192划分子网，那么会有______个可用的子网。（ ）"
+    s3 = "如果一个C类网络用掩码255.255.255.224划分子网，那么会有____个可用的子网。(    )"
+    assert build_problem_content_fingerprint(s1) == build_problem_content_fingerprint(s2)
+    assert build_problem_content_fingerprint(s1) != build_problem_content_fingerprint(s3)

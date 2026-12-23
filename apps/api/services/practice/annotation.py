@@ -308,9 +308,42 @@ _normalize_mc_answer = normalize_mc_answer
 _normalize_tf_answer = normalize_tf_answer
 
 
+_DEDUPE_FULLWIDTH_TRANS = str.maketrans(
+    {
+        "（": "(",
+        "）": ")",
+        "，": ",",
+        "。": ".",
+        "：": ":",
+        "；": ";",
+        "？": "?",
+        "！": "!",
+        "＋": "+",
+        "－": "-",
+        "＝": "=",
+        "　": " ",
+    }
+)
+_CJK_ADJACENT_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff])\s+|\s+(?=[\u4e00-\u9fff])")
+_EMPTY_PAREN_SLOT_RE = re.compile(r"\(\s*\)")
+_BLANK_UNDERSCORES_RE = re.compile(r"_{2,}")
+
+
+def _normalize_text_for_dedupe(value: str | None) -> str:
+    """统一中英文混排空格、全半角标点、空答题括号与下划线占位，供查重键与指纹共享。"""
+    s = _clean_string(value).translate(_DEDUPE_FULLWIDTH_TRANS).lower()
+    s = _EMPTY_PAREN_SLOT_RE.sub("", s)
+    s = _BLANK_UNDERSCORES_RE.sub("_", s)
+    s = _CJK_ADJACENT_SPACE_RE.sub("", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def build_question_dedupe_key(question: str) -> str:
     """Build a stable Unicode/CJK-safe question key for duplicate detection."""
-    return re.sub(r"[^\w]+|_", " ", _clean_string(question).lower(), flags=re.UNICODE).strip()
+    norm = _normalize_text_for_dedupe(question)
+    key = re.sub(r"[^\w]+|_", " ", norm, flags=re.UNICODE).strip()
+    key = _CJK_ADJACENT_SPACE_RE.sub("", key)
+    return re.sub(r"\s+", " ", key).strip()
 
 
 class ProblemMetadataContract(BaseModel):
@@ -601,14 +634,15 @@ def build_problem_content_fingerprint(
     """生成题目内容（规范化题干 + 规范化选项）的稳定 32 位 SHA-256 指纹。
 
     跨模块公开函数，供跨集复制防重、多卷导入跨卷复用引用与跨册刷题去重共享。
+    统一剥离中英文混排空格、全半角标点与空括号/下划线差异，避免排版差异绕过查重。
     """
-    q_norm = re.sub(r"\s+", " ", str(question or "").strip()).lower()
+    q_norm = _normalize_text_for_dedupe(question)
     norm_opts: dict[str, str] | None = None
     if isinstance(options, dict) and options:
         cleaned: dict[str, str] = {}
         for k, v in options.items():
             key = str(k).strip().upper()
-            val = re.sub(r"\s+", " ", str(v or "").strip()).lower()
+            val = _normalize_text_for_dedupe(str(v or ""))
             if key:
                 cleaned[key] = val
         if cleaned:
@@ -616,15 +650,15 @@ def build_problem_content_fingerprint(
     elif isinstance(options, list) and options:
         cleaned_list: dict[str, str] = {}
         for idx, item in enumerate(options):
-            raw = re.sub(r"\s+", " ", str(item or "").strip())
+            raw = _clean_string(item)
             if not raw:
                 continue
             m = re.match(r"^([A-Za-z])[\.\、\)\:]\s*(.*)$", raw)
             if m:
-                cleaned_list[m.group(1).upper()] = m.group(2).strip().lower()
+                cleaned_list[m.group(1).upper()] = _normalize_text_for_dedupe(m.group(2))
             else:
                 label = chr(ord("A") + idx) if idx < 26 else str(idx)
-                cleaned_list[label] = raw.lower()
+                cleaned_list[label] = _normalize_text_for_dedupe(raw)
         if cleaned_list:
             norm_opts = dict(sorted(cleaned_list.items()))
     payload = json.dumps(
