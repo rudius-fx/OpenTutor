@@ -363,9 +363,15 @@ async def test_question_bank_pool_filters_and_section_probe_defense(env):
     assert r_parent.status_code == 200
     assert [it["id"] for it in r_parent.json()["items"]] == [str(p_right.id)]
 
-    # 4. section_id 筛选：套卷 paper_config 引用题
-    r_paper_sec = await env.client.get(
+    # 4. section_id 筛选：套卷 paper_config 引用题（v0.47.0 R5 默认保护未考套卷题，需显式 include_exam_protected=true 查看）
+    r_paper_sec_hidden = await env.client.get(
         f"/api/question-bank/{course_id}?section_id={sec_paper.id}",
+        headers=env.admin_h,
+    )
+    assert r_paper_sec_hidden.status_code == 200
+    assert r_paper_sec_hidden.json()["exam_protected_hidden_count"] == 1
+    r_paper_sec = await env.client.get(
+        f"/api/question-bank/{course_id}?section_id={sec_paper.id}&include_exam_protected=true",
         headers=env.admin_h,
     )
     assert r_paper_sec.status_code == 200
@@ -662,7 +668,7 @@ async def test_publish_paper_to_set_saved_and_draft_cloning_security(env):
     )
     assert r_guest_pub.status_code == 403
 
-    # 2. 非 past_papers 目标 -> 422；空卷 -> 422；不可考题 -> 422；越权跨课程题 -> 422
+    # 2. v0.47.0 R3 已解除 organization_mode 权限硬锁：flat 题集同样允许发布套卷（200）；空卷 -> 422；不可考题 -> 422
     r_flat = await env.client.post(
         f"/api/exams/{course_id}/papers/publish-to-set",
         json={
@@ -672,7 +678,7 @@ async def test_publish_paper_to_set_saved_and_draft_cloning_security(env):
         },
         headers=env.learner_h,
     )
-    assert r_flat.status_code == 422
+    assert r_flat.status_code == 200
 
     r_empty = await env.client.post(
         f"/api/exams/{course_id}/papers/publish-to-set",
