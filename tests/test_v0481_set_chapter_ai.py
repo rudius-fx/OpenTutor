@@ -394,3 +394,61 @@ async def test_get_problem_set_detail_rolls_up_child_chapter_counts(db_session):
     assert count_by_title["介质访问控制"] == 4
     # 父章节汇总自身 2 + 子章节 3 + 4 = 9，与点击父章节子树筛选口径一致
     assert count_by_title["第3章 数据链路层"] == 9
+
+
+def test_docx_visual_emphasis_preserves_color_and_highlight_and_strips_on_normalize():
+    import io
+    from docx import Document
+    from docx.enum.text import WD_COLOR_INDEX
+    from docx.shared import RGBColor
+    from services.practice.annotation import normalize_question_options, strip_visual_mark_tags
+    from services.upload_utils import extract_docx_text_from_bytes
+
+    doc = Document()
+    p1 = doc.add_paragraph("1. 首次提出软件工程概念的会议是（ ）。")
+    p2 = doc.add_paragraph()
+    p2.add_run("A. 1958 年 ACM 会议　")
+    r_red = p2.add_run("B. 1968 年 ")
+    r_red.font.color.rgb = RGBColor(0xC0, 0x00, 0x00)
+    r_red2 = p2.add_run("NATO 会议")
+    r_red2.font.color.rgb = RGBColor(0xC0, 0x00, 0x00)
+    p3 = doc.add_paragraph()
+    r_hi = p3.add_run("C. 高亮标答选项")
+    r_hi.font.highlight_color = WD_COLOR_INDEX.YELLOW
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    extracted = extract_docx_text_from_bytes(buf.getvalue())
+
+    assert "<mark>B. 1968 年 NATO 会议</mark>" in extracted
+    assert "<mark>C. 高亮标答选项</mark>" in extracted
+    assert "<mark>A." not in extracted
+    assert strip_visual_mark_tags("<mark>B. 1968 年 NATO 会议</mark>") == "B. 1968 年 NATO 会议"
+    opts = normalize_question_options({"A": "普通选项", "B": "<mark>标红选项</mark>"})
+    assert opts == {"A": "普通选项", "B": "标红选项"}
+
+
+def test_indefinite_choice_and_error_correction_headings_not_chapters():
+    from services.import_center.chapter_alignment import (
+        extract_chapters_from_text,
+        extract_section_spans,
+        is_question_type_group_heading,
+    )
+
+    assert is_question_type_group_heading("三、不定项选择题")
+    assert is_question_type_group_heading("四、用例图改错题")
+    assert is_question_type_group_heading("五、综合应用题")
+
+    sample = (
+        "《软件工程导论》期末复习\n"
+        "一、单项选择题\n1. 题干A\n"
+        "三、不定项选择题\n1. 下列正确的有（ABCDEFG）。\n"
+        "四、用例图改错题\n"
+        "五、综合应用题\n"
+    )
+    assert extract_chapters_from_text(sample) == []
+    spans = extract_section_spans(sample)
+    sel_spans = [s for s in spans if "ABCDEFG" in s.text]
+    assert len(sel_spans) == 1
+    assert sel_spans[0].section_type == "select_all"
+    assert sel_spans[0].chapter_title is None

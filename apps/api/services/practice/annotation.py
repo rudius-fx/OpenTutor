@@ -105,13 +105,24 @@ def _default_skill_focus(question_type: str) -> str:
     return _DEFAULT_SKILL_BY_TYPE.get(question_type, "understanding")
 
 
+_VISUAL_MARK_TAG_RE = re.compile(r"</?mark>", re.IGNORECASE)
+
+
+def strip_visual_mark_tags(text: str) -> str:
+    """剥离文档视觉强调标记 <mark>...</mark>，防止泄漏到题干/选项/答案展示层。"""
+    if "<mark" not in text.lower() and "</mark" not in text.lower():
+        return text
+    return _VISUAL_MARK_TAG_RE.sub("", text)
+
+
 def _clean_string(value: Any) -> str:
-    return re.sub(r"\s+", " ", str(value or "")).strip()
+    cleaned = strip_visual_mark_tags(str(value or ""))
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def _clean_multiline(value: Any) -> str:
     """保留 Markdown/代码块多行换行的安全清洗（统一换行符、去行尾空白、折叠多余空行）。"""
-    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = strip_visual_mark_tags(str(value or "")).replace("\r\n", "\n").replace("\r", "\n")
     lines = [line.rstrip() for line in text.split("\n")]
     joined = "\n".join(lines).strip()
     return re.sub(r"\n{3,}", "\n\n", joined)
@@ -341,10 +352,10 @@ def normalize_question_options(value: Any) -> dict[str, str] | None:
     if isinstance(value, dict):
         normalized_dict: dict[str, str] = {}
         for key, item in value.items():
-            label = str(key or "").strip()
+            label = strip_visual_mark_tags(str(key or "")).strip()
             if not label or item is None:
                 continue
-            text = str(item).strip()
+            text = strip_visual_mark_tags(str(item)).strip()
             if not text:
                 continue
             normalized_dict[label] = text
@@ -355,7 +366,7 @@ def normalize_question_options(value: Any) -> dict[str, str] | None:
         for index, item in enumerate(value):
             if item is None:
                 continue
-            text = str(item).strip()
+            text = strip_visual_mark_tags(str(item)).strip()
             if not text:
                 continue
             key = chr(ord("A") + index) if index < 26 else str(index + 1)

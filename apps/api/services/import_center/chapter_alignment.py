@@ -52,12 +52,12 @@ _SECTION_HEADING_LINE_RE = re.compile(
 )
 
 _SECTION_TYPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("select_all", re.compile(r"(?:多项选择|多选题?|select[\s_]*all|multi[\s_]*select)", re.IGNORECASE)),
+    ("select_all", re.compile(r"(?:不定项选择|多项选择|多选题?|select[\s_]*all|multi[\s_]*select)", re.IGNORECASE)),
     ("mc", re.compile(r"(?:单项选择|单选题?|选择题?|multiple[\s_]*choice|single[\s_]*choice)", re.IGNORECASE)),
     ("tf", re.compile(r"(?:判断题?|是非题?|true[\s_/]*false)", re.IGNORECASE)),
     ("fill_blank", re.compile(r"(?:填空题?|fill[\s_]*blank)", re.IGNORECASE)),
-    ("calculation", re.compile(r"(?:计算题?|解答题?|证明题?|应用题?|综合题?|求解题?|calculation)", re.IGNORECASE)),
-    ("short_answer", re.compile(r"(?:简答题?|论述题?|问答题?|分析题?|short[\s_]*answer)", re.IGNORECASE)),
+    ("calculation", re.compile(r"(?:计算题?|解答题?|证明题?|综合应用题?|应用题?|综合题?|求解题?|calculation)", re.IGNORECASE)),
+    ("short_answer", re.compile(r"(?:简答题?|论述题?|问答题?|案例分析题?|分析题?|改错题?|short[\s_]*answer)", re.IGNORECASE)),
     ("coding", re.compile(r"(?:编程题?|程序设计题?|代码题?|算法题?|coding|programming)", re.IGNORECASE)),
 )
 
@@ -84,7 +84,7 @@ Given a JSON array of raw heading strings extracted from one or more PDF/Markdow
 
 - "chapter": Real course part/chapter/section/topic heading (e.g. "第一部分 一元函数微积分学", "刷题一 函数、极限与连续", "第一节 函数", "Chapter 2 Limits"). Set "chapter" to the clean canonical title (without TOC page numbers). If it also carries a sub-group or question-type subtitle, you may also fill "sub_group" / "section_type".
 - "sub_group": Practice/difficulty/set sub-group within a chapter (e.g. 刷真题/真题演练 -> "real_exam", 刷基础/一刷基础/基础篇 -> "basic", 刷拔高/强化篇/提高篇 -> "advanced", 模拟题 -> "mock", A组/B组/C组/D组 -> "group_a"/"group_b"/"group_c"/"group_d"). MUST use ONLY one of: real_exam, basic, advanced, mock, group_a, group_b, group_c, group_d.
-- "section_type": Question-type divider (e.g. 单项选择题/选择题 -> "mc", 多选题 -> "select_all", 判断题 -> "tf", 填空题 -> "fill_blank", 计算题/解答题/证明题 -> "calculation", 简答题 -> "short_answer", 编程题/程序设计题 -> "coding"). MUST use ONLY one of: mc, select_all, tf, fill_blank, calculation, short_answer, coding.
+- "section_type": Question-type divider (e.g. 单项选择题/选择题 -> "mc", 多选题/不定项选择题 -> "select_all", 判断题 -> "tf", 填空题 -> "fill_blank", 计算题/解答题/证明题/综合应用题 -> "calculation", 简答题/案例分析题/改错题/用例图改错题 -> "short_answer", 编程题/程序设计题 -> "coding"). NEVER classify question-type dividers as "chapter". MUST use ONLY one of: mc, select_all, tf, fill_blank, calculation, short_answer, coding.
 - "card_meta": Practice card metadata headers (e.g. "难度: ★☆☆☆", "正确率: /36", "用时: 30分钟", "满分: 100").
 - "ignore": Non-chapter decorative/editorial headings that must NEVER hijack the current chapter: book cover titles, publisher slogans, table-of-contents labels ("目录", "CONTENTS"), quick-answer headers ("答案速查"), study-tip/commentary callouts ("技巧点拨", "易错提醒", "一题多解", "要点总结", "避坑指南", "名师点拨", "考情分析", "本书特色", "特别说明"), quick-answer letter strings ("1 - 5 BBCBB"), page headers/footers.
 
@@ -110,7 +110,7 @@ _DECORATIVE_IGNORE_HEADING_RE = re.compile(
 _NON_CHAPTER_GROUP_RE = re.compile(
     r"^(?:[一二三四五六七八九十百0-9]+[、.\s]*)?"
     r"(?:(?:一刷基础|刷基础|基础篇|基础题|夯实基础|二刷|一刷拔高|刷拔高|强化篇|提高篇|拔高篇|冲刺篇|综合提升|刷真题|真题演练|历年真题|真题篇|模拟题|模拟演练|全真模拟|专项训练|高等数学|线性代数|概率论)?[\s·\-—:：]*)?"
-    r"(?:单项选择题?|多项选择题?|单选题?|多选题?|选择题?|填空题?|判断题?|计算题?|解答题?|证明题?|简答题?|应用题?|综合题?|论述题?|编程题?|程序设计题?|代码题?|题库|习题|练习|真题|一刷基础|刷基础|基础篇|基础题|夯实基础|一刷拔高|二刷|刷拔高|拔高篇|提高篇|强化篇|冲刺篇|综合提升|刷真题|真题演练|历年真题|真题篇|模拟题|模拟演练|全真模拟|特别说明|本书特色|编者按|使用说明|考情分析)$"
+    r"(?:单项选择题?|多项选择题?|不定项选择题?|单选题?|多选题?|选择题?|填空题?|判断题?|计算题?|解答题?|证明题?|简答题?|综合应用题?|案例分析题?|应用题?|综合题?|论述题?|编程题?|程序设计题?|代码题?|(?:[\u4e00-\u9fff]{1,8})?改错题?|题库|习题|练习|真题|一刷基础|刷基础|基础篇|基础题|夯实基础|一刷拔高|二刷|刷拔高|拔高篇|提高篇|强化篇|冲刺篇|综合提升|刷真题|真题演练|历年真题|真题篇|模拟题|模拟演练|全真模拟|特别说明|本书特色|编者按|使用说明|考情分析)$"
     r"|^(?:难度|正确率|得分|用时|参考用时|满分|题量)(?:\s*[:：]|$)",
     re.IGNORECASE,
 )
@@ -314,8 +314,9 @@ def is_question_type_group_heading(heading: str) -> bool:
 
 
 def clean_chapter_title(raw_title: str) -> str:
-    """清洗章节标题：去掉目录页码（含 …… (3) 与 /(3)）、末尾题量括号及题型/刷题副标题。"""
-    cleaned = _TOC_PAGE_NUM_STRIP_RE.sub("", (raw_title or "").strip()).strip()
+    """清洗章节标题：去掉视觉强调标签、目录页码（含 …… (3) 与 /(3)）、末尾题量括号及题型/刷题副标题。"""
+    cleaned = re.sub(r"</?mark>", "", str(raw_title or ""), flags=re.IGNORECASE).strip()
+    cleaned = _TOC_PAGE_NUM_STRIP_RE.sub("", cleaned).strip()
     cleaned = _CHAPTER_SUBTITLE_STRIP_RE.sub("", cleaned).strip()
     cleaned = _CHAPTER_COUNT_SUFFIX_RE.sub("", cleaned).strip()
     cleaned = _TOC_PAGE_NUM_STRIP_RE.sub("", cleaned).strip()
@@ -466,7 +467,7 @@ def collect_raw_headings(text: str) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
     for line in text.splitlines():
-        stripped = line.strip()
+        stripped = re.sub(r"</?mark>", "", line, flags=re.IGNORECASE).strip()
         if not (2 <= len(stripped) <= 100) or stripped.endswith(("?", "？")) or "A." in stripped or "A、" in stripped:
             continue
         candidate: str | None = None
@@ -686,7 +687,7 @@ def extract_chapters_from_text(
     raw_hits: list[tuple[str, str, int]] = []
     offset = 0
     for line in text.splitlines(keepends=True):
-        stripped = line.strip()
+        stripped = re.sub(r"</?mark>", "", line, flags=re.IGNORECASE).strip()
         if 2 <= len(stripped) <= 100:
             matched_title: str | None = None
             for pat_idx, pat in enumerate(_CHAPTER_HEADING_PATTERNS):
@@ -829,7 +830,7 @@ def extract_section_spans(
         return False
 
     for line in text.splitlines(keepends=True):
-        stripped = line.strip()
+        stripped = re.sub(r"</?mark>", "", line, flags=re.IGNORECASE).strip()
         line_len = len(line)
         is_heading_boundary = False
 
