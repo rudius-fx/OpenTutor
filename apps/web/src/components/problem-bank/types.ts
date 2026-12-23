@@ -109,6 +109,17 @@ export interface ProblemBankAdapter {
   onOpenCreateSection?: (type: "chapter" | "paper") => void;
   /** 课程端挂载管理抽屉 */
   onOpenMountedSets?: () => void;
+  /** 顶部单行可点击状态统计条（课程题库与题目集共享） */
+  statusSummary?: {
+    totalInBank: number;
+    unclassifiedCount?: number;
+    missingSolutionCount?: number;
+    stagingAiCount?: number;
+  } | null;
+  /** 跨页全选当前筛选的全部题目 ID（可选，未提供时内核自动分批拉取） */
+  selectAllFilteredIds?: (filters: ProblemBankFilterState) => Promise<string[]>;
+  /** 顶部工具栏右侧外壳专属操作插槽（如课程挂载抽屉、章节协调、概念对齐等） */
+  extraHeaderActions?: ReactNode;
   /** 额外筛选插槽（如课程挂载题集选择、隐藏筛选等） */
   extraPrimaryFilters?: (
     filters: ProblemBankFilterState,
