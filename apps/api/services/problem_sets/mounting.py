@@ -127,8 +127,9 @@ async def _serialize_mounted_set_item(
         )
         from services.auth.guest import is_guest_user
         from services.practice.exam_shield import compute_paper_shield_states
-        from services.problem_sets.service import count_paper_section_problems
+        from services.problem_sets.service import compute_section_rollup_counts
 
+        rollup_counts = compute_section_rollup_counts(sec_rows, sec_problem_counts)
         shield_states: dict[uuid.UUID, dict[str, Any]] = {}
         if any(sec.section_type == "paper" for sec in sec_rows):
             shield_states = await compute_paper_shield_states(
@@ -151,9 +152,7 @@ async def _serialize_mounted_set_item(
                     "title": sec.title,
                     "description": sec.description,
                     "order_index": int(sec.order_index or 0),
-                    "problem_count": count_paper_section_problems(
-                        sec, sec_problem_counts.get(sec.id, 0)
-                    ),
+                    "problem_count": rollup_counts.get(sec.id, 0),
                     "paper_config": sec.paper_config,
                     "paper_shield": shield_states.get(sec.id),
                     "mapped_content_node_id": str(primary_node_id) if primary_node_id else None,

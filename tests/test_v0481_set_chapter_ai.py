@@ -308,3 +308,89 @@ async def test_reconcile_problem_set_chapters_with_mocked_llm_and_problem_ids(db
     assert res["problems_assigned"] == 1
     assert p1.section_id is not None
     assert p2.section_id is None
+
+
+@pytest.mark.asyncio
+async def test_get_problem_set_detail_rolls_up_child_chapter_counts(db_session):
+    from services.problem_sets.service import get_problem_set_detail
+
+    user = User(
+        id=uuid.uuid4(),
+        email=f"u-{uuid.uuid4().hex[:8]}@test.local",
+        name="tester",
+        hashed_password="x",
+        role="user",
+    )
+    db_session.add(user)
+    ps = ProblemSet(
+        id=uuid.uuid4(),
+        owner_id=user.id,
+        title="计网层级计数测试",
+        organization_mode="workbook",
+        visibility="private",
+    )
+    db_session.add(ps)
+    parent_sec = ProblemSetSection(
+        id=uuid.uuid4(),
+        problem_set_id=ps.id,
+        section_type="chapter",
+        title="第3章 数据链路层",
+        order_index=0,
+    )
+    child_a = ProblemSetSection(
+        id=uuid.uuid4(),
+        problem_set_id=ps.id,
+        parent_id=parent_sec.id,
+        section_type="chapter",
+        title="差错控制与流量控制",
+        order_index=1,
+    )
+    child_b = ProblemSetSection(
+        id=uuid.uuid4(),
+        problem_set_id=ps.id,
+        parent_id=parent_sec.id,
+        section_type="chapter",
+        title="介质访问控制",
+        order_index=2,
+    )
+    db_session.add_all([parent_sec, child_a, child_b])
+    probs = [
+        PracticeProblem(
+            id=uuid.uuid4(),
+            problem_set_id=ps.id,
+            section_id=parent_sec.id,
+            question_type="mc",
+            question=f"父章综合题 {i}",
+            order_index=i,
+        )
+        for i in range(2)
+    ] + [
+        PracticeProblem(
+            id=uuid.uuid4(),
+            problem_set_id=ps.id,
+            section_id=child_a.id,
+            question_type="mc",
+            question=f"子章A题 {i}",
+            order_index=10 + i,
+        )
+        for i in range(3)
+    ] + [
+        PracticeProblem(
+            id=uuid.uuid4(),
+            problem_set_id=ps.id,
+            section_id=child_b.id,
+            question_type="mc",
+            question=f"子章B题 {i}",
+            order_index=20 + i,
+        )
+        for i in range(4)
+    ]
+    db_session.add_all(probs)
+    await db_session.flush()
+
+    detail = await get_problem_set_detail(db_session, problem_set_id=ps.id, user=user)
+    count_by_title = {s["title"]: s["problem_count"] for s in detail["sections"]}
+    assert count_by_title["差错控制与流量控制"] == 3
+    assert count_by_title["介质访问控制"] == 4
+    # 父章节汇总自身 2 + 子章节 3 + 4 = 9，与点击父章节子树筛选口径一致
+    assert count_by_title["第3章 数据链路层"] == 9

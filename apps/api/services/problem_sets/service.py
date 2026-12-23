@@ -269,6 +269,44 @@ def count_paper_section_problems(sec: ProblemSetSection, direct_count: int) -> i
     return direct_count
 
 
+def compute_section_rollup_counts(
+    sec_rows: list[ProblemSetSection],
+    direct_counts: dict[uuid.UUID, int],
+) -> dict[uuid.UUID, int]:
+    """计算题目集各分组展示题数：章节节点自动向下汇总自身 + 全部子孙章节，套卷保持 paper_config 去重题数。"""
+    chapter_children: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
+    chapter_ids: set[uuid.UUID] = set()
+    for sec in sec_rows:
+        if sec.section_type == "chapter":
+            chapter_ids.add(sec.id)
+    for sec in sec_rows:
+        if sec.section_type == "chapter" and sec.parent_id in chapter_ids and sec.parent_id != sec.id:
+            chapter_children[sec.parent_id].append(sec.id)
+
+    memo: dict[uuid.UUID, int] = {}
+
+    def _chapter_total(sid: uuid.UUID, visiting: set[uuid.UUID]) -> int:
+        if sid in memo:
+            return memo[sid]
+        if sid in visiting:
+            return 0
+        visiting.add(sid)
+        total = direct_counts.get(sid, 0)
+        for cid in chapter_children.get(sid, ()):
+            total += _chapter_total(cid, visiting)
+        visiting.remove(sid)
+        memo[sid] = total
+        return total
+
+    out: dict[uuid.UUID, int] = {}
+    for sec in sec_rows:
+        if sec.section_type == "chapter":
+            out[sec.id] = _chapter_total(sec.id, set())
+        else:
+            out[sec.id] = count_paper_section_problems(sec, direct_counts.get(sec.id, 0))
+    return out
+
+
 _count_paper_section_problems = count_paper_section_problems
 _validate_and_normalize_paper_config = validate_and_normalize_paper_config
 
@@ -741,6 +779,7 @@ async def _serialize_problem_set_detail(
         )
     ).all()
     direct_counts = {sid: int(cnt) for sid, cnt in sec_direct_counts_rows if sid is not None}
+    rollup_counts = compute_section_rollup_counts(sec_rows, direct_counts)
 
     shield_states: dict[uuid.UUID, dict[str, Any]] = {}
     if any(sec.section_type == "paper" for sec in sec_rows):
@@ -760,7 +799,7 @@ async def _serialize_problem_set_detail(
             "title": sec.title,
             "description": sec.description,
             "order_index": sec.order_index,
-            "problem_count": _count_paper_section_problems(sec, direct_counts.get(sec.id, 0)),
+            "problem_count": rollup_counts.get(sec.id, 0),
             "paper_config": sec.paper_config if isinstance(sec.paper_config, dict) else None,
             "paper_shield": shield_states.get(sec.id),
             "created_at": as_utc(sec.created_at),
@@ -1086,18 +1125,34 @@ async def update_section(
     ps.updated_at = now_utc
     await db.flush()
 
-    direct_count = int(
-        (
-            await db.execute(
-                select(func.count(PracticeProblem.id)).where(
-                    PracticeProblem.problem_set_id == ps.id,
-                    PracticeProblem.section_id == sec.id,
-                    PracticeProblem.is_archived.is_(False),
-                    PracticeProblem.is_diagnostic.is_(False),
+    if sec.section_type == "chapter":
+        _, subtree_ids = await resolve_section_subtree_ids(db, ps.id, sec.id)
+        section_problem_count = int(
+            (
+                await db.execute(
+                    select(func.count(PracticeProblem.id)).where(
+                        PracticeProblem.problem_set_id == ps.id,
+                        PracticeProblem.section_id.in_(subtree_ids),
+                        PracticeProblem.is_archived.is_(False),
+                        PracticeProblem.is_diagnostic.is_(False),
+                    )
                 )
-            )
-        ).scalar_one()
-    )
+            ).scalar_one()
+        )
+    else:
+        direct_count = int(
+            (
+                await db.execute(
+                    select(func.count(PracticeProblem.id)).where(
+                        PracticeProblem.problem_set_id == ps.id,
+                        PracticeProblem.section_id == sec.id,
+                        PracticeProblem.is_archived.is_(False),
+                        PracticeProblem.is_diagnostic.is_(False),
+                    )
+                )
+            ).scalar_one()
+        )
+        section_problem_count = _count_paper_section_problems(sec, direct_count)
     return {
         "id": sec.id,
         "problem_set_id": sec.problem_set_id,
@@ -1106,7 +1161,7 @@ async def update_section(
         "title": sec.title,
         "description": sec.description,
         "order_index": sec.order_index,
-        "problem_count": _count_paper_section_problems(sec, direct_count),
+        "problem_count": section_problem_count,
         "paper_config": sec.paper_config,
         "created_at": as_utc(sec.created_at),
         "updated_at": as_utc(sec.updated_at),

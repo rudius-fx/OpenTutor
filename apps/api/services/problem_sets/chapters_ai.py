@@ -52,7 +52,7 @@ _ASSIGN_PROBLEMS_PROMPT = """You are a precise academic problem classifier.
 Given a numbered list of chapters and a batch of problems (each with index `i`, question snippet `q`, and knowledge points `kp`), assign each problem to the single best-matching chapter.
 
 Strict rules:
-1. Prefer the most specific matching chapter/sub-section.
+1. Prefer the most specific matching chapter/sub-section. When a parent chapter has child sub-sections, ALWAYS assign to a matching child sub-section; only assign to the parent chapter if the problem genuinely spans multiple sub-sections or is a general overview of that chapter.
 2. Only return `null` for `chapter_index` if the problem truly does not fit ANY chapter.
 3. Output ONLY a valid JSON object:
    {"assignments": [{"i": 0, "chapter_index": 2}]}
