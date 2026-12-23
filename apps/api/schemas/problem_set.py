@@ -67,6 +67,22 @@ class ProblemSetCreateRequest(BaseModel):
         return cleaned
 
 
+class SectionReorderItem(BaseModel):
+    id: uuid.UUID
+    parent_id: uuid.UUID | None = None
+    order_index: int = Field(..., ge=0, le=100000)
+
+
+class SectionReorderRequest(BaseModel):
+    items: list[SectionReorderItem] = Field(..., min_length=1, max_length=500)
+
+
+class PullUpstreamRequest(BaseModel):
+    pull_new_sections: bool = True
+    pull_new_problems: bool = True
+    apply_safe_errata: bool = True
+
+
 class ProblemSetUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=4000)
@@ -124,9 +140,14 @@ class ProblemSetSummaryResponse(BaseModel):
     chapter_count: int = 0
     paper_count: int = 0
     mounted_course_count: int = 0
+    total_mount_count: int = 0
     include_in_today_queue: bool = False
     user_answered_count: int = 0
     user_wrong_count: int = 0
+    forked_from_id: uuid.UUID | None = None
+    forked_from_title: str | None = None
+    has_upstream_lineage: bool = False
+    last_synced_at: datetime | None = None
     can_edit: bool = False
     can_moderate: bool = False
     created_at: datetime
@@ -405,3 +426,27 @@ class ProblemTransferResponse(BaseModel):
     new_problem_ids: list[str] = Field(default_factory=list)
     detached_paper_count: int = 0
     mounted_to_course: bool = False
+
+
+class ProblemSetReconcileChaptersRequest(BaseModel):
+    """根据题目集题目 AI 生成/补充章节目录并批量归章请求。"""
+
+    allow_create_sections: bool = True
+    mode: Literal["unassigned_only", "all"] = "unassigned_only"
+    problem_ids: list[uuid.UUID] | None = Field(default=None, max_length=1000)
+    use_llm: bool = True
+
+
+class CreatedChapterBrief(BaseModel):
+    id: str
+    title: str
+    parent_id: str | None = None
+
+
+class ProblemSetReconcileChaptersResponse(BaseModel):
+    sections_created: int = 0
+    problems_assigned: int = 0
+    problems_unchanged: int = 0
+    problems_still_unassigned: int = 0
+    used_llm: bool = False
+    created_sections: list[CreatedChapterBrief] = Field(default_factory=list)

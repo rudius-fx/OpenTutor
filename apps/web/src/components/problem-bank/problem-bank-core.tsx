@@ -14,6 +14,7 @@ import {
   Search,
   Shuffle,
   SlidersHorizontal,
+  Sparkles,
   Upload,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -114,6 +115,7 @@ export function ProblemBankCore({
   const [acting, setActing] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectingAllFiltered, setSelectingAllFiltered] = useState(false);
   const [revealedProtectedIds, setRevealedProtectedIds] = useState<Set<string>>(new Set());
   const [drawerProblemId, setDrawerProblemId] = useState<string | null>(null);
   const [drawerCreateMode, setDrawerCreateMode] = useState(false);
@@ -267,6 +269,54 @@ export function ProblemBankCore({
     });
   };
 
+  const handleSelectAllFiltered = async () => {
+    if (selectingAllFiltered || total <= items.length) return;
+    setSelectingAllFiltered(true);
+    try {
+      let allIds: string[] = [];
+      if (adapterRef.current.selectAllFilteredIds) {
+        allIds = await adapterRef.current.selectAllFilteredIds(effectiveFilters);
+      } else {
+        const cap = Math.min(total, 1000);
+        const chunk = 200;
+        const collected: string[] = [];
+        for (let offset = 0; offset < cap; offset += chunk) {
+          const res = await adapterRef.current.loadProblems(effectiveFilters, {
+            limit: Math.min(chunk, cap - offset),
+            offset,
+          });
+          if (!res.items.length) break;
+          for (const it of res.items) collected.push(it.id);
+          if (res.items.length < chunk) break;
+        }
+        allIds = collected;
+      }
+      setSelectedIds(new Set(allIds));
+      toast.success(tf("problemBank.list.allFilteredSelected", { count: allIds.length }));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("common.actionFailed"));
+    } finally {
+      setSelectingAllFiltered(false);
+    }
+  };
+
+  const handleCompleteAllMissing = async () => {
+    if (!adapterRef.current.batchCompleteSolutions || acting) return;
+    setActing(true);
+    try {
+      const res = await adapterRef.current.batchCompleteSolutions(undefined);
+      toast.success(
+        res.message || tf("problemBank.dock.aiCompleteToast", { count: res.updated }),
+      );
+      await fetchList();
+      adapterRef.current.onMutated?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("common.actionFailed"));
+    } finally {
+      setActing(false);
+    }
+  };
+
   const handleBatchDelete = async () => {
     if (!adapterRef.current.batchDelete || selectedArray.length === 0) return;
     setActing(true);
@@ -364,6 +414,8 @@ export function ProblemBankCore({
       setSelectedIds(new Set());
       await fetchList();
       adapterRef.current.onMutated?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("common.actionFailed"));
     } finally {
       setActing(false);
     }
@@ -593,6 +645,123 @@ export function ProblemBankCore({
             </div>
           )}
 
+          {/* 单行可点击状态统计条 + 外壳专属操作栏 */}
+          {(adapter.statusSummary || adapter.extraHeaderActions) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-card px-3.5 py-2 text-xs">
+              {adapter.statusSummary ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patchFilters({
+                        unclassifiedOnly: false,
+                        unassignedSectionOnly: false,
+                        missingSolutionOnly: false,
+                        includeStaging: false,
+                      })
+                    }
+                    className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+                      !filters.unclassifiedOnly &&
+                      !filters.unassignedSectionOnly &&
+                      !filters.missingSolutionOnly &&
+                      !filters.includeStaging
+                        ? "bg-brand/15 text-brand"
+                        : "bg-muted text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {tf("problemBank.statusBar.total", {
+                      count: adapter.statusSummary.totalInBank,
+                    })}
+                  </button>
+                  {typeof adapter.statusSummary.unclassifiedCount === "number" && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        adapter.mode === "course"
+                          ? patchFilters({
+                              unclassifiedOnly: !filters.unclassifiedOnly,
+                              missingSolutionOnly: false,
+                            })
+                          : patchFilters({
+                              unassignedSectionOnly: !filters.unassignedSectionOnly,
+                              sectionId: "",
+                            })
+                      }
+                      className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+                        filters.unclassifiedOnly || filters.unassignedSectionOnly
+                          ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
+                          : "bg-muted text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {tf("problemBank.statusBar.unclassified", {
+                        count: adapter.statusSummary.unclassifiedCount,
+                      })}
+                    </button>
+                  )}
+                  {typeof adapter.statusSummary.missingSolutionCount === "number" && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        patchFilters({
+                          missingSolutionOnly: !filters.missingSolutionOnly,
+                          unclassifiedOnly: false,
+                        })
+                      }
+                      className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+                        filters.missingSolutionOnly
+                          ? "bg-orange-500/20 text-orange-700 dark:text-orange-300"
+                          : "bg-muted text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {tf("problemBank.statusBar.missingSolution", {
+                        count: adapter.statusSummary.missingSolutionCount,
+                      })}
+                    </button>
+                  )}
+                  {adapter.mode === "course" &&
+                    typeof adapter.statusSummary.stagingAiCount === "number" && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchFilters({ includeStaging: !filters.includeStaging })
+                        }
+                        className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+                          filters.includeStaging
+                            ? "bg-sky-500/20 text-sky-700 dark:text-sky-300"
+                            : "bg-muted text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {tf("problemBank.statusBar.stagingAi", {
+                          count: adapter.statusSummary.stagingAiCount,
+                        })}
+                      </button>
+                    )}
+                </div>
+              ) : (
+                <div />
+              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {adapter.canEdit &&
+                  adapter.aiActionsEnabled &&
+                  adapter.batchCompleteSolutions &&
+                  (adapter.statusSummary?.missingSolutionCount ?? 1) > 0 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={acting}
+                      onClick={() => void handleCompleteAllMissing()}
+                      className="h-7 px-2.5 text-xs gap-1"
+                    >
+                      <Sparkles className="size-3 text-brand" />
+                      {t("problemBank.statusBar.completeSolutionsBtn")}
+                    </Button>
+                  )}
+                {adapter.extraHeaderActions}
+              </div>
+            </div>
+          )}
+
           {/* R5 透明防剧透状态条 */}
           <ExamShieldBanner
             hiddenCount={examProtectedHiddenCount}
@@ -730,6 +899,16 @@ export function ProblemBankCore({
                 {t("problemBank.filter.missingSolution")}
               </label>
 
+              {adapter.mode === "problem_set" && (
+                <input
+                  type="text"
+                  value={filters.sourceLabel}
+                  onChange={(e) => patchFilters({ sourceLabel: e.target.value })}
+                  placeholder={t("problemBank.filter.sourceLabelPlaceholder")}
+                  className="h-7 w-40 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                />
+              )}
+
               {adapter.extraSecondaryFilters?.(filters, patchFilters)}
 
               {hasActiveFilter && (
@@ -756,15 +935,30 @@ export function ProblemBankCore({
           <div className="rounded-xl border border-border bg-card overflow-hidden">
             {/* 表头选择栏 */}
             <div className="flex items-center justify-between px-3.5 py-2 border-b border-border bg-muted/25 text-xs text-muted-foreground">
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={allPageSelected}
-                  onChange={toggleSelectAllPage}
-                  disabled={items.length === 0}
-                />
-                <span>{tf("problemBank.list.summary", { total })}</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="bank-select-all-checkbox"
+                    checked={allPageSelected}
+                    onChange={toggleSelectAllPage}
+                    disabled={items.length === 0}
+                  />
+                  <span>{tf("problemBank.list.summary", { total })}</span>
+                </label>
+                {allPageSelected && total > items.length && selectedIds.size < total && (
+                  <button
+                    type="button"
+                    disabled={selectingAllFiltered}
+                    onClick={() => void handleSelectAllFiltered()}
+                    className="text-brand font-medium hover:underline disabled:opacity-50"
+                  >
+                    {selectingAllFiltered
+                      ? t("problemBank.list.selectingAllFiltered")
+                      : tf("problemBank.list.selectAllFiltered", { total })}
+                  </button>
+                )}
+              </div>
               <div className="flex items-center gap-2">
                 <select
                   value={pageSize}

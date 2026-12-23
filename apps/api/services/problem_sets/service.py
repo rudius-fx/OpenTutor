@@ -150,8 +150,8 @@ async def validate_and_normalize_paper_config(
 
     year = raw_config.get("year")
     if year is not None:
-        if not isinstance(year, int) or year < 1990 or year > 2100:
-            raise ValidationError("year must be an integer between 1990 and 2100.")
+        if not isinstance(year, int) or year < 1900 or year > 2100:
+            raise ValidationError("year must be an integer between 1900 and 2100.")
 
     sections_in = raw_config.get("sections") if isinstance(raw_config.get("sections"), list) else []
     cleaned_sections: list[dict[str, Any]] = []
@@ -267,6 +267,44 @@ def count_paper_section_problems(sec: ProblemSetSection, direct_count: int) -> i
             if unique_pids:
                 return len(unique_pids)
     return direct_count
+
+
+def compute_section_rollup_counts(
+    sec_rows: list[ProblemSetSection],
+    direct_counts: dict[uuid.UUID, int],
+) -> dict[uuid.UUID, int]:
+    """计算题目集各分组展示题数：章节节点自动向下汇总自身 + 全部子孙章节，套卷保持 paper_config 去重题数。"""
+    chapter_children: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
+    chapter_ids: set[uuid.UUID] = set()
+    for sec in sec_rows:
+        if sec.section_type == "chapter":
+            chapter_ids.add(sec.id)
+    for sec in sec_rows:
+        if sec.section_type == "chapter" and sec.parent_id in chapter_ids and sec.parent_id != sec.id:
+            chapter_children[sec.parent_id].append(sec.id)
+
+    memo: dict[uuid.UUID, int] = {}
+
+    def _chapter_total(sid: uuid.UUID, visiting: set[uuid.UUID]) -> int:
+        if sid in memo:
+            return memo[sid]
+        if sid in visiting:
+            return 0
+        visiting.add(sid)
+        total = direct_counts.get(sid, 0)
+        for cid in chapter_children.get(sid, ()):
+            total += _chapter_total(cid, visiting)
+        visiting.remove(sid)
+        memo[sid] = total
+        return total
+
+    out: dict[uuid.UUID, int] = {}
+    for sec in sec_rows:
+        if sec.section_type == "chapter":
+            out[sec.id] = _chapter_total(sec.id, set())
+        else:
+            out[sec.id] = count_paper_section_problems(sec, direct_counts.get(sec.id, 0))
+    return out
 
 
 _count_paper_section_problems = count_paper_section_problems
@@ -446,9 +484,21 @@ async def _batch_load_set_metrics(
             chapter_counts[psid] = int(cnt)
 
     mounted_counts: dict[uuid.UUID, int] = defaultdict(int)
+    total_mount_counts: dict[uuid.UUID, int] = defaultdict(int)
     today_prefs: dict[uuid.UUID, bool] = {}
     answered_counts: dict[uuid.UUID, int] = defaultdict(int)
     wrong_counts: dict[uuid.UUID, int] = defaultdict(int)
+
+    # 全站挂载课程数（供广场热度徽章与访客浏览使用，零 N+1）
+    tm_rows = (
+        await db.execute(
+            select(CourseProblemSet.problem_set_id, func.count(CourseProblemSet.id))
+            .where(CourseProblemSet.problem_set_id.in_(set_ids))
+            .group_by(CourseProblemSet.problem_set_id)
+        )
+    ).all()
+    for psid, cnt in tm_rows:
+        total_mount_counts[psid] = int(cnt)
 
     if user is not None and not guest:
         # 当前用户的挂载次数（经课程 owner 过滤）
@@ -530,6 +580,7 @@ async def _batch_load_set_metrics(
             "chapter_count": chapter_counts.get(ps.id, 0),
             "paper_count": paper_counts.get(ps.id, 0),
             "mounted_course_count": mounted_counts.get(ps.id, 0),
+            "total_mount_count": total_mount_counts.get(ps.id, 0),
             "include_in_today_queue": today_prefs.get(ps.id, False),
             "user_answered_count": answered_counts.get(ps.id, 0),
             "user_wrong_count": wrong_counts.get(ps.id, 0),
@@ -542,6 +593,26 @@ def _serialize_set_summary(
     metrics: dict[str, Any],
     user: User | None,
 ) -> dict[str, Any]:
+    meta = ps.metadata_ if isinstance(ps.metadata_, dict) else {}
+    raw_sync = meta.get("upstream_sync") if isinstance(meta.get("upstream_sync"), dict) else None
+    forked_from_raw = (raw_sync or {}).get("forked_from_id") or meta.get("forked_from_id")
+    forked_from_uuid: uuid.UUID | None = None
+    if isinstance(forked_from_raw, str) and forked_from_raw.strip():
+        try:
+            forked_from_uuid = uuid.UUID(forked_from_raw.strip())
+        except ValueError:
+            forked_from_uuid = None
+    forked_from_title = str(
+        (raw_sync or {}).get("forked_from_title") or meta.get("forked_from_title") or ""
+    ).strip() or None
+    last_synced_raw = (raw_sync or {}).get("last_synced_at")
+    last_synced_dt: datetime | None = None
+    if isinstance(last_synced_raw, str) and last_synced_raw.strip():
+        try:
+            last_synced_dt = as_utc(datetime.fromisoformat(last_synced_raw.replace("Z", "+00:00")))
+        except ValueError:
+            last_synced_dt = None
+
     return {
         "id": ps.id,
         "owner_id": ps.owner_id,
@@ -557,9 +628,14 @@ def _serialize_set_summary(
         "chapter_count": metrics.get("chapter_count", 0),
         "paper_count": metrics.get("paper_count", 0),
         "mounted_course_count": metrics.get("mounted_course_count", 0),
+        "total_mount_count": metrics.get("total_mount_count", 0),
         "include_in_today_queue": bool(metrics.get("include_in_today_queue", False)),
         "user_answered_count": metrics.get("user_answered_count", 0),
         "user_wrong_count": metrics.get("user_wrong_count", 0),
+        "forked_from_id": forked_from_uuid,
+        "forked_from_title": forked_from_title,
+        "has_upstream_lineage": raw_sync is not None,
+        "last_synced_at": last_synced_dt,
         "can_edit": can_edit_problem_set(ps, user),
         "can_moderate": can_moderate_problem_set(ps, user),
         "created_at": as_utc(ps.created_at),
@@ -576,6 +652,7 @@ async def list_problem_sets(
     visibility: str | None = None,
     featured_only: bool = False,
     q: str | None = None,
+    sort_by: str = "updated",
     limit: int = 50,
     offset: int = 0,
     include_empty_course_defaults: bool = False,
@@ -625,7 +702,37 @@ async def list_problem_sets(
     total = int(
         (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
     )
-    if scope == "mine":
+    cleaned_sort = (sort_by or "updated").strip().lower()
+    if cleaned_sort == "popular":
+        mount_subq = (
+            select(func.count(CourseProblemSet.id))
+            .where(CourseProblemSet.problem_set_id == ProblemSet.id)
+            .correlate(ProblemSet)
+            .scalar_subquery()
+        )
+        stmt = stmt.order_by(
+            func.coalesce(mount_subq, 0).desc(),
+            ProblemSet.is_featured.desc(),
+            ProblemSet.updated_at.desc(),
+            ProblemSet.created_at.desc(),
+        )
+    elif cleaned_sort == "problems":
+        prob_subq = (
+            select(func.count(PracticeProblem.id))
+            .where(
+                PracticeProblem.problem_set_id == ProblemSet.id,
+                PracticeProblem.is_archived.is_(False),
+                PracticeProblem.is_diagnostic.is_(False),
+            )
+            .correlate(ProblemSet)
+            .scalar_subquery()
+        )
+        stmt = stmt.order_by(
+            func.coalesce(prob_subq, 0).desc(),
+            ProblemSet.updated_at.desc(),
+            ProblemSet.created_at.desc(),
+        )
+    elif scope == "mine":
         stmt = stmt.order_by(ProblemSet.updated_at.desc(), ProblemSet.created_at.desc())
     else:
         stmt = stmt.order_by(
@@ -672,6 +779,7 @@ async def _serialize_problem_set_detail(
         )
     ).all()
     direct_counts = {sid: int(cnt) for sid, cnt in sec_direct_counts_rows if sid is not None}
+    rollup_counts = compute_section_rollup_counts(sec_rows, direct_counts)
 
     shield_states: dict[uuid.UUID, dict[str, Any]] = {}
     if any(sec.section_type == "paper" for sec in sec_rows):
@@ -691,7 +799,7 @@ async def _serialize_problem_set_detail(
             "title": sec.title,
             "description": sec.description,
             "order_index": sec.order_index,
-            "problem_count": _count_paper_section_problems(sec, direct_counts.get(sec.id, 0)),
+            "problem_count": rollup_counts.get(sec.id, 0),
             "paper_config": sec.paper_config if isinstance(sec.paper_config, dict) else None,
             "paper_shield": shield_states.get(sec.id),
             "created_at": as_utc(sec.created_at),
@@ -1017,18 +1125,34 @@ async def update_section(
     ps.updated_at = now_utc
     await db.flush()
 
-    direct_count = int(
-        (
-            await db.execute(
-                select(func.count(PracticeProblem.id)).where(
-                    PracticeProblem.problem_set_id == ps.id,
-                    PracticeProblem.section_id == sec.id,
-                    PracticeProblem.is_archived.is_(False),
-                    PracticeProblem.is_diagnostic.is_(False),
+    if sec.section_type == "chapter":
+        _, subtree_ids = await resolve_section_subtree_ids(db, ps.id, sec.id)
+        section_problem_count = int(
+            (
+                await db.execute(
+                    select(func.count(PracticeProblem.id)).where(
+                        PracticeProblem.problem_set_id == ps.id,
+                        PracticeProblem.section_id.in_(subtree_ids),
+                        PracticeProblem.is_archived.is_(False),
+                        PracticeProblem.is_diagnostic.is_(False),
+                    )
                 )
-            )
-        ).scalar_one()
-    )
+            ).scalar_one()
+        )
+    else:
+        direct_count = int(
+            (
+                await db.execute(
+                    select(func.count(PracticeProblem.id)).where(
+                        PracticeProblem.problem_set_id == ps.id,
+                        PracticeProblem.section_id == sec.id,
+                        PracticeProblem.is_archived.is_(False),
+                        PracticeProblem.is_diagnostic.is_(False),
+                    )
+                )
+            ).scalar_one()
+        )
+        section_problem_count = _count_paper_section_problems(sec, direct_count)
     return {
         "id": sec.id,
         "problem_set_id": sec.problem_set_id,
@@ -1037,7 +1161,7 @@ async def update_section(
         "title": sec.title,
         "description": sec.description,
         "order_index": sec.order_index,
-        "problem_count": _count_paper_section_problems(sec, direct_count),
+        "problem_count": section_problem_count,
         "paper_config": sec.paper_config,
         "created_at": as_utc(sec.created_at),
         "updated_at": as_utc(sec.updated_at),
@@ -1117,6 +1241,101 @@ async def get_section_delete_preview(
         "total_referenced_count": len(associated),
         "exclusive_problem_count": len(exclusive),
     }
+
+
+async def reorder_sections(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    user: User,
+    items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """批量重排章节/套卷的顺序与父子关系（全图合并环路检测 + 严禁套卷参与父子嵌套）。"""
+    ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
+    all_sections = list(
+        (
+            await db.execute(
+                select(ProblemSetSection)
+                .where(ProblemSetSection.problem_set_id == ps.id)
+                .order_by(ProblemSetSection.order_index.asc(), ProblemSetSection.created_at.asc())
+            )
+        ).scalars().all()
+    )
+    sec_by_id = {s.id: s for s in all_sections}
+    seen_ids: set[uuid.UUID] = set()
+    # 先拷贝库中全量父指针，再叠加本次增量覆盖，确保局部重排也做全图环路检测
+    merged_parent: dict[uuid.UUID, uuid.UUID | None] = {s.id: s.parent_id for s in all_sections}
+    order_overrides: dict[uuid.UUID, int] = {}
+
+    for entry in items:
+        sid = entry["id"] if isinstance(entry["id"], uuid.UUID) else uuid.UUID(str(entry["id"]))
+        if sid in seen_ids:
+            raise ValidationError("Duplicate section id in reorder request.")
+        seen_ids.add(sid)
+        sec = sec_by_id.get(sid)
+        if sec is None:
+            raise ValidationError(f"Section {sid} does not belong to this problem set.")
+        raw_pid = entry.get("parent_id")
+        pid = (
+            raw_pid
+            if isinstance(raw_pid, uuid.UUID)
+            else (uuid.UUID(str(raw_pid)) if raw_pid is not None else None)
+        )
+        if pid is not None:
+            if pid == sid:
+                raise ValidationError("A section cannot be its own parent.")
+            parent_sec = sec_by_id.get(pid)
+            if parent_sec is None:
+                raise ValidationError(f"Parent section {pid} does not belong to this problem set.")
+            if sec.section_type == "paper" or parent_sec.section_type == "paper":
+                raise ValidationError("Paper sections cannot have a parent or child sections.")
+        merged_parent[sid] = pid
+        order_overrides[sid] = int(entry.get("order_index", sec.order_index))
+
+    # 全图环路检测（DFS 祖先遍历）
+    for sid in merged_parent:
+        visited: set[uuid.UUID] = set()
+        curr: uuid.UUID | None = sid
+        while curr is not None:
+            if curr in visited:
+                raise ValidationError("Section hierarchy cannot contain a cycle.")
+            visited.add(curr)
+            curr = merged_parent.get(curr)
+
+    now_utc = datetime.now(timezone.utc)
+    for sid in seen_ids:
+        sec = sec_by_id[sid]
+        sec.parent_id = merged_parent[sid]
+        sec.order_index = order_overrides[sid]
+        sec.updated_at = now_utc
+    ps.updated_at = now_utc
+    await db.flush()
+
+    refreshed = list(
+        (
+            await db.execute(
+                select(ProblemSetSection)
+                .where(ProblemSetSection.problem_set_id == ps.id)
+                .order_by(ProblemSetSection.order_index.asc(), ProblemSetSection.created_at.asc())
+            )
+        ).scalars().all()
+    )
+    return [
+        {
+            "id": s.id,
+            "problem_set_id": s.problem_set_id,
+            "parent_id": s.parent_id,
+            "title": s.title,
+            "section_type": s.section_type,
+            "description": s.description,
+            "order_index": s.order_index,
+            "problem_count": 0,
+            "paper_config": s.paper_config,
+            "created_at": as_utc(s.created_at),
+            "updated_at": as_utc(s.updated_at),
+        }
+        for s in refreshed
+    ]
 
 
 async def delete_section(

@@ -48,6 +48,17 @@ vi.mock("@/lib/api", () => ({
   startQuizFileImportJob: (...args: unknown[]) => mockStartQuizFileImportJob(...args),
   startQuizSourceImportJob: vi.fn(),
   listUploadedSources: vi.fn().mockResolvedValue([]),
+  listProblemSets: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  getImportCenterConfig: vi.fn().mockResolvedValue({
+    default_llm_concurrency: 8,
+    max_llm_concurrency: 128,
+  }),
+  startUnifiedImportJob: vi.fn(),
+  getUnifiedImportJob: vi.fn(),
+  applyUnifiedImportJob: vi.fn(),
+  resumeUnifiedImportJob: vi.fn(),
+  cancelUnifiedImportJob: vi.fn(),
+  isSuspiciousChapterExplosion: () => false,
   uploadFileChunked: vi.fn(),
   getQuizImportJob: (...args: unknown[]) => mockGetQuizImportJob(...args),
   cancelQuizImportJob: (...args: unknown[]) => mockCancelQuizImportJob(...args),
@@ -204,115 +215,18 @@ describe("QuizView Phase 2A features", () => {
     });
   });
 
-  it("supports two-step preview and confirm import via QuizImportDialog", async () => {
-    mockListProblems
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([
-        {
-          id: "p-imp-new",
-          question_type: "tf",
-          question: "可导必连续。",
-          options: null,
-          order_index: 1,
-          source: "imported",
-          source_category: "imported",
-          source_weight: 1.5,
-        },
-      ]);
-    mockStartQuizImportJob.mockResolvedValueOnce({
-      job_id: "job-preview-1",
-      course_id: "course-1",
-      status: "queued",
-      total_chunks: 1,
-      completed_chunks: 0,
-      failed_chunks: 0,
-      parsed_count: 0,
-    });
-    mockGetQuizImportJob.mockResolvedValueOnce({
-      job_id: "job-preview-1",
-      course_id: "course-1",
-      status: "completed",
-      total_chunks: 1,
-      completed_chunks: 1,
-      failed_chunks: 0,
-      parsed_count: 1,
-      parser_used: "llm",
-      result: {
-        dry_run: true,
-        detected_format: "text",
-        parser_used: "llm",
-        parsed_count: 1,
-        created_count: 0,
-        skipped_duplicates: 0,
-        failed_items: [],
-        preview_items: [
-          {
-            index: 1,
-            question_type: "tf",
-            question: "可导必连续。",
-            options: null,
-            correct_answer: "True",
-            has_explanation: false,
-            knowledge_points: ["可导与连续"],
-            difficulty_layer: 2,
-          },
-        ],
-        problems: [],
-        coverage_summary: {},
-      },
-    });
-    mockImportQuizProblems.mockResolvedValueOnce({
-      dry_run: false,
-      detected_format: "text",
-      parsed_count: 1,
-      created_count: 1,
-      skipped_duplicates: 0,
-      failed_items: [],
-      preview_items: [],
-      problems: [],
-      coverage_summary: { covered: 1, uncovered: 0 },
-    });
-
+  it("opens UnifiedImportDialog from QuizView import button", async () => {
+    mockListProblems.mockResolvedValue([]);
     renderQuiz({ courseId: "course-1" });
     await waitFor(() => expect(screen.getByTestId("quiz-import-btn")).toBeTruthy());
 
     fireEvent.click(screen.getByTestId("quiz-import-btn"));
-    await waitFor(() => expect(screen.getByTestId("quiz-import-textarea")).toBeTruthy());
-
-    fireEvent.change(screen.getByTestId("quiz-import-textarea"), {
-      target: { value: "1. 可导必连续。\n答案：对" },
-    });
-    fireEvent.click(screen.getByTestId("quiz-import-preview-btn"));
-    await waitFor(() => {
-      expect(mockStartQuizImportJob).toHaveBeenCalledWith(
-        expect.objectContaining({ course_id: "course-1", dry_run: true }),
-      );
-      expect(mockGetQuizImportJob).toHaveBeenCalledWith("job-preview-1", expect.anything());
-      expect(screen.getByTestId("quiz-import-preview")).toBeTruthy();
-    });
-
-    fireEvent.click(screen.getByTestId("quiz-import-confirm-btn"));
-    await waitFor(() => {
-      // 预览成功后确认导入直接复用结构化 items，不再二次走 LLM
-      expect(mockImportQuizProblems).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          course_id: "course-1",
-          dry_run: false,
-          use_llm_parser: false,
-          items: [
-            expect.objectContaining({
-              question: "可导必连续。",
-              question_type: "tf",
-              correct_answer: "True",
-            }),
-          ],
-        }),
-      );
-      expect(screen.getByTestId("quiz-question").textContent).toBe("可导必连续。");
-    });
+    await waitFor(() => expect(screen.getByTestId("unified-import-dialog")).toBeTruthy());
+    expect(screen.getByTestId("unified-import-mode-bank")).toBeTruthy();
+    expect(screen.getByTestId("unified-import-tab-text")).toBeTruthy();
   });
 
-  it("supports unassigned filter, chapter reconcile, and auto-assign toggle on chapter import", async () => {
+  it("supports unassigned filter, chapter reconcile, and opens UnifiedImportDialog on chapter view", async () => {
     mockListProblems.mockResolvedValue([
       {
         id: "p-unassigned-1",
@@ -354,18 +268,6 @@ describe("QuizView Phase 2A features", () => {
       });
     });
 
-    // 切到章节作用域：自动重置 unassignedOnly，导入弹窗默认勾选“按知识点自动分配章节”
-    mockImportQuizProblems.mockResolvedValue({
-      dry_run: false,
-      detected_format: "text",
-      parsed_count: 1,
-      created_count: 1,
-      skipped_duplicates: 0,
-      failed_items: [],
-      preview_items: [],
-      problems: [],
-      coverage_summary: { covered: 1, uncovered: 0 },
-    });
     rerender(
       <LocaleProvider>
         <QuizView courseId="course-1" contentNodeId="node-a" />
@@ -381,21 +283,7 @@ describe("QuizView Phase 2A features", () => {
     });
 
     fireEvent.click(screen.getByTestId("quiz-import-btn"));
-    const checkbox = (await screen.findByTestId("quiz-import-auto-assign-checkbox")) as HTMLInputElement;
-    expect(checkbox.checked).toBe(true);
-    fireEvent.change(screen.getByTestId("quiz-import-textarea"), {
-      target: { value: "1. 章节页测试题\n答案：对" },
-    });
-    fireEvent.click(screen.getByTestId("quiz-import-confirm-btn"));
-    await waitFor(() => {
-      expect(mockImportQuizProblems).toHaveBeenCalledWith(
-        expect.objectContaining({
-          course_id: "course-1",
-          content_node_id: "node-a",
-          assignment_mode: "auto",
-        }),
-      );
-    });
+    await waitFor(() => expect(screen.getByTestId("unified-import-dialog")).toBeTruthy());
   });
 
   it("shows suspended badge and one-click resume button even for AI-generated problems", async () => {
@@ -481,44 +369,6 @@ describe("QuizView Phase 2A features", () => {
     await waitFor(() => {
       expect(mockBatchCompleteCourseSolutions).toHaveBeenCalledWith("course-1");
       expect(screen.queryByTestId("quiz-revealed-detail")).toBeNull();
-    });
-
-    // 打开导入弹窗：默认勾选 auto_complete_solutions，若全部失败则保留输入且不关闭弹窗
-    mockImportQuizProblems.mockResolvedValueOnce({
-      dry_run: false,
-      detected_format: "text",
-      parser_used: "rules",
-      parsed_count: 1,
-      created_count: 0,
-      skipped_duplicates: 0,
-      failed_items: [{ index: 1, reason: "mc question is missing correct_answer", snippet: "1. 无答案题" }],
-      preview_items: [],
-      problems: [],
-      coverage_summary: {},
-      solutions_completed: { answers: 0, explanations: 0 },
-      warnings: ["batch_solutions_llm_unavailable"],
-    });
-
-    fireEvent.click(screen.getByTestId("quiz-import-btn"));
-    const autoCompleteBox = (await screen.findByTestId("quiz-import-auto-complete-checkbox")) as HTMLInputElement;
-    expect(autoCompleteBox.checked).toBe(true);
-
-    const textarea = screen.getByTestId("quiz-import-textarea") as HTMLTextAreaElement;
-    fireEvent.change(textarea, { target: { value: "1. 无答案题\nA. 一\nB. 二" } });
-    fireEvent.click(screen.getByTestId("quiz-import-confirm-btn"));
-
-    await waitFor(() => {
-      expect(mockImportQuizProblems).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          course_id: "course-1",
-          auto_complete_solutions: true,
-        }),
-      );
-      expect(screen.getByTestId("quiz-import-error")).toBeTruthy();
-      expect(screen.getByTestId("quiz-import-dialog")).toBeTruthy();
-      expect((screen.getByTestId("quiz-import-textarea") as HTMLTextAreaElement).value).toBe(
-        "1. 无答案题\nA. 一\nB. 二",
-      );
     });
   });
 
@@ -678,66 +528,13 @@ describe("QuizView Phase 2A features", () => {
     });
   });
 
-  it("recovers stored async import job on reopen and stops immediately on deterministic 404", async () => {
-    mockListProblems.mockResolvedValue([]);
-    sessionStorage.setItem("opentutor:import-job:course-recover", "job-stored-404");
-    const err404 = Object.assign(new Error("Import job not found"), { status: 404 });
-    mockGetQuizImportJob.mockRejectedValueOnce(err404);
-
-    renderQuiz({ courseId: "course-recover" });
-    await waitFor(() => expect(screen.getByTestId("quiz-import-btn")).toBeTruthy());
-
-    fireEvent.click(screen.getByTestId("quiz-import-btn"));
-    await waitFor(() => {
-      expect(mockGetQuizImportJob).toHaveBeenCalledTimes(1);
-      expect(screen.getByTestId("quiz-import-error").textContent).toContain("Import job not found");
-      expect(sessionStorage.getItem("opentutor:import-job:course-recover")).toBeNull();
-    });
-  });
-
-  it("shows reconnecting banner on transient network error during polling and allows closing dialog", async () => {
-    mockListProblems.mockResolvedValue([]);
-    mockStartQuizImportJob.mockResolvedValueOnce({
-      job_id: "job-flaky-1",
-      course_id: "course-flaky",
-      status: "running",
-      total_chunks: 3,
-      completed_chunks: 1,
-      failed_chunks: 0,
-      parsed_count: 5,
-    });
-    mockGetQuizImportJob.mockRejectedValueOnce(new TypeError("Failed to fetch"));
-
-    renderQuiz({ courseId: "course-flaky" });
-    await waitFor(() => expect(screen.getByTestId("quiz-import-btn")).toBeTruthy());
-
-    fireEvent.click(screen.getByTestId("quiz-import-btn"));
-    await waitFor(() => expect(screen.getByTestId("quiz-import-textarea")).toBeTruthy());
-
-    fireEvent.change(screen.getByTestId("quiz-import-textarea"), {
-      target: { value: "1. 测试网络抖动\n答案：A" },
-    });
-    fireEvent.click(screen.getByTestId("quiz-import-preview-btn"));
-
-    await waitFor(() => {
-      expect(screen.getByTestId("quiz-import-reconnecting")).toBeTruthy();
-      expect(sessionStorage.getItem("opentutor:import-job:course-flaky")).toBe("job-flaky-1");
-    });
-
-    // 解析期间取消按钮（关闭弹窗）不可被禁用，允许关闭让后台继续跑
-    const closeBtn = screen.getByRole("button", { name: /^(Cancel|取消)$/ }) as HTMLButtonElement;
-    expect(closeBtn.disabled).toBe(false);
-  });
-
-  it("exposes .xlsx, .apkg and image extensions in QuizImportDialog file input", async () => {
+  it("exposes .xlsx, .apkg and image extensions in UnifiedImportDialog file input", async () => {
     mockListProblems.mockResolvedValue([]);
     renderQuiz({ courseId: "course-ext" });
     await waitFor(() => expect(screen.getByTestId("quiz-import-btn")).toBeTruthy());
     fireEvent.click(screen.getByTestId("quiz-import-btn"));
 
-    const fileTab = await screen.findByRole("button", { name: /Upload File|上传文件/i });
-    fireEvent.click(fileTab);
-    const input = (await screen.findByTestId("quiz-import-file-input")) as HTMLInputElement;
+    const input = (await screen.findByTestId("unified-import-file-input")) as HTMLInputElement;
     expect(input.accept).toContain(".xlsx");
     expect(input.accept).toContain(".apkg");
     expect(input.accept).toContain(".png");

@@ -727,7 +727,8 @@ describe("UnifiedImportDialog", () => {
       </LocaleProvider>,
     );
 
-    // 用户先于异步 config 返回点击 32 档位，随后 config 返回默认值 16 不得覆盖用户选择
+    // 展开高级解析设置，用户先于异步 config 返回点击 32 档位，随后 config 返回默认值 16 不得覆盖用户选择
+    fireEvent.click(screen.getByTestId("unified-import-advanced-toggle"));
     fireEvent.click(screen.getByTestId("unified-import-concurrency-preset-32"));
     expect((screen.getByTestId("unified-import-concurrency-input") as HTMLInputElement).value).toBe("32");
 
@@ -752,6 +753,66 @@ describe("UnifiedImportDialog", () => {
           course_id: "c1",
           use_llm_parser: true,
           llm_concurrency: 32,
+        }),
+      );
+    });
+  });
+
+  it("supports R7 multi-paper mode and inline pasted text submission", async () => {
+    mockStartUnifiedImportJob.mockResolvedValue({
+      job_id: "job-multi-text",
+      course_id: null,
+      status: "running",
+      phase: "分析中",
+      completed_steps: 0,
+      total_steps: 2,
+      options: { import_mode: "multi_paper" },
+      sources_summary: [],
+      problem_count: 0,
+      problem_previews: [],
+      flashcard_count: 0,
+      warnings: [],
+    });
+
+    render(
+      <LocaleProvider>
+        <UnifiedImportDialog
+          open={true}
+          courseId={null}
+          defaultTargetMode="new_set"
+          onOpenChange={vi.fn()}
+          onApplied={vi.fn()}
+        />
+      </LocaleProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("unified-import-mode-multi_paper"));
+    fireEvent.click(screen.getByTestId("unified-import-tab-text"));
+    fireEvent.change(screen.getByTestId("unified-import-paste-title"), {
+      target: { value: "2023真题卷" },
+    });
+    fireEvent.change(screen.getByTestId("unified-import-paste-content"), {
+      target: { value: "1. 测试题？\nA. 1\nB. 2\n答案：A" },
+    });
+    fireEvent.click(screen.getByTestId("unified-import-add-text-btn"));
+    fireEvent.click(screen.getByTestId("unified-import-start-btn"));
+
+    await waitFor(() => {
+      expect(mockStartUnifiedImportJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          import_mode: "multi_paper",
+          inline_texts: [
+            expect.objectContaining({
+              title: "2023真题卷",
+              paper_group_id: "paper-2023",
+            }),
+          ],
+          paper_groups: [
+            expect.objectContaining({
+              group_id: "paper-2023",
+              year: 2023,
+            }),
+          ],
         }),
       );
     });

@@ -28,7 +28,9 @@ from schemas.problem_set import (
     PaperShieldStateResponse,
     ProblemTransferRequest,
     ProblemTransferResponse,
+    PullUpstreamRequest,
     SectionDeletePreviewResponse,
+    SectionReorderRequest,
     SetProblemBatchIdsRequest,
     SetProblemBatchResult,
     SetProblemBatchUpdateRequest,
@@ -46,6 +48,8 @@ from schemas.problem_set import (
     ProblemSetPreferenceResponse,
     ProblemSetProblemCreateRequest,
     ProblemSetProblemUpdateRequest,
+    ProblemSetReconcileChaptersRequest,
+    ProblemSetReconcileChaptersResponse,
     ProblemSetSectionCreateRequest,
     ProblemSetSectionResponse,
     ProblemSetSectionUpdateRequest,
@@ -88,6 +92,7 @@ from services.problem_sets.service import (
     import_problem_set_paper,
     list_problem_sets,
     list_set_problems,
+    reorder_sections,
     update_problem_set,
     update_section,
     update_set_problem,
@@ -106,6 +111,7 @@ async def get_problem_sets(
     visibility: str | None = Query(default=None),
     featured: bool = Query(default=False),
     q: str | None = Query(default=None, max_length=200),
+    sort_by: Literal["updated", "popular", "problems"] = Query(default="updated"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     include_empty_course_defaults: bool = Query(default=False),
@@ -120,6 +126,7 @@ async def get_problem_sets(
         visibility=visibility,
         featured_only=featured,
         q=q,
+        sort_by=sort_by,
         limit=limit,
         offset=offset,
         include_empty_course_defaults=include_empty_course_defaults,
@@ -236,6 +243,33 @@ async def post_fork_problem_set(
     return result
 
 
+@router.post(
+    "/{set_id}/reconcile-chapters",
+    response_model=ProblemSetReconcileChaptersResponse,
+)
+async def post_reconcile_set_chapters(
+    set_id: uuid.UUID,
+    body: ProblemSetReconcileChaptersRequest | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """根据题目集题目自动生成/补充章节目录并批量归属章节。"""
+    from services.problem_sets.chapters_ai import reconcile_problem_set_chapters
+
+    req = body or ProblemSetReconcileChaptersRequest()
+    result = await reconcile_problem_set_chapters(
+        db,
+        problem_set_id=set_id,
+        user=user,
+        allow_create_sections=req.allow_create_sections,
+        mode=req.mode,
+        problem_ids=req.problem_ids,
+        use_llm=req.use_llm,
+    )
+    await db.commit()
+    return ProblemSetReconcileChaptersResponse(**result)
+
+
 @router.post("/{set_id}/sections", response_model=ProblemSetSectionResponse)
 async def post_section(
     set_id: uuid.UUID,
@@ -253,6 +287,57 @@ async def post_section(
         description=body.description,
         order_index=body.order_index,
         paper_config=body.paper_config.model_dump() if body.paper_config else None,
+    )
+    await db.commit()
+    return data
+
+
+@router.get("/{set_id}/upstream-diff")
+async def get_problem_set_upstream_diff(
+    set_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """R9：对比 Fork 题目集与上游源题集的新增内容与安全勘误差异。"""
+    from services.problem_sets.upstream import get_upstream_diff
+
+    return await get_upstream_diff(db, problem_set_id=set_id, user=user)
+
+
+@router.post("/{set_id}/pull-upstream")
+async def post_problem_set_pull_upstream(
+    set_id: uuid.UUID,
+    body: PullUpstreamRequest | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """R9：一键拉取上游新增章节/套卷/题目，并对本地未改题安全应用上游勘误。"""
+    from services.problem_sets.upstream import pull_upstream_updates
+
+    req = body or PullUpstreamRequest()
+    return await pull_upstream_updates(
+        db,
+        problem_set_id=set_id,
+        user=user,
+        pull_new_sections=req.pull_new_sections,
+        pull_new_problems=req.pull_new_problems,
+        apply_safe_errata=req.apply_safe_errata,
+    )
+
+
+@router.put("/{set_id}/sections/reorder", response_model=list[ProblemSetSectionResponse])
+async def put_reorder_sections(
+    set_id: uuid.UUID,
+    body: SectionReorderRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """M3：批量重排题目集章节树顺序与父子关系（含全图环路检测）。"""
+    data = await reorder_sections(
+        db,
+        problem_set_id=set_id,
+        user=user,
+        items=[it.model_dump() for it in body.items],
     )
     await db.commit()
     return data

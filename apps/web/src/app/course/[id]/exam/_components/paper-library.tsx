@@ -14,10 +14,10 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
-  PaperImportModal,
   PublishToSetDialog,
   downloadMarkdownFile,
 } from "@/components/exam-workbench";
+import { UnifiedImportDialog } from "@/components/import-center/unified-import-dialog";
 import { useT, useTF } from "@/lib/i18n-context";
 import { getGuestActiveExam, saveGuestActiveExam } from "@/lib/guest-local-store";
 import {
@@ -25,6 +25,7 @@ import {
   exportExamPaperMarkdown,
   fillExamPaperGaps,
   getExamPaper,
+  listSourceLabels,
   startExamFromPaper,
   type ExamPaperDetail,
   type ExamPaperSummary,
@@ -316,15 +317,22 @@ export function PaperLibrary({
         </div>
       )}
 
-      {/* 共享整卷导入弹窗（支持存入课程试卷库或直接追加到真题集） */}
-      <PaperImportModal
+      {/* 统一异步导入中心（R7：预设单卷导入，支持单卷/多卷/纯文本粘贴与课程/题目集双目标） */}
+      <UnifiedImportDialog
         open={importOpen}
-        onOpenChange={setImportOpen}
-        mode="course"
         courseId={courseId}
-        sourceLabels={sourceLabels}
-        onSourceLabelsUpdated={onSourceLabelsUpdated}
-        onImported={onPapersChanged}
+        defaultTargetMode="course_default"
+        defaultImportMode="single_paper"
+        onOpenChange={setImportOpen}
+        onApplied={async () => {
+          try {
+            const labelRes = await listSourceLabels(courseId);
+            onSourceLabelsUpdated(labelRes.labels ?? []);
+          } catch {
+            // ignore
+          }
+          onPapersChanged();
+        }}
       />
 
       {/* 已保存试卷一键发布到真题集弹窗 */}
