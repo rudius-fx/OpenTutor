@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowDown,
@@ -185,7 +185,7 @@ export default function ProblemSetDetailPage() {
   const [notFound, setNotFound] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<DetailTab>("problems");
-  const [tabInitialized, setTabInitialized] = useState(false);
+  const tabInitializedRef = useRef(false);
   const [highlightedPaperId, setHighlightedPaperId] = useState<string | null>(null);
   const [showTodayAnchor, setShowTodayAnchor] = useState(false);
   const [coreReloadSignal, setCoreReloadSignal] = useState(0);
@@ -267,20 +267,20 @@ export default function ProblemSetDetailPage() {
       }
       if (tab) {
         setActiveTab(tab);
-        setTabInitialized(true);
+        tabInitializedRef.current = true;
       }
       if (paperId) {
         setHighlightedPaperId(paperId);
         if (!tab) {
           setActiveTab("papers");
-          setTabInitialized(true);
+          tabInitializedRef.current = true;
         }
       }
       if (focusProblemId) {
         setFocusedProblemId(focusProblemId);
         if (!tab) {
           setActiveTab("problems");
-          setTabInitialized(true);
+          tabInitializedRef.current = true;
         }
       }
       if (detectedJobId && !isGuest) {
@@ -341,13 +341,13 @@ export default function ProblemSetDetailPage() {
     try {
       const data = await getProblemSetDetail(setId);
       setDetail(data);
-      if (!tabInitialized) {
+      if (!tabInitializedRef.current) {
         if (data.organization_mode === "past_papers" && data.problem_count > 0) {
           setActiveTab("papers");
         } else {
           setActiveTab("problems");
         }
-        setTabInitialized(true);
+        tabInitializedRef.current = true;
       }
     } catch {
       setNotFound(true);
@@ -355,7 +355,7 @@ export default function ProblemSetDetailPage() {
     } finally {
       setLoading(false);
     }
-  }, [roleReady, setId, tabInitialized]);
+  }, [roleReady, setId]);
 
   const loadProblems = useCallback(async () => {
     if (!setId || !roleReady || notFound) return;
@@ -640,6 +640,11 @@ export default function ProblemSetDetailPage() {
       aiActionsEnabled: !isGuest && (health ? health.llm_available : true),
       setChapters: chapters,
       knowledgePoints: detail?.knowledge_points ?? [],
+      statusSummary: detail
+        ? {
+            totalInBank: detail.problem_count,
+          }
+        : null,
       loadProblems: async (filters, pagination) => {
         const guestShield = isGuest
           ? getGuestShieldQueryParams(guestScopeKey, paperIdsInSet)
@@ -746,6 +751,7 @@ export default function ProblemSetDetailPage() {
       detail?.can_edit,
       detail?.id,
       detail?.knowledge_points,
+      detail?.problem_count,
       detail?.visibility,
       guestScopeKey,
       health,
@@ -943,9 +949,9 @@ export default function ProblemSetDetailPage() {
               </div>
             ) : (
               <>
-                {/* 顶栏信息卡片 */}
-                <section className="rounded-2xl border border-border/60 bg-card p-5 space-y-4 card-shadow">
-                  <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                {/* 顶栏信息卡片（标题与操作栏分上下行，彻底避免多按钮挤压标题竖排） */}
+                <section className="rounded-2xl border border-border/60 bg-card p-5 space-y-3.5 card-shadow">
+                  <div className="flex flex-col gap-3">
                     <div className="space-y-2 min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="inline-flex items-center gap-1 rounded-full bg-brand/10 px-2.5 py-0.5 text-[11px] font-medium text-brand">
@@ -1003,7 +1009,7 @@ export default function ProblemSetDetailPage() {
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-border/50">
                       {!isGuest && detail.can_edit && detail.forked_from_id && (
                         <Button
                           type="button"
