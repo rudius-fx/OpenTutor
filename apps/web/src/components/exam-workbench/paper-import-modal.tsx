@@ -91,7 +91,7 @@ export function PaperImportModal({
     if (!open) return;
     setError(null);
     if (mode === "course") {
-      void listProblemSets({ scope: "mine", mode: "past_papers", limit: 100 })
+      void listProblemSets({ scope: "mine", limit: 100 })
         .then((res) => {
           const editable = res.items.filter((s) => s.can_edit);
           setMyPastPaperSets(editable);

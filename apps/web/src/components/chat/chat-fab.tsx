@@ -7,9 +7,10 @@ interface ChatFabProps {
   open: boolean;
   onToggle: () => void;
   hasUnread?: boolean;
+  className?: string;
 }
 
-export function ChatFab({ open, onToggle, hasUnread }: ChatFabProps) {
+export function ChatFab({ open, onToggle, hasUnread, className }: ChatFabProps) {
   return (
     <button
       type="button"
@@ -23,6 +24,7 @@ export function ChatFab({ open, onToggle, hasUnread }: ChatFabProps) {
         open
           ? "bg-muted text-muted-foreground hover:bg-muted/80 shadow-md"
           : "bg-brand text-brand-foreground hover:bg-brand/90 shadow-lg hover:shadow-xl",
+        className,
       )}
     >
       {open ? <X className="size-5" aria-hidden="true" /> : <MessageCircle className="size-5" aria-hidden="true" />}

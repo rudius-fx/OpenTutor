@@ -17,6 +17,30 @@ export type SourcePriority =
 
 export type BankStatus = "in_bank" | "staging";
 
+export type PaperKind = "past_exam" | "mock" | "practice";
+export type ShieldOverride = "lock" | "unlock";
+
+export interface PaperShieldState {
+  target_type: "section" | "course_paper" | string;
+  target_id: string;
+  paper_kind: PaperKind | string;
+  default_shield: boolean;
+  effective_shield: boolean;
+  reason: string;
+  user_override: ShieldOverride | null;
+  completed_at: string | null;
+}
+
+export interface ShieldedPaperSummary {
+  paper_id: string;
+  target_type: "section" | "course_paper" | string;
+  title: string;
+  problem_set_id: string | null;
+  hidden_count: number;
+  paper_kind: PaperKind | string;
+  reason: string;
+}
+
 export interface QuestionBankItem {
   id: string;
   course_id: string | null;
@@ -41,6 +65,9 @@ export interface QuestionBankItem {
   source_weight: number;
   bank_status: BankStatus;
   is_daily_eligible: boolean;
+  is_exam_protected?: boolean;
+  protected_paper_ids?: string[];
+  protected_paper_titles?: string[];
   has_answer: boolean;
   has_explanation: boolean;
   is_unclassified: boolean;
@@ -57,6 +84,8 @@ export interface QuestionBankListResponse {
   total: number;
   limit: number;
   offset: number;
+  exam_protected_hidden_count?: number;
+  shielded_papers?: ShieldedPaperSummary[];
   items: QuestionBankItem[];
 }
 
@@ -151,6 +180,9 @@ export async function listQuestionBank(
     unclassifiedOnly?: boolean;
     missingSolutionOnly?: boolean;
     includeStaging?: boolean;
+    includeExamProtected?: boolean;
+    unlockedPaperIds?: string[];
+    lockedPaperIds?: string[];
     q?: string;
     sortBy?: "question_type" | "priority" | "difficulty" | "accuracy" | "created_at";
     limit?: number;
@@ -189,6 +221,13 @@ export async function listQuestionBank(
   if (params?.unclassifiedOnly) search.set("unclassified_only", "true");
   if (params?.missingSolutionOnly) search.set("missing_solution_only", "true");
   if (params?.includeStaging) search.set("include_staging", "true");
+  if (params?.includeExamProtected) search.set("include_exam_protected", "true");
+  for (const pid of params?.unlockedPaperIds ?? []) {
+    search.append("unlocked_paper_ids", pid);
+  }
+  for (const pid of params?.lockedPaperIds ?? []) {
+    search.append("locked_paper_ids", pid);
+  }
   if (params?.q && params.q.trim()) search.set("q", params.q.trim());
   if (params?.sortBy) search.set("sort_by", params.sortBy);
   if (params?.limit != null) search.set("limit", String(params.limit));
@@ -308,6 +347,9 @@ export interface BankPracticeSetRequest {
   accuracy_threshold?: number;
   include_staging?: boolean;
   exclude_ungradable?: boolean;
+  include_exam_protected?: boolean;
+  unlocked_paper_ids?: string[];
+  locked_paper_ids?: string[];
   q?: string;
   order?: BankPracticeOrder;
   limit?: number;
@@ -319,6 +361,7 @@ export interface BankPracticeSetResponse {
   problem_set_id?: string | null;
   total_matched: number;
   excluded_ungradable_count: number;
+  excluded_exam_protected_count?: number;
   selected_count: number;
   items: QuestionBankItem[];
 }

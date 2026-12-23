@@ -5,6 +5,7 @@ import { BankPracticeRunner } from "./bank-practice-runner";
 
 vi.mock("@/lib/i18n-context", () => ({
   useT: () => (key: string) => key,
+  useTF: () => (key: string) => key,
 }));
 
 vi.mock("sonner", () => ({
@@ -16,6 +17,9 @@ vi.mock("@/lib/api", () => ({
   getProblemCode: vi.fn(),
   applyProblemSrsAction: vi.fn(),
   generateProblemExplanation: vi.fn(),
+  listProblemSets: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  transferProblems: vi.fn(),
+  createProblemSet: vi.fn(),
 }));
 
 const mockSubmitAnswer = vi.mocked(submitAnswer);

@@ -11,6 +11,19 @@ from pydantic import BaseModel, Field, field_validator
 OrganizationModeLiteral = Literal["flat", "workbook", "past_papers"]
 SectionTypeLiteral = Literal["chapter", "paper"]
 VisibilityLiteral = Literal["private", "internal_public", "guest_public"]
+PaperKindLiteral = Literal["past_exam", "mock", "practice"]
+ShieldOverrideLiteral = Literal["lock", "unlock"]
+SourcePriorityLiteral = Literal["past_exam", "predicted", "mock", "exercise", "ai_generated"]
+AttemptStatusLiteral = Literal[
+    "all",
+    "unanswered",
+    "answered",
+    "attempted",
+    "wrong",
+    "wrong_ever",
+    "low_accuracy",
+    "mastered",
+]
 
 
 class ProblemSetPaperSectionConfig(BaseModel):
@@ -33,6 +46,8 @@ class ProblemSetPaperConfig(BaseModel):
     source_label: str | None = Field(default=None, max_length=120)
     origin: str | None = Field(default="manual", max_length=30)
     legacy_asset_id: str | None = None
+    paper_kind: PaperKindLiteral | None = None
+    exam_shield: bool | None = None
     sections: list[ProblemSetPaperSectionConfig] = Field(default_factory=list)
 
 
@@ -89,6 +104,7 @@ class ProblemSetSectionResponse(BaseModel):
     order_index: int = 0
     problem_count: int = 0
     paper_config: dict[str, Any] | None = None
+    paper_shield: dict[str, Any] | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -139,6 +155,8 @@ class ProblemSetProblemCreateRequest(BaseModel):
     difficulty_layer: int | None = Field(default=None, ge=1, le=3)
     knowledge_points: list[str] = Field(default_factory=list)
     section_id: uuid.UUID | None = None
+    source_priority: SourcePriorityLiteral | None = None
+    source_label: str | None = Field(default=None, max_length=120)
 
 
 class ProblemSetProblemUpdateRequest(BaseModel):
@@ -151,6 +169,8 @@ class ProblemSetProblemUpdateRequest(BaseModel):
     knowledge_points: list[str] | None = None
     section_id: uuid.UUID | None = None
     clear_section: bool = False
+    source_priority: SourcePriorityLiteral | None = None
+    source_label: str | None = Field(default=None, max_length=120)
 
 
 class ProblemSetPracticeRequest(BaseModel):
@@ -158,8 +178,18 @@ class ProblemSetPracticeRequest(BaseModel):
     question_types: list[str] | None = None
     difficulty_layers: list[int] | None = None
     knowledge_point: str | None = None
-    status: Literal["all", "unanswered", "answered", "wrong", "mastered"] = "all"
-    limit: int = Field(default=20, ge=1, le=200)
+    status: AttemptStatusLiteral = "all"
+    attempt_status: AttemptStatusLiteral | None = None
+    problem_ids: list[uuid.UUID] | None = Field(default=None, max_length=1000)
+    source_priorities: list[str] | None = None
+    source_labels: list[str] | None = None
+    q: str | None = Field(default=None, max_length=200)
+    order: Literal["default", "random", "order_index", "lowest_accuracy", "difficulty_asc", "difficulty_desc"] | None = None
+    include_exam_protected: bool = False
+    unlocked_paper_ids: list[uuid.UUID] = Field(default_factory=list, max_length=200)
+    locked_paper_ids: list[uuid.UUID] = Field(default_factory=list, max_length=200)
+    preview_only: bool = False
+    limit: int = Field(default=20, ge=1, le=1000)
     shuffle: bool = True
 
 
@@ -193,11 +223,13 @@ class ProblemSetForkRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     mount_course_id: uuid.UUID | None = None
     replace_mount: bool = False
+    focus_problem_id: uuid.UUID | None = None
 
 
 class CourseProblemSetForkRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     replace_mount: bool = True
+    focus_problem_id: uuid.UUID | None = None
 
 
 class SectionChapterMappingItem(BaseModel):
@@ -270,6 +302,8 @@ class ProblemSetPaperImportRequest(BaseModel):
     section_points_by_type: dict[str, float] | None = None
     use_llm_parser: bool = True
     auto_complete_solutions: bool = True
+    paper_kind: PaperKindLiteral | None = None
+    exam_shield: bool | None = None
 
 
 class ProblemSetPaperImportFailure(BaseModel):
@@ -301,3 +335,73 @@ class ProblemSetPaperExportResponse(BaseModel):
     filename: str
     include_answers: bool
     markdown: str
+
+
+# ── v0.47.0：模考保护、删卷预览、批量管理与跨集互通 ──
+
+
+class PaperShieldPreferenceRequest(BaseModel):
+    """个人模考保护覆盖：lock / unlock，null 表示清除个人覆盖。"""
+
+    shield_override: ShieldOverrideLiteral | None = None
+
+
+class PaperShieldStateResponse(BaseModel):
+    target_type: str
+    target_id: uuid.UUID
+    paper_kind: str
+    default_shield: bool
+    effective_shield: bool
+    reason: str
+    user_override: str | None = None
+    completed_at: datetime | None = None
+
+
+class SectionDeletePreviewResponse(BaseModel):
+    section_id: uuid.UUID
+    section_type: str
+    total_referenced_count: int = 0
+    exclusive_problem_count: int = 0
+
+
+class SetProblemBatchUpdateRequest(BaseModel):
+    problem_ids: list[uuid.UUID] = Field(..., min_length=1, max_length=1000)
+    section_id: uuid.UUID | None = None
+    clear_section: bool = False
+    difficulty_layer: int | None = Field(default=None, ge=1, le=3)
+    source_priority: SourcePriorityLiteral | None = None
+    source_label: str | None = Field(default=None, max_length=120)
+    clear_source_label: bool = False
+    add_knowledge_points: list[str] = Field(default_factory=list, max_length=20)
+
+
+class SetProblemBatchIdsRequest(BaseModel):
+    problem_ids: list[uuid.UUID] = Field(..., min_length=1, max_length=1000)
+
+
+class SetProblemBatchResult(BaseModel):
+    updated: int = 0
+    skipped: int = 0
+    problem_ids: list[str] = Field(default_factory=list)
+
+
+class ProblemTransferRequest(BaseModel):
+    mode: Literal["copy", "move"]
+    problem_ids: list[uuid.UUID] = Field(..., min_length=1, max_length=500)
+    target_problem_set_id: uuid.UUID | None = None
+    new_set_title: str | None = Field(default=None, min_length=1, max_length=200)
+    target_section_id: uuid.UUID | None = None
+    source_course_id: uuid.UUID | None = None
+    mount_target_to_course: bool = False
+    confirm_detach_papers: bool = False
+
+
+class ProblemTransferResponse(BaseModel):
+    mode: str
+    target_problem_set_id: uuid.UUID
+    target_problem_set_title: str
+    transferred_count: int = 0
+    skipped_duplicate_count: int = 0
+    new_problem_ids: list[str] = Field(default_factory=list)
+    detached_paper_count: int = 0
+    mounted_to_course: bool = False

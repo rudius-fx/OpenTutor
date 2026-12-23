@@ -165,6 +165,8 @@ async def start_quiz_round(
         left_join_course_binding,
     )
 
+    from services.practice.exam_shield import compute_exam_shield_context
+
     selected_problems: list[PracticeProblem] = []
     if problem_ids:
         dedup_ids = list(dict.fromkeys(problem_ids))[: max(1, limit)]
@@ -177,11 +179,22 @@ async def start_quiz_round(
                 )
             )
         ).scalars().all()
+        shield_ctx = (
+            await compute_exam_shield_context(
+                db,
+                user_id=user_id,
+                is_guest=False,
+                problem_ids=[p.id for p in rows],
+                course_ids=[course_id],
+            )
+            if kind == "quiz"
+            else None
+        )
         by_id = {
             p.id: p
             for p in rows
             if is_gradable_problem(p)
-            and (kind != "quiz" or is_daily_eligible_priority(p.source, p.problem_metadata))
+            and (shield_ctx is None or not shield_ctx.is_shielded(p.id))
         }
         selected_problems = [by_id[pid] for pid in dedup_ids if pid in by_id]
     else:
@@ -197,11 +210,22 @@ async def start_quiz_round(
                 stmt = stmt.where(effective_content_node_expr(course_id).in_(list(allowed_ids)))
         stmt = stmt.order_by(PracticeProblem.order_index.asc(), PracticeProblem.created_at.asc())
         candidates = (await db.execute(stmt)).scalars().all()
+        shield_ctx = (
+            await compute_exam_shield_context(
+                db,
+                user_id=user_id,
+                is_guest=False,
+                problem_ids=[p.id for p in candidates],
+                course_ids=[course_id],
+            )
+            if kind == "quiz"
+            else None
+        )
         selected_problems = [
             p
             for p in candidates
             if is_gradable_problem(p)
-            and (kind != "quiz" or is_daily_eligible_priority(p.source, p.problem_metadata))
+            and (shield_ctx is None or not shield_ctx.is_shielded(p.id))
         ][: max(1, limit)]
 
     if not selected_problems:

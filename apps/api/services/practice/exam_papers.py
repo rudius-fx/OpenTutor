@@ -100,12 +100,15 @@ _compute_paper_totals = compute_paper_totals
 
 
 def serialize_exam_paper_summary(asset: GeneratedAsset) -> dict[str, Any]:
+    from services.practice.exam_shield import resolve_course_paper_defaults
+
     content = asset.content if isinstance(asset.content, dict) else {}
     meta = asset.metadata_ if isinstance(asset.metadata_, dict) else {}
     sections = content.get("sections") if isinstance(content.get("sections"), list) else []
     total_q, total_pts, gap_total = _compute_paper_totals(sections)
     raw_tid = meta.get("template_id")
     tid = uuid.UUID(str(raw_tid)) if raw_tid else None
+    paper_kind, exam_shield = resolve_course_paper_defaults(meta)
     return {
         "id": asset.id,
         "course_id": asset.course_id,
@@ -119,6 +122,8 @@ def serialize_exam_paper_summary(asset: GeneratedAsset) -> dict[str, Any]:
         "total_points": total_pts,
         "gap_total": gap_total,
         "section_count": len(sections),
+        "paper_kind": paper_kind,
+        "exam_shield": exam_shield,
         "created_at": as_utc(asset.created_at),
         "updated_at": as_utc(asset.updated_at),
     }
@@ -254,7 +259,12 @@ async def list_exam_papers(
     *,
     user_id: uuid.UUID,
     course_id: uuid.UUID,
+    viewer_user: User | None = None,
 ) -> list[dict[str, Any]]:
+    """列出课程试卷（``user_id`` 为课程所有者；``viewer_user`` 为当前查看者，用于计算个人模考保护状态）。"""
+    from services.auth.guest import is_guest_user
+    from services.practice.exam_shield import compute_paper_shield_states
+
     rows = (
         await db.execute(
             select(GeneratedAsset)
@@ -267,7 +277,17 @@ async def list_exam_papers(
             .order_by(GeneratedAsset.updated_at.desc(), GeneratedAsset.created_at.desc())
         )
     ).scalars().all()
-    return [serialize_exam_paper_summary(r) for r in rows]
+    items = [serialize_exam_paper_summary(r) for r in rows]
+    if viewer_user is not None and items:
+        states = await compute_paper_shield_states(
+            db,
+            user_id=viewer_user.id,
+            is_guest=is_guest_user(viewer_user),
+            course_ids=[course_id],
+        )
+        for it in items:
+            it["paper_shield"] = states.get(it["id"])
+    return items
 
 
 async def _validate_paper_sections_and_dedupe(
@@ -335,7 +355,11 @@ async def create_manual_exam_paper(
     source_label: str | None,
     source_priority: SourcePriority | None,
     sections: list[ExamPaperSectionInput],
+    paper_kind: str | None = None,
+    exam_shield: bool | None = None,
 ) -> dict[str, Any]:
+    from services.practice.exam_shield import clean_paper_kind_and_shield
+
     cleaned_title = title.strip()
     if not cleaned_title:
         raise ValidationError("Paper title cannot be empty.")
@@ -365,6 +389,7 @@ async def create_manual_exam_paper(
             "total_points": total_pts,
             "total_questions": total_q,
             "gap_total": gap_total,
+            **clean_paper_kind_and_shield({"paper_kind": paper_kind, "exam_shield": exam_shield}),
         },
         batch_id=uuid.uuid4(),
         version=1,
@@ -387,10 +412,23 @@ async def update_exam_paper(
     duration_minutes: int | None = None,
     source_label: str | None = None,
     sections: list[ExamPaperSectionInput] | None = None,
+    paper_kind: str | None = None,
+    exam_shield: bool | None = None,
 ) -> dict[str, Any]:
+    from services.practice.exam_shield import clean_paper_kind_and_shield
+
     asset = await get_exam_paper_asset_or_404(db, user_id=user_id, paper_id=paper_id)
     new_content = dict(asset.content) if isinstance(asset.content, dict) else {}
     new_meta = dict(asset.metadata_) if isinstance(asset.metadata_, dict) else {}
+    if "paper_kind" in fields_set or "exam_shield" in fields_set:
+        new_meta.update(
+            clean_paper_kind_and_shield(
+                {
+                    "paper_kind": paper_kind if "paper_kind" in fields_set else None,
+                    "exam_shield": exam_shield if "exam_shield" in fields_set else None,
+                }
+            )
+        )
 
     if "title" in fields_set:
         cleaned = (title or "").strip()
@@ -435,6 +473,9 @@ async def delete_exam_paper(
 ) -> dict[str, Any]:
     asset = await get_exam_paper_asset_or_404(db, user_id=user_id, paper_id=paper_id)
     asset.is_archived = True
+    from services.practice.exam_shield import SHIELD_TARGET_COURSE_PAPER, delete_paper_preferences
+
+    await delete_paper_preferences(db, target_type=SHIELD_TARGET_COURSE_PAPER, target_ids=[asset.id])
     await db.flush()
     return {"id": asset.id, "archived": True}
 
@@ -1043,8 +1084,12 @@ async def import_exam_paper(
     use_llm_parser: bool = True,
     auto_complete_solutions: bool = True,
     filename: str | None = None,
+    paper_kind: str | None = None,
+    exam_shield: bool | None = None,
 ) -> dict[str, Any]:
     """整卷导入：复用 import_practice_problems 统一入题库（带 source_priority + source_label），按题序归组创建试卷。"""
+    from services.practice.exam_shield import clean_paper_kind_and_shield
+
     cleaned_title = title.strip()
     if not cleaned_title:
         raise ValidationError("Paper title cannot be empty.")
@@ -1105,6 +1150,7 @@ async def import_exam_paper(
             "total_points": total_pts,
             "total_questions": total_q,
             "gap_total": gap_total,
+            **clean_paper_kind_and_shield({"paper_kind": paper_kind, "exam_shield": exam_shield}),
         },
         batch_id=uuid.uuid4(),
         version=1,
@@ -1497,10 +1543,6 @@ async def publish_exam_paper_to_problem_set(
 
     if has_existing and target_problem_set_id is not None:
         target_ps = await get_problem_set_for_edit_or_404(db, target_problem_set_id, user)
-        if target_ps.organization_mode != "past_papers":
-            raise ValidationError(
-                "Target problem set must use organization_mode='past_papers'."
-            )
     else:
         cleaned_set_title = (new_set_title or "").strip()[:200]
         if not cleaned_set_title:

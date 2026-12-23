@@ -469,3 +469,96 @@ export function clearGuestCourseData(courseId: string): void {
     // ignore
   }
 }
+
+
+// ── 4. v0.47.0 访客模考保护本地覆盖与上次收藏专题集记忆 ──
+
+const PAPER_SHIELD_KEY = `${STORAGE_PREFIX}:paper-shield-overrides`;
+const LAST_COLLECT_SET_KEY = "opentutor:ui:v1:last-collect-set-id";
+
+export interface GuestPaperShieldOverrideEntry {
+  override: "lock" | "unlock";
+  updated_at: string;
+}
+
+export function getGuestPaperShieldOverrides(): Record<string, GuestPaperShieldOverrideEntry> {
+  const data = safeReadJson<unknown>(PAPER_SHIELD_KEY, null);
+  if (!data || typeof data !== "object" || Array.isArray(data)) return {};
+  return data as Record<string, GuestPaperShieldOverrideEntry>;
+}
+
+export function setGuestPaperShieldOverride(
+  paperId: string,
+  override: "lock" | "unlock" | null,
+): Record<string, GuestPaperShieldOverrideEntry> {
+  const next = { ...getGuestPaperShieldOverrides() };
+  if (override === null) {
+    delete next[paperId];
+  } else {
+    next[paperId] = { override, updated_at: new Date().toISOString() };
+  }
+  safeWriteJson(PAPER_SHIELD_KEY, next);
+  return next;
+}
+
+/**
+ * 汇总当前上下文相关套卷 ID 的访客模考保护透传参数（仅传当前集合相关 ID 防 URL 过长）。
+ * 遵循与后端 resolve_effective_paper_shield 相同的时间戳优先规则：
+ * - 若有手动覆盖且晚于（或等于）本地最近交卷时间 → 按手动覆盖；
+ * - 否则若有本地已交卷记录 → 自动加入 unlocked_paper_ids。
+ */
+export function getGuestShieldQueryParams(
+  scopeKey: string,
+  relevantPaperIds: string[],
+): { unlockedPaperIds: string[]; lockedPaperIds: string[] } {
+  const relSet = new Set(relevantPaperIds.filter(Boolean));
+  if (relSet.size === 0) return { unlockedPaperIds: [], lockedPaperIds: [] };
+
+  const overrides = getGuestPaperShieldOverrides();
+  const completedAtByPaper: Record<string, string> = {};
+  for (const h of listGuestExamHistory(scopeKey)) {
+    const pid = (h as unknown as { paper_id?: string | null; section_id?: string | null }).paper_id
+      || (h as unknown as { section_id?: string | null }).section_id;
+    const ts = h.completed_at || h.created_at;
+    if (pid && relSet.has(pid) && ts && h.status === "completed" && h.answered_count > 0) {
+      if (!completedAtByPaper[pid] || ts > completedAtByPaper[pid]) {
+        completedAtByPaper[pid] = ts;
+      }
+    }
+  }
+
+  const unlockedPaperIds: string[] = [];
+  const lockedPaperIds: string[] = [];
+  for (const pid of relSet) {
+    const ov = overrides[pid];
+    const doneAt = completedAtByPaper[pid];
+    if (ov && (!doneAt || ov.updated_at >= doneAt)) {
+      if (ov.override === "lock") lockedPaperIds.push(pid);
+      else unlockedPaperIds.push(pid);
+    } else if (doneAt) {
+      unlockedPaperIds.push(pid);
+    }
+  }
+  return { unlockedPaperIds, lockedPaperIds };
+}
+
+export function getLastCollectSetId(): string | null {
+  const storage = getStorage();
+  if (!storage) return null;
+  try {
+    return storage.getItem(LAST_COLLECT_SET_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function setLastCollectSetId(setId: string | null): void {
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    if (setId) storage.setItem(LAST_COLLECT_SET_KEY, setId);
+    else storage.removeItem(LAST_COLLECT_SET_KEY);
+  } catch {
+    // ignore storage quota errors
+  }
+}

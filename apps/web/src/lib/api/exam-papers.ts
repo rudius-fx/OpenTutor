@@ -1,7 +1,7 @@
 import { apiFetch } from "./fetch";
 import { parseApiError, request } from "./client";
 import type { ExamRoundActive } from "./exams";
-import type { SourcePriority } from "./question-bank";
+import type { PaperKind, PaperShieldState, ShieldOverride, SourcePriority } from "./question-bank";
 
 export type ConceptMode = "any" | "pool" | "quotas";
 export type ShortageStrategy = "mark_gap" | "ai_fill" | "allow_reuse";
@@ -86,6 +86,9 @@ export interface ExamPaperSummary {
   total_points: number;
   gap_total: number;
   section_count: number;
+  paper_kind?: PaperKind | string | null;
+  exam_shield?: boolean | null;
+  paper_shield?: PaperShieldState | null;
   created_at: string;
   updated_at: string;
 }
@@ -408,5 +411,28 @@ export async function publishDraftExamPaperToSet(
   return request(`/exams/${courseId}/papers/publish-to-set`, {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+
+export async function setCoursePaperShieldPreference(
+  paperId: string,
+  shieldOverride: ShieldOverride | null,
+): Promise<PaperShieldState> {
+  return request(`/exams/papers/${paperId}/shield-preference`, {
+    method: "PUT",
+    body: JSON.stringify({ shield_override: shieldOverride }),
+  });
+}
+
+export async function startCourseMountedPaperExam(
+  courseId: string,
+  problemSetId: string,
+  sectionId: string,
+  payload?: { replace_active_exam?: boolean; duration_minutes?: number | null },
+): Promise<ExamRoundActive> {
+  return request(`/exams/${courseId}/mounted-papers/${problemSetId}/${sectionId}/start`, {
+    method: "POST",
+    body: JSON.stringify(payload ?? {}),
   });
 }

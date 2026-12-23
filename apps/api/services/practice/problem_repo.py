@@ -368,6 +368,7 @@ async def list_active_problems(
     source_category: str | None = None,
     coverage_status: str | None = None,
     exclude_exam_only: bool = False,
+    user_id: uuid.UUID | None = None,
     limit: int | None = None,
     offset: int = 0,
 ) -> list[PracticeProblem]:
@@ -413,15 +414,24 @@ async def list_active_problems(
 
     stmt = stmt.order_by(PracticeProblem.order_index)
 
-    # 覆盖状态与来源优先级存储在 JSON 字段中：需要过滤时先取全量有序行在内存过滤后再切片，避免 SQL 分页截断
+    # 覆盖状态与模考保护过滤：需要过滤时先取全量有序行在内存过滤后再切片，避免 SQL 分页截断
     if (coverage_status and coverage_status != "all") or exclude_exam_only:
         result = await db.execute(stmt)
         filtered = list(result.scalars().all())
-        if exclude_exam_only:
+        if exclude_exam_only and filtered:
+            from services.practice.exam_shield import compute_exam_shield_context
+
+            shield_ctx = await compute_exam_shield_context(
+                db,
+                user_id=user_id,
+                is_guest=user_id is None,
+                problem_ids=[problem.id for problem in filtered],
+                course_ids=[course_id],
+            )
             filtered = [
                 problem
                 for problem in filtered
-                if is_daily_eligible_priority(problem.source, problem.problem_metadata)
+                if not shield_ctx.is_shielded(problem.id)
             ]
         if coverage_status and coverage_status != "all":
             filtered = [
@@ -483,6 +493,10 @@ async def batch_archive_problems(
     for problem in problems:
         problem.is_archived = True
         archived_ids.append(str(problem.id))
+    if problems:
+        from services.problem_sets.service import cascade_after_problems_removed
+
+        await cascade_after_problems_removed(db, problems)
     return archived_ids
 
 

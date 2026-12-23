@@ -6,6 +6,7 @@
  * `import { ... } from "@/lib/api"` statements continue to work.
  */
 
+export { ApiError } from "./client";
 export type { JsonObject, NullableDateTime } from "./client";
 
 export {
@@ -465,6 +466,10 @@ export {
 export type {
   SourcePriority,
   BankStatus,
+  PaperKind,
+  ShieldOverride,
+  PaperShieldState,
+  ShieldedPaperSummary,
   SourceLabelItem,
   QuestionBankItem,
   QuestionBankListResponse,
@@ -526,6 +531,8 @@ export {
   autofillExamPaperWorkbench,
   publishSavedExamPaperToSet,
   publishDraftExamPaperToSet,
+  setCoursePaperShieldPreference,
+  startCourseMountedPaperExam,
 } from "./exam-papers";
 
 export {
@@ -604,11 +611,17 @@ export {
   deleteProblemSet,
   createProblemSetSection,
   updateProblemSetSection,
+  getProblemSetSectionDeletePreview,
   deleteProblemSetSection,
+  setProblemSetPaperShieldPreference,
   listProblemSetProblems,
   createProblemSetProblem,
   updateProblemSetProblem,
   deleteProblemSetProblem,
+  batchUpdateProblemSetProblems,
+  batchDeleteProblemSetProblems,
+  batchCompleteProblemSetSolutions,
+  transferProblems,
   buildProblemSetPracticeSet,
   updateProblemSetPreference,
   listProblemSetWrongAnswers,
@@ -652,4 +665,8 @@ export type {
   ProblemSetPaperDetail,
   ProblemSetPaperImportResponse,
   ProblemSetPaperExportResponse,
+  SectionDeletePreview,
+  SetProblemBatchResult,
+  ProblemTransferPayload,
+  ProblemTransferResponse,
 } from "./problem-sets";

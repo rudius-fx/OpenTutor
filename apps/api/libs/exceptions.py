@@ -15,6 +15,7 @@ and returned as ``{"code": "...", "message": "...", "status": <int>}``.
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 
 class AppError(Exception):
@@ -23,12 +24,25 @@ class AppError(Exception):
     code: str = "internal_error"
     status: int = 500
 
-    def __init__(self, message: str = "Internal server error"):
+    def __init__(
+        self,
+        message: str = "Internal server error",
+        *,
+        details: dict[str, Any] | None = None,
+    ):
         self.message = message
+        self.details = details
         super().__init__(message)
 
-    def to_dict(self) -> dict:
-        return {"code": self.code, "message": self.message, "status": self.status}
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "code": self.code,
+            "message": self.message,
+            "status": self.status,
+        }
+        if self.details is not None:
+            payload["details"] = self.details
+        return payload
 
 
 class NotFoundError(AppError):
@@ -46,8 +60,13 @@ class ConflictError(AppError):
     code = "conflict"
     status = 409
 
-    def __init__(self, message: str = "Conflict"):
-        super().__init__(message)
+    def __init__(
+        self,
+        message: str = "Conflict",
+        *,
+        details: dict[str, Any] | None = None,
+    ):
+        super().__init__(message, details=details)
 
 
 class ValidationError(AppError):

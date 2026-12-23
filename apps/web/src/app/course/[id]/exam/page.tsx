@@ -3,9 +3,23 @@
 import { useEffect, useState, useCallback, useMemo } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { Clock, ExternalLink, FileText, History, LayoutTemplate, Library, Sparkles } from "lucide-react";
+import {
+  Clock,
+  Download,
+  ExternalLink,
+  FileText,
+  History,
+  LayoutTemplate,
+  Library,
+  Lock,
+  Play,
+  Sparkles,
+  Unlock,
+} from "lucide-react";
+import { toast } from "sonner";
 import { WorkspaceHeader } from "@/components/shell/workspace-header";
 import {
+  downloadMarkdownFile,
   PaperComposerWorkbench,
   type WorkbenchChapterOption,
 } from "@/components/exam-workbench";
@@ -13,6 +27,7 @@ import { Button } from "@/components/ui/button";
 import { useAuthRole } from "@/hooks/use-auth-role";
 import { useT, useTF } from "@/lib/i18n-context";
 import {
+  exportProblemSetPaperMarkdown,
   getActiveExam,
   getContentTree,
   getExamReport,
@@ -23,6 +38,8 @@ import {
   listExamPapers,
   listExamTemplates,
   listSourceLabels,
+  setProblemSetPaperShieldPreference,
+  startCourseMountedPaperExam,
   type ContentNode,
   type Course,
   type CourseConceptItem,
@@ -77,6 +94,7 @@ export default function CourseExamPage() {
   const [editingPaper, setEditingPaper] = useState<ExamPaperDetail | null>(null);
   const [resolvedCourseId, setResolvedCourseId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busyMountedSecId, setBusyMountedSecId] = useState<string | null>(null);
 
   useEffect(() => {
     if (roleReady && isGuest) {
@@ -87,17 +105,72 @@ export default function CourseExamPage() {
   const loading = Boolean(courseId) && resolvedCourseId !== courseId;
   const canEditCourse = !isGuest && Boolean(course && course.is_owner !== false);
 
-  const mountedPastPaperGroups = useMemo(
-    () =>
-      mountedSets
-        .filter((m) => !m.is_unavailable && !m.is_default)
-        .map((m) => ({
-          mounted: m,
-          papers: m.sections.filter((s) => s.section_type === "paper"),
-        }))
-        .filter((g) => g.papers.length > 0),
-    [mountedSets],
-  );
+  const mountedPastPaperGroups = useMemo(() => {
+    const coursePaperIds = new Set(papers.map((p) => p.id));
+    return mountedSets
+      .filter((m) => !m.is_unavailable)
+      .map((m) => ({
+        mounted: m,
+        papers: m.sections.filter((s) => {
+          if (s.section_type !== "paper") return false;
+          const legacyId = (s.paper_config as { legacy_asset_id?: string | null } | null)
+            ?.legacy_asset_id;
+          return !legacyId || !coursePaperIds.has(legacyId);
+        }),
+      }))
+      .filter((g) => g.papers.length > 0);
+  }, [mountedSets, papers]);
+
+  const handleStartMountedPaper = async (problemSetId: string, sectionId: string) => {
+    setBusyMountedSecId(sectionId);
+    try {
+      const round = await startCourseMountedPaperExam(courseId, problemSetId, sectionId);
+      setSelectedReport(null);
+      setActiveExam(round);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("common.actionFailed"));
+    } finally {
+      setBusyMountedSecId(null);
+    }
+  };
+
+  const handleToggleMountedShield = async (
+    problemSetId: string,
+    sectionId: string,
+    currentlyShielded: boolean,
+  ) => {
+    setBusyMountedSecId(sectionId);
+    try {
+      await setProblemSetPaperShieldPreference(
+        problemSetId,
+        sectionId,
+        currentlyShielded ? "unlock" : "lock",
+      );
+      toast.success(
+        currentlyShielded
+          ? t("problemBank.shield.unlockedToast")
+          : t("problemBank.shield.lockedToast"),
+      );
+      await refreshAll(courseId);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("common.actionFailed"));
+    } finally {
+      setBusyMountedSecId(null);
+    }
+  };
+
+  const handleExportMountedPaper = async (problemSetId: string, sectionId: string) => {
+    setBusyMountedSecId(sectionId);
+    try {
+      const res = await exportProblemSetPaperMarkdown(problemSetId, sectionId, false);
+      downloadMarkdownFile(res.filename, res.markdown);
+      toast.success(t("exam.exportSuccess"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("common.actionFailed"));
+    } finally {
+      setBusyMountedSecId(null);
+    }
+  };
 
   const refreshAll = useCallback(
     async (cid: string) => {
@@ -293,89 +366,192 @@ export default function CourseExamPage() {
 
             {tab === "papers" && (
               <div className="space-y-5">
-                <PaperLibrary
-                  courseId={courseId}
-                  papers={papers}
-                  sourceLabels={sourceLabels}
-                  isGuest={false}
-                  readOnly={!canEditCourse}
-                  onSourceLabelsUpdated={setSourceLabels}
-                  onPapersChanged={() => void refreshAll(courseId)}
-                  onExamStarted={(round) => {
-                    setSelectedReport(null);
-                    setActiveExam(round);
-                  }}
-                  onOpenComposer={(paper) => {
-                    setEditingPaper(paper ?? null);
-                    setComposerOpen(true);
-                  }}
-                />
-
-                {mountedPastPaperGroups.length > 0 && (
-                  <section
-                    data-testid="mounted-past-papers-section"
-                    className="rounded-2xl border border-border/60 bg-card/60 p-5 space-y-4"
-                  >
-                    <div className="flex items-center gap-2">
-                      <Library className="size-4 text-brand" />
-                      <h3 className="text-sm font-semibold text-foreground">
-                        {t("exam.mountedPastPapersTitle")}
-                      </h3>
-                    </div>
-                    <div className="space-y-4">
-                      {mountedPastPaperGroups.map(({ mounted, papers: secPapers }) => (
-                        <div key={mounted.problem_set_id} className="space-y-2">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-medium text-foreground">
-                              {mounted.title || t("courseMount.untitledSet")}
-                            </span>
-                            <Link
-                              href={`/sets/${mounted.problem_set_id}?tab=papers`}
-                              className="inline-flex items-center gap-1 text-brand hover:underline"
-                            >
-                              {t("exam.openMountedSetBtn")}
-                              <ExternalLink className="size-3" />
-                            </Link>
-                          </div>
-                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                            {secPapers.map((sec) => {
-                              const cfg = (sec.paper_config ?? {}) as {
-                                year?: number | string | null;
-                                duration_minutes?: number | null;
-                              };
-                              return (
-                                <Link
-                                  key={sec.id}
-                                  href={`/sets/${mounted.problem_set_id}?tab=papers&paper=${sec.id}`}
-                                  className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-background px-3.5 py-2.5 text-xs transition-colors hover:border-brand/40 hover:bg-muted/30"
-                                >
-                                  <div className="min-w-0 space-y-0.5">
-                                    <div className="truncate font-medium text-foreground">
-                                      {sec.title}
-                                    </div>
-                                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                                      <span>
-                                        {tf("workshop.cardProblems", { count: sec.problem_count })}
-                                      </span>
-                                      {cfg.year != null && <span>{String(cfg.year)}</span>}
-                                      {cfg.duration_minutes != null && (
-                                        <span className="inline-flex items-center gap-0.5">
-                                          <Clock className="size-3" />
-                                          {Number(cfg.duration_minutes)} min
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-                                  <ExternalLink className="size-3.5 shrink-0 text-muted-foreground" />
-                                </Link>
-                              );
-                            })}
-                          </div>
+                {(() => {
+                  const mountedSectionEl =
+                    mountedPastPaperGroups.length > 0 ? (
+                      <section
+                        data-testid="mounted-past-papers-section"
+                        className="rounded-2xl border border-border/60 bg-card/60 p-5 space-y-4"
+                      >
+                        <div className="flex items-center gap-2">
+                          <Library className="size-4 text-brand" />
+                          <h3 className="text-sm font-semibold text-foreground">
+                            {t("exam.mountedPastPapersTitle")}
+                          </h3>
                         </div>
-                      ))}
-                    </div>
-                  </section>
-                )}
+                        <div className="space-y-4">
+                          {mountedPastPaperGroups.map(({ mounted, papers: secPapers }) => (
+                            <div key={mounted.problem_set_id} className="space-y-2">
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="font-medium text-foreground">
+                                  {mounted.title || t("courseMount.untitledSet")}
+                                </span>
+                                <Link
+                                  href={`/sets/${mounted.problem_set_id}?tab=papers`}
+                                  className="inline-flex items-center gap-1 text-brand hover:underline"
+                                >
+                                  {t("exam.openMountedSetBtn")}
+                                  <ExternalLink className="size-3" />
+                                </Link>
+                              </div>
+                              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                {secPapers.map((sec) => {
+                                  const cfg = (sec.paper_config ?? {}) as {
+                                    year?: number | string | null;
+                                    duration_minutes?: number | null;
+                                  };
+                                  const shielded = sec.paper_shield?.effective_shield ?? true;
+                                  const busy = busyMountedSecId === sec.id;
+                                  return (
+                                    <div
+                                      key={sec.id}
+                                      className="flex flex-col justify-between gap-2.5 rounded-xl border border-border/60 bg-background px-3.5 py-3 text-xs"
+                                    >
+                                      <div className="min-w-0 space-y-1">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <div className="truncate font-medium text-foreground">
+                                            {sec.title}
+                                          </div>
+                                          <span
+                                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] shrink-0 ${
+                                              shielded
+                                                ? "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
+                                                : "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"
+                                            }`}
+                                          >
+                                            {shielded ? (
+                                              <Lock className="size-2.5" />
+                                            ) : (
+                                              <Unlock className="size-2.5" />
+                                            )}
+                                            {shielded
+                                              ? t("problemBank.shield.lockedShort")
+                                              : t("problemBank.shield.unlockedShort")}
+                                          </span>
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                                          <span>
+                                            {tf("workshop.cardProblems", {
+                                              count: sec.problem_count,
+                                            })}
+                                          </span>
+                                          {cfg.year != null && <span>{String(cfg.year)}</span>}
+                                          {cfg.duration_minutes != null && (
+                                            <span className="inline-flex items-center gap-0.5">
+                                              <Clock className="size-3" />
+                                              {Number(cfg.duration_minutes)} min
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/40">
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          disabled={busy}
+                                          onClick={() =>
+                                            void handleStartMountedPaper(
+                                              mounted.problem_set_id,
+                                              sec.id,
+                                            )
+                                          }
+                                          className="h-7 px-2.5 text-xs gap-1"
+                                        >
+                                          <Play className="size-3" />
+                                          {t("exam.startMountedExamBtn")}
+                                        </Button>
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="outline"
+                                          disabled={busy}
+                                          onClick={() =>
+                                            void handleToggleMountedShield(
+                                              mounted.problem_set_id,
+                                              sec.id,
+                                              shielded,
+                                            )
+                                          }
+                                          className="h-7 px-2 text-xs gap-1"
+                                        >
+                                          {shielded ? (
+                                            <Unlock className="size-3" />
+                                          ) : (
+                                            <Lock className="size-3" />
+                                          )}
+                                          {shielded
+                                            ? t("problemBank.shield.unlockForMe")
+                                            : t("problemBank.shield.lockForMe")}
+                                        </Button>
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="ghost"
+                                          disabled={busy}
+                                          onClick={() =>
+                                            void handleExportMountedPaper(
+                                              mounted.problem_set_id,
+                                              sec.id,
+                                            )
+                                          }
+                                          className="h-7 px-2 text-xs gap-1"
+                                        >
+                                          <Download className="size-3" />
+                                          MD
+                                        </Button>
+                                        {mounted.can_edit && (
+                                          <Link
+                                            href={`/sets/${mounted.problem_set_id}?tab=papers&paper=${sec.id}`}
+                                            className="ml-auto inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-brand"
+                                          >
+                                            {t("exam.editInWorkshop")}
+                                            <ExternalLink className="size-3" />
+                                          </Link>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    ) : null;
+
+                  const libraryEl = (
+                    <PaperLibrary
+                      courseId={courseId}
+                      papers={papers}
+                      sourceLabels={sourceLabels}
+                      isGuest={false}
+                      readOnly={!canEditCourse}
+                      onSourceLabelsUpdated={setSourceLabels}
+                      onPapersChanged={() => void refreshAll(courseId)}
+                      onExamStarted={(round) => {
+                        setSelectedReport(null);
+                        setActiveExam(round);
+                      }}
+                      onOpenComposer={(paper) => {
+                        setEditingPaper(paper ?? null);
+                        setComposerOpen(true);
+                      }}
+                    />
+                  );
+
+                  return papers.length === 0 && mountedSectionEl ? (
+                    <>
+                      {mountedSectionEl}
+                      {libraryEl}
+                    </>
+                  ) : (
+                    <>
+                      {libraryEl}
+                      {mountedSectionEl}
+                    </>
+                  );
+                })()}
               </div>
             )}
 

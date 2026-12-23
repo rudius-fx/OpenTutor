@@ -36,11 +36,11 @@ from services.practice.exam_papers import (
 )
 from services.practice.exam_service import (
     EXAM_GRACE_SECONDS,
-    _build_breakdown,
-    _compute_elapsed_seconds,
-    _derive_time_limit_minutes,
-    _load_round_meta_map,
-    _serialize_active_exam,
+    build_breakdown as _build_breakdown,
+    compute_elapsed_seconds as _compute_elapsed_seconds,
+    derive_time_limit_minutes as _derive_time_limit_minutes,
+    load_round_meta_map as _load_round_meta_map,
+    serialize_active_exam as _serialize_active_exam,
 )
 from services.practice.grading import grade_problem_answer
 from services.practice.question_types import get_question_type_spec, normalize_question_type
@@ -373,6 +373,136 @@ async def start_set_paper_exam(
     return await _serialize_active_exam(db, round_obj, now_utc=now_utc)
 
 
+async def start_course_mounted_paper_exam(
+    db: AsyncSession,
+    *,
+    course_id: uuid.UUID,
+    problem_set_id: uuid.UUID,
+    section_id: uuid.UUID,
+    user: User,
+    replace_active_exam: bool = False,
+    duration_minutes: int | None = None,
+) -> dict[str, Any]:
+    """R10：在课程内原地开考已挂载题目集的固定套卷（课程作用域 QuizRound，复用课程模考全生命周期）。"""
+    from libs.exceptions import PermissionDeniedError
+    from models.problem_set import CourseProblemSet
+    from services.course_access import get_course_or_404
+
+    if is_guest_user(user):
+        raise PermissionDeniedError("Guest users cannot start course-scoped exams.")
+    course = await get_course_or_404(db, course_id, user_id=user.id)
+    link = (
+        await db.execute(
+            select(CourseProblemSet.id).where(
+                CourseProblemSet.course_id == course.id,
+                CourseProblemSet.problem_set_id == problem_set_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if link is None:
+        raise NotFoundError("Mounted problem set", problem_set_id)
+    ps = await get_problem_set_for_read_or_404(db, problem_set_id, user)
+    section = await _get_paper_section_or_404(db, problem_set_id=ps.id, section_id=section_id)
+    (
+        ordered_problems,
+        snapshot_sections,
+        item_points,
+        total_points,
+        default_duration,
+    ) = await _build_set_paper_snapshot(db, problem_set_id=ps.id, section=section)
+
+    effective_duration = duration_minutes if duration_minutes is not None else default_duration
+    now_utc = datetime.now(timezone.utc)
+    await expire_stale_rounds(
+        db,
+        user_id=user.id,
+        course_id=course.id,
+        kind="exam",
+        grace_seconds=EXAM_GRACE_SECONDS,
+    )
+    existing = (
+        await db.execute(
+            select(QuizRound)
+            .where(
+                QuizRound.user_id == user.id,
+                QuizRound.course_id == course.id,
+                QuizRound.kind == "exam",
+                QuizRound.status == "in_progress",
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        if not replace_active_exam:
+            raise ConflictError(
+                "An active exam round already exists for this course; resume or abandon it first."
+            )
+        existing.status = "abandoned"
+        existing.completed_at = now_utc
+        await db.flush()
+
+    expires_at = (
+        now_utc + timedelta(minutes=int(effective_duration))
+        if effective_duration is not None
+        else now_utc + timedelta(days=DEFAULT_ROUND_TTL_DAYS)
+    )
+    round_obj = QuizRound(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        course_id=course.id,
+        problem_set_id=ps.id,
+        section_id=section.id,
+        content_node_id=None,
+        kind="exam",
+        status="in_progress",
+        created_at=now_utc,
+        expires_at=expires_at,
+    )
+    db.add(round_obj)
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise ConflictError(
+            "An active exam round already exists for this course; resume or abandon it first."
+        ) from exc
+
+    for idx, prob in enumerate(ordered_problems):
+        db.add(
+            QuizRoundItem(
+                id=uuid.uuid4(),
+                round_id=round_obj.id,
+                problem_id=prob.id,
+                order_index=idx,
+            )
+        )
+    db.add(
+        GeneratedAsset(
+            id=uuid.uuid4(),
+            user_id=user.id,
+            course_id=course.id,
+            asset_type=ASSET_TYPE_EXAM_ROUND_META,
+            title=section.title,
+            content={
+                "paper_id": str(section.id),
+                "paper_title": section.title,
+                "paper_source": "mounted_set",
+                "problem_set_id": str(ps.id),
+                "total_points": total_points,
+                "sections": snapshot_sections,
+                "item_points": item_points,
+                "score_overrides": {},
+            },
+            metadata_={"paper_section_id": str(section.id), "problem_set_id": str(ps.id)},
+            batch_id=round_obj.id,
+            version=1,
+            is_archived=False,
+        )
+    )
+    await db.flush()
+    return await _serialize_active_exam(db, round_obj, now_utc=now_utc)
+
+
 async def get_active_set_exam(
     db: AsyncSession,
     *,
@@ -425,7 +555,6 @@ async def list_set_exam_history(
                 select(QuizRound)
                 .where(
                     QuizRound.user_id == user.id,
-                    QuizRound.course_id.is_(None),
                     QuizRound.problem_set_id == ps.id,
                     QuizRound.kind == "exam",
                     QuizRound.status.in_(("completed", "abandoned")),
@@ -486,7 +615,7 @@ async def list_set_exam_history(
         out.append(
             {
                 "id": r.id,
-                "course_id": None,
+                "course_id": r.course_id,
                 "problem_set_id": r.problem_set_id,
                 "section_id": r.section_id,
                 "status": r.status,
@@ -687,3 +816,8 @@ async def grade_guest_set_paper_exam(
         "items": items,
         "warnings": all_warnings,
     }
+
+
+# ── 公共导出名（供路由与跨包安全复用，满足架构守卫） ──
+get_paper_section_or_404 = _get_paper_section_or_404
+build_set_paper_snapshot = _build_set_paper_snapshot

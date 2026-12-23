@@ -208,14 +208,15 @@ def _is_problem_eligible_for_concept(
     problem: PracticeProblem,
     *,
     is_suspended: bool = False,
+    shielded_problem_ids: Any = None,
 ) -> bool:
     if problem.is_archived:
         return False
     if is_suspended:
         return False
-    meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
-    if not is_daily_eligible_priority(problem.source, meta):
+    if shielded_problem_ids and problem.id in shielded_problem_ids:
         return False
+    meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
     coverage = extract_note_coverage(meta)
     if coverage is not None and coverage.get("status") == "out_of_scope":
         return False
@@ -285,12 +286,23 @@ async def classify_problem_evidence_mode(
         ).scalars().all()
         srs_by_pid = {row.problem_id: row for row in all_srs_rows}
 
+    from services.practice.exam_shield import compute_exam_shield_context
+
+    shield_ctx = await compute_exam_shield_context(
+        db,
+        user_id=user_id,
+        is_guest=False,
+        problem_ids=all_course_pids,
+        course_ids=[target_course_id],
+    )
+
     concept_problem_ids: list[uuid.UUID] = []
     for candidate in course_problems:
         cand_srs = srs_by_pid.get(candidate.id)
         if not _is_problem_eligible_for_concept(
             candidate,
             is_suspended=bool(cand_srs is not None and cand_srs.review_suspended),
+            shielded_problem_ids=shield_ctx.shielded_problem_ids,
         ):
             continue
         cand_kps = extract_problem_concept_names(candidate.knowledge_points)
