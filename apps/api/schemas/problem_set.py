@@ -426,3 +426,27 @@ class ProblemTransferResponse(BaseModel):
     new_problem_ids: list[str] = Field(default_factory=list)
     detached_paper_count: int = 0
     mounted_to_course: bool = False
+
+
+class ProblemSetReconcileChaptersRequest(BaseModel):
+    """根据题目集题目 AI 生成/补充章节目录并批量归章请求。"""
+
+    allow_create_sections: bool = True
+    mode: Literal["unassigned_only", "all"] = "unassigned_only"
+    problem_ids: list[uuid.UUID] | None = Field(default=None, max_length=1000)
+    use_llm: bool = True
+
+
+class CreatedChapterBrief(BaseModel):
+    id: str
+    title: str
+    parent_id: str | None = None
+
+
+class ProblemSetReconcileChaptersResponse(BaseModel):
+    sections_created: int = 0
+    problems_assigned: int = 0
+    problems_unchanged: int = 0
+    problems_still_unassigned: int = 0
+    used_llm: bool = False
+    created_sections: list[CreatedChapterBrief] = Field(default_factory=list)
