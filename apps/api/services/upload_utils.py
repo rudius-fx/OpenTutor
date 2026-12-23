@@ -83,7 +83,8 @@ def extract_docx_text_from_bytes(
         raise ValidationError("python-docx is not installed on the server.") from exc
 
     doc = Document(io.BytesIO(data))
-    return "\n".join(_docx_block_lines(doc.element.body, doc))
+    dominant_color = _detect_docx_dominant_color(doc.element.body)
+    return "\n".join(_docx_block_lines(doc.element.body, doc, dominant_color=dominant_color))
 
 
 _OMML_LATEX_SYMBOLS = {
@@ -226,33 +227,152 @@ def _omml_val_attr(el) -> str:
     return next((a for a in el.attrib if _omml_local_name(a) == "val"), "val")
 
 
-def _docx_paragraph_text_with_math(p_elm) -> str:
-    """Paragraph text in document order, with ``m:oMath`` inlined as ``$…$``."""
+def _parse_hex_rgb(val: str | None) -> tuple[int, int, int] | None:
+    s = str(val or "").strip().lstrip("#").upper()
+    if len(s) != 6:
+        return None
+    try:
+        return int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+    except ValueError:
+        return None
+
+
+def _is_accent_hex_color(val: str | None) -> bool:
+    """判断 6 位十六进制颜色是否为显著强调色（排除黑/白/中性灰与接近纯白的浅色）。"""
+    rgb = _parse_hex_rgb(val)
+    if rgb is None:
+        return False
+    r, g, b = rgb
+    spread = max(r, g, b) - min(r, g, b)
+    # 饱和度差值 >= 45 且非极浅近白（避免误标正文黑/深灰/浅灰水印）
+    return spread >= 45 and not (r > 235 and g > 235 and b > 235)
+
+
+def _is_non_white_shading(val: str | None) -> bool:
+    s = str(val or "").strip().lstrip("#").upper()
+    if not s or s in {"AUTO", "NONE", "CLEAR", "FFFFFF"}:
+        return False
+    rgb = _parse_hex_rgb(s)
+    if rgb is None:
+        return False
+    r, g, b = rgb
+    return not (r > 242 and g > 242 and b > 242)
+
+
+def _detect_docx_dominant_color(body_elm) -> str | None:
+    """统计文档正文最常见的显式字体颜色（若某彩色占全部非空 run 超过 50%，则视为主体色而非强调色）。"""
+    from collections import Counter
     from docx.oxml.ns import qn  # type: ignore[import-untyped]
 
-    parts: list[str] = []
+    counts: Counter[str] = Counter()
+    total = 0
+    for run_elm in body_elm.iter(qn("w:r")):
+        txt = (run_elm.text or "").strip()
+        if not txt:
+            continue
+        total += 1
+        rpr = run_elm.find(qn("w:rPr"))
+        col_val = "AUTO"
+        if rpr is not None:
+            col_elm = rpr.find(qn("w:color"))
+            if col_elm is not None:
+                raw_v = str(col_elm.get(qn("w:val")) or "").strip().upper()
+                if raw_v:
+                    col_val = raw_v
+        counts[col_val] += 1
+    if total == 0:
+        return None
+    top_color, top_cnt = counts.most_common(1)[0]
+    if top_cnt / total > 0.50:
+        return top_color
+    return None
+
+
+def _is_docx_run_emphasized(run_elm, *, dominant_color: str | None = None) -> bool:
+    """判断单个 w:r 是否带有彩色字体或高亮/底纹强调（常用于 Word 题库标答）。"""
+    from docx.oxml.ns import qn  # type: ignore[import-untyped]
+
+    rpr = run_elm.find(qn("w:rPr"))
+    if rpr is None:
+        return False
+
+    hi_elm = rpr.find(qn("w:highlight"))
+    if hi_elm is not None:
+        hi_val = str(hi_elm.get(qn("w:val")) or "").strip().lower()
+        if hi_val and hi_val not in {"none", "white"}:
+            return True
+
+    shd_elm = rpr.find(qn("w:shd"))
+    if shd_elm is not None:
+        if _is_non_white_shading(shd_elm.get(qn("w:fill"))):
+            return True
+
+    col_elm = rpr.find(qn("w:color"))
+    if col_elm is not None:
+        col_val = str(col_elm.get(qn("w:val")) or "").strip().upper()
+        if col_val and col_val != "AUTO" and col_val != dominant_color:
+            if _is_accent_hex_color(col_val):
+                return True
+
+    return False
+
+
+def _wrap_mark_preserving_spaces(text: str) -> str:
+    if not text or not text.strip():
+        return text
+    leading = len(text) - len(text.lstrip())
+    trailing = len(text) - len(text.rstrip())
+    core = text[leading : len(text) - trailing if trailing else len(text)]
+    return f"{text[:leading]}<mark>{core}</mark>{text[len(text) - trailing:] if trailing else ''}"
+
+
+def _docx_paragraph_text_with_math(p_elm, *, dominant_color: str | None = None) -> str:
+    """Paragraph text in document order, with ``m:oMath`` inlined as ``$…$`` and visual emphasis wrapped in ``<mark>…</mark>``."""
+    from docx.oxml.ns import qn  # type: ignore[import-untyped]
+
+    segments: list[tuple[str, bool]] = []
     for child in p_elm.iterchildren():
         tag = child.tag
-        if tag == qn("w:r") or tag == qn("w:hyperlink"):
-            parts.append(child.text or "")
+        if tag == qn("w:r"):
+            txt = child.text or ""
+            if txt:
+                is_em = _is_docx_run_emphasized(child, dominant_color=dominant_color)
+                if segments and segments[-1][1] == is_em:
+                    segments[-1] = (segments[-1][0] + txt, is_em)
+                else:
+                    segments.append((txt, is_em))
+        elif tag == qn("w:hyperlink"):
+            txt = child.text or ""
+            if txt:
+                if segments and not segments[-1][1]:
+                    segments[-1] = (segments[-1][0] + txt, False)
+                else:
+                    segments.append((txt, False))
         elif tag in (qn("m:oMath"), qn("m:oMathPara")):
             latex = _omml_to_latex(child).strip()
             if latex:
-                parts.append(f"${latex}$")
+                seg = f"${latex}$"
+                if segments and not segments[-1][1]:
+                    segments[-1] = (segments[-1][0] + seg, False)
+                else:
+                    segments.append((seg, False))
+
+    parts: list[str] = []
+    for txt, is_em in segments:
+        parts.append(_wrap_mark_preserving_spaces(txt) if is_em else txt)
     return "".join(parts)
 
 
-def _docx_block_lines(parent_elm, parent_obj) -> list[str]:
+def _docx_block_lines(parent_elm, parent_obj, *, dominant_color: str | None = None) -> list[str]:
     """按文档原始顺序提取段落与表格文本（表格不再被甩到文末）。
 
     - 题库类 Word 常把选项代码、输入输出样例、提交代码放在表格单元格内，
       必须与前后段落按原顺序交错，否则题干/选项/答案会彻底脱节；
     - 合并单元格按底层 ``w:tc`` 去重；单元格内嵌套表格递归展开；
     - 单行多列的数据表仍以 `` | `` 连接，含多行内容的单元格逐行输出；
-    - 段落里的 OMML 公式（``m:oMath``）转成 ``$...$`` LaTeX 内联文本——
-      python-docx 的 ``Paragraph.text`` 会静默丢掉它们（2026-12-21 计网计算题：
-      「公式：设 Hub 再生时延 、两站距离 、传播速度 」→ 解答变成「，。」，
-      LLM 没了公式只能瞎算，答案 358.5m 被算成 205m）。
+    - 段落里的 OMML 公式（``m:oMath``）转成 ``$...$`` LaTeX 内联文本；
+    - 段落里的彩色字体/背景高亮（如标红答案选项）统一以 ``<mark>...</mark>`` 保留，
+      供拆题 LLM 识别标准答案，避免 Word 视觉标答丢失。
     """
     from docx.oxml.ns import qn  # type: ignore[import-untyped]
     from docx.table import Table  # type: ignore[import-untyped]
@@ -260,7 +380,7 @@ def _docx_block_lines(parent_elm, parent_obj) -> list[str]:
     lines: list[str] = []
     for child in parent_elm.iterchildren():
         if child.tag == qn("w:p"):
-            text = _docx_paragraph_text_with_math(child).strip()
+            text = _docx_paragraph_text_with_math(child, dominant_color=dominant_color).strip()
             if text:
                 lines.append(text)
         elif child.tag == qn("w:tbl"):
@@ -272,7 +392,7 @@ def _docx_block_lines(parent_elm, parent_obj) -> list[str]:
                     if any(cell._tc is s for s in seen_cells):
                         continue
                     seen_cells.append(cell._tc)
-                    cell_lines = _docx_block_lines(cell._tc, cell)
+                    cell_lines = _docx_block_lines(cell._tc, cell, dominant_color=dominant_color)
                     if cell_lines:
                         cell_texts.append("\n".join(cell_lines))
                 if not cell_texts:
