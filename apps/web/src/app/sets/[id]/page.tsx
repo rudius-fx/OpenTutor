@@ -695,7 +695,11 @@ export default function ProblemSetDetailPage() {
           difficulty_layer: filters.difficulty === "all" ? undefined : Number(filters.difficulty),
           source_priority: filters.sourcePriority === "all" ? undefined : filters.sourcePriority,
           source_label: filters.sourceLabel.trim() || undefined,
-          attempt_status: filters.attemptStatus === "all" ? undefined : filters.attemptStatus,
+          attempt_status: isGuest
+            ? undefined
+            : filters.attemptStatus === "all"
+              ? undefined
+              : filters.attemptStatus,
           missing_solution_only: filters.missingSolutionOnly || undefined,
           include_exam_protected: filters.includeExamProtected || undefined,
           unlocked_paper_ids: guestShield.unlockedPaperIds,
@@ -727,7 +731,9 @@ export default function ProblemSetDetailPage() {
           source_labels: opts.filters.sourceLabel.trim()
             ? [opts.filters.sourceLabel.trim()]
             : undefined,
-          attempt_status: opts.attemptStatusOverride ?? opts.filters.attemptStatus,
+          attempt_status: isGuest
+            ? "all"
+            : (opts.attemptStatusOverride ?? opts.filters.attemptStatus),
           problem_ids: opts.problemIds,
           q: opts.filters.q.trim() || undefined,
           order: opts.order,
@@ -894,6 +900,7 @@ export default function ProblemSetDetailPage() {
             onExit={() => {
               setPracticeItems(null);
               setGuestWrongVersion((v) => v + 1);
+              setCoreReloadSignal((n) => n + 1);
               void loadProblems();
               void loadWrongAnswers();
             }}

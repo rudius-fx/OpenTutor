@@ -21,6 +21,10 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { useT, useTF } from "@/lib/i18n-context";
+import {
+  filterAndOrderGuestPracticeItems,
+  overlayGuestBankItems,
+} from "@/lib/guest-local-store";
 import { getQuestionTypeLabel, PRACTICE_QUESTION_TYPE_ORDER } from "@/lib/question-types";
 import type {
   BankPracticeOrder,
@@ -167,7 +171,60 @@ export function ProblemBankCore({
   const fetchList = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await adapterRef.current.loadProblems(effectiveFilters, {
+      const curAdapter = adapterRef.current;
+      if (curAdapter.isGuest) {
+        const needsLocalFilter =
+          effectiveFilters.attemptStatus !== "all" || effectiveFilters.sortBy === "accuracy";
+        const serverFilters: ProblemBankFilterState = {
+          ...effectiveFilters,
+          attemptStatus: "all",
+          sortBy: effectiveFilters.sortBy === "accuracy" ? "order_index" : effectiveFilters.sortBy,
+        };
+        if (!needsLocalFilter) {
+          const res = await curAdapter.loadProblems(serverFilters, {
+            limit: pageSize,
+            offset: pageIndex * pageSize,
+          });
+          setItems(overlayGuestBankItems(curAdapter.scopeKey, res.items));
+          setTotal(res.total);
+          setExamProtectedHiddenCount(res.examProtectedHiddenCount);
+          setShieldedPapers(res.shieldedPapers);
+        } else {
+          // 访客作答状态存储在浏览器本地 localStorage：拉取当前非状态条件的题集并在本地筛选分页
+          const chunk = 200;
+          const cap = 2000;
+          const collected: QuestionBankItem[] = [];
+          let hiddenCount = 0;
+          let shielded: ShieldedPaperSummary[] = [];
+          for (let offset = 0; offset < cap; offset += chunk) {
+            const res = await curAdapter.loadProblems(serverFilters, {
+              limit: chunk,
+              offset,
+            });
+            if (offset === 0) {
+              hiddenCount = res.examProtectedHiddenCount;
+              shielded = res.shieldedPapers;
+            }
+            if (!res.items.length) break;
+            collected.push(...res.items);
+            if (collected.length >= res.total || res.items.length < chunk) break;
+          }
+          const local = filterAndOrderGuestPracticeItems(curAdapter.scopeKey, collected, {
+            attemptStatus: effectiveFilters.attemptStatus,
+            accuracyThreshold: 0.6,
+            order: effectiveFilters.sortBy === "accuracy" ? "lowest_accuracy" : "default",
+            limit: Math.max(1, collected.length),
+          });
+          const start = pageIndex * pageSize;
+          setItems(local.items.slice(start, start + pageSize));
+          setTotal(local.totalMatched);
+          setExamProtectedHiddenCount(hiddenCount);
+          setShieldedPapers(shielded);
+        }
+        return;
+      }
+
+      const res = await curAdapter.loadProblems(effectiveFilters, {
         limit: pageSize,
         offset: pageIndex * pageSize,
       });
@@ -223,11 +280,44 @@ export function ProblemBankCore({
   }) => {
     setActing(true);
     try {
-      const res = await adapterRef.current.buildPracticeSet({
+      const curAdapter = adapterRef.current;
+      const desiredLimit = opts.limit ?? practiceLimit;
+      const desiredOrder = opts.order ?? practiceOrder;
+      const desiredStatus = opts.attemptStatusOverride ?? effectiveFilters.attemptStatus;
+
+      if (curAdapter.isGuest && !opts.problemIds?.length) {
+        const res = await curAdapter.buildPracticeSet({
+          filters: { ...effectiveFilters, attemptStatus: "all" },
+          limit: 1000,
+          order: "default",
+          attemptStatusOverride: "all",
+          includeExamProtected: effectiveFilters.includeExamProtected,
+        });
+        const local = filterAndOrderGuestPracticeItems(curAdapter.scopeKey, res.items ?? [], {
+          attemptStatus: desiredStatus,
+          accuracyThreshold: 0.6,
+          order: desiredOrder,
+          limit: desiredLimit,
+        });
+        if (local.items.length === 0) {
+          toast.info(t("problemBank.practice.emptyMatched"));
+          return;
+        }
+        setPracticeMenuOpen(false);
+        curAdapter.onStartPracticeSession?.({
+          ...res,
+          total_matched: local.totalMatched,
+          selected_count: local.items.length,
+          items: local.items,
+        });
+        return;
+      }
+
+      const res = await curAdapter.buildPracticeSet({
         filters: effectiveFilters,
         problemIds: opts.problemIds,
-        limit: opts.limit ?? practiceLimit,
-        order: opts.order ?? practiceOrder,
+        limit: desiredLimit,
+        order: desiredOrder,
         attemptStatusOverride: opts.attemptStatusOverride,
         includeExamProtected: Boolean(opts.problemIds?.length) || effectiveFilters.includeExamProtected,
       });
@@ -236,7 +326,11 @@ export function ProblemBankCore({
         return;
       }
       setPracticeMenuOpen(false);
-      adapterRef.current.onStartPracticeSession?.(res);
+      curAdapter.onStartPracticeSession?.(
+        curAdapter.isGuest
+          ? { ...res, items: overlayGuestBankItems(curAdapter.scopeKey, res.items) }
+          : res,
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("common.actionFailed"));
     } finally {
@@ -513,15 +607,13 @@ export function ProblemBankCore({
                     void runPractice({
                       limit: 20,
                       order: "default",
-                      attemptStatusOverride: adapter.isGuest ? "all" : "unanswered",
+                      attemptStatusOverride: "unanswered",
                     })
                   }
                   className="h-8 gap-1.5 text-xs"
                 >
                   <Play className="size-3.5" />
-                  {adapter.isGuest
-                    ? t("problemBank.quickStart.start20")
-                    : t("problemBank.quickStart.unanswered20")}
+                  {t("problemBank.quickStart.unanswered20")}
                 </Button>
                 <Button
                   type="button"
@@ -536,25 +628,23 @@ export function ProblemBankCore({
                   <Shuffle className="size-3.5" />
                   {t("problemBank.quickStart.random20")}
                 </Button>
-                {!adapter.isGuest && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={acting}
-                    onClick={() =>
-                      void runPractice({
-                        limit: 50,
-                        order: "lowest_accuracy",
-                        attemptStatusOverride: "wrong_ever",
-                      })
-                    }
-                    className="h-8 gap-1.5 text-xs"
-                  >
-                    <FileText className="size-3.5" />
-                    {t("problemBank.quickStart.wrongOnly")}
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={acting}
+                  onClick={() =>
+                    void runPractice({
+                      limit: 50,
+                      order: "lowest_accuracy",
+                      attemptStatusOverride: "wrong_ever",
+                    })
+                  }
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  <FileText className="size-3.5" />
+                  {t("problemBank.quickStart.wrongOnly")}
+                </Button>
               </div>
 
               {/* 所见即所刷：自定义气泡 */}
@@ -612,11 +702,9 @@ export function ProblemBankCore({
                         <option value="default">{t("problemBank.practice.orderDefault")}</option>
                         <option value="difficulty_asc">{t("problemBank.practice.orderDiffAsc")}</option>
                         <option value="difficulty_desc">{t("problemBank.practice.orderDiffDesc")}</option>
-                        {!adapter.isGuest && (
-                          <option value="lowest_accuracy">
-                            {t("problemBank.practice.orderLowestAcc")}
-                          </option>
-                        )}
+                        <option value="lowest_accuracy">
+                          {t("problemBank.practice.orderLowestAcc")}
+                        </option>
                       </select>
                     </label>
                     <div className="flex justify-end gap-1.5 pt-1">
@@ -818,22 +906,21 @@ export function ProblemBankCore({
               <option value="3">L3</option>
             </select>
 
-            {!adapter.isGuest && (
-              <select
-                value={filters.attemptStatus}
-                onChange={(e) =>
-                  patchFilters({
-                    attemptStatus: e.target.value as ProblemBankFilterState["attemptStatus"],
-                  })
-                }
-                className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs"
-              >
-                <option value="all">{t("problemBank.status.all")}</option>
-                <option value="unanswered">{t("problemBank.status.unanswered")}</option>
-                <option value="attempted">{t("problemBank.status.attempted")}</option>
-                <option value="wrong_ever">{t("problemBank.status.wrong")}</option>
-              </select>
-            )}
+            <select
+              data-testid="problem-bank-attempt-status-select"
+              value={filters.attemptStatus}
+              onChange={(e) =>
+                patchFilters({
+                  attemptStatus: e.target.value as ProblemBankFilterState["attemptStatus"],
+                })
+              }
+              className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs"
+            >
+              <option value="all">{t("problemBank.status.all")}</option>
+              <option value="unanswered">{t("problemBank.status.unanswered")}</option>
+              <option value="attempted">{t("problemBank.status.attempted")}</option>
+              <option value="wrong_ever">{t("problemBank.status.wrong")}</option>
+            </select>
 
             {adapter.extraPrimaryFilters?.(filters, patchFilters)}
 
