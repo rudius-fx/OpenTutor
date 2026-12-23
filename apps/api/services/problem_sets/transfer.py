@@ -53,15 +53,11 @@ from services.problem_sets.service import (
 )
 
 
-def _normalize_text(text: str | None) -> str:
-    return re.sub(r"\s+", " ", (text or "").strip()).lower()
+from services.practice.annotation import build_problem_content_fingerprint
 
 
-def _problem_fingerprint(question: str | None, options: Any) -> tuple[str, tuple[tuple[str, str], ...]]:
-    opts: tuple[tuple[str, str], ...] = ()
-    if isinstance(options, dict):
-        opts = tuple(sorted((str(k).strip().upper(), _normalize_text(str(v))) for k, v in options.items()))
-    return (_normalize_text(question), opts)
+def _problem_fingerprint(question: str | None, options: Any) -> str:
+    return build_problem_content_fingerprint(question, options)
 
 
 async def _resolve_or_create_target_set(

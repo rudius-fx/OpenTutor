@@ -81,6 +81,8 @@ class AnswerEntry:
     explanation: str | None = None
     section_type: str | None = None
     sub_group: str | None = None
+    source_id: str | None = None
+    paper_group_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -91,6 +93,8 @@ class AnswerEntry:
             "explanation": self.explanation,
             "section_type": self.section_type,
             "sub_group": self.sub_group,
+            "source_id": self.source_id,
+            "paper_group_id": self.paper_group_id,
         }
 
     @classmethod
@@ -103,6 +107,8 @@ class AnswerEntry:
             explanation=data.get("explanation"),
             section_type=data.get("section_type"),
             sub_group=data.get("sub_group"),
+            source_id=data.get("source_id"),
+            paper_group_id=data.get("paper_group_id"),
         )
 
 

@@ -115,15 +115,11 @@ vi.mock("./_components/section-mapping-modal", () => ({
   SectionMappingModal: () => null,
 }));
 
-vi.mock("@/components/sections/practice/quiz-import-dialog", () => ({
-  QuizImportDialog: (props: { open: boolean; contentNodeId?: string }) => {
-    lastQuizImportProps = props;
+vi.mock("@/components/import-center/unified-import-dialog", () => ({
+  UnifiedImportDialog: (props: { open: boolean; defaultContentNodeId?: string }) => {
+    lastQuizImportProps = { open: props.open, contentNodeId: props.defaultContentNodeId };
     return null;
   },
-}));
-
-vi.mock("@/components/import-center/unified-import-dialog", () => ({
-  UnifiedImportDialog: () => null,
 }));
 
 const mockListQuestionBank = vi.mocked(listQuestionBank);

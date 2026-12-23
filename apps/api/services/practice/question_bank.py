@@ -302,6 +302,7 @@ async def list_question_bank(
     include_exam_protected: bool = False,
     unlocked_paper_ids: Any = (),
     locked_paper_ids: Any = (),
+    dedupe_across_sets: bool = True,
 ) -> dict[str, Any]:
     """查询课程独立题库（含挂载题集、课程绑定章节、单题隐藏筛选、D23 零泄露）。"""
     from models.problem_set import (
@@ -975,6 +976,7 @@ async def build_question_bank_practice_set(
     include_exam_protected: bool = False,
     unlocked_paper_ids: Any = (),
     locked_paper_ids: Any = (),
+    dedupe_across_sets: bool = True,
 ) -> dict[str, Any]:
     """按多维多选组合条件抽取题库原地练习题集（严格 D23 零泄露答案与解析）。
 
@@ -1167,6 +1169,35 @@ async def build_question_bank_practice_set(
             )
         )
 
+    priority_rank = {p: idx for idx, p in enumerate(SOURCE_PRIORITY_ORDER)}
+
+    # R10 跨册刷题组合指纹去重：挂载多本重叠题集时避免同一轮刷到重复题（显式 problem_ids 不去重）
+    if dedupe_across_sets and problem_ids is None and len(matched_items) > 1:
+        from services.practice.annotation import build_problem_content_fingerprint
+
+        best_by_fp: dict[str, dict[str, Any]] = {}
+        for item in matched_items:
+            fp = build_problem_content_fingerprint(item.get("question"), item.get("options"))
+            prev = best_by_fp.get(fp)
+            if prev is None:
+                best_by_fp[fp] = item
+                continue
+            item_rank = (
+                1 if item.get("is_external") else 0,
+                0 if (item.get("total_attempts") or 0) > 0 else 1,
+                priority_rank.get(item.get("source_priority") or "", 99),
+                str(item.get("id") or ""),
+            )
+            prev_rank = (
+                1 if prev.get("is_external") else 0,
+                0 if (prev.get("total_attempts") or 0) > 0 else 1,
+                priority_rank.get(prev.get("source_priority") or "", 99),
+                str(prev.get("id") or ""),
+            )
+            if item_rank < prev_rank:
+                best_by_fp[fp] = item
+        matched_items = list(best_by_fp.values())
+
     total_matched = len(matched_items)
     clamped_limit = max(1, min(1000, int(limit)))
 
@@ -1180,7 +1211,6 @@ async def build_question_bank_practice_set(
             "items": [],
         }
 
-    priority_rank = {p: idx for idx, p in enumerate(SOURCE_PRIORITY_ORDER)}
     if order == "random":
         random.shuffle(matched_items)
     elif order == "lowest_accuracy":

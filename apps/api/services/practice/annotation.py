@@ -8,6 +8,7 @@ This module centralizes normalization of question metadata so every source of
 """
 
 from dataclasses import dataclass
+import hashlib
 import json
 import re
 import uuid
@@ -580,6 +581,48 @@ def validate_question_payload(
         question=normalized if not errors else normalized,
         errors=errors,
     )
+
+
+def build_problem_content_fingerprint(
+    question: str | None,
+    options: Any = None,
+) -> str:
+    """生成题目内容（规范化题干 + 规范化选项）的稳定 32 位 SHA-256 指纹。
+
+    跨模块公开函数，供跨集复制防重、多卷导入跨卷复用引用与跨册刷题去重共享。
+    """
+    q_norm = re.sub(r"\s+", " ", str(question or "").strip()).lower()
+    norm_opts: dict[str, str] | None = None
+    if isinstance(options, dict) and options:
+        cleaned: dict[str, str] = {}
+        for k, v in options.items():
+            key = str(k).strip().upper()
+            val = re.sub(r"\s+", " ", str(v or "").strip()).lower()
+            if key:
+                cleaned[key] = val
+        if cleaned:
+            norm_opts = dict(sorted(cleaned.items()))
+    elif isinstance(options, list) and options:
+        cleaned_list: dict[str, str] = {}
+        for idx, item in enumerate(options):
+            raw = re.sub(r"\s+", " ", str(item or "").strip())
+            if not raw:
+                continue
+            m = re.match(r"^([A-Za-z])[\.\、\)\:]\s*(.*)$", raw)
+            if m:
+                cleaned_list[m.group(1).upper()] = m.group(2).strip().lower()
+            else:
+                label = chr(ord("A") + idx) if idx < 26 else str(idx)
+                cleaned_list[label] = raw.lower()
+        if cleaned_list:
+            norm_opts = dict(sorted(cleaned_list.items()))
+    payload = json.dumps(
+        {"q": q_norm, "o": norm_opts},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
 def build_practice_problem(

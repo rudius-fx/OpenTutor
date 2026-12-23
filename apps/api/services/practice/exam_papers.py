@@ -1132,26 +1132,70 @@ async def import_exam_paper(
         raise ValidationError("No exam-eligible questions were found in the imported paper.")
 
     total_q, total_pts, gap_total = _compute_paper_totals(sections)
+    asset = await create_exam_paper_asset(
+        db,
+        user_id=user_id,
+        course_id=course.id,
+        title=cleaned_title,
+        duration_minutes=duration_minutes,
+        sections=sections,
+        origin="imported",
+        source_label=effective_label,
+        source_priority=source_priority,
+        paper_kind=paper_kind,
+        exam_shield=exam_shield,
+    )
+    return await serialize_exam_paper_detail(db, asset, warnings=res.warnings)
+
+
+def compute_paper_totals(sections: list[dict[str, Any]]) -> tuple[int, float, int]:
+    """公开包装：计算试卷总题数、总分与缺口数（供跨模块安全复用）。"""
+    return _compute_paper_totals(sections)
+
+
+async def create_exam_paper_asset(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    course_id: uuid.UUID,
+    title: str,
+    duration_minutes: int,
+    sections: list[dict[str, Any]],
+    origin: str = "imported",
+    template_id: str | None = None,
+    source_label: str | None = None,
+    source_priority: str = "past_exam",
+    paper_kind: str | None = None,
+    exam_shield: bool | None = None,
+    year: int | None = None,
+) -> GeneratedAsset:
+    """统一创建课程级 exam_paper GeneratedAsset（严格遵循 content + metadata_ 契约）。"""
+    from services.practice.exam_shield import clean_paper_kind_and_shield
+
+    total_q, total_pts, gap_total = _compute_paper_totals(sections)
+    meta: dict[str, Any] = {
+        "origin": origin,
+        "template_id": template_id,
+        "source_label": source_label,
+        "source_priority": source_priority,
+        "total_points": total_pts,
+        "total_questions": total_q,
+        "gap_total": gap_total,
+        **clean_paper_kind_and_shield({"paper_kind": paper_kind, "exam_shield": exam_shield}),
+    }
+    if year is not None:
+        meta["year"] = year
     asset = GeneratedAsset(
         id=uuid.uuid4(),
         user_id=user_id,
-        course_id=course.id,
+        course_id=course_id,
         asset_type=ASSET_TYPE_EXAM_PAPER,
-        title=cleaned_title,
+        title=(title or "Imported Exam Paper").strip()[:200],
         content={
-            "duration_minutes": duration_minutes,
+            "duration_minutes": max(5, min(600, int(duration_minutes))),
             "sections": sections,
         },
-        metadata_={
-            "origin": "imported",
-            "template_id": None,
-            "source_label": effective_label,
-            "source_priority": source_priority,
-            "total_points": total_pts,
-            "total_questions": total_q,
-            "gap_total": gap_total,
-            **clean_paper_kind_and_shield({"paper_kind": paper_kind, "exam_shield": exam_shield}),
-        },
+        metadata_=meta,
         batch_id=uuid.uuid4(),
         version=1,
         is_archived=False,
@@ -1159,7 +1203,7 @@ async def import_exam_paper(
     db.add(asset)
     await db.flush()
     await db.refresh(asset)
-    return await serialize_exam_paper_detail(db, asset, warnings=res.warnings)
+    return asset
 
 
 async def export_exam_paper_markdown(

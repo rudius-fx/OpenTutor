@@ -79,9 +79,14 @@ export interface ProblemSetSummary {
   chapter_count: number;
   paper_count: number;
   mounted_course_count: number;
+  total_mount_count?: number;
   include_in_today_queue: boolean;
   user_answered_count: number;
   user_wrong_count: number;
+  forked_from_id?: string | null;
+  forked_from_title?: string | null;
+  has_upstream_lineage?: boolean;
+  last_synced_at?: string | null;
   can_edit: boolean;
   can_moderate: boolean;
   created_at: string;
@@ -220,6 +225,7 @@ export async function listProblemSets(params?: {
   visibility?: string;
   featured?: boolean;
   q?: string;
+  sort_by?: "updated" | "popular" | "problems";
   limit?: number;
   offset?: number;
 }): Promise<ProblemSetListResponse> {
@@ -229,10 +235,101 @@ export async function listProblemSets(params?: {
   if (params?.visibility) qs.set("visibility", params.visibility);
   if (params?.featured) qs.set("featured", "true");
   if (params?.q) qs.set("q", params.q);
+  if (params?.sort_by) qs.set("sort_by", params.sort_by);
   if (params?.limit != null) qs.set("limit", String(params.limit));
   if (params?.offset != null) qs.set("offset", String(params.offset));
   const query = qs.toString();
   return request(`/problem-sets${query ? `?${query}` : ""}`);
+}
+
+export interface UpstreamDiffSectionItem {
+  upstream_section_id: string;
+  title: string;
+  section_type: string;
+}
+
+export interface UpstreamDiffProblemItem {
+  upstream_problem_id: string;
+  question_type: string;
+  question_preview: string;
+}
+
+export interface UpstreamDiffErrataItem {
+  local_problem_id: string;
+  upstream_problem_id: string;
+  question_preview: string;
+  reason?: string;
+}
+
+export interface UpstreamDiffResponse {
+  problem_set_id: string;
+  status:
+    | "not_a_fork"
+    | "legacy_fork_no_lineage"
+    | "upstream_unavailable"
+    | "up_to_date"
+    | "updates_available";
+  forked_from_id: string | null;
+  forked_from_title: string | null;
+  last_synced_at: string | null;
+  new_sections: UpstreamDiffSectionItem[];
+  new_problems: UpstreamDiffProblemItem[];
+  errata_safe_updates: UpstreamDiffErrataItem[];
+  errata_skipped_local_modified: UpstreamDiffErrataItem[];
+  existing_paper_changed_count: number;
+  existing_paper_changed_titles: string[];
+  summary: {
+    new_section_count: number;
+    new_problem_count: number;
+    errata_safe_count: number;
+    errata_skipped_count: number;
+  };
+}
+
+export interface PullUpstreamPayload {
+  pull_new_sections?: boolean;
+  pull_new_problems?: boolean;
+  apply_safe_errata?: boolean;
+}
+
+export interface PullUpstreamResponse {
+  problem_set_id: string;
+  status: string;
+  sections_pulled: number;
+  problems_pulled: number;
+  errata_applied: number;
+  errata_skipped_local_modified: number;
+  last_synced_at: string | null;
+}
+
+export async function getProblemSetUpstreamDiff(setId: string): Promise<UpstreamDiffResponse> {
+  return request(`/problem-sets/${setId}/upstream-diff`);
+}
+
+export async function pullProblemSetUpstream(
+  setId: string,
+  payload: PullUpstreamPayload = {},
+): Promise<PullUpstreamResponse> {
+  return request(`/problem-sets/${setId}/pull-upstream`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface SectionReorderItemPayload {
+  id: string;
+  parent_id: string | null;
+  order_index: number;
+}
+
+export async function reorderProblemSetSections(
+  setId: string,
+  items: SectionReorderItemPayload[],
+): Promise<ProblemSetSection[]> {
+  return request(`/problem-sets/${setId}/sections/reorder`, {
+    method: "PUT",
+    body: JSON.stringify({ items }),
+  });
 }
 
 export async function createProblemSet(

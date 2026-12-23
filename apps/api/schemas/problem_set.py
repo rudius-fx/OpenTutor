@@ -67,6 +67,22 @@ class ProblemSetCreateRequest(BaseModel):
         return cleaned
 
 
+class SectionReorderItem(BaseModel):
+    id: uuid.UUID
+    parent_id: uuid.UUID | None = None
+    order_index: int = Field(..., ge=0, le=100000)
+
+
+class SectionReorderRequest(BaseModel):
+    items: list[SectionReorderItem] = Field(..., min_length=1, max_length=500)
+
+
+class PullUpstreamRequest(BaseModel):
+    pull_new_sections: bool = True
+    pull_new_problems: bool = True
+    apply_safe_errata: bool = True
+
+
 class ProblemSetUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=4000)
@@ -124,9 +140,14 @@ class ProblemSetSummaryResponse(BaseModel):
     chapter_count: int = 0
     paper_count: int = 0
     mounted_course_count: int = 0
+    total_mount_count: int = 0
     include_in_today_queue: bool = False
     user_answered_count: int = 0
     user_wrong_count: int = 0
+    forked_from_id: uuid.UUID | None = None
+    forked_from_title: str | None = None
+    has_upstream_lineage: bool = False
+    last_synced_at: datetime | None = None
     can_edit: bool = False
     can_moderate: bool = False
     created_at: datetime
