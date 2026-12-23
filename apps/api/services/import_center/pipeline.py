@@ -1466,6 +1466,58 @@ async def _run_unified_import_job_impl(
                 )
             else:
                 structured_chapters = infer_chapter_hierarchy_by_rules(dedup_chapters)
+            # 当本次导入开启了拆题且已抽取出题目/闪卡时，剔除 0 题空叶子章节（如文末空大题栏），保留含非空子章节的祖先节点
+            if structured_chapters and extract_problems and (all_problems or all_flashcards):
+                used_chapter_keys: set[str] = set()
+                for item_obj in (*all_problems, *all_flashcards):
+                    if isinstance(item_obj, dict):
+                        hint = str(item_obj.get("chapter_hint") or "").strip()
+                        if hint:
+                            hk = normalize_chapter_key(hint)
+                            if hk:
+                                used_chapter_keys.add(hk)
+                children_by_pt: dict[str, list[str]] = {}
+                for ch_entry in structured_chapters:
+                    pt = ch_entry.get("parent_title")
+                    if pt:
+                        children_by_pt.setdefault(str(pt), []).append(str(ch_entry.get("title") or ""))
+
+                direct_used: set[str] = set()
+                for ch_entry in structured_chapters:
+                    t_title = str(ch_entry.get("title") or "")
+                    keys = {normalize_chapter_key(t_title)}
+                    for al in ch_entry.get("aliases") or []:
+                        ak = normalize_chapter_key(str(al or ""))
+                        if ak:
+                            keys.add(ak)
+                    if keys & used_chapter_keys:
+                        direct_used.add(t_title)
+
+                keep_titles: set[str] = set()
+
+                def _has_used_subtree(title_str: str, seen: set[str]) -> bool:
+                    if title_str in keep_titles:
+                        return True
+                    if title_str in seen:
+                        return False
+                    seen.add(title_str)
+                    if title_str in direct_used:
+                        keep_titles.add(title_str)
+                        return True
+                    for child_t in children_by_pt.get(title_str, ()):
+                        if _has_used_subtree(child_t, seen):
+                            keep_titles.add(title_str)
+                            return True
+                    return False
+
+                for ch_entry in structured_chapters:
+                    _has_used_subtree(str(ch_entry.get("title") or ""), set())
+
+                structured_chapters = [
+                    ch_entry
+                    for ch_entry in structured_chapters
+                    if str(ch_entry.get("title") or "") in keep_titles
+                ]
             if structured_chapters:
                 if course_id is not None:
                     async with session_factory() as read_db:
