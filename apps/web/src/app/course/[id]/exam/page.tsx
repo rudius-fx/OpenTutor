@@ -387,7 +387,7 @@ export default function CourseExamPage() {
                                   {mounted.title || t("courseMount.untitledSet")}
                                 </span>
                                 <Link
-                                  href={`/sets/${mounted.problem_set_id}?tab=papers`}
+                                  href={`/sets/${mounted.problem_set_id}?tab=papers&fromCourse=${encodeURIComponent(courseId)}`}
                                   className="inline-flex items-center gap-1 text-brand hover:underline"
                                 >
                                   {t("exam.openMountedSetBtn")}
@@ -502,7 +502,7 @@ export default function CourseExamPage() {
                                         </Button>
                                         {mounted.can_edit && (
                                           <Link
-                                            href={`/sets/${mounted.problem_set_id}?tab=papers&paper=${sec.id}`}
+                                            href={`/sets/${mounted.problem_set_id}?tab=papers&paper=${sec.id}&fromCourse=${encodeURIComponent(courseId)}`}
                                             className="ml-auto inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-brand"
                                           >
                                             {t("exam.editInWorkshop")}

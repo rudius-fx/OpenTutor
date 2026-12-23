@@ -246,7 +246,7 @@ export function MountedSetsDrawer({
                       </div>
                       {!item.is_unavailable && (
                         <Link
-                          href={`/sets/${item.problem_set_id}`}
+                          href={`/sets/${item.problem_set_id}?fromCourse=${encodeURIComponent(courseId)}`}
                           className="inline-flex items-center gap-1 text-[11px] text-brand hover:underline shrink-0"
                         >
                           {t("courseMount.openInWorkshop")}

@@ -1,8 +1,9 @@
 import { apiFetch } from "./fetch";
 import { parseApiError } from "./client";
-import type { SourcePriority } from "./question-bank";
+import type { PaperKind, SourcePriority } from "./question-bank";
 
 export type UnifiedImportSourceRole = "auto" | "questions" | "answers" | "mixed" | "outline";
+export type UnifiedImportMode = "bank" | "single_paper" | "multi_paper";
 
 export interface UnifiedImportSourceSpec {
   source_id: string;
@@ -11,6 +12,23 @@ export interface UnifiedImportSourceSpec {
   page_end?: number | null;
   max_pages?: number;
   use_vision_ocr?: boolean;
+  paper_group_id?: string | null;
+}
+
+export interface UnifiedImportInlineTextSpec {
+  title: string;
+  content: string;
+  role?: UnifiedImportSourceRole;
+  paper_group_id?: string | null;
+}
+
+export interface UnifiedImportPaperGroupSpec {
+  group_id: string;
+  title: string;
+  paper_kind?: PaperKind;
+  exam_shield?: boolean | null;
+  duration_minutes?: number;
+  year?: number | null;
 }
 
 export interface ImportCenterConfig {
@@ -24,6 +42,9 @@ export interface UnifiedImportCreatePayload {
   course_id?: string | null;
   target_problem_set_id?: string | null;
   sources: UnifiedImportSourceSpec[];
+  inline_texts?: UnifiedImportInlineTextSpec[];
+  import_mode?: UnifiedImportMode;
+  paper_groups?: UnifiedImportPaperGroupSpec[];
   extract_outline?: boolean;
   extract_problems?: boolean;
   extract_answers?: boolean;
@@ -50,12 +71,16 @@ export interface UnifiedImportApplyPayload {
   target_mode?: UnifiedImportTargetMode;
   target_problem_set_id?: string | null;
   target_section_id?: string | null;
+  target_content_node_id?: string | null;
   new_set_title?: string | null;
   new_set_description?: string | null;
   new_set_organization_mode?: "flat" | "workbook" | "past_papers";
   new_set_visibility?: "private" | "internal_public" | "guest_public";
   create_sections_from_chapters?: boolean;
   mount_to_course?: boolean;
+  import_mode?: UnifiedImportMode | null;
+  paper_groups?: UnifiedImportPaperGroupSpec[] | null;
+  single_paper_config?: UnifiedImportPaperGroupSpec | null;
 }
 
 export interface ChapterAlignmentItem {
@@ -143,6 +168,15 @@ export interface UnifiedImportProblemPreview {
   qa_match_strategy?: string | null;
 }
 
+export interface UnifiedImportCreatedPaperItem {
+  id: string;
+  title: string;
+  problem_count: number;
+  total_points: number;
+  paper_kind?: PaperKind | null;
+  exam_shield?: boolean;
+}
+
 export interface UnifiedImportApplyResult {
   chapters_created: number;
   chapters_matched: number;
@@ -154,6 +188,8 @@ export interface UnifiedImportApplyResult {
   problem_set_title?: string | null;
   sections_created?: number;
   mounted_to_course?: boolean;
+  created_paper_sections?: UnifiedImportCreatedPaperItem[];
+  created_course_papers?: UnifiedImportCreatedPaperItem[];
 }
 
 export interface UnifiedImportPauseInfo {

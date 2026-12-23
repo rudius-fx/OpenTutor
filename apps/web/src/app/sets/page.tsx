@@ -6,6 +6,8 @@ import {
   ArrowRight,
   BookOpen,
   CalendarCheck2,
+  ChevronLeft,
+  ChevronRight,
   FileText,
   Globe,
   Layers,
@@ -66,6 +68,11 @@ export default function ProblemSetsWorkshopPage() {
   const [modeFilter, setModeFilter] = useState<(typeof MODE_FILTERS)[number]>("all");
   const [featuredOnly, setFeaturedOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [sortBy, setSortBy] = useState<"updated" | "popular" | "problems">("updated");
+  const [pageIndex, setPageIndex] = useState(0);
+  const pageSize = 24;
+  const [total, setTotal] = useState(0);
   const [items, setItems] = useState<ProblemSetSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -117,6 +124,18 @@ export default function ProblemSetsWorkshopPage() {
 
   const effectiveScope = isGuest ? "discover" : scope;
 
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedQuery(searchQuery.trim());
+      setPageIndex(0);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    setPageIndex(0);
+  }, [effectiveScope, modeFilter, featuredOnly, sortBy]);
+
   const loadSets = useCallback(async () => {
     if (!roleReady) return;
     setLoading(true);
@@ -126,16 +145,19 @@ export default function ProblemSetsWorkshopPage() {
         scope: effectiveScope,
         mode: modeFilter === "all" ? undefined : modeFilter,
         featured: effectiveScope === "discover" && featuredOnly ? true : undefined,
-        q: searchQuery.trim() || undefined,
-        limit: 100,
+        q: debouncedQuery || undefined,
+        sort_by: sortBy,
+        limit: pageSize,
+        offset: pageIndex * pageSize,
       });
       setItems(res.items);
+      setTotal(res.total);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("workshop.actionFailed"));
     } finally {
       setLoading(false);
     }
-  }, [effectiveScope, featuredOnly, modeFilter, roleReady, searchQuery, t]);
+  }, [debouncedQuery, effectiveScope, featuredOnly, modeFilter, pageIndex, roleReady, sortBy, t]);
 
   useEffect(() => {
     void loadSets();
@@ -313,6 +335,18 @@ export default function ProblemSetsWorkshopPage() {
                     {t(`workshop.mode.${m}`)}
                   </button>
                 ))}
+                <select
+                  value={sortBy}
+                  onChange={(e) =>
+                    setSortBy(e.target.value as "updated" | "popular" | "problems")
+                  }
+                  data-testid="workshop-sort-select"
+                  className="rounded-full border border-border bg-background px-3 py-1 text-xs text-foreground"
+                >
+                  <option value="updated">{t("workshop.sortUpdated")}</option>
+                  <option value="popular">{t("workshop.sortPopular")}</option>
+                  <option value="problems">{t("workshop.sortProblems")}</option>
+                </select>
                 {effectiveScope === "discover" && (
                   <button
                     type="button"
@@ -416,6 +450,16 @@ export default function ProblemSetsWorkshopPage() {
                             </div>
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                               <span>{tf("workshop.cardProblems", { count: ps.problem_count })}</span>
+                              {(ps.total_mount_count ?? 0) > 0 && (
+                                <span className="rounded-full bg-muted px-2 py-0.5 text-[10px]">
+                                  {tf("workshop.cardMounts", { count: ps.total_mount_count ?? 0 })}
+                                </span>
+                              )}
+                              {!isGuest && ps.user_wrong_count > 0 && (
+                                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
+                                  {tf("workshop.cardWrongs", { count: ps.user_wrong_count })}
+                                </span>
+                              )}
                               {ps.chapter_count > 0 && (
                                 <span>{tf("workshop.cardChapters", { count: ps.chapter_count })}</span>
                               )}
@@ -572,6 +616,34 @@ export default function ProblemSetsWorkshopPage() {
                     </div>
                   </article>
                 ))}
+              </div>
+            )}
+
+            {total > pageSize && (
+              <div className="flex items-center justify-between rounded-2xl border border-border/60 bg-card px-4 py-2.5 text-xs">
+                <span className="text-muted-foreground tabular-nums">
+                  {pageIndex + 1} / {Math.max(1, Math.ceil(total / pageSize))} ({total})
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={pageIndex <= 0 || loading}
+                    onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border hover:bg-muted disabled:opacity-40"
+                    aria-label="Prev"
+                  >
+                    <ChevronLeft className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={(pageIndex + 1) * pageSize >= total || loading}
+                    onClick={() => setPageIndex((p) => p + 1)}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border hover:bg-muted disabled:opacity-40"
+                    aria-label="Next"
+                  >
+                    <ChevronRight className="size-3.5" />
+                  </button>
+                </div>
               </div>
             )}
           </div>

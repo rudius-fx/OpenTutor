@@ -22,7 +22,7 @@ import { LocalCodingToolbar } from "./local-coding-toolbar";
 import { QuizResult } from "./quiz-result";
 import { QuizEditDialog } from "./quiz-edit-dialog";
 import { QuizManageDialog } from "./quiz-manage-dialog";
-import { QuizImportDialog } from "./quiz-import-dialog";
+import { UnifiedImportDialog } from "@/components/import-center/unified-import-dialog";
 import { QuizCoverageBanner } from "./quiz-coverage-banner";
 import { useQuizSession } from "./use-quiz-session";
 
@@ -291,13 +291,14 @@ export function QuizView({
           )}
         </div>
 
-        <QuizImportDialog
+        <UnifiedImportDialog
           open={session.importOpen}
           courseId={courseId}
-          contentNodeId={contentNodeId}
+          defaultTargetMode="course_default"
+          defaultContentNodeId={contentNodeId}
           aiActionsEnabled={aiActionsEnabled}
           onOpenChange={session.setImportOpen}
-          onImported={session.handleImported}
+          onApplied={session.handleImported}
         />
       </div>
     );
@@ -688,13 +689,14 @@ export function QuizView({
         onBatchArchived={session.applyRemovedIds}
       />
 
-      <QuizImportDialog
+      <UnifiedImportDialog
         open={session.importOpen}
         courseId={courseId}
-        contentNodeId={contentNodeId}
+        defaultTargetMode="course_default"
+        defaultContentNodeId={contentNodeId}
         aiActionsEnabled={aiActionsEnabled}
         onOpenChange={session.setImportOpen}
-        onImported={session.handleImported}
+        onApplied={session.handleImported}
       />
 
       <Dialog open={session.deleteConfirmId !== null} onOpenChange={(open) => !open && session.setDeleteConfirmId(null)}>

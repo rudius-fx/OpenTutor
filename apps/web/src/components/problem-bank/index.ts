@@ -5,6 +5,7 @@ export { ProblemTransferDialog } from "./problem-transfer-dialog";
 export { QuickCollectPopover } from "./quick-collect-popover";
 export { ExamShieldBanner } from "./exam-shield-banner";
 export { SectionDeleteDialog } from "./section-delete-dialog";
+export { UpstreamSyncDialog } from "./upstream-sync-dialog";
 export type {
   ProblemBankAdapter,
   ProblemBankFilterState,

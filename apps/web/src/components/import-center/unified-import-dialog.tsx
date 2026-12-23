@@ -1,7 +1,21 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
-import { AlertTriangle, FileUp, Layers, Loader2, Play, RotateCcw, Trash2, XCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  FileUp,
+  Layers,
+  Loader2,
+  Play,
+  Plus,
+  RotateCcw,
+  SlidersHorizontal,
+  Trash2,
+  XCircle,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -24,9 +38,12 @@ import {
   resumeUnifiedImportJob,
   startUnifiedImportJob,
   uploadFileChunked,
+  type PaperKind,
   type ProblemSetSummary,
   type SourcePriority,
   type UnifiedImportJobResponse,
+  type UnifiedImportMode,
+  type UnifiedImportPaperGroupSpec,
   type UnifiedImportSourceRole,
   type UnifiedImportTargetMode,
   type UploadedSourceInfo,
@@ -73,12 +90,47 @@ interface SelectedSourceItem {
   pageStart: string;
   pageEnd: string;
   useVisionOcr: boolean;
+  paperGroupId: string;
+}
+
+interface InlineTextDraft {
+  id: string;
+  title: string;
+  content: string;
+  role: UnifiedImportSourceRole;
+  paperGroupId: string;
+}
+
+interface PaperGroupDraft {
+  groupId: string;
+  title: string;
+  paperKind: PaperKind;
+  examShield: boolean;
+  durationMinutes: string;
+  year: string;
+}
+
+/** 按文件名中的 4 位年份或去“答案/解析/试题/试卷”后缀的前缀启发式推断分卷组键。 */
+function inferPaperGroupFromName(filename: string): { groupId: string; title: string; year: string } {
+  const stem = filename.replace(/\.[^.]+$/, "").trim();
+  const yearMatch = stem.match(/(19\d{2}|20\d{2})/);
+  if (yearMatch) {
+    const yr = yearMatch[1];
+    return { groupId: `paper-${yr}`, title: `${yr} 试卷`, year: yr };
+  }
+  const cleaned = stem
+    .replace(/([_\-\s]*)(参考答案|答案与解析|答案|解析|试题|试卷|原题|题干|questions?|answers?)$/i, "")
+    .trim();
+  const base = cleaned || stem || "默认试卷";
+  return { groupId: `paper-${base.slice(0, 24)}`, title: base.slice(0, 60), year: "" };
 }
 
 interface UnifiedImportDialogProps {
   open: boolean;
   courseId?: string | null;
   defaultTargetMode?: UnifiedImportTargetMode;
+  defaultImportMode?: UnifiedImportMode;
+  defaultContentNodeId?: string | null;
   targetProblemSetId?: string | null;
   targetProblemSetTitle?: string | null;
   initialJobId?: string | null;
@@ -91,6 +143,8 @@ export function UnifiedImportDialog({
   open,
   courseId = null,
   defaultTargetMode,
+  defaultImportMode = "bank",
+  defaultContentNodeId = null,
   targetProblemSetId = null,
   targetProblemSetTitle = null,
   initialJobId = null,
@@ -107,6 +161,19 @@ export function UnifiedImportDialog({
 
   const [existingSources, setExistingSources] = useState<UploadedSourceInfo[]>([]);
   const [selectedItems, setSelectedItems] = useState<SelectedSourceItem[]>([]);
+  const [inputModeTab, setInputModeTab] = useState<"files" | "text">("files");
+  const [inlineTexts, setInlineTexts] = useState<InlineTextDraft[]>([]);
+  const [draftTextTitle, setDraftTextTitle] = useState("");
+  const [draftTextBody, setDraftTextBody] = useState("");
+  const [draftTextRole, setDraftTextRole] = useState<UnifiedImportSourceRole>("mixed");
+  const [importMode, setImportMode] = useState<UnifiedImportMode>(defaultImportMode);
+  const [singlePaperTitle, setSinglePaperTitle] = useState("");
+  const [singlePaperKind, setSinglePaperKind] = useState<PaperKind>("past_exam");
+  const [singlePaperShield, setSinglePaperShield] = useState(true);
+  const [singlePaperDuration, setSinglePaperDuration] = useState("90");
+  const [singlePaperYear, setSinglePaperYear] = useState("");
+  const [paperGroups, setPaperGroups] = useState<PaperGroupDraft[]>([]);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [uploadingName, setUploadingName] = useState<string | null>(null);
   const [uploadPercent, setUploadPercent] = useState(0);
 
@@ -167,6 +234,19 @@ export function UnifiedImportDialog({
       setJob(null);
       setError(null);
       setTargetMode(initialTargetMode);
+      setImportMode(defaultImportMode);
+      setInputModeTab("files");
+      setInlineTexts([]);
+      setDraftTextTitle("");
+      setDraftTextBody("");
+      setDraftTextRole("mixed");
+      setSinglePaperTitle("");
+      setSinglePaperKind("past_exam");
+      setSinglePaperShield(true);
+      setSinglePaperDuration("90");
+      setSinglePaperYear("");
+      setPaperGroups([]);
+      setShowAdvanced(false);
       setSelectedTargetSetId(targetProblemSetId ?? "");
       setNewSetTitle("");
       setNewSetOrgMode("flat");
@@ -286,16 +366,40 @@ export function UnifiedImportDialog({
     };
   }, [open, courseId]);
 
-  const toSelectedItem = useCallback((src: UploadedSourceInfo): SelectedSourceItem => {
-    const total = src.pdf_info?.page_count ?? 0;
-    return {
-      source: src,
-      role: "auto",
-      pageStart: "1",
-      pageEnd: total > 0 ? String(total) : "",
-      useVisionOcr: Boolean(src.pdf_info?.is_scanned),
-    };
+  const ensurePaperGroup = useCallback((name: string): string => {
+    const inferred = inferPaperGroupFromName(name);
+    setPaperGroups((prev) => {
+      if (prev.some((g) => g.groupId === inferred.groupId)) return prev;
+      return [
+        ...prev,
+        {
+          groupId: inferred.groupId,
+          title: inferred.title,
+          paperKind: "past_exam",
+          examShield: true,
+          durationMinutes: "90",
+          year: inferred.year,
+        },
+      ];
+    });
+    return inferred.groupId;
   }, []);
+
+  const toSelectedItem = useCallback(
+    (src: UploadedSourceInfo): SelectedSourceItem => {
+      const total = src.pdf_info?.page_count ?? 0;
+      const gid = ensurePaperGroup(src.filename);
+      return {
+        source: src,
+        role: "auto",
+        pageStart: "1",
+        pageEnd: total > 0 ? String(total) : "",
+        useVisionOcr: Boolean(src.pdf_info?.is_scanned),
+        paperGroupId: gid,
+      };
+    },
+    [ensurePaperGroup],
+  );
 
   // 轮询统一导入任务状态
   useEffect(() => {
@@ -374,7 +478,7 @@ export function UnifiedImportDialog({
     setError(null);
 
     for (const file of files) {
-      if (selectedItems.length >= 10) break;
+      if (selectedItems.length >= 20) break;
       setUploadingName(file.name);
       setUploadPercent(0);
       try {
@@ -402,22 +506,80 @@ export function UnifiedImportDialog({
     const found = existingSources.find((s) => s.source_id === sourceId);
     if (!found) return;
     setSelectedItems((prev) => {
-      if (prev.some((x) => x.source.source_id === sourceId) || prev.length >= 10) return prev;
+      if (prev.some((x) => x.source.source_id === sourceId) || prev.length >= 20) return prev;
       return [...prev, toSelectedItem(found)];
     });
   };
 
+  const handleAddInlineText = () => {
+    const body = draftTextBody.trim();
+    if (!body) return;
+    const title = draftTextTitle.trim() || `粘贴文本 ${inlineTexts.length + 1}`;
+    const gid = ensurePaperGroup(title);
+    setInlineTexts((prev) => [
+      ...prev,
+      {
+        id: `txt-${Date.now()}-${prev.length}`,
+        title,
+        content: body,
+        role: draftTextRole,
+        paperGroupId: gid,
+      },
+    ]);
+    setDraftTextTitle("");
+    setDraftTextBody("");
+  };
+
   const handleStartAnalysis = async () => {
-    if (selectedItems.length === 0 || submitting || Boolean(uploadingName)) return;
+    const totalInputs = selectedItems.length + inlineTexts.length;
+    if (totalInputs === 0 || submitting || Boolean(uploadingName)) return;
     setError(null);
     setSubmitting(true);
     try {
+      const buildPaperGroupsPayload = (): UnifiedImportPaperGroupSpec[] => {
+        if (importMode === "single_paper") {
+          const parsedDur = Number.parseInt(singlePaperDuration, 10);
+          const parsedYr = Number.parseInt(singlePaperYear, 10);
+          const fallbackName =
+            selectedItems[0]?.source.filename.replace(/\.[^.]+$/, "") ||
+            inlineTexts[0]?.title ||
+            "导入试卷";
+          return [
+            {
+              group_id: "single",
+              title: singlePaperTitle.trim() || fallbackName,
+              paper_kind: singlePaperKind,
+              exam_shield: singlePaperShield,
+              duration_minutes: Number.isFinite(parsedDur) && parsedDur >= 5 ? parsedDur : 90,
+              year: Number.isFinite(parsedYr) && parsedYr >= 1900 && parsedYr <= 2100 ? parsedYr : null,
+            },
+          ];
+        }
+        if (importMode === "multi_paper") {
+          return paperGroups.map((g) => {
+            const parsedDur = Number.parseInt(g.durationMinutes, 10);
+            const parsedYr = Number.parseInt(g.year, 10);
+            return {
+              group_id: g.groupId,
+              title: g.title.trim() || g.groupId,
+              paper_kind: g.paperKind,
+              exam_shield: g.examShield,
+              duration_minutes: Number.isFinite(parsedDur) && parsedDur >= 5 ? parsedDur : 90,
+              year: Number.isFinite(parsedYr) && parsedYr >= 1900 && parsedYr <= 2100 ? parsedYr : null,
+            };
+          });
+        }
+        return [];
+      };
+
       const created = await startUnifiedImportJob({
         course_id: courseId ?? null,
         target_problem_set_id:
           targetMode === "existing_set"
             ? selectedTargetSetId || targetProblemSetId || null
             : targetProblemSetId || null,
+        import_mode: importMode,
+        paper_groups: buildPaperGroupsPayload(),
         sources: selectedItems.map((it) => {
           const isPdf = it.source.ext === ".pdf";
           const ps = it.pageStart.trim() ? Number.parseInt(it.pageStart.trim(), 10) : null;
@@ -425,11 +587,18 @@ export function UnifiedImportDialog({
           return {
             source_id: it.source.source_id,
             role: it.role,
+            paper_group_id: importMode === "multi_paper" ? it.paperGroupId : "single",
             page_start: isPdf && Number.isFinite(ps as number) ? ps : null,
             page_end: isPdf && Number.isFinite(pe as number) ? pe : null,
             use_vision_ocr: isPdf ? it.useVisionOcr : false,
           };
         }),
+        inline_texts: inlineTexts.map((txt) => ({
+          title: txt.title,
+          content: txt.content,
+          role: txt.role,
+          paper_group_id: importMode === "multi_paper" ? txt.paperGroupId : "single",
+        })),
         extract_outline: extractOutline,
         extract_problems: extractProblems,
         extract_answers: extractAnswers,
@@ -492,12 +661,47 @@ export function UnifiedImportDialog({
           targetMode === "existing_set"
             ? selectedTargetSetId || targetProblemSetId || null
             : null,
+        target_content_node_id: defaultContentNodeId || null,
         new_set_title: targetMode === "new_set" ? newSetTitle.trim() || null : null,
-        new_set_organization_mode: newSetOrgMode,
+        new_set_organization_mode:
+          importMode !== "bank" ? "past_papers" : newSetOrgMode,
         new_set_visibility: newSetVisibility,
         create_sections_from_chapters:
           targetMode !== "course_default" ? createSectionsFromChapters : false,
         mount_to_course: Boolean(effectiveCourseId) && mountToCourse,
+        import_mode: importMode,
+        paper_groups:
+          importMode === "multi_paper"
+            ? paperGroups.map((g) => ({
+                group_id: g.groupId,
+                title: g.title.trim() || g.groupId,
+                paper_kind: g.paperKind,
+                exam_shield: g.examShield,
+                duration_minutes: Math.max(5, Number.parseInt(g.durationMinutes, 10) || 90),
+                year: (() => {
+                  const y = Number.parseInt(g.year, 10);
+                  return Number.isFinite(y) && y >= 1900 && y <= 2100 ? y : null;
+                })(),
+              }))
+            : undefined,
+        single_paper_config:
+          importMode === "single_paper"
+            ? {
+                group_id: "single",
+                title:
+                  singlePaperTitle.trim() ||
+                  selectedItems[0]?.source.filename.replace(/\.[^.]+$/, "") ||
+                  inlineTexts[0]?.title ||
+                  "导入试卷",
+                paper_kind: singlePaperKind,
+                exam_shield: singlePaperShield,
+                duration_minutes: Math.max(5, Number.parseInt(singlePaperDuration, 10) || 90),
+                year: (() => {
+                  const y = Number.parseInt(singlePaperYear, 10);
+                  return Number.isFinite(y) && y >= 1900 && y <= 2100 ? y : null;
+                })(),
+              }
+            : undefined,
       });
       setJob(done);
       notifyTaskCenterUpdated();
@@ -601,42 +805,369 @@ export function UnifiedImportDialog({
         <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-1">
           {!job ? (
             <>
-              {/* 多文件上传区 */}
-              <div className="rounded-xl border border-dashed border-border bg-muted/20 p-4 text-center space-y-2">
-                <input
-                  type="file"
-                  multiple
-                  disabled={Boolean(uploadingName) || submitting}
-                  accept=".pdf,.docx,.txt,.md,.markdown,.json,.csv,.xlsx,.apkg,.png,.jpg,.jpeg,.webp"
-                  onChange={(e) => void handleFilesSelected(e)}
-                  className="text-xs file:mr-3 file:rounded-md file:border-0 file:bg-primary/10 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-primary hover:file:bg-primary/20"
-                  data-testid="unified-import-file-input"
-                />
-                <p className="text-[11px] text-muted-foreground">{t("importCenter.dropHint")}</p>
+              {/* R7 前置入库形态选择：按章节/题池 vs 合并1套卷 vs 拆多套卷 */}
+              <div className="space-y-1.5">
+                <span className="text-xs font-medium text-foreground">
+                  {t("importCenter.importModeLabel")}
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      {
+                        id: "bank" as const,
+                        title: t("importCenter.modeBankTitle"),
+                        desc: t("importCenter.modeBankDesc"),
+                      },
+                      {
+                        id: "single_paper" as const,
+                        title: t("importCenter.modeSinglePaperTitle"),
+                        desc: t("importCenter.modeSinglePaperDesc"),
+                      },
+                      {
+                        id: "multi_paper" as const,
+                        title: t("importCenter.modeMultiPaperTitle"),
+                        desc: t("importCenter.modeMultiPaperDesc"),
+                      },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`unified-import-mode-${opt.id}`}
+                      onClick={() => setImportMode(opt.id)}
+                      className={`rounded-xl border p-2.5 text-left transition-colors ${
+                        importMode === opt.id
+                          ? "border-brand bg-brand/10"
+                          : "border-border bg-background hover:bg-muted/30"
+                      }`}
+                    >
+                      <div className="text-xs font-semibold text-foreground">{opt.title}</div>
+                      <div className="mt-0.5 text-[11px] text-muted-foreground leading-snug">
+                        {opt.desc}
+                      </div>
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              {existingSources.length > 0 ? (
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="text-muted-foreground shrink-0">
-                    {t("quiz.import.reuseUploadedSource")}
-                  </span>
-                  <select
-                    value=""
-                    disabled={Boolean(uploadingName) || submitting}
-                    onChange={(e) => handleAddExisting(e.target.value)}
-                    className="flex-1 rounded-md border border-border bg-background px-2 py-1 text-xs"
-                    data-testid="unified-import-reuse-select"
-                  >
-                    <option value="">{t("importCenter.addExistingPlaceholder")}</option>
-                    {existingSources.map((src) => (
-                      <option key={src.source_id} value={src.source_id}>
-                        {src.filename} ({(src.size_bytes / (1024 * 1024)).toFixed(1)} MB
-                        {src.pdf_info ? ` · ${src.pdf_info.page_count}p` : ""})
-                      </option>
-                    ))}
-                  </select>
+              {/* 单卷配置行 */}
+              {importMode === "single_paper" && (
+                <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={singlePaperTitle}
+                      onChange={(e) => setSinglePaperTitle(e.target.value)}
+                      placeholder={t("importCenter.paperTitlePlaceholder")}
+                      data-testid="unified-import-single-paper-title"
+                      className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                    />
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={singlePaperKind}
+                        onChange={(e) => {
+                          const next = e.target.value as PaperKind;
+                          setSinglePaperKind(next);
+                          setSinglePaperShield(next !== "practice");
+                        }}
+                        className="rounded-md border border-border bg-background px-2 py-1.5 text-xs flex-1"
+                      >
+                        <option value="past_exam">{t("problemBank.shield.kindPastExam")}</option>
+                        <option value="mock">{t("problemBank.shield.kindMock")}</option>
+                        <option value="practice">{t("problemBank.shield.kindPractice")}</option>
+                      </select>
+                      <input
+                        type="number"
+                        min={5}
+                        max={600}
+                        value={singlePaperDuration}
+                        onChange={(e) => setSinglePaperDuration(e.target.value)}
+                        placeholder={t("exam.durationMin")}
+                        className="w-20 rounded-md border border-border bg-background px-2 py-1.5 text-xs"
+                      />
+                      <input
+                        type="number"
+                        min={1900}
+                        max={2100}
+                        value={singlePaperYear}
+                        onChange={(e) => setSinglePaperYear(e.target.value)}
+                        placeholder={t("workshop.paperYearPlaceholder")}
+                        className="w-20 rounded-md border border-border bg-background px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={singlePaperShield}
+                      onChange={(e) => setSinglePaperShield(e.target.checked)}
+                    />
+                    {t("problemBank.shield.defaultShieldToggle")}
+                  </label>
                 </div>
-              ) : null}
+              )}
+
+              {/* 多卷分卷组管理（可增删、改名、设保护） */}
+              {importMode === "multi_paper" && (
+                <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-foreground">
+                      {t("importCenter.paperGroupsTitle")}
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-6 px-2 text-[11px] gap-1"
+                      onClick={() => {
+                        const nextIdx = paperGroups.length + 1;
+                        setPaperGroups((prev) => [
+                          ...prev,
+                          {
+                            groupId: `paper-custom-${Date.now()}`,
+                            title: `${t("importCenter.defaultPaperPrefix")} ${nextIdx}`,
+                            paperKind: "past_exam",
+                            examShield: true,
+                            durationMinutes: "90",
+                            year: "",
+                          },
+                        ]);
+                      }}
+                    >
+                      <Plus className="size-3" />
+                      {t("importCenter.addPaperGroupBtn")}
+                    </Button>
+                  </div>
+                  {paperGroups.length === 0 ? (
+                    <p className="text-[11px] text-muted-foreground">
+                      {t("importCenter.paperGroupsEmptyHint")}
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {paperGroups.map((g, gIdx) => (
+                        <div
+                          key={g.groupId}
+                          className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/60 bg-background px-2.5 py-1.5"
+                        >
+                          <input
+                            type="text"
+                            value={g.title}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setPaperGroups((prev) =>
+                                prev.map((row, i) => (i === gIdx ? { ...row, title: val } : row)),
+                              );
+                            }}
+                            className="flex-1 min-w-[140px] rounded border border-border bg-background px-2 py-0.5 text-xs"
+                          />
+                          <select
+                            value={g.paperKind}
+                            onChange={(e) => {
+                              const next = e.target.value as PaperKind;
+                              setPaperGroups((prev) =>
+                                prev.map((row, i) =>
+                                  i === gIdx
+                                    ? { ...row, paperKind: next, examShield: next !== "practice" }
+                                    : row,
+                                ),
+                              );
+                            }}
+                            className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px]"
+                          >
+                            <option value="past_exam">{t("problemBank.shield.kindPastExam")}</option>
+                            <option value="mock">{t("problemBank.shield.kindMock")}</option>
+                            <option value="practice">{t("problemBank.shield.kindPractice")}</option>
+                          </select>
+                          <label className="inline-flex items-center gap-1 text-[11px] text-muted-foreground cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={g.examShield}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setPaperGroups((prev) =>
+                                  prev.map((row, i) =>
+                                    i === gIdx ? { ...row, examShield: checked } : row,
+                                  ),
+                                );
+                              }}
+                            />
+                            🔒
+                          </label>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 输入源切换：上传文件 / 粘贴文本 */}
+              <div className="flex items-center gap-1.5 border-b border-border/60 pb-1.5">
+                <button
+                  type="button"
+                  data-testid="unified-import-tab-files"
+                  onClick={() => setInputModeTab("files")}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors ${
+                    inputModeTab === "files"
+                      ? "bg-brand/15 text-brand"
+                      : "text-muted-foreground hover:bg-muted"
+                  }`}
+                >
+                  <FileUp className="size-3.5" />
+                  {t("importCenter.tabFiles")}
+                  {selectedItems.length > 0 && ` (${selectedItems.length})`}
+                </button>
+                <button
+                  type="button"
+                  data-testid="unified-import-tab-text"
+                  onClick={() => setInputModeTab("text")}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors ${
+                    inputModeTab === "text"
+                      ? "bg-brand/15 text-brand"
+                      : "text-muted-foreground hover:bg-muted"
+                  }`}
+                >
+                  <FileText className="size-3.5" />
+                  {t("importCenter.tabPasteText")}
+                  {inlineTexts.length > 0 && ` (${inlineTexts.length})`}
+                </button>
+              </div>
+
+              {inputModeTab === "files" ? (
+                <>
+                  {/* 多文件上传区 */}
+                  <div className="rounded-xl border border-dashed border-border bg-muted/20 p-4 text-center space-y-2">
+                    <input
+                      type="file"
+                      multiple
+                      disabled={Boolean(uploadingName) || submitting}
+                      accept=".pdf,.docx,.txt,.md,.markdown,.json,.csv,.xlsx,.apkg,.png,.jpg,.jpeg,.webp"
+                      onChange={(e) => void handleFilesSelected(e)}
+                      className="text-xs file:mr-3 file:rounded-md file:border-0 file:bg-primary/10 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-primary hover:file:bg-primary/20"
+                      data-testid="unified-import-file-input"
+                    />
+                    <p className="text-[11px] text-muted-foreground">{t("importCenter.dropHint")}</p>
+                  </div>
+
+                  {existingSources.length > 0 ? (
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="text-muted-foreground shrink-0">
+                        {t("quiz.import.reuseUploadedSource")}
+                      </span>
+                      <select
+                        value=""
+                        disabled={Boolean(uploadingName) || submitting}
+                        onChange={(e) => handleAddExisting(e.target.value)}
+                        className="flex-1 rounded-md border border-border bg-background px-2 py-1 text-xs"
+                        data-testid="unified-import-reuse-select"
+                      >
+                        <option value="">{t("importCenter.addExistingPlaceholder")}</option>
+                        {existingSources.map((src) => (
+                          <option key={src.source_id} value={src.source_id}>
+                            {src.filename} ({(src.size_bytes / (1024 * 1024)).toFixed(1)} MB
+                            {src.pdf_info ? ` · ${src.pdf_info.page_count}p` : ""})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                /* 粘贴纯文本区 */
+                <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={draftTextTitle}
+                      onChange={(e) => setDraftTextTitle(e.target.value)}
+                      placeholder={t("importCenter.pasteTitlePlaceholder")}
+                      data-testid="unified-import-paste-title"
+                      className="flex-1 min-w-[160px] rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
+                    />
+                    <select
+                      value={draftTextRole}
+                      onChange={(e) => setDraftTextRole(e.target.value as UnifiedImportSourceRole)}
+                      className="rounded-md border border-border bg-background px-2 py-1.5 text-xs"
+                    >
+                      <option value="mixed">{t("importCenter.roleMixed")}</option>
+                      <option value="questions">{t("importCenter.roleQuestions")}</option>
+                      <option value="answers">{t("importCenter.roleAnswers")}</option>
+                      <option value="auto">{t("importCenter.roleAuto")}</option>
+                    </select>
+                  </div>
+                  <textarea
+                    rows={5}
+                    value={draftTextBody}
+                    onChange={(e) => setDraftTextBody(e.target.value)}
+                    placeholder={t("importCenter.pasteContentPlaceholder")}
+                    data-testid="unified-import-paste-content"
+                    className="w-full rounded-md border border-border bg-background p-2.5 text-xs font-mono"
+                  />
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="unified-import-add-text-btn"
+                      disabled={!draftTextBody.trim()}
+                      onClick={handleAddInlineText}
+                      className="gap-1 text-xs"
+                    >
+                      <Plus className="size-3.5" />
+                      {t("importCenter.addPastedTextBtn")}
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {/* 已添加的纯文本源列表 */}
+              {inlineTexts.length > 0 && (
+                <div className="space-y-1.5">
+                  {inlineTexts.map((txt, idx) => (
+                    <div
+                      key={txt.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-border bg-background px-3 py-2 text-xs"
+                    >
+                      <span className="truncate font-medium flex items-center gap-1.5">
+                        <FileText className="size-3.5 text-brand shrink-0" />
+                        {txt.title}
+                        <span className="text-[11px] text-muted-foreground font-normal">
+                          ({txt.content.length} chars)
+                        </span>
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {importMode === "multi_paper" && paperGroups.length > 0 && (
+                          <select
+                            value={txt.paperGroupId}
+                            onChange={(e) => {
+                              const gid = e.target.value;
+                              setInlineTexts((prev) =>
+                                prev.map((row, i) => (i === idx ? { ...row, paperGroupId: gid } : row)),
+                              );
+                            }}
+                            className="rounded-md border border-border bg-background px-2 py-0.5 text-[11px]"
+                          >
+                            {paperGroups.map((g) => (
+                              <option key={g.groupId} value={g.groupId}>
+                                {g.title}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setInlineTexts((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="p-1 text-muted-foreground hover:text-destructive"
+                          aria-label={t("general.delete")}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {uploadingName ? (
                 <div className="rounded-lg border border-brand/30 bg-brand/5 p-2.5 text-xs flex items-center justify-between">
@@ -662,6 +1193,26 @@ export function UnifiedImportDialog({
                           {it.source.filename}
                         </span>
                         <div className="flex items-center gap-2 shrink-0">
+                          {importMode === "multi_paper" && paperGroups.length > 0 && (
+                            <select
+                              value={it.paperGroupId}
+                              onChange={(e) => {
+                                const gid = e.target.value;
+                                setSelectedItems((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, paperGroupId: gid } : row,
+                                  ),
+                                );
+                              }}
+                              className="rounded-md border border-border bg-background px-2 py-1 text-[11px] max-w-[130px]"
+                            >
+                              {paperGroups.map((g) => (
+                                <option key={g.groupId} value={g.groupId}>
+                                  {g.title}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                           <select
                             value={it.role}
                             onChange={(e) => {
@@ -758,9 +1309,27 @@ export function UnifiedImportDialog({
                 </div>
               ) : null}
 
-              {/* 拆解目标与来源标签 */}
+              {/* 拆解目标与高级解析设置（默认折叠减轻认知负担） */}
               <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2.5 text-xs">
-                <div className="flex flex-wrap items-center gap-4 text-muted-foreground">
+                <button
+                  type="button"
+                  data-testid="unified-import-advanced-toggle"
+                  onClick={() => setShowAdvanced((v) => !v)}
+                  className="flex w-full items-center justify-between text-xs font-medium text-foreground"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <SlidersHorizontal className="size-3.5 text-muted-foreground" />
+                    {t("importCenter.advancedSettingsToggle")}
+                  </span>
+                  {showAdvanced ? (
+                    <ChevronDown className="size-3.5 text-muted-foreground" />
+                  ) : (
+                    <ChevronRight className="size-3.5 text-muted-foreground" />
+                  )}
+                </button>
+                {showAdvanced && (
+                  <>
+                <div className="flex flex-wrap items-center gap-4 text-muted-foreground pt-1 border-t border-border/50">
                   <label className="inline-flex items-center gap-1.5 cursor-pointer">
                     <input
                       type="checkbox"
@@ -880,6 +1449,8 @@ export function UnifiedImportDialog({
                     />
                   </label>
                 </div>
+                  </>
+                )}
               </div>
             </>
           ) : isRunning ? (
@@ -1033,7 +1604,75 @@ export function UnifiedImportDialog({
               </div>
             </div>
           ) : isReview ? (
-            <UnifiedImportReviewPanel
+            <div className="space-y-3">
+              {importMode !== "bank" && (
+                <div
+                  data-testid="unified-import-review-papers-box"
+                  className="rounded-xl border border-brand/30 bg-brand/5 p-3 space-y-2 text-xs"
+                >
+                  <div className="font-semibold text-foreground">
+                    {importMode === "single_paper"
+                      ? t("importCenter.modeSinglePaperTitle")
+                      : t("importCenter.paperGroupsTitle")}
+                  </div>
+                  {importMode === "single_paper" ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={singlePaperTitle}
+                        onChange={(e) => setSinglePaperTitle(e.target.value)}
+                        placeholder={t("importCenter.paperTitlePlaceholder")}
+                        className="flex-1 min-w-[160px] rounded-md border border-border bg-background px-2 py-1 text-xs"
+                      />
+                      <label className="inline-flex items-center gap-1 text-[11px] text-muted-foreground cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={singlePaperShield}
+                          onChange={(e) => setSinglePaperShield(e.target.checked)}
+                        />
+                        🔒 {t("problemBank.shield.defaultShieldToggle")}
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {paperGroups.map((g, gIdx) => (
+                        <div
+                          key={g.groupId}
+                          className="flex flex-wrap items-center gap-2 rounded-lg border border-border/60 bg-background px-2.5 py-1.5"
+                        >
+                          <input
+                            type="text"
+                            value={g.title}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setPaperGroups((prev) =>
+                                prev.map((row, i) => (i === gIdx ? { ...row, title: val } : row)),
+                              );
+                            }}
+                            className="flex-1 min-w-[140px] rounded border border-border bg-background px-2 py-0.5 text-xs"
+                          />
+                          <label className="inline-flex items-center gap-1 text-[11px] text-muted-foreground cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={g.examShield}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setPaperGroups((prev) =>
+                                  prev.map((row, i) =>
+                                    i === gIdx ? { ...row, examShield: checked } : row,
+                                  ),
+                                );
+                              }}
+                            />
+                            🔒
+                          </label>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              <UnifiedImportReviewPanel
               job={job}
               hasCourseContext={Boolean(job.course_id ?? courseId)}
               applyChapters={applyChapters}
@@ -1065,6 +1704,7 @@ export function UnifiedImportDialog({
               isAdmin={isAdmin}
               disabled={applying}
             />
+            </div>
           ) : (
             <div className="rounded-xl border border-border bg-muted/20 p-4 text-xs text-muted-foreground space-y-2">
               <p>{job.phase || job.status}</p>
@@ -1106,7 +1746,11 @@ export function UnifiedImportDialog({
             <Button
               type="button"
               size="sm"
-              disabled={selectedItems.length === 0 || submitting || Boolean(uploadingName)}
+              disabled={
+                (selectedItems.length === 0 && inlineTexts.length === 0) ||
+                submitting ||
+                Boolean(uploadingName)
+              }
               data-testid="unified-import-start-btn"
               onClick={() => void handleStartAnalysis()}
             >

@@ -69,7 +69,6 @@ import { BankPracticeSetupDialog } from "./_components/bank-practice-setup-dialo
 import { ConceptPullDialog } from "./_components/concept-pull-dialog";
 import { MountedSetsDrawer } from "./_components/mounted-sets-drawer";
 import { SectionMappingModal } from "./_components/section-mapping-modal";
-import { QuizImportDialog } from "@/components/sections/practice/quiz-import-dialog";
 import { UnifiedImportDialog } from "@/components/import-center/unified-import-dialog";
 
 function ImportJobParamSync({ onDetectJobId }: { onDetectJobId: (jobId: string) => void }) {
@@ -1537,8 +1536,8 @@ function QuestionBankWorkspace({
           setDetailProblemId(null);
           router.push(
             focusedNewProblemId
-              ? `/sets/${newSetId}?focus=${encodeURIComponent(focusedNewProblemId)}`
-              : `/sets/${newSetId}`,
+              ? `/sets/${newSetId}?focus=${encodeURIComponent(focusedNewProblemId)}&fromCourse=${encodeURIComponent(courseId)}`
+              : `/sets/${newSetId}?fromCourse=${encodeURIComponent(courseId)}`,
           );
         }}
         onClose={() => setDetailProblemId(null)}
@@ -1585,23 +1584,18 @@ function QuestionBankWorkspace({
             }
             onPulled={refreshAll}
           />
-          <QuizImportDialog
-            open={importOpen}
-            courseId={courseId}
-            contentNodeId={effectiveChapterId || undefined}
-            onOpenChange={setImportOpen}
-            onImported={refreshAll}
-          />
           <Suspense fallback={null}>
             <ImportJobParamSync onDetectJobId={handleDetectImportJob} />
           </Suspense>
           <UnifiedImportDialog
-            open={unifiedImportOpen}
+            open={unifiedImportOpen || importOpen}
             courseId={courseId}
+            defaultContentNodeId={effectiveChapterId || undefined}
             initialJobId={unifiedImportJobId}
             aiActionsEnabled={aiActionsEnabled}
             onOpenChange={(next) => {
               setUnifiedImportOpen(next);
+              setImportOpen(next);
               if (!next) {
                 setUnifiedImportJobId(null);
                 clearImportJobQueryParam();
