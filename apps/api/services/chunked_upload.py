@@ -388,6 +388,54 @@ def _serialize_uploaded_source(asset: GeneratedAsset) -> dict[str, Any]:
     }
 
 
+async def create_inline_text_source(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    course_id: uuid.UUID | None,
+    title: str,
+    content: str,
+) -> GeneratedAsset:
+    """将用户粘贴的纯文本落盘为标准 uploaded_source 资产，完全复用断点续跑与导入管道。"""
+    cleaned_title = (title or "pasted_text").strip()[:180] or "pasted_text"
+    filename = cleaned_title if cleaned_title.lower().endswith(".txt") else f"{cleaned_title}.txt"
+    safe_name = _safe_filename(filename)
+    if not safe_name.lower().endswith(".txt"):
+        safe_name = f"{safe_name}.txt"
+    source_id = uuid.uuid4()
+    dest_path = _source_path(course_id, source_id, safe_name, user_id=user_id)
+    raw_bytes = (content or "").encode("utf-8")
+    sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
+
+    def _write_disk() -> None:
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        dest_path.write_bytes(raw_bytes)
+
+    await asyncio.to_thread(_write_disk)
+
+    source_asset = GeneratedAsset(
+        id=source_id,
+        user_id=user_id,
+        course_id=course_id,
+        asset_type=ASSET_TYPE_UPLOADED_SOURCE,
+        title=filename[:200],
+        content={
+            "filename": filename[:200],
+            "safe_name": safe_name,
+            "ext": ".txt",
+            "size_bytes": len(raw_bytes),
+            "sha256": sha256_hex,
+            "disk_path": str(dest_path),
+            "mime_type": "text/plain",
+            "pdf_info": None,
+            "is_inline_text": True,
+        },
+    )
+    db.add(source_asset)
+    await db.flush()
+    return source_asset
+
+
 async def list_uploaded_sources(
     db: AsyncSession,
     *,
@@ -400,6 +448,8 @@ async def list_uploaded_sources(
         scope_cond = GeneratedAsset.course_id == course_id
     else:
         scope_cond = GeneratedAsset.course_id.is_(None)
+    # 扩大 SQL 查询窗口以跳过临时粘贴文本源，防止挤占真实已上传文件列表
+    fetch_limit = max(limit * 4, limit)
     rows = (
         await db.execute(
             select(GeneratedAsset)
@@ -409,14 +459,19 @@ async def list_uploaded_sources(
                 GeneratedAsset.asset_type == ASSET_TYPE_UPLOADED_SOURCE,
             )
             .order_by(GeneratedAsset.created_at.desc())
-            .limit(limit)
+            .limit(fetch_limit)
         )
     ).scalars().all()
     items: list[dict[str, Any]] = []
     for row in rows:
-        disk_path = (row.content or {}).get("disk_path") if isinstance(row.content, dict) else None
+        content_dict = row.content if isinstance(row.content, dict) else {}
+        if content_dict.get("is_inline_text") is True:
+            continue
+        disk_path = content_dict.get("disk_path")
         if disk_path and Path(disk_path).exists():
             items.append(_serialize_uploaded_source(row))
+            if len(items) >= limit:
+                break
     return items
 
 
