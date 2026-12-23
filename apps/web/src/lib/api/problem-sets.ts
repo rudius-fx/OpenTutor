@@ -13,7 +13,16 @@ import type {
   ExamRoundActive,
   GuestExamGradePayload,
 } from "./exams";
-import type { BankPracticeSetResponse, QuestionBankItem, SourcePriority } from "./question-bank";
+import type {
+  BankPracticeSetResponse,
+  PaperKind,
+  PaperShieldState,
+  QuestionBankItem,
+  ShieldOverride,
+  ShieldedPaperSummary,
+  SourcePriority,
+} from "./question-bank";
+import type { BatchCompleteSolutionsResult } from "./practice";
 
 export type ProblemSetOrganizationMode = "flat" | "workbook" | "past_papers";
 export type ProblemSetSectionType = "chapter" | "paper";
@@ -35,6 +44,8 @@ export interface ProblemSetPaperConfig {
   source_label?: string | null;
   origin?: string | null;
   legacy_asset_id?: string | null;
+  paper_kind?: PaperKind | null;
+  exam_shield?: boolean | null;
   sections?: ProblemSetPaperSectionConfig[];
 }
 
@@ -48,6 +59,7 @@ export interface ProblemSetSection {
   order_index: number;
   problem_count: number;
   paper_config: ProblemSetPaperConfig | null;
+  paper_shield?: PaperShieldState | null;
   created_at: string;
   updated_at: string;
 }
@@ -133,6 +145,8 @@ export interface ProblemSetProblemCreatePayload {
   difficulty_layer?: number | null;
   knowledge_points?: string[];
   section_id?: string | null;
+  source_priority?: SourcePriority | null;
+  source_label?: string | null;
 }
 
 export interface ProblemSetProblemUpdatePayload {
@@ -145,10 +159,17 @@ export interface ProblemSetProblemUpdatePayload {
   knowledge_points?: string[];
   section_id?: string | null;
   clear_section?: boolean;
+  source_priority?: SourcePriority | null;
+  source_label?: string | null;
 }
 
 export interface ProblemSetProblemsResponse {
+  problem_set_id?: string;
   total: number;
+  limit?: number;
+  offset?: number;
+  exam_protected_hidden_count?: number;
+  shielded_papers?: ShieldedPaperSummary[];
   items: (QuestionBankItem & { section_id?: string | null; section_title?: string | null })[];
 }
 
@@ -157,7 +178,17 @@ export interface ProblemSetPracticePayload {
   question_types?: string[];
   difficulty_layers?: number[];
   knowledge_point?: string | null;
-  status?: "all" | "unanswered" | "answered" | "wrong" | "mastered";
+  status?: "all" | "unanswered" | "answered" | "attempted" | "wrong" | "wrong_ever" | "low_accuracy" | "mastered";
+  attempt_status?: "all" | "unanswered" | "answered" | "attempted" | "wrong" | "wrong_ever" | "low_accuracy" | "mastered";
+  problem_ids?: string[];
+  source_priorities?: string[];
+  source_labels?: string[];
+  q?: string;
+  order?: "default" | "random" | "order_index" | "lowest_accuracy" | "difficulty_asc" | "difficulty_desc";
+  include_exam_protected?: boolean;
+  unlocked_paper_ids?: string[];
+  locked_paper_ids?: string[];
+  preview_only?: boolean;
   limit?: number;
   shuffle?: boolean;
 }
@@ -254,11 +285,38 @@ export async function updateProblemSetSection(
   });
 }
 
+export interface SectionDeletePreview {
+  section_id: string;
+  section_type: string;
+  total_referenced_count: number;
+  exclusive_problem_count: number;
+}
+
+export async function getProblemSetSectionDeletePreview(
+  setId: string,
+  sectionId: string,
+): Promise<SectionDeletePreview> {
+  return request(`/problem-sets/${setId}/sections/${sectionId}/delete-preview`);
+}
+
+export async function setProblemSetPaperShieldPreference(
+  setId: string,
+  sectionId: string,
+  shieldOverride: ShieldOverride | null,
+): Promise<PaperShieldState> {
+  return request(`/problem-sets/${setId}/sections/${sectionId}/shield-preference`, {
+    method: "PUT",
+    body: JSON.stringify({ shield_override: shieldOverride }),
+  });
+}
+
 export async function deleteProblemSetSection(
   setId: string,
   sectionId: string,
-): Promise<{ status: string; id: string }> {
-  return request(`/problem-sets/${setId}/sections/${sectionId}`, {
+  options?: { archiveExclusiveProblems?: boolean },
+): Promise<{ status: string; id: string; archived_problem_count?: number }> {
+  const qs = options?.archiveExclusiveProblems ? "?archive_exclusive_problems=true" : "";
+  return request(`/problem-sets/${setId}/sections/${sectionId}${qs}`, {
     method: "DELETE",
   });
 }
@@ -271,8 +329,16 @@ export async function listProblemSetProblems(
     difficulty_layer?: number;
     knowledge_point?: string;
     source_priority?: "all" | SourcePriority;
+    source_label?: string;
     exam_eligible_only?: boolean;
     status?: string;
+    attempt_status?: string;
+    missing_solution_only?: boolean;
+    unassigned_section_only?: boolean;
+    include_exam_protected?: boolean;
+    unlocked_paper_ids?: string[];
+    locked_paper_ids?: string[];
+    sort_by?: "order_index" | "question_type" | "priority" | "difficulty" | "accuracy" | "created_at";
     q?: string;
     limit?: number;
     offset?: number;
@@ -286,13 +352,107 @@ export async function listProblemSetProblems(
   if (params?.source_priority && params.source_priority !== "all") {
     qs.set("source_priority", params.source_priority);
   }
+  if (params?.source_label) qs.set("source_label", params.source_label);
   if (params?.exam_eligible_only) qs.set("exam_eligible_only", "true");
-  if (params?.status) qs.set("status", params.status);
+  if (params?.attempt_status) qs.set("attempt_status", params.attempt_status);
+  else if (params?.status) qs.set("status", params.status);
+  if (params?.missing_solution_only) qs.set("missing_solution_only", "true");
+  if (params?.unassigned_section_only) qs.set("unassigned_section_only", "true");
+  if (params?.include_exam_protected) qs.set("include_exam_protected", "true");
+  for (const pid of params?.unlocked_paper_ids ?? []) {
+    qs.append("unlocked_paper_ids", pid);
+  }
+  for (const pid of params?.locked_paper_ids ?? []) {
+    qs.append("locked_paper_ids", pid);
+  }
+  if (params?.sort_by) qs.set("sort_by", params.sort_by);
   if (params?.q) qs.set("q", params.q);
   if (params?.limit != null) qs.set("limit", String(params.limit));
   if (params?.offset != null) qs.set("offset", String(params.offset));
   const query = qs.toString();
   return request(`/problem-sets/${setId}/problems${query ? `?${query}` : ""}`);
+}
+
+export interface SetProblemBatchResult {
+  updated: number;
+  skipped: number;
+  problem_ids: string[];
+}
+
+export async function batchUpdateProblemSetProblems(
+  setId: string,
+  payload: {
+    problem_ids: string[];
+    section_id?: string | null;
+    clear_section?: boolean;
+    difficulty_layer?: number;
+    source_priority?: SourcePriority;
+    source_label?: string | null;
+    clear_source_label?: boolean;
+    add_knowledge_points?: string[];
+  },
+): Promise<SetProblemBatchResult> {
+  return request(`/problem-sets/${setId}/problems/batch-update`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function batchDeleteProblemSetProblems(
+  setId: string,
+  problemIds: string[],
+): Promise<SetProblemBatchResult> {
+  return request(`/problem-sets/${setId}/problems/batch-delete`, {
+    method: "POST",
+    body: JSON.stringify({ problem_ids: problemIds }),
+  });
+}
+
+export async function batchCompleteProblemSetSolutions(
+  setId: string,
+  payload?: { problem_ids?: string[]; only_imported?: boolean; max_problems?: number },
+): Promise<BatchCompleteSolutionsResult> {
+  const res = await apiFetch(`/problem-sets/${setId}/problems/batch-complete-solutions`, {
+    method: "POST",
+    body: JSON.stringify(payload ?? {}),
+    timeoutMs: 180_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export interface ProblemTransferPayload {
+  mode: "copy" | "move";
+  problem_ids: string[];
+  target_problem_set_id?: string | null;
+  new_set_title?: string | null;
+  target_section_id?: string | null;
+  source_course_id?: string | null;
+  mount_target_to_course?: boolean;
+  confirm_detach_papers?: boolean;
+}
+
+export interface ProblemTransferResponse {
+  mode: "copy" | "move" | string;
+  target_problem_set_id: string;
+  target_problem_set_title: string;
+  transferred_count: number;
+  skipped_duplicate_count: number;
+  new_problem_ids: string[];
+  detached_paper_count: number;
+  mounted_to_course: boolean;
+}
+
+export async function transferProblems(
+  payload: ProblemTransferPayload,
+): Promise<ProblemTransferResponse> {
+  return request("/problem-sets/problems/transfer", {
+    method: "POST",
+    body: JSON.stringify(payload),
+    silent: true,
+  });
 }
 
 export async function createProblemSetProblem(
@@ -585,7 +745,12 @@ export async function importProblemSetPaperFile(
 
 export async function forkProblemSet(
   setId: string,
-  payload?: { title?: string; mount_course_id?: string | null; replace_mount?: boolean },
+  payload?: {
+    title?: string;
+    mount_course_id?: string | null;
+    replace_mount?: boolean;
+    focus_problem_id?: string | null;
+  },
 ): Promise<{
   problem_set_id: string;
   title: string;
@@ -596,6 +761,7 @@ export async function forkProblemSet(
   copied_problems: number;
   migrated_bindings: number;
   replaced_old_mount: boolean;
+  focused_new_problem_id?: string | null;
 }> {
   return request(`/problem-sets/${setId}/fork`, {
     method: "POST",

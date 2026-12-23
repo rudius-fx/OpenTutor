@@ -28,6 +28,7 @@ import { LocalCodingToolbar } from "@/components/sections/practice/local-coding-
 import { QuestionInputRenderer } from "@/components/sections/practice/question-input-renderer";
 import { QuizResult } from "@/components/sections/practice/quiz-result";
 import { useProblemActions } from "@/components/sections/practice/use-problem-actions";
+import { QuickCollectPopover } from "@/components/problem-bank";
 
 interface BankPracticeRunnerProps {
   courseId?: string;
@@ -324,6 +325,7 @@ export function BankPracticeRunner({
               ✓ {stats.correct}
             </span>
             <span className="text-destructive tabular-nums">✗ {stats.wrong}</span>
+            {!isGuest && <QuickCollectPopover problemId={currentItem.id} compact />}
             <button
               type="button"
               disabled={submitting}

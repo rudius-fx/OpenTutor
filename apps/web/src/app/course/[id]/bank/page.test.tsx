@@ -26,6 +26,7 @@ let lastQuizImportProps: { contentNodeId?: string; open: boolean } | null = null
 const stableRouter = { replace: vi.fn(), push: vi.fn() };
 const stableSearchParams = new URLSearchParams();
 const stableT = (key: string) => key;
+const stableTF = (key: string) => key;
 
 vi.mock("next/navigation", () => ({
   useRouter: () => stableRouter,
@@ -35,6 +36,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/lib/i18n-context", () => ({
   useT: () => stableT,
+  useTF: () => stableTF,
 }));
 
 vi.mock("sonner", () => ({

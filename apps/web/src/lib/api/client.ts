@@ -45,13 +45,18 @@ export class ApiError extends Error {
   status: number;
   code?: string;
   detail?: string;
+  details?: Record<string, unknown>;
 
-  constructor(message: string, options: { status: number; code?: string; detail?: string }) {
+  constructor(
+    message: string,
+    options: { status: number; code?: string; detail?: string; details?: Record<string, unknown> },
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = options.status;
     this.code = options.code;
     this.detail = options.detail;
+    this.details = options.details;
   }
 }
 
@@ -80,7 +85,7 @@ export interface GeneratedBatchSummaryBase {
 export async function parseApiError(res: Response): Promise<ApiError> {
   const fallbackDetail = res.statusText || `API error: ${res.status}`;
   const payload = await res.json().catch(() => null) as
-    | { detail?: string; message?: string; code?: string }
+    | { detail?: string; message?: string; code?: string; details?: Record<string, unknown> }
     | null;
   const detail = payload?.detail || payload?.message || fallbackDetail;
 
@@ -88,6 +93,7 @@ export async function parseApiError(res: Response): Promise<ApiError> {
     status: res.status,
     code: payload?.code,
     detail,
+    details: payload?.details && typeof payload.details === "object" ? payload.details : undefined,
   });
 }
 

@@ -1,16 +1,21 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import {
+  ArrowRightLeft,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
   Database,
   Eye,
   EyeOff,
   FolderSync,
   Layers,
   Library,
+  Lock,
   Play,
   RefreshCw,
   Sparkles,
@@ -31,15 +36,19 @@ import {
   listQuestionBank,
   listSourceLabels,
   reconcileCourseChapters,
+  setCoursePaperShieldPreference,
   setCourseProblemsVisibility,
+  setProblemSetPaperShieldPreference,
   type ContentNode,
   type CourseConceptItem,
   type MountedProblemSetItem,
   type QuestionBankItem,
   type QuestionBankSummary,
+  type ShieldedPaperSummary,
   type SourceLabelItem,
   type SourcePriority,
 } from "@/lib/api";
+import { ExamShieldBanner, ProblemTransferDialog } from "@/components/problem-bank";
 import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import {
@@ -50,6 +59,7 @@ import { EMPTY_CONTENT_TREE, useCourseStore } from "@/store/course";
 import { useT } from "@/lib/i18n-context";
 import { getQuestionTypeLabel, PRACTICE_QUESTION_TYPE_ORDER } from "@/lib/question-types";
 import {
+  getGuestShieldQueryParams,
   isProblemInGuestActiveExam,
   overlayGuestBankItems,
 } from "@/lib/guest-local-store";
@@ -134,6 +144,27 @@ function QuestionBankWorkspace({
   const [sourcePriority, setSourcePriority] = useState<"all" | SourcePriority>("all");
   const [quickFilter, setQuickFilter] = useState<"all" | "missing_solution" | "unclassified">("all");
   const [includeStaging, setIncludeStaging] = useState(false);
+  const [includeExamProtected, setIncludeExamProtected] = useState(false);
+  const [revealedShieldIds, setRevealedShieldIds] = useState<Set<string>>(new Set());
+  const [examProtectedHiddenCount, setExamProtectedHiddenCount] = useState(0);
+  const [shieldedPapers, setShieldedPapers] = useState<ShieldedPaperSummary[]>([]);
+  const relevantPaperIdsRef = useRef<string[]>([]);
+  relevantPaperIdsRef.current = Array.from(
+    new Set([
+      ...shieldedPapers.map((p) => p.paper_id),
+      ...mountedSets.flatMap((ms) =>
+        (ms.sections ?? [])
+          .filter((sec) => sec.section_type === "paper")
+          .map((sec) => sec.id),
+      ),
+    ]),
+  );
+  const [pageIndex, setPageIndex] = useState(0);
+  const pageSize = 50;
+  const [transferState, setTransferState] = useState<{ open: boolean; mode: "copy" | "move" }>({
+    open: false,
+    mode: "copy",
+  });
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<
     "question_type" | "priority" | "difficulty" | "accuracy" | "created_at"
@@ -218,8 +249,11 @@ function QuestionBankWorkspace({
     }
   }, [selectedIds.size, resetBatchDrafts]);
 
-  const buildListFilterParams = useCallback(
-    () => ({
+  const buildListFilterParams = useCallback(() => {
+    const guestShield = isGuest
+      ? getGuestShieldQueryParams(courseId, relevantPaperIdsRef.current)
+      : undefined;
+    return {
       contentNodeId: effectiveChapterId || undefined,
       includeDescendants: true,
       unassignedChapterOnly: chapterId === UNASSIGNED_CHAPTER_SENTINEL,
@@ -234,34 +268,41 @@ function QuestionBankWorkspace({
       unclassifiedOnly: quickFilter === "unclassified",
       missingSolutionOnly: quickFilter === "missing_solution",
       includeStaging,
+      includeExamProtected: includeExamProtected || undefined,
+      unlockedPaperIds: guestShield?.unlockedPaperIds,
+      lockedPaperIds: guestShield?.lockedPaperIds,
       q: search.trim() || undefined,
       sortBy,
-    }),
-    [
-      effectiveChapterId,
-      chapterId,
-      problemSetFilter,
-      hiddenFilter,
-      conceptFilter,
-      questionType,
-      difficulty,
-      sourcePriority,
-      sourceLabelFilter,
-      quickFilter,
-      includeStaging,
-      search,
-      sortBy,
-    ],
-  );
+    };
+  }, [
+    isGuest,
+    courseId,
+    effectiveChapterId,
+    chapterId,
+    problemSetFilter,
+    hiddenFilter,
+    conceptFilter,
+    questionType,
+    difficulty,
+    sourcePriority,
+    sourceLabelFilter,
+    quickFilter,
+    includeStaging,
+    includeExamProtected,
+    search,
+    sortBy,
+  ]);
 
   const loadList = useCallback(async () => {
     setLoading(true);
     try {
       const res = await listQuestionBank(courseId, {
         ...buildListFilterParams(),
-        limit: 100,
-        offset: 0,
+        limit: pageSize,
+        offset: pageIndex * pageSize,
       });
+      setExamProtectedHiddenCount(res.exam_protected_hidden_count ?? 0);
+      setShieldedPapers(res.shielded_papers ?? []);
       let nextItems = isGuest ? overlayGuestBankItems(courseId, res.items) : res.items;
       if (isGuest && sortBy === "accuracy") {
         nextItems = [...nextItems].sort((a, b) => {
@@ -281,7 +322,11 @@ function QuestionBankWorkspace({
     } finally {
       setLoading(false);
     }
-  }, [courseId, buildListFilterParams, sortBy, isGuest, t]);
+  }, [courseId, buildListFilterParams, pageIndex, sortBy, isGuest, t]);
+
+  useEffect(() => {
+    setPageIndex(0);
+  }, [buildListFilterParams]);
 
   useEffect(() => {
     void loadMeta();
@@ -701,6 +746,22 @@ function QuestionBankWorkspace({
 
   return (
     <div className="space-y-4" data-testid="question-bank-workspace">
+      {/* R5 透明防剧透状态条 */}
+      <ExamShieldBanner
+        hiddenCount={examProtectedHiddenCount}
+        shieldedPapers={shieldedPapers}
+        showingProtected={includeExamProtected}
+        onToggleShowProtected={() => setIncludeExamProtected((prev) => !prev)}
+        onTogglePaperShield={async (paper, override) => {
+          if (paper.target_type === "section" && paper.problem_set_id) {
+            await setProblemSetPaperShieldPreference(paper.problem_set_id, paper.paper_id, override);
+          } else {
+            await setCoursePaperShieldPreference(paper.paper_id, override);
+          }
+          refreshAll();
+        }}
+      />
+
       {/* 顶部概览卡片 */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="rounded-2xl border border-border bg-card p-4 card-shadow">
@@ -1078,6 +1139,28 @@ function QuestionBankWorkspace({
               </button>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {!isGuest && (
+                <>
+                  <button
+                    type="button"
+                    disabled={acting}
+                    onClick={() => setTransferState({ open: true, mode: "copy" })}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1 text-foreground hover:bg-muted disabled:opacity-40"
+                  >
+                    <Copy className="size-3.5" />
+                    {t("problemBank.dock.copyToSet")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={acting}
+                    onClick={() => setTransferState({ open: true, mode: "move" })}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1 text-foreground hover:bg-muted disabled:opacity-40"
+                  >
+                    <ArrowRightLeft className="size-3.5" />
+                    {t("problemBank.dock.moveToSet")}
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 disabled={acting}
@@ -1309,11 +1392,46 @@ function QuestionBankWorkspace({
                     }}
                     className="min-w-0 flex-1 text-left space-y-1.5"
                   >
-                    <MarkdownRenderer
-                      content={item.question}
-                      inline
-                      className="text-sm font-medium text-foreground line-clamp-2"
-                    />
+                    {item.is_exam_protected && !revealedShieldIds.has(item.id) ? (
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300/60 dark:border-amber-700/40 bg-amber-50/60 dark:bg-amber-950/20 px-2.5 py-1.5 text-xs">
+                        <span className="inline-flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
+                          <Lock className="size-3.5 shrink-0" />
+                          {t("problemBank.shield.spoilerFolded")}
+                        </span>
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRevealedShieldIds((prev) => {
+                              const next = new Set(prev);
+                              next.add(item.id);
+                              return next;
+                            });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setRevealedShieldIds((prev) => {
+                                const next = new Set(prev);
+                                next.add(item.id);
+                                return next;
+                              });
+                            }
+                          }}
+                          className="shrink-0 font-medium text-amber-700 dark:text-amber-300 hover:underline"
+                        >
+                          {t("problemBank.shield.revealOne")}
+                        </span>
+                      </div>
+                    ) : (
+                      <MarkdownRenderer
+                        content={item.question}
+                        inline
+                        className="text-sm font-medium text-foreground line-clamp-2"
+                      />
+                    )}
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                       <span
                         className={`rounded-full px-2 py-0.5 font-medium ${PRIORITY_BADGE_STYLE[item.source_priority]}`}
@@ -1409,11 +1527,20 @@ function QuestionBankWorkspace({
         chapters={contentTree}
         sourceLabels={sourceLabels}
         readOnly={!canEditCourse}
+        isGuest={isGuest}
         onOpenMountedSets={() => {
           setDetailProblemId(null);
           setMountedDrawerOpen(true);
         }}
         onSourceLabelsUpdated={setSourceLabels}
+        onForked={(newSetId, focusedNewProblemId) => {
+          setDetailProblemId(null);
+          router.push(
+            focusedNewProblemId
+              ? `/sets/${newSetId}?focus=${encodeURIComponent(focusedNewProblemId)}`
+              : `/sets/${newSetId}`,
+          );
+        }}
         onClose={() => setDetailProblemId(null)}
         onUpdated={refreshAll}
       />
@@ -1500,6 +1627,41 @@ function QuestionBankWorkspace({
         initialFilters={practiceInitialFilters}
         onClose={() => setPracticeSetupOpen(false)}
         onStartPractice={(picked) => setPracticeItems(picked)}
+      />
+
+      {total > pageSize && (
+        <div className="flex items-center justify-between rounded-xl border border-border bg-card px-4 py-2.5 text-xs">
+          <span className="text-muted-foreground">
+            {pageIndex + 1} / {Math.max(1, Math.ceil(total / pageSize))} ({total})
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={pageIndex <= 0 || loading}
+              onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border hover:bg-muted disabled:opacity-40"
+            >
+              <ChevronLeft className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={(pageIndex + 1) * pageSize >= total || loading}
+              onClick={() => setPageIndex((p) => p + 1)}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border hover:bg-muted disabled:opacity-40"
+            >
+              <ChevronRight className="size-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      <ProblemTransferDialog
+        open={transferState.open}
+        mode={transferState.mode}
+        problemIds={Array.from(selectedIds)}
+        sourceCourseId={courseId}
+        onClose={() => setTransferState((prev) => ({ ...prev, open: false }))}
+        onCompleted={() => refreshAll()}
       />
     </div>
   );
