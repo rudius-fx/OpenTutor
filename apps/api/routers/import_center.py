@@ -25,6 +25,8 @@ router = APIRouter()
 
 SourceRole = Literal["auto", "questions", "answers", "mixed", "outline"]
 SourcePriority = Literal["past_exam", "predicted", "mock", "exercise", "ai_generated"]
+ImportMode = Literal["bank", "single_paper", "multi_paper"]
+PaperKind = Literal["past_exam", "mock", "practice"]
 
 
 class UnifiedImportSourceSpec(BaseModel):
@@ -34,12 +36,32 @@ class UnifiedImportSourceSpec(BaseModel):
     page_end: int | None = Field(default=None, ge=1)
     max_pages: int | None = Field(default=None, ge=1)
     use_vision_ocr: bool = False
+    paper_group_id: str | None = Field(default=None, max_length=64)
+
+
+class UnifiedImportInlineTextSpec(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    content: str = Field(..., min_length=1, max_length=500_000)
+    role: SourceRole = "mixed"
+    paper_group_id: str | None = Field(default=None, max_length=64)
+
+
+class UnifiedImportPaperGroupSpec(BaseModel):
+    group_id: str = Field(..., min_length=1, max_length=64)
+    title: str = Field(..., min_length=1, max_length=200)
+    paper_kind: PaperKind = "past_exam"
+    exam_shield: bool | None = None
+    duration_minutes: int = Field(default=90, ge=5, le=600)
+    year: int | None = Field(default=None, ge=1900, le=2100)
 
 
 class CreateUnifiedImportJobRequest(BaseModel):
     course_id: uuid.UUID | None = None
     target_problem_set_id: uuid.UUID | None = None
-    sources: list[UnifiedImportSourceSpec] = Field(..., min_length=1, max_length=10)
+    sources: list[UnifiedImportSourceSpec] = Field(default_factory=list, max_length=20)
+    inline_texts: list[UnifiedImportInlineTextSpec] = Field(default_factory=list, max_length=10)
+    import_mode: ImportMode = "bank"
+    paper_groups: list[UnifiedImportPaperGroupSpec] = Field(default_factory=list, max_length=20)
     extract_outline: bool = True
     extract_problems: bool = True
     extract_answers: bool = True
@@ -66,12 +88,16 @@ class ApplyUnifiedImportJobRequest(BaseModel):
     target_mode: Literal["course_default", "new_set", "existing_set"] = "course_default"
     target_problem_set_id: uuid.UUID | None = None
     target_section_id: uuid.UUID | None = None
+    target_content_node_id: uuid.UUID | None = None
     new_set_title: str | None = Field(default=None, max_length=200)
     new_set_description: str | None = Field(default=None, max_length=2000)
     new_set_organization_mode: Literal["flat", "workbook", "past_papers"] = "flat"
     new_set_visibility: Literal["private", "internal_public", "guest_public"] = "private"
     create_sections_from_chapters: bool = False
     mount_to_course: bool = True
+    import_mode: ImportMode | None = None
+    paper_groups: list[UnifiedImportPaperGroupSpec] | None = None
+    single_paper_config: UnifiedImportPaperGroupSpec | None = None
 
 
 class ResumeUnifiedImportJobRequest(BaseModel):
@@ -102,7 +128,10 @@ async def start_unified_import(
         course_id=body.course_id,
         target_problem_set_id=body.target_problem_set_id,
         sources=[s.model_dump() for s in body.sources],
+        inline_texts=[t.model_dump() for t in body.inline_texts],
         options={
+            "import_mode": body.import_mode,
+            "paper_groups": [g.model_dump() for g in body.paper_groups],
             "extract_outline": body.extract_outline,
             "extract_problems": body.extract_problems,
             "extract_answers": body.extract_answers,
@@ -152,12 +181,16 @@ async def apply_unified_import(
         target_mode=req.target_mode,
         target_problem_set_id=req.target_problem_set_id,
         target_section_id=req.target_section_id,
+        target_content_node_id=req.target_content_node_id,
         new_set_title=req.new_set_title,
         new_set_description=req.new_set_description,
         new_set_organization_mode=req.new_set_organization_mode,
         new_set_visibility=req.new_set_visibility,
         create_sections_from_chapters=req.create_sections_from_chapters,
         mount_to_course=req.mount_to_course,
+        import_mode=req.import_mode,
+        paper_groups=[g.model_dump() for g in req.paper_groups] if req.paper_groups is not None else None,
+        single_paper_config=req.single_paper_config.model_dump() if req.single_paper_config is not None else None,
     )
 
 
