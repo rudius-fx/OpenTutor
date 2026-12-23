@@ -695,9 +695,21 @@ async def build_today_queue(
         ).scalars().all()
         course_binding_by_pair = {(b.course_id, b.problem_id): b for b in b_rows}
 
+    from services.practice.exam_shield import compute_exam_shield_context
+
+    all_queue_pids = [p.id for _, p, _ in problem_rows] + [p.id for _, p, _ in standalone_set_rows]
+    shield_ctx = await compute_exam_shield_context(
+        db,
+        user_id=user_id,
+        is_guest=False,
+        problem_ids=all_queue_pids,
+        course_ids=list({c.id for _, _, c in problem_rows}),
+        problem_set_ids=list({ps.id for _, _, ps in standalone_set_rows}),
+    )
+
     for srs, problem, course in problem_rows:
         meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
-        if not is_daily_eligible_priority(problem.source, meta):
+        if shield_ctx.is_shielded(problem.id):
             continue
         is_suspended = bool(getattr(srs, "review_suspended", False))
         if exclude_suspended and is_suspended:
@@ -751,7 +763,7 @@ async def build_today_queue(
     neutral_sprint = sprint_info(None, today_date)
     for srs, problem, ps_obj in standalone_set_rows:
         meta = problem.problem_metadata if isinstance(problem.problem_metadata, dict) else {}
-        if not is_daily_eligible_priority(problem.source, meta):
+        if shield_ctx.is_shielded(problem.id):
             continue
         is_suspended = bool(getattr(srs, "review_suspended", False))
         if exclude_suspended and is_suspended:

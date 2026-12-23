@@ -76,11 +76,14 @@ class BankPracticeSetRequest(BaseModel):
     difficulty_layers: list[Literal[1, 2, 3]] | None = Field(default=None, max_length=3)
     source_priorities: list[SourcePriority] | None = Field(default=None, max_length=10)
     source_labels: list[str] | None = Field(default=None, max_length=100)
-    problem_ids: list[uuid.UUID] | None = Field(default=None, max_length=200)
+    problem_ids: list[uuid.UUID] | None = Field(default=None, max_length=1000)
     attempt_status: Literal["all", "unanswered", "wrong_ever", "low_accuracy", "attempted"] = "all"
     accuracy_threshold: float = Field(default=0.6, gt=0.0, le=1.0)
     include_staging: bool = False
     exclude_ungradable: bool = True
+    include_exam_protected: bool = False
+    unlocked_paper_ids: list[uuid.UUID] = Field(default_factory=list, max_length=200)
+    locked_paper_ids: list[uuid.UUID] = Field(default_factory=list, max_length=200)
     q: str | None = Field(default=None, max_length=200)
     order: Literal["default", "random", "lowest_accuracy", "difficulty_asc", "difficulty_desc"] = "default"
     limit: int = Field(default=20, ge=1, le=1000)
@@ -160,6 +163,9 @@ async def question_bank_list(
     unclassified_only: bool = Query(default=False),
     missing_solution_only: bool = Query(default=False),
     include_staging: bool = Query(default=False),
+    include_exam_protected: bool = Query(default=False),
+    unlocked_paper_ids: list[str] = Query(default_factory=list),
+    locked_paper_ids: list[str] = Query(default_factory=list),
     q: str | None = Query(default=None, max_length=200),
     sort_by: Literal["question_type", "priority", "difficulty", "accuracy", "created_at"] = Query(
         default="question_type"
@@ -169,6 +175,8 @@ async def question_bank_list(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    from services.practice.exam_shield import parse_client_paper_ids
+
     await get_course_for_read_or_404(db, course_id, user=user)
     return await list_question_bank(
         db,
@@ -197,6 +205,9 @@ async def question_bank_list(
         offset=offset,
         is_guest=is_guest_user(user),
         user=user,
+        include_exam_protected=include_exam_protected,
+        unlocked_paper_ids=parse_client_paper_ids(unlocked_paper_ids),
+        locked_paper_ids=parse_client_paper_ids(locked_paper_ids),
     )
 
 
@@ -395,6 +406,8 @@ async def question_bank_practice_set(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    from services.practice.exam_shield import parse_client_paper_ids
+
     await get_course_for_read_or_404(db, course_id, user=user)
     return await build_question_bank_practice_set(
         db,
@@ -418,4 +431,7 @@ async def question_bank_practice_set(
         limit=body.limit,
         preview_only=body.preview_only,
         is_guest=is_guest_user(user),
+        include_exam_protected=body.include_exam_protected,
+        unlocked_paper_ids=parse_client_paper_ids(body.unlocked_paper_ids),
+        locked_paper_ids=parse_client_paper_ids(body.locked_paper_ids),
     )

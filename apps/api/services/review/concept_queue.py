@@ -277,13 +277,23 @@ async def collect_concept_queue_entries(
         if canon:
             known_canonicals_by_course.setdefault(node.course_id, set()).add(canon)
 
+    from services.practice.exam_shield import compute_exam_shield_context
+
+    shield_ctx = await compute_exam_shield_context(
+        db,
+        user_id=user_id,
+        is_guest=False,
+        problem_ids=[p.id for p in problems],
+        course_ids=list(course_by_id.keys()),
+    )
+
     problems_by_canon: dict[tuple[uuid.UUID, str], list[PracticeProblem]] = {}
     problems_by_cnode: dict[tuple[uuid.UUID, uuid.UUID], list[PracticeProblem]] = {}
     for p in problems:
         if not get_question_type_spec(p.question_type).supports_auto_grading:
             continue
         meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
-        if not is_daily_eligible_priority(p.source, meta):
+        if shield_ctx.is_shielded(p.id):
             continue
         p_srs = srs_by_pid.get(p.id)
         if exclude_suspended and bool(p_srs is not None and p_srs.review_suspended):
