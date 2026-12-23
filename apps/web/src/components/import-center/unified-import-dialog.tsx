@@ -862,7 +862,7 @@ export function UnifiedImportDialog({
                       data-testid="unified-import-single-paper-title"
                       className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs"
                     />
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <select
                         value={singlePaperKind}
                         onChange={(e) => {
@@ -870,7 +870,7 @@ export function UnifiedImportDialog({
                           setSinglePaperKind(next);
                           setSinglePaperShield(next !== "practice");
                         }}
-                        className="rounded-md border border-border bg-background px-2 py-1.5 text-xs flex-1"
+                        className="rounded-md border border-border bg-background px-2 py-1.5 text-xs flex-1 min-w-[96px]"
                       >
                         <option value="past_exam">{t("problemBank.shield.kindPastExam")}</option>
                         <option value="mock">{t("problemBank.shield.kindMock")}</option>
