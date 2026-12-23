@@ -414,6 +414,8 @@ export function ProblemBankCore({
       setSelectedIds(new Set());
       await fetchList();
       adapterRef.current.onMutated?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("common.actionFailed"));
     } finally {
       setActing(false);
     }

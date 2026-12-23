@@ -22,6 +22,7 @@ import {
   Layers,
   Library,
   ListTree,
+  Loader2,
   Lock,
   Pencil,
   Play,
@@ -58,6 +59,7 @@ import {
   markWrongAnswerMastered,
   mountProblemSetToCourse,
   overrideProblemSetExamScores,
+  reconcileProblemSetChapters,
   reorderProblemSetSections,
   setProblemSetPaperShieldPreference,
   startProblemSetPaperExam,
@@ -199,6 +201,10 @@ export default function ProblemSetDetailPage() {
   const [mobileChapterDrawerOpen, setMobileChapterDrawerOpen] = useState(false);
   const [selectedChapterRail, setSelectedChapterRail] = useState<string>("all");
   const [deletingSection, setDeletingSection] = useState<ProblemSetSection | null>(null);
+  const [reconcileOpen, setReconcileOpen] = useState(false);
+  const [reconcilingChapters, setReconcilingChapters] = useState(false);
+  const [reconcileAllowCreate, setReconcileAllowCreate] = useState(true);
+  const [reconcileMode, setReconcileMode] = useState<"unassigned_only" | "all">("unassigned_only");
 
   // 批量导入、Fork 与挂载到课程
   const [importOpen, setImportOpen] = useState(false);
@@ -573,6 +579,39 @@ export default function ProblemSetDetailPage() {
     }
   };
 
+  const handleReconcileChapters = async () => {
+    if (!detail || reconcilingChapters) return;
+    setReconcilingChapters(true);
+    try {
+      const res = await reconcileProblemSetChapters(detail.id, {
+        allow_create_sections: reconcileAllowCreate,
+        mode: reconcileMode,
+        use_llm: true,
+      });
+      if (res.sections_created > 0 || res.problems_assigned > 0) {
+        toast.success(
+          tf("workshop.reconcileSuccessToast", {
+            created: res.sections_created,
+            assigned: res.problems_assigned,
+          }),
+        );
+      } else {
+        toast.info(
+          tf("workshop.reconcileNoChangeToast", {
+            unassigned: res.problems_still_unassigned,
+          }),
+        );
+      }
+      setReconcileOpen(false);
+      await loadDetail();
+      setCoreReloadSignal((n) => n + 1);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("workshop.reconcileFailed"));
+    } finally {
+      setReconcilingChapters(false);
+    }
+  };
+
   const handleMarkWrongMastered = async (waId: string) => {
     try {
       await markWrongAnswerMastered(waId, true);
@@ -718,6 +757,30 @@ export default function ProblemSetDetailPage() {
         const res = await batchCompleteProblemSetSolutions(setId, { problem_ids: pids });
         return { updated: res.updated_problems };
       },
+      batchReconcileChapters: detail?.can_edit
+        ? async (pids) => {
+            const res = await reconcileProblemSetChapters(setId, {
+              problem_ids: pids,
+              allow_create_sections: true,
+              use_llm: true,
+            });
+            if (res.sections_created > 0 || res.problems_assigned > 0) {
+              toast.success(
+                tf("workshop.reconcileSuccessToast", {
+                  created: res.sections_created,
+                  assigned: res.problems_assigned,
+                }),
+              );
+            } else {
+              toast.info(
+                tf("workshop.reconcileNoChangeToast", {
+                  unassigned: res.problems_still_unassigned,
+                }),
+              );
+            }
+            await loadDetail();
+          }
+        : undefined,
       onTogglePaperShield: async (paper, override) => {
         if (isGuest) {
           setGuestPaperShieldOverride(paper.paper_id, override);
@@ -760,6 +823,7 @@ export default function ProblemSetDetailPage() {
       loadWrongAnswers,
       paperIdsInSet,
       setId,
+      tf,
     ],
   );
 
@@ -1338,8 +1402,21 @@ export default function ProblemSetDetailPage() {
 
                       const railContent = (
                         <div className="space-y-2.5">
-                          <div className="text-xs font-semibold text-foreground px-1">
-                            {t("workshop.tabChapters")}
+                          <div className="flex items-center justify-between gap-1.5 px-1">
+                            <span className="text-xs font-semibold text-foreground">
+                              {t("workshop.tabChapters")}
+                            </span>
+                            {detail.can_edit && detail.problem_count > 0 && (
+                              <button
+                                type="button"
+                                data-testid="set-reconcile-chapters-btn"
+                                onClick={() => setReconcileOpen(true)}
+                                className="inline-flex items-center gap-1 rounded-full border border-brand/30 bg-brand/5 px-2 py-0.5 text-[11px] font-medium text-brand hover:bg-brand/10 transition-colors"
+                              >
+                                <Sparkles className="size-3" />
+                                {t("workshop.reconcileChaptersBtn")}
+                              </button>
+                            )}
                           </div>
                           <div className="space-y-1 text-xs">
                             <button
@@ -1660,7 +1737,7 @@ export default function ProblemSetDetailPage() {
                                     </Button>
                                   )}
                                 </div>
-                                <div className="flex items-center gap-1">
+                                <div className="flex flex-wrap items-center gap-1">
                                   {detail.can_edit && (
                                     <Button
                                       type="button"
@@ -1972,6 +2049,90 @@ export default function ProblemSetDetailPage() {
           }}
         />
       )}
+
+      <Dialog open={reconcileOpen} onOpenChange={setReconcileOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-1.5">
+              <Sparkles className="size-4 text-brand" />
+              {t("workshop.reconcileModalTitle")}
+            </DialogTitle>
+            <DialogDescription>{t("workshop.reconcileModalDesc")}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2 text-xs">
+            <div className="space-y-1.5">
+              <label className="font-medium text-foreground block">
+                {t("workshop.reconcileScopeLabel")}
+              </label>
+              <div className="grid grid-cols-1 gap-1.5">
+                <label className="flex items-center gap-2 rounded-xl border border-border px-3 py-2 cursor-pointer hover:bg-muted/40">
+                  <input
+                    type="radio"
+                    name="reconcile-mode"
+                    checked={reconcileMode === "unassigned_only"}
+                    onChange={() => setReconcileMode("unassigned_only")}
+                  />
+                  <span>{t("workshop.reconcileScopeUnassigned")}</span>
+                </label>
+                <label className="flex items-center gap-2 rounded-xl border border-border px-3 py-2 cursor-pointer hover:bg-muted/40">
+                  <input
+                    type="radio"
+                    name="reconcile-mode"
+                    checked={reconcileMode === "all"}
+                    onChange={() => setReconcileMode("all")}
+                  />
+                  <span>{t("workshop.reconcileScopeAll")}</span>
+                </label>
+              </div>
+            </div>
+            <label className="flex items-start gap-2 rounded-xl border border-border/70 bg-muted/20 px-3 py-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reconcileAllowCreate}
+                onChange={(e) => setReconcileAllowCreate(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span className="space-y-0.5">
+                <span className="block font-medium text-foreground">
+                  {t("workshop.reconcileAllowCreate")}
+                </span>
+                <span className="block text-[11px] text-muted-foreground">
+                  {t("workshop.reconcileAllowCreateHint")}
+                </span>
+              </span>
+            </label>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setReconcileOpen(false)}
+              disabled={reconcilingChapters}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              type="button"
+              data-testid="set-reconcile-confirm-btn"
+              onClick={() => void handleReconcileChapters()}
+              disabled={reconcilingChapters}
+              className="gap-1.5"
+            >
+              {reconcilingChapters ? (
+                <>
+                  <Loader2 className="size-3.5 animate-spin" />
+                  {t("workshop.reconcileRunning")}
+                </>
+              ) : (
+                <>
+                  <Sparkles className="size-3.5" />
+                  {t("workshop.reconcileConfirmBtn")}
+                </>
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={mountModalOpen} onOpenChange={setMountModalOpen}>
         <DialogContent className="max-w-md">

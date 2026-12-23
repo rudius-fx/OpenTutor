@@ -1,0 +1,310 @@
+"""测试题目集章节清洗/对齐与 AI 根据题目生成章节并归章。"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from unittest.mock import patch
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from database import Base
+from models.practice import PracticeProblem
+from models.problem_set import ProblemSet, ProblemSetSection
+from models.user import User
+from services.import_center.chapter_alignment import (
+    clean_chapter_title,
+    infer_chapter_hierarchy_by_rules,
+    normalize_chapter_key,
+)
+from services.import_center.pipeline import _ensure_sections_from_chapter_plan
+from services.problem_sets.chapters_ai import reconcile_problem_set_chapters
+
+
+@pytest_asyncio.fixture
+async def db_session(tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'test_v0481.db'}")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with session_factory() as session:
+        yield session
+    await engine.dispose()
+
+
+def test_clean_chapter_title_strips_count_suffix_and_preserves_topic():
+    assert clean_chapter_title("物理层与数据通信基础（13题）") == "物理层与数据通信基础"
+    assert clean_chapter_title("物理层与数据通信基础 (11题)") == "物理层与数据通信基础"
+    assert clean_chapter_title("网络层（共16道）") == "网络层"
+    assert normalize_chapter_key("物理层与数据通信基础（13题）") == normalize_chapter_key(
+        "物理层与数据通信基础（11题）"
+    )
+    # 保留 v0.39.0 既有约定：不误删「物理层计算题」
+    assert normalize_chapter_key("一、物理层计算题") == "物理层计算题"
+
+
+def test_infer_chapter_hierarchy_by_rules_merges_count_variants_into_aliases():
+    tree = infer_chapter_hierarchy_by_rules(
+        [
+            "物理层与数据通信基础（13题）",
+            "物理层与数据通信基础（11题）",
+            "网络层（16题）",
+        ]
+    )
+    assert len(tree) == 2
+    assert tree[0]["title"] == "物理层与数据通信基础"
+    assert "物理层与数据通信基础（13题）" in tree[0]["aliases"]
+    assert "物理层与数据通信基础（11题）" in tree[0]["aliases"]
+    assert tree[1]["title"] == "网络层"
+    assert "网络层（16题）" in tree[1]["aliases"]
+
+
+@pytest.mark.asyncio
+async def test_ensure_sections_from_chapter_plan_reuses_matched_and_maps_aliases(db_session):
+    user = User(
+        id=uuid.uuid4(),
+        email=f"u-{uuid.uuid4().hex[:8]}@test.local",
+        name="tester",
+        hashed_password="x",
+        role="user",
+    )
+    db_session.add(user)
+    ps = ProblemSet(
+        id=uuid.uuid4(),
+        owner_id=user.id,
+        title="计网题库",
+        organization_mode="workbook",
+        visibility="private",
+    )
+    db_session.add(ps)
+    existing = ProblemSetSection(
+        id=uuid.uuid4(),
+        problem_set_id=ps.id,
+        section_type="chapter",
+        title="物理层",
+        order_index=0,
+    )
+    db_session.add(existing)
+    await db_session.flush()
+
+    plan = {
+        "items": [
+            {
+                "file_title": "物理层与数据通信基础",
+                "normalized_key": "物理层与数据通信基础",
+                "action": "match",
+                "matched_node_id": str(existing.id),
+                "aliases": ["物理层与数据通信基础（13题）", "物理层计算题"],
+            },
+            {
+                "file_title": "网络层",
+                "normalized_key": "网络层",
+                "action": "create",
+                "parent_id": None,
+                "parent_title": None,
+                "aliases": ["网络层（16题）"],
+            },
+            {
+                "file_title": "IP 路由与子网划分",
+                "normalized_key": "ip路由与子网划分",
+                "action": "create",
+                "parent_id": None,
+                "parent_title": "网络层",
+                "aliases": [],
+            },
+        ]
+    }
+
+    mapping, created = await _ensure_sections_from_chapter_plan(
+        db_session,
+        problem_set_id=ps.id,
+        organization_mode="workbook",
+        chapter_plan=plan,
+    )
+    assert created == 2
+    assert mapping["物理层与数据通信基础"] == existing.id
+    assert mapping["物理层与数据通信基础（13题）"] == existing.id
+    assert mapping["物理层计算题"] == existing.id
+    assert mapping["网络层（16题）"] == mapping["网络层"]
+
+    secs = list(
+        (
+            await db_session.execute(
+                select(ProblemSetSection).where(ProblemSetSection.problem_set_id == ps.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(secs) == 3
+    sub_sec = next(s for s in secs if s.title == "IP 路由与子网划分")
+    net_sec = next(s for s in secs if s.title == "网络层")
+    assert sub_sec.parent_id == net_sec.id
+
+
+@pytest.mark.asyncio
+async def test_reconcile_problem_set_chapters_rule_fallback_generates_and_assigns(db_session):
+    user = User(
+        id=uuid.uuid4(),
+        email=f"u-{uuid.uuid4().hex[:8]}@test.local",
+        name="tester",
+        hashed_password="x",
+        role="user",
+    )
+    db_session.add(user)
+    ps = ProblemSet(
+        id=uuid.uuid4(),
+        owner_id=user.id,
+        title="计算机网络综合题集",
+        organization_mode="workbook",
+        visibility="private",
+    )
+    db_session.add(ps)
+    probs = [
+        PracticeProblem(
+            id=uuid.uuid4(),
+            problem_set_id=ps.id,
+            question_type="mc",
+            question="TCP 三次握手建立连接的过程中，第二次握手发送的标志位是什么？",
+            knowledge_points=["传输层"],
+            order_index=0,
+        ),
+        PracticeProblem(
+            id=uuid.uuid4(),
+            problem_set_id=ps.id,
+            question_type="mc",
+            question="UDP 协议头部长度是多少字节？",
+            knowledge_points=["传输层"],
+            order_index=1,
+        ),
+        PracticeProblem(
+            id=uuid.uuid4(),
+            problem_set_id=ps.id,
+            question_type="mc",
+            question="HTTP/1.1 默认使用持久连接吗？",
+            knowledge_points=["应用层"],
+            order_index=2,
+        ),
+        PracticeProblem(
+            id=uuid.uuid4(),
+            problem_set_id=ps.id,
+            question_type="mc",
+            question="DNS 域名解析默认使用哪个端口？",
+            knowledge_points=["应用层"],
+            order_index=3,
+        ),
+    ]
+    db_session.add_all(probs)
+    await db_session.flush()
+
+    # allow_create_sections=False 且无已有章节时，不建章也不归章
+    res_no_create = await reconcile_problem_set_chapters(
+        db_session,
+        problem_set_id=ps.id,
+        user=user,
+        allow_create_sections=False,
+        mode="unassigned_only",
+        use_llm=False,
+    )
+    assert res_no_create["sections_created"] == 0
+    assert res_no_create["problems_assigned"] == 0
+    assert res_no_create["problems_still_unassigned"] == 4
+
+    # allow_create_sections=True 时自动按知识点建章并归章
+    res = await reconcile_problem_set_chapters(
+        db_session,
+        problem_set_id=ps.id,
+        user=user,
+        allow_create_sections=True,
+        mode="unassigned_only",
+        use_llm=False,
+    )
+    assert res["sections_created"] == 2
+    assert res["problems_assigned"] == 4
+    assert res["problems_still_unassigned"] == 0
+    created_titles = {s["title"] for s in res["created_sections"]}
+    assert created_titles == {"传输层", "应用层"}
+
+
+@pytest.mark.asyncio
+async def test_reconcile_problem_set_chapters_with_mocked_llm_and_problem_ids(db_session):
+    user = User(
+        id=uuid.uuid4(),
+        email=f"u-{uuid.uuid4().hex[:8]}@test.local",
+        name="tester",
+        hashed_password="x",
+        role="user",
+    )
+    db_session.add(user)
+    ps = ProblemSet(
+        id=uuid.uuid4(),
+        owner_id=user.id,
+        title="操作系统题集",
+        organization_mode="workbook",
+        visibility="private",
+    )
+    db_session.add(ps)
+    p1 = PracticeProblem(
+        id=uuid.uuid4(),
+        problem_set_id=ps.id,
+        question_type="short_answer",
+        question="简述进程与线程的区别",
+        knowledge_points=[],
+        order_index=0,
+    )
+    p2 = PracticeProblem(
+        id=uuid.uuid4(),
+        problem_set_id=ps.id,
+        question_type="short_answer",
+        question="什么是虚拟内存与缺页中断？",
+        knowledge_points=[],
+        order_index=1,
+    )
+    db_session.add_all([p1, p2])
+    await db_session.flush()
+
+    class _FakeLLM:
+        provider_name = "fake_real"
+
+        def __init__(self):
+            self.calls = 0
+
+        async def extract(self, system_prompt: str, user_msg: str):
+            self.calls += 1
+            if self.calls == 1:
+                return (
+                    json.dumps(
+                        [
+                            {"title": "进程管理", "parent_title": None},
+                            {"title": "内存管理", "parent_title": None},
+                        ],
+                        ensure_ascii=False,
+                    ),
+                    {},
+                )
+            return (
+                json.dumps(
+                    {"assignments": [{"i": 0, "chapter_index": 0}]},
+                    ensure_ascii=False,
+                ),
+                {},
+            )
+
+    with patch("services.problem_sets.chapters_ai._get_optional_llm_client", return_value=_FakeLLM()):
+        res = await reconcile_problem_set_chapters(
+            db_session,
+            problem_set_id=ps.id,
+            user=user,
+            allow_create_sections=True,
+            problem_ids=[p1.id],
+            use_llm=True,
+        )
+
+    assert res["used_llm"] is True
+    assert res["sections_created"] == 2
+    assert res["problems_assigned"] == 1
+    assert p1.section_id is not None
+    assert p2.section_id is None

@@ -48,6 +48,8 @@ from schemas.problem_set import (
     ProblemSetPreferenceResponse,
     ProblemSetProblemCreateRequest,
     ProblemSetProblemUpdateRequest,
+    ProblemSetReconcileChaptersRequest,
+    ProblemSetReconcileChaptersResponse,
     ProblemSetSectionCreateRequest,
     ProblemSetSectionResponse,
     ProblemSetSectionUpdateRequest,
@@ -239,6 +241,33 @@ async def post_fork_problem_set(
     )
     await db.commit()
     return result
+
+
+@router.post(
+    "/{set_id}/reconcile-chapters",
+    response_model=ProblemSetReconcileChaptersResponse,
+)
+async def post_reconcile_set_chapters(
+    set_id: uuid.UUID,
+    body: ProblemSetReconcileChaptersRequest | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """根据题目集题目自动生成/补充章节目录并批量归属章节。"""
+    from services.problem_sets.chapters_ai import reconcile_problem_set_chapters
+
+    req = body or ProblemSetReconcileChaptersRequest()
+    result = await reconcile_problem_set_chapters(
+        db,
+        problem_set_id=set_id,
+        user=user,
+        allow_create_sections=req.allow_create_sections,
+        mode=req.mode,
+        problem_ids=req.problem_ids,
+        use_llm=req.use_llm,
+    )
+    await db.commit()
+    return ProblemSetReconcileChaptersResponse(**result)
 
 
 @router.post("/{set_id}/sections", response_model=ProblemSetSectionResponse)

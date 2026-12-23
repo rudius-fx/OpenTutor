@@ -287,7 +287,7 @@ export function ProblemBatchDock({
               </Button>
             )}
 
-            {mode === "course" && canEdit && aiActionsEnabled && onBatchReconcileChapters && (
+            {canEdit && aiActionsEnabled && onBatchReconcileChapters && (
               <Button
                 type="button"
                 size="sm"
@@ -404,6 +404,21 @@ export function ProblemBatchDock({
               >
                 <Sparkles className="size-4" />
                 {t("problemBank.dock.aiComplete")}
+              </Button>
+            )}
+            {canEdit && aiActionsEnabled && onBatchReconcileChapters && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="justify-start gap-2"
+                onClick={() => {
+                  setMobileSheetOpen(false);
+                  onBatchReconcileChapters();
+                }}
+              >
+                <FolderSync className="size-4" />
+                {t("problemBank.dock.reconcileChapters")}
               </Button>
             )}
             {mode === "course" && canEdit && onBatchSetHidden && (

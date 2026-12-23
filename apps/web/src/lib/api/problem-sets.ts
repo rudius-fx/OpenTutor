@@ -840,6 +840,41 @@ export async function importProblemSetPaperFile(
   return res.json();
 }
 
+export interface ProblemSetReconcileChaptersPayload {
+  allow_create_sections?: boolean;
+  mode?: "unassigned_only" | "all";
+  problem_ids?: string[];
+  use_llm?: boolean;
+}
+
+export interface ProblemSetReconcileChaptersResponse {
+  sections_created: number;
+  problems_assigned: number;
+  problems_unchanged: number;
+  problems_still_unassigned: number;
+  used_llm: boolean;
+  created_sections: Array<{
+    id: string;
+    title: string;
+    parent_id: string | null;
+  }>;
+}
+
+export async function reconcileProblemSetChapters(
+  setId: string,
+  payload?: ProblemSetReconcileChaptersPayload,
+): Promise<ProblemSetReconcileChaptersResponse> {
+  const res = await apiFetch(`/problem-sets/${setId}/reconcile-chapters`, {
+    method: "POST",
+    body: JSON.stringify(payload ?? {}),
+    timeoutMs: 180_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
 export async function forkProblemSet(
   setId: string,
   payload?: {

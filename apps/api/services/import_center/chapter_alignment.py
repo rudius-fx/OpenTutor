@@ -139,6 +139,12 @@ _CHAPTER_SUBTITLE_STRIP_RE = re.compile(
     re.IGNORECASE,
 )
 
+# 剥离章节名末尾括号里的题量统计或作业整理备注，如 "物理层与数据通信基础（13题）" / "网络层 (共16道)"
+_CHAPTER_COUNT_SUFFIX_RE = re.compile(
+    r"\s*[（(]\s*(?:共\s*)?\d+\s*(?:道|题|小题|问)(?:[^）)]{0,20})?[)）]\s*$"
+    r"|\s*(?:共\s*)?\d+\s*(?:道|题)\s*(?:整理与解析|汇总|解析|练习)?\s*$"
+)
+
 _PREFIX_STRIP_RE = re.compile(
     r"^(?:#{1,6}\s*|"
     r"第\s*[0-9一二三四五六七八九十百零两]+\s*(?:部分|单元|[章讲篇部节])\s*[:：、.\-\s]*|"
@@ -164,16 +170,18 @@ _TIER2_SECTION_RE = re.compile(
 )
 
 _CHAPTER_TREE_LLM_PROMPT = """You are a precise textbook/workbook table-of-contents cleaner and tree builder.
-Given a JSON array of raw heading candidates extracted from a PDF/Markdown file, return a clean hierarchical chapter tree as a JSON array.
+Given a JSON array of raw heading candidates extracted from one or more uploaded study files (PDF/DOCX/Markdown), return a clean hierarchical chapter tree as a JSON array.
 
 Strict rules:
-1. REMOVE non-chapter noise: book cover titles (e.g. "福建省专升本 必刷2000题 高等数学"), publisher slogans, preface/instructions, page headers/footers, and pure question-type labels.
-2. MERGE broken/duplicated headings caused by line wraps or TOC vs body repetition (e.g. if both "刷题一 函数、极限与连续" and split fragments "刷题一" / "函数、极限与连续" appear, keep only the canonical title "刷题一 函数、极限与连续" and put the merged duplicates/fragments into its "aliases" array).
+1. REMOVE non-chapter noise: book cover titles (e.g. "福建省专升本 必刷2000题 高等数学"), file/homework wrapper titles (e.g. "计算机网络（作业9）100题整理与解析", "期末复习题库汇总"), publisher slogans, preface/instructions, page headers/footers, and pure question-type labels. NEVER use a filename/homework wrapper as a top-level parent node.
+2. MERGE duplicates, broken fragments, and cross-file synonym chapters:
+   - Strip trailing question-count annotations (e.g. "（13题）", "(10题)", "（共16题）") and redundant question-type suffixes (e.g. "物理层计算题" + "物理层与数据通信基础（13题）" + "物理层与数据通信基础（11题）" -> ONE canonical chapter "物理层与数据通信基础").
+   - Put ALL merged raw candidate titles from input (including the uncleaned count/type variants) into that item's "aliases" array so every question can still map back to its canonical chapter.
 3. Organize kept chapters into a clean 1-to-3 level hierarchy (e.g. Part -> Chapter -> Section, or Chapter -> Section):
    - Every item MUST have:
-     - "title": string (canonical chapter/section title, preserved from input; NEVER invent chapters not present in the input)
+     - "title": string (clean canonical chapter/section title; NEVER invent unrelated chapters not present in the input)
      - "parent_title": string or null (MUST be null for top-level items, or EXACTLY match the "title" of an EARLIER item in the output array)
-     - "aliases": array of strings (optional; any raw candidate titles from input that were merged into this item)
+     - "aliases": array of strings (optional; any raw candidate titles from input that were merged or normalized into this item)
 4. Preserve the original pedagogical order. Different chapters MAY share the same section title (e.g. "第一节 基本概念" under Chapter 1 and Chapter 2) as long as they point to their respective "parent_title".
 5. Output ONLY a valid JSON array of objects. No markdown fences, no commentary."""
 
@@ -306,17 +314,19 @@ def is_question_type_group_heading(heading: str) -> bool:
 
 
 def clean_chapter_title(raw_title: str) -> str:
-    """清洗章节标题：去掉目录页码（含 …… (3) 与 /(3)）及末尾附带的题型/刷题副标题。"""
+    """清洗章节标题：去掉目录页码（含 …… (3) 与 /(3)）、末尾题量括号及题型/刷题副标题。"""
     cleaned = _TOC_PAGE_NUM_STRIP_RE.sub("", (raw_title or "").strip()).strip()
     cleaned = _CHAPTER_SUBTITLE_STRIP_RE.sub("", cleaned).strip()
+    cleaned = _CHAPTER_COUNT_SUFFIX_RE.sub("", cleaned).strip()
     cleaned = _TOC_PAGE_NUM_STRIP_RE.sub("", cleaned).strip()
     return cleaned.strip(" -—·:：/")
 
 
 def normalize_chapter_key(title: str) -> str:
-    """去除章节编号前缀与空白标点，提取用于匹配的核心标题键。"""
+    """去除章节编号前缀、末尾题量备注与空白标点，提取用于匹配的核心标题键。"""
     cleaned = (title or "").strip()
     cleaned = re.sub(r"\s*\.{2,}\s*\d+\s*$", "", cleaned)  # 去掉目录页码 "...... 12"
+    cleaned = _CHAPTER_COUNT_SUFFIX_RE.sub("", cleaned).strip()
     cleaned = _PREFIX_STRIP_RE.sub("", cleaned).strip()
     cleaned = re.sub(r"[\s\-_—:：,，.。()（）\[\]【】《》\"'`]+", "", cleaned).lower()
     return cleaned
@@ -938,25 +948,26 @@ def _detect_heading_tier(title: str) -> int | None:
 
 def infer_chapter_hierarchy_by_rules(titles: list[str]) -> list[dict[str, Any]]:
     """无 LLM 或 LLM 异常时的确定性章节层级推导：按部/章/节权重构建最多 3 级（0/1/2）树结构。"""
-    cleaned_titles: list[str] = []
+    cleaned_pairs: list[tuple[str, str]] = []
     for raw in titles:
-        t = clean_chapter_title(str(raw or ""))
+        raw_s = str(raw or "").strip()
+        t = clean_chapter_title(raw_s)
         if not t or is_question_type_group_heading(t):
             continue
         k = normalize_chapter_key(t)
         if not k or k in _IGNORED_CHAPTER_TITLES:
             continue
-        cleaned_titles.append(t)
+        cleaned_pairs.append((raw_s, t))
 
-    if not cleaned_titles:
+    if not cleaned_pairs:
         return []
 
     # 按栈维护当前祖先链 [(tier, title, level)]
     stack: list[tuple[int, str, int]] = []
     nodes: list[dict[str, Any]] = []
-    seen_parent_key: set[tuple[str | None, str]] = set()
+    node_by_parent_key: dict[tuple[str | None, str], dict[str, Any]] = {}
 
-    for t in cleaned_titles:
+    for raw_s, t in cleaned_pairs:
         tier = _detect_heading_tier(t)
         if tier is None:
             # 未标明层级的普通标题：若当前已有栈，默认与最浅一层同级（作为顶层）
@@ -976,17 +987,25 @@ def infer_chapter_hierarchy_by_rules(titles: list[str]) -> list[dict[str, Any]]:
 
         nk = normalize_chapter_key(t)
         dedupe_sig = (parent_title, nk)
-        if dedupe_sig in seen_parent_key:
+        existing_node = node_by_parent_key.get(dedupe_sig)
+        if existing_node is not None:
+            aliases = existing_node["aliases"]
+            for cand_alias in (raw_s, t):
+                if cand_alias and cand_alias != existing_node["title"] and cand_alias not in aliases:
+                    aliases.append(cand_alias)
             continue
-        seen_parent_key.add(dedupe_sig)
-        nodes.append(
-            {
-                "title": t,
-                "level": level,
-                "parent_title": parent_title,
-                "aliases": [],
-            }
-        )
+
+        init_aliases: list[str] = []
+        if raw_s and raw_s != t:
+            init_aliases.append(raw_s)
+        node_entry = {
+            "title": t,
+            "level": level,
+            "parent_title": parent_title,
+            "aliases": init_aliases,
+        }
+        node_by_parent_key[dedupe_sig] = node_entry
+        nodes.append(node_entry)
     return nodes
 
 
@@ -1048,15 +1067,16 @@ async def clean_and_structure_chapters_with_llm(
             ) from exc
         return infer_chapter_hierarchy_by_rules(candidates)
 
-    # 后置强校验：仅允许指向前序已接受节点（天然无环），按 (parent_title, norm_key) 去重，level 封顶 2
+    # 后置强校验：仅允许指向前序已接受节点（天然无环），按 (parent_title, norm_key) 去重并合并 aliases，level 封顶 2
     accepted: list[dict[str, Any]] = []
     accepted_level_by_title: dict[str, int] = {}
-    seen_parent_key: set[tuple[str | None, str]] = set()
+    accepted_by_parent_key: dict[tuple[str | None, str], dict[str, Any]] = {}
 
     for entry in parsed:
         if not isinstance(entry, dict):
             continue
-        title = clean_chapter_title(str(entry.get("title") or ""))
+        raw_entry_title = str(entry.get("title") or "").strip()
+        title = clean_chapter_title(raw_entry_title)
         if not title or is_question_type_group_heading(title):
             continue
         nk = normalize_chapter_key(title)
@@ -1071,27 +1091,33 @@ async def clean_and_structure_chapters_with_llm(
             parent_title = None
             level = 0
 
-        dedupe_sig = (parent_title, nk)
-        if dedupe_sig in seen_parent_key:
-            continue
-        seen_parent_key.add(dedupe_sig)
-
         raw_aliases = entry.get("aliases")
         aliases: list[str] = []
+        if raw_entry_title and raw_entry_title != title:
+            aliases.append(raw_entry_title)
         if isinstance(raw_aliases, list):
             for a in raw_aliases:
                 a_str = str(a or "").strip()
                 if a_str and a_str != title and a_str not in aliases:
                     aliases.append(a_str)
 
-        accepted.append(
-            {
-                "title": title,
-                "level": level,
-                "parent_title": parent_title,
-                "aliases": aliases,
-            }
-        )
+        dedupe_sig = (parent_title, nk)
+        existing_entry = accepted_by_parent_key.get(dedupe_sig)
+        if existing_entry is not None:
+            target_aliases = existing_entry["aliases"]
+            for cand in [raw_entry_title, title, *aliases]:
+                if cand and cand != existing_entry["title"] and cand not in target_aliases:
+                    target_aliases.append(cand)
+            continue
+
+        node_obj = {
+            "title": title,
+            "level": level,
+            "parent_title": parent_title,
+            "aliases": aliases,
+        }
+        accepted_by_parent_key[dedupe_sig] = node_obj
+        accepted.append(node_obj)
         # 若同名节点多次出现（不同父节点下），保留首次出现的层级映射供后续子节点引用
         accepted_level_by_title.setdefault(title, level)
 
