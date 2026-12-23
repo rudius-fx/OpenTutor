@@ -16,3 +16,16 @@
 8. **R8（跨集复制 / 私有集安全原子移动 + 刷题随手收藏）**：全场景跨集复制（按题干+选项防重）与刷题「🔖 收入专题题集」；移动仅限本人私有源题集，原子校验宽限期活跃考试、结构化 409 套卷解绑二次确认、全用户 `WrongAnswer`/`ProblemSRS` 级联、诊断子题迁移及课程自动挂载与章节保留。
 9. **R9（Fork 血缘基座 + 轻量勘误 Pull Upstream）**：`v0.47.0` 立即在 `fork_problem_set` 写入 `upstream_sync`（`section_map` / 墓碑）与每题 `cloned_from_problem_id` / `cloned_content_hash`（`compute_fork_content_hash`），支持抽屉原地一键 Fork 并定位同题；`v0.48.0` 落地 Pull Upstream 拉取新内容及未改题安全勘误同步。
 10. **R10（课程原地考挂载套卷与默认题集治理）**：`v0.47.0` 新增 `POST /api/exams/{course_id}/mounted-papers/{problem_set_id}/{section_id}/start`，同步修复工坊导出与历史误过滤 `course_id IS NULL` 的跨端泄题漏洞及删课误清挂载套卷历史问题；SQL 隐藏 0 题默认空壳、删课归档空壳/转正非空默认集、修复课程 AI 补解越权风险。
+
+## v0.48.0 发布补记（第二期交付）
+
+- **R7**：统一导入中心支持多文件 / 多试卷 / 内联文本，分卷隔离答案匹配，下线 `PaperImportModal` 与 `QuizImportDialog`。
+- **R9**：Fork 题目集支持 Pull Upstream，可拉取新章节、新题目并安全同步勘误。
+- **统一题库 UI**：`/course/[id]/bank` 与 `/sets/[id]` 共用 `<ProblemBankCore />`，课程题库页净删约 1000 行重复界面代码。
+- **章节能力**：
+  - 题目集导入时与已有章节对齐，不再重复建章。
+  - 清洗题量后缀（如 `（13题）`）并合并跨文件同义章节。
+  - 新增 `POST /api/problem-sets/{set_id}/reconcile-chapters`，根据题目 AI 生成章节并批量归章。
+  - 上级章节的题数汇总自身及全部子章节，与点击筛选的口径一致。
+- **界面文案**：「历年套卷」改为「试卷」。
+- **数据库**：无 schema 变更，迁移版本仍为 `sqlite_20261222_05`。
