@@ -143,4 +143,85 @@ describe("ProblemBankCore", () => {
       expect(screen.getByText("隐藏题干内容")).toBeTruthy();
     });
   });
+
+  it("supports local attemptStatus filtering in guest mode using localStorage stats", async () => {
+    const { recordGuestPracticeAttempt } = await import("@/lib/guest-local-store");
+    const scopeKey = "set:guest-filter-test";
+    window.localStorage.clear();
+    recordGuestPracticeAttempt(scopeKey, "g-1", "A", true);
+    recordGuestPracticeAttempt(scopeKey, "g-2", "B", false);
+
+    const baseItem = (id: string, question: string) => ({
+      id,
+      course_id: null,
+      content_node_id: null,
+      chapter_title: null,
+      question_type: "mc" as const,
+      question,
+      options: { A: "1", B: "2" },
+      difficulty_layer: 2,
+      knowledge_points: [],
+      source: "imported",
+      source_category: "imported" as const,
+      source_priority: "exercise" as const,
+      source_weight: 1.0,
+      bank_status: "in_bank" as const,
+      is_daily_eligible: true,
+      is_exam_protected: false,
+      protected_paper_titles: [],
+      has_answer: true,
+      has_explanation: true,
+      is_unclassified: false,
+      review_suspended: false,
+      note_coverage: null,
+      total_attempts: 0,
+      correct_attempts: 0,
+      accuracy: null,
+      created_at: null,
+    });
+
+    const allItems = [
+      baseItem("g-1", "访客已答对题"),
+      baseItem("g-2", "访客曾答错题"),
+      baseItem("g-3", "访客未答题"),
+    ];
+
+    const adapter: ProblemBankAdapter = {
+      mode: "problem_set",
+      scopeKey,
+      problemSetId: "guest-filter-test",
+      isGuest: true,
+      canEdit: false,
+      aiActionsEnabled: false,
+      loadProblems: vi.fn().mockResolvedValue({
+        total: allItems.length,
+        items: allItems,
+        examProtectedHiddenCount: 0,
+        shieldedPapers: [],
+      }),
+      buildPracticeSet: vi.fn(),
+    };
+
+    render(<ProblemBankCore adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("访客已答对题")).toBeTruthy();
+      expect(screen.getByText("访客未答题")).toBeTruthy();
+    });
+
+    const statusSelect = screen.getByTestId("problem-bank-attempt-status-select");
+    fireEvent.change(statusSelect, { target: { value: "wrong_ever" } });
+
+    await waitFor(() => {
+      expect(screen.getByText("访客曾答错题")).toBeTruthy();
+      expect(screen.queryByText("访客已答对题")).toBeNull();
+      expect(screen.queryByText("访客未答题")).toBeNull();
+    });
+
+    fireEvent.change(statusSelect, { target: { value: "unanswered" } });
+    await waitFor(() => {
+      expect(screen.getByText("访客未答题")).toBeTruthy();
+      expect(screen.queryByText("访客曾答错题")).toBeNull();
+    });
+  });
 });
