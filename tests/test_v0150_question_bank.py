@@ -134,6 +134,34 @@ async def test_d14_exam_only_isolation_across_quiz_list_rounds_and_today_queue(
     )
     db_session.add_all([p_exam, p_daily])
     await db_session.flush()
+    # v0.47.0 R5：套卷级模考保护（将 p_exam 编入未考课程试卷，取代旧 D14 按单题 source_priority 盲拦）
+    from models.generated_asset import GeneratedAsset
+
+    db_session.add(
+        GeneratedAsset(
+            id=uuid.uuid4(),
+            user_id=user.id,
+            course_id=course.id,
+            asset_type="exam_paper",
+            title="2026 真题模拟卷",
+            content={
+                "duration_minutes": 120,
+                "sections": [
+                    {
+                        "id": "sec-1",
+                        "title": "一、单选题",
+                        "question_type": "mc",
+                        "points_per_question": 5.0,
+                        "problem_ids": [str(p_exam.id)],
+                    }
+                ],
+            },
+            metadata_={"origin": "manual", "paper_kind": "past_exam", "exam_shield": True},
+            batch_id=uuid.uuid4(),
+            version=1,
+            is_archived=False,
+        )
+    )
     db_session.add_all([
         ProblemSRS(
             user_id=user.id,

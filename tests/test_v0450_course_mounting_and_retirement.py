@@ -187,7 +187,7 @@ async def test_sqlite_upgrade_03_to_04_respects_existing_private_default_and_rep
 
     chk = sqlite3.connect(db_file)
     try:
-        assert chk.execute("SELECT revision FROM opentutor_schema_version").fetchone()[0] == REVISION == "sqlite_20261222_04"
+        assert chk.execute("SELECT revision FROM opentutor_schema_version").fetchone()[0] == REVISION
         assert chk.execute("PRAGMA foreign_key_check").fetchall() == []
         # 两门课程全部收敛为 private，且 metadata.guest_accessible 已被清理、其余字段保留
         ca_vis, ca_meta_raw = chk.execute("SELECT visibility, metadata FROM courses WHERE id = ?", (course_a,)).fetchone()
@@ -515,7 +515,12 @@ async def test_fork_workbook_replace_mount_and_past_papers_remap(env):
     assert fork_pp.json()["copied_sections"] == 1
 
     fork_detail = (await client.get(f"/api/problem-sets/{fork_pp_id}", headers=env.learner_h)).json()
-    fork_probs = (await client.get(f"/api/problem-sets/{fork_pp_id}/problems", headers=env.learner_h)).json()["items"]
+    fork_probs = (
+        await client.get(
+            f"/api/problem-sets/{fork_pp_id}/problems?include_exam_protected=true",
+            headers=env.learner_h,
+        )
+    ).json()["items"]
     new_pp_pid = fork_probs[0]["id"]
     assert new_pp_pid != pp_prob["id"]
     fork_sec = fork_detail["sections"][0]

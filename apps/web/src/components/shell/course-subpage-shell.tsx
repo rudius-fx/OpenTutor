@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useAuthRole } from "@/hooks/use-auth-role";
 import { useT } from "@/lib/i18n-context";
 import { useCourseStore } from "@/store/course";
+import { useUiOverlayStore } from "@/store/ui-overlay";
 import { WorkspaceHeader } from "@/components/shell/workspace-header";
 import { ChatFab } from "@/components/chat/chat-fab";
 import { ChatDrawer } from "@/components/chat/chat-drawer";
@@ -71,6 +72,8 @@ export function CourseSubpageShell({
 
   const { activeCourse, courses, loading, fetchCourses, setActiveCourse, upsertCourse } =
     useCourseStore();
+  const drawerOpenCount = useUiOverlayStore((s) => s.drawerOpenCount);
+  const batchDockVisible = useUiOverlayStore((s) => s.batchDockVisible);
 
   useEffect(() => {
     if (roleReady && isGuest) {
@@ -164,7 +167,13 @@ export function CourseSubpageShell({
       )}
       {!isGuest && !isNotFound && (
         <>
-          <ChatFab open={chatOpen} onToggle={() => setChatOpen((prev) => !prev)} />
+          {drawerOpenCount === 0 && (
+            <ChatFab
+              open={chatOpen}
+              onToggle={() => setChatOpen((prev) => !prev)}
+              className={batchDockVisible ? "bottom-24" : undefined}
+            />
+          )}
           <ChatDrawer courseId={courseId} open={chatOpen} aiActionsEnabled={aiActionsEnabled} />
         </>
       )}

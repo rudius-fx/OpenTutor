@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -148,6 +148,8 @@ class ExamPaperCreateRequest(BaseModel):
     duration_minutes: int | None = Field(default=120, ge=5, le=360)
     source_label: str | None = Field(default=None, max_length=80)
     source_priority: SourcePriority | None = None
+    paper_kind: Literal["past_exam", "mock", "practice"] | None = None
+    exam_shield: bool | None = None
     sections: list[ExamPaperSectionInput] = Field(..., min_length=1, max_length=20)
 
 
@@ -157,6 +159,8 @@ class ExamPaperUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     duration_minutes: int | None = Field(default=None, ge=5, le=360)
     source_label: str | None = Field(default=None, max_length=80)
+    paper_kind: Literal["past_exam", "mock", "practice"] | None = None
+    exam_shield: bool | None = None
     sections: list[ExamPaperSectionInput] | None = Field(default=None, min_length=1, max_length=20)
 
 
@@ -182,6 +186,8 @@ class ExamPaperImportRequest(BaseModel):
     section_points_by_type: dict[str, float] | None = None
     use_llm_parser: bool = True
     auto_complete_solutions: bool = True
+    paper_kind: Literal["past_exam", "mock", "practice"] | None = None
+    exam_shield: bool | None = None
 
 
 class ExamPaperProblemPreview(BaseModel):
@@ -227,6 +233,9 @@ class ExamPaperSummaryResponse(BaseModel):
     total_points: float
     gap_total: int = 0
     section_count: int = 0
+    paper_kind: str | None = None
+    exam_shield: bool | None = None
+    paper_shield: dict[str, Any] | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -250,7 +259,7 @@ class ExamStartFromPaperRequest(BaseModel):
     """基于试卷库试卷开考请求。"""
 
     replace_active_exam: bool = False
-    duration_minutes: int | None = Field(default=None, ge=5, le=360)
+    duration_minutes: int | None = Field(default=None, ge=5, le=600)
 
 
 class ExamScoreOverrideItem(BaseModel):

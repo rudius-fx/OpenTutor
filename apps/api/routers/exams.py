@@ -49,6 +49,13 @@ from schemas.exam_paper import (
 )
 from services.auth.dependency import get_current_user
 from services.auth.guest import is_guest_user
+from schemas.problem_set import PaperShieldPreferenceRequest, PaperShieldStateResponse
+from services.practice.exam_shield import (
+    SHIELD_TARGET_COURSE_PAPER,
+    compute_paper_shield_states,
+    set_paper_shield_preference,
+)
+from services.problem_sets.exam import start_course_mounted_paper_exam
 from services.course_access import get_course_for_read_or_404, get_course_or_404
 from services.practice.exam_papers import (
     autofill_exam_paper_workbench,
@@ -172,6 +179,8 @@ async def patch_exam_paper(
         duration_minutes=body.duration_minutes,
         source_label=body.source_label,
         sections=body.sections,
+        paper_kind=body.paper_kind,
+        exam_shield=body.exam_shield,
     )
     await db.commit()
     return ExamPaperDetailResponse(**detail)
@@ -280,6 +289,37 @@ async def export_paper_markdown(
         is_guest=is_guest_user(user),
     )
     return ExamPaperExportResponse(**out)
+
+
+@router.put(
+    "/papers/{paper_id}/shield-preference",
+    response_model=PaperShieldStateResponse,
+    summary="Set or clear personal exam-shield override for a course exam paper",
+)
+async def put_course_paper_shield_preference(
+    paper_id: uuid.UUID,
+    body: PaperShieldPreferenceRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    from libs.exceptions import NotFoundError, PermissionDeniedError
+
+    if is_guest_user(user):
+        raise PermissionDeniedError("Guest shield preferences are stored locally in the browser.")
+    paper, course = await get_exam_paper_for_read_or_404(db, paper_id=paper_id, user=user)
+    await set_paper_shield_preference(
+        db,
+        user_id=user.id,
+        target_type=SHIELD_TARGET_COURSE_PAPER,
+        target_id=paper.id,
+        shield_override=body.shield_override,
+    )
+    await db.commit()
+    states = await compute_paper_shield_states(db, user_id=user.id, course_ids=[course.id])
+    state = states.get(paper.id)
+    if state is None:
+        raise NotFoundError("Exam paper not found")
+    return PaperShieldStateResponse(**state)
 
 
 @router.post(
@@ -461,7 +501,7 @@ async def fetch_exam_papers(
     db: AsyncSession = Depends(get_db),
 ):
     course = await get_course_for_read_or_404(db, course_id, user=user)
-    items = await list_exam_papers(db, user_id=course.user_id, course_id=course_id)
+    items = await list_exam_papers(db, user_id=course.user_id, course_id=course_id, viewer_user=user)
     return [ExamPaperSummaryResponse(**it) for it in items]
 
 
@@ -486,6 +526,8 @@ async def create_course_manual_paper(
         source_label=body.source_label,
         source_priority=body.source_priority,
         sections=body.sections,
+        paper_kind=body.paper_kind,
+        exam_shield=body.exam_shield,
     )
     await db.commit()
     return ExamPaperDetailResponse(**detail)
@@ -598,6 +640,8 @@ async def import_course_exam_paper(
         section_points_by_type=body.section_points_by_type,
         use_llm_parser=body.use_llm_parser,
         auto_complete_solutions=body.auto_complete_solutions,
+        paper_kind=body.paper_kind,
+        exam_shield=body.exam_shield,
     )
     await db.commit()
     return ExamPaperDetailResponse(**detail)
@@ -618,6 +662,8 @@ async def import_course_exam_paper_file(
     section_points_json: str | None = Form(default=None),
     use_llm_parser: bool = Form(default=True),
     auto_complete_solutions: bool = Form(default=True),
+    paper_kind: Literal["past_exam", "mock", "practice"] | None = Form(default=None),
+    exam_shield: bool | None = Form(default=None),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -647,9 +693,38 @@ async def import_course_exam_paper_file(
         use_llm_parser=use_llm_parser,
         auto_complete_solutions=auto_complete_solutions,
         filename=file.filename,
+        paper_kind=paper_kind,
+        exam_shield=exam_shield,
     )
     await db.commit()
     return ExamPaperDetailResponse(**detail)
+
+
+@router.post(
+    "/{course_id}/mounted-papers/{problem_set_id}/{section_id}/start",
+    response_model=ExamRoundActiveResponse,
+    summary="Start an in-course mock exam from a mounted problem set's fixed paper",
+)
+async def start_mounted_paper_exam(
+    course_id: uuid.UUID,
+    problem_set_id: uuid.UUID,
+    section_id: uuid.UUID,
+    body: ExamStartFromPaperRequest | None = None,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    req = body or ExamStartFromPaperRequest()
+    detail = await start_course_mounted_paper_exam(
+        db,
+        course_id=course_id,
+        problem_set_id=problem_set_id,
+        section_id=section_id,
+        user=user,
+        replace_active_exam=req.replace_active_exam,
+        duration_minutes=req.duration_minutes,
+    )
+    await db.commit()
+    return ExamRoundActiveResponse(**detail)
 
 
 @router.post(

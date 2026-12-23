@@ -23,23 +23,23 @@ import {
   Settings2,
   Sparkles,
   Trash2,
+  Unlock,
   Upload,
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
   abandonProblemSetExam,
+  batchCompleteProblemSetSolutions,
+  batchDeleteProblemSetProblems,
+  batchUpdateProblemSetProblems,
   buildProblemSetPracticeSet,
-  createProblemSetProblem,
   createProblemSetSection,
   deleteProblemSet,
-  deleteProblemSetProblem,
-  deleteProblemSetSection,
   exportProblemSetPaperMarkdown,
   forkProblemSet,
   getActiveProblemSetExam,
   getHealthStatus,
-  getProblemDetail,
   getProblemSetDetail,
   getProblemSetExamReport,
   getProblemSetPaperDetail,
@@ -50,19 +50,17 @@ import {
   markWrongAnswerMastered,
   mountProblemSetToCourse,
   overrideProblemSetExamScores,
+  setProblemSetPaperShieldPreference,
   startProblemSetPaperExam,
   submitProblemSetExam,
   updateProblemSet,
   updateProblemSetPreference,
-  updateProblemSetProblem,
   type ExamHistoryItem,
   type ExamReport,
   type ExamRoundActive,
   type HealthStatus,
   type ProblemSetDetail,
   type ProblemSetPaperDetail,
-  type ProblemSetProblemCreatePayload,
-  type ProblemSetProblemUpdatePayload,
   type ProblemSetSection,
   type ProblemSetUpdatePayload,
   type ProblemSetWrongAnswerItem,
@@ -74,9 +72,11 @@ import { useT, useTF } from "@/lib/i18n-context";
 import { getQuestionTypeLabel } from "@/lib/question-types";
 import {
   getGuestPracticeStatsMap,
+  getGuestShieldQueryParams,
   listGuestExamHistory,
   getGuestExamReport,
   saveGuestActiveExam,
+  setGuestPaperShieldOverride,
 } from "@/lib/guest-local-store";
 import { DashboardSidebar } from "@/app/_components/dashboard-sidebar";
 import { Button } from "@/components/ui/button";
@@ -104,15 +104,18 @@ import { BankPracticeRunner } from "@/app/course/[id]/bank/_components/bank-prac
 import { ExamSession } from "@/app/course/[id]/exam/_components/exam-session";
 import { ExamReportView } from "@/app/course/[id]/exam/_components/exam-report";
 import { SetFormModal } from "../_components/set-form-modal";
-import { ProblemEditorModal } from "./components/problem-editor-modal";
+import {
+  ProblemBankCore,
+  SectionDeleteDialog,
+  type ProblemBankAdapter,
+  type ProblemBankFilterState,
+} from "@/components/problem-bank";
 
-type DetailTab = "practice" | "chapters" | "papers" | "problems" | "wrong" | "history";
+type DetailTab = "problems" | "papers" | "wrong" | "history";
 
 const VALID_DETAIL_TABS: readonly DetailTab[] = [
-  "practice",
-  "chapters",
-  "papers",
   "problems",
+  "papers",
   "wrong",
   "history",
 ];
@@ -120,26 +123,35 @@ const VALID_DETAIL_TABS: readonly DetailTab[] = [
 function SetDetailSearchParamsSync({
   onSync,
 }: {
-  onSync: (params: { tab: DetailTab | null; paperId: string | null; importJobId: string | null }) => void;
+  onSync: (params: {
+    tab: DetailTab | null;
+    paperId: string | null;
+    importJobId: string | null;
+    focusProblemId: string | null;
+  }) => void;
 }) {
   const searchParams = useSearchParams();
   const tabParam = searchParams.get("tab");
   const paperParam = searchParams.get("paper");
   const jobParam = searchParams.get("importJob");
+  const focusParam = searchParams.get("focus");
 
   useEffect(() => {
+    const mapped =
+      tabParam === "practice" || tabParam === "chapters" ? "problems" : tabParam;
     const validTab =
-      tabParam && (VALID_DETAIL_TABS as readonly string[]).includes(tabParam)
-        ? (tabParam as DetailTab)
+      mapped && (VALID_DETAIL_TABS as readonly string[]).includes(mapped)
+        ? (mapped as DetailTab)
         : null;
-    if (validTab || paperParam || jobParam) {
+    if (validTab || paperParam || jobParam || focusParam) {
       onSync({
         tab: validTab,
         paperId: paperParam || null,
         importJobId: jobParam || null,
+        focusProblemId: focusParam || null,
       });
     }
-  }, [tabParam, paperParam, jobParam, onSync]);
+  }, [tabParam, paperParam, jobParam, focusParam, onSync]);
 
   return null;
 }
@@ -159,10 +171,15 @@ export default function ProblemSetDetailPage() {
   const [detail, setDetail] = useState<ProblemSetDetail | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<DetailTab>("practice");
+  const [activeTab, setActiveTab] = useState<DetailTab>("problems");
   const [tabInitialized, setTabInitialized] = useState(false);
   const [highlightedPaperId, setHighlightedPaperId] = useState<string | null>(null);
   const [showTodayAnchor, setShowTodayAnchor] = useState(false);
+  const [coreReloadSignal, setCoreReloadSignal] = useState(0);
+  const [openCreateSignal, setOpenCreateSignal] = useState(0);
+  const [focusedProblemId, setFocusedProblemId] = useState<string | null>(null);
+  const [selectedChapterRail, setSelectedChapterRail] = useState<string>("all");
+  const [deletingSection, setDeletingSection] = useState<ProblemSetSection | null>(null);
 
   // 批量导入、Fork 与挂载到课程
   const [importOpen, setImportOpen] = useState(false);
@@ -199,18 +216,6 @@ export default function ProblemSetDetailPage() {
 
   // 弹窗与管理状态
   const [editSetOpen, setEditSetOpen] = useState(false);
-  const [createProbOpen, setCreateProbOpen] = useState(false);
-  const [editingProblem, setEditingProblem] = useState<{
-    id: string;
-    question_type: string;
-    question: string;
-    options?: Record<string, string> | null;
-    correct_answer?: string | null;
-    explanation?: string | null;
-    difficulty_layer?: number | null;
-    knowledge_points?: string[];
-    section_id?: string | null;
-  } | null>(null);
   const [newSectionTitle, setNewSectionTitle] = useState("");
   const [newPaperDuration, setNewPaperDuration] = useState("90");
   const [newPaperYear, setNewPaperYear] = useState("");
@@ -229,10 +234,12 @@ export default function ProblemSetDetailPage() {
       tab,
       paperId,
       importJobId: detectedJobId,
+      focusProblemId,
     }: {
       tab: DetailTab | null;
       paperId: string | null;
       importJobId: string | null;
+      focusProblemId: string | null;
     }) => {
       if (tab) {
         setActiveTab(tab);
@@ -242,6 +249,13 @@ export default function ProblemSetDetailPage() {
         setHighlightedPaperId(paperId);
         if (!tab) {
           setActiveTab("papers");
+          setTabInitialized(true);
+        }
+      }
+      if (focusProblemId) {
+        setFocusedProblemId(focusProblemId);
+        if (!tab) {
+          setActiveTab("problems");
           setTabInitialized(true);
         }
       }
@@ -304,12 +318,10 @@ export default function ProblemSetDetailPage() {
       const data = await getProblemSetDetail(setId);
       setDetail(data);
       if (!tabInitialized) {
-        if (data.organization_mode === "workbook") {
-          setActiveTab("chapters");
-        } else if (data.organization_mode === "past_papers") {
+        if (data.organization_mode === "past_papers" && data.problem_count > 0) {
           setActiveTab("papers");
         } else {
-          setActiveTab("practice");
+          setActiveTab("problems");
         }
         setTabInitialized(true);
       }
@@ -537,61 +549,6 @@ export default function ProblemSetDetailPage() {
     }
   };
 
-  const handleDeleteSection = async (secId: string) => {
-    if (!detail) return;
-    try {
-      await deleteProblemSetSection(detail.id, secId);
-      toast.success(t("workshop.savedToast"));
-      await loadDetail();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("workshop.actionFailed"));
-    }
-  };
-
-  const handleCreateProblem = async (payload: ProblemSetProblemCreatePayload) => {
-    if (!detail) return;
-    await createProblemSetProblem(detail.id, payload);
-    toast.success(t("workshop.problemCreatedToast"));
-    await Promise.all([loadDetail(), loadProblems()]);
-  };
-
-  const handleOpenEditProblem = async (p: QuestionBankItem & { section_id?: string | null }) => {
-    try {
-      const full = await getProblemDetail(p.id);
-      setEditingProblem({
-        id: p.id,
-        question_type: full.question_type,
-        question: full.question,
-        options: full.options ?? null,
-        correct_answer: full.correct_answer ?? null,
-        explanation: full.explanation ?? null,
-        difficulty_layer: full.difficulty_layer ?? 2,
-        knowledge_points: p.knowledge_points ?? [],
-        section_id: p.section_id ?? null,
-      });
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("workshop.actionFailed"));
-    }
-  };
-
-  const handleSaveEditProblem = async (payload: ProblemSetProblemUpdatePayload) => {
-    if (!detail || !editingProblem) return;
-    await updateProblemSetProblem(detail.id, editingProblem.id, payload);
-    toast.success(t("workshop.savedToast"));
-    await Promise.all([loadDetail(), loadProblems()]);
-  };
-
-  const handleDeleteProblem = async (problemId: string) => {
-    if (!detail) return;
-    try {
-      await deleteProblemSetProblem(detail.id, problemId);
-      toast.success(t("workshop.problemDeletedToast"));
-      await Promise.all([loadDetail(), loadProblems()]);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("workshop.actionFailed"));
-    }
-  };
-
   const handleMarkWrongMastered = async (waId: string) => {
     try {
       await markWrongAnswerMastered(waId, true);
@@ -602,19 +559,33 @@ export default function ProblemSetDetailPage() {
     }
   };
 
-  const handleRetryAllWrong = () => {
+  const handleRetryAllWrong = async () => {
+    if (!detail) return;
     if (isGuest) {
       if (guestWrongProblems.length > 0) {
         setPracticeItems(guestWrongProblems);
       }
       return;
     }
-    const wrongPidSet = new Set(wrongAnswers.map((w) => w.problem_id));
-    const matched = problems.filter((p) => wrongPidSet.has(p.id));
-    if (matched.length > 0) {
-      setPracticeItems(matched);
-    } else {
-      void handleStartPractice();
+    const wrongPids = Array.from(new Set(wrongAnswers.map((w) => w.problem_id)));
+    if (wrongPids.length === 0) {
+      toast.info(t("workshop.practiceEmpty"));
+      return;
+    }
+    try {
+      const res = await buildProblemSetPracticeSet(detail.id, {
+        problem_ids: wrongPids,
+        limit: Math.min(1000, wrongPids.length),
+        include_exam_protected: true,
+        shuffle: false,
+      });
+      if (res.items.length > 0) {
+        setPracticeItems(res.items);
+      } else {
+        toast.info(t("workshop.practiceEmpty"));
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("workshop.actionFailed"));
     }
   };
 
@@ -632,20 +603,164 @@ export default function ProblemSetDetailPage() {
     }
   };
 
+  const paperIdsInSet = useMemo(() => papers.map((p) => p.id), [papers]);
+
+  const setBankAdapter = useMemo<ProblemBankAdapter>(
+    () => ({
+      mode: "problem_set",
+      scopeKey: guestScopeKey,
+      problemSetId: detail?.id ?? setId,
+      problemSetVisibility: detail?.visibility,
+      isGuest,
+      canEdit: Boolean(detail?.can_edit),
+      aiActionsEnabled: !isGuest && (health ? health.llm_available : true),
+      setChapters: chapters,
+      knowledgePoints: detail?.knowledge_points ?? [],
+      loadProblems: async (filters, pagination) => {
+        const guestShield = isGuest
+          ? getGuestShieldQueryParams(guestScopeKey, paperIdsInSet)
+          : { unlockedPaperIds: [], lockedPaperIds: [] };
+        const res = await listProblemSetProblems(setId, {
+          section_id: filters.sectionId || undefined,
+          unassigned_section_only: filters.unassignedSectionOnly || undefined,
+          question_type: filters.questionType === "all" ? undefined : filters.questionType,
+          difficulty_layer: filters.difficulty === "all" ? undefined : Number(filters.difficulty),
+          source_priority: filters.sourcePriority === "all" ? undefined : filters.sourcePriority,
+          source_label: filters.sourceLabel.trim() || undefined,
+          attempt_status: filters.attemptStatus === "all" ? undefined : filters.attemptStatus,
+          missing_solution_only: filters.missingSolutionOnly || undefined,
+          include_exam_protected: filters.includeExamProtected || undefined,
+          unlocked_paper_ids: guestShield.unlockedPaperIds,
+          locked_paper_ids: guestShield.lockedPaperIds,
+          sort_by: filters.sortBy,
+          q: filters.q.trim() || undefined,
+          limit: pagination.limit,
+          offset: pagination.offset,
+        });
+        return {
+          total: res.total,
+          items: res.items,
+          examProtectedHiddenCount: res.exam_protected_hidden_count ?? 0,
+          shieldedPapers: res.shielded_papers ?? [],
+        };
+      },
+      buildPracticeSet: async (opts) => {
+        const guestShield = isGuest
+          ? getGuestShieldQueryParams(guestScopeKey, paperIdsInSet)
+          : { unlockedPaperIds: [], lockedPaperIds: [] };
+        return buildProblemSetPracticeSet(setId, {
+          section_id: opts.filters.sectionId || undefined,
+          question_types:
+            opts.filters.questionType === "all" ? undefined : [opts.filters.questionType],
+          difficulty_layers:
+            opts.filters.difficulty === "all" ? undefined : [Number(opts.filters.difficulty)],
+          source_priorities:
+            opts.filters.sourcePriority === "all" ? undefined : [opts.filters.sourcePriority],
+          source_labels: opts.filters.sourceLabel.trim()
+            ? [opts.filters.sourceLabel.trim()]
+            : undefined,
+          attempt_status: opts.attemptStatusOverride ?? opts.filters.attemptStatus,
+          problem_ids: opts.problemIds,
+          q: opts.filters.q.trim() || undefined,
+          order: opts.order,
+          limit: opts.limit,
+          include_exam_protected: opts.includeExamProtected,
+          unlocked_paper_ids: guestShield.unlockedPaperIds,
+          locked_paper_ids: guestShield.lockedPaperIds,
+        });
+      },
+      batchUpdate: async (pids, patch) => {
+        const res = await batchUpdateProblemSetProblems(setId, {
+          problem_ids: pids,
+          section_id: patch.sectionId ?? undefined,
+          clear_section: patch.clearSection,
+          difficulty_layer: patch.difficultyLayer,
+          source_priority: patch.sourcePriority,
+          source_label: patch.sourceLabel,
+          clear_source_label: patch.clearSourceLabel,
+        });
+        return { updated: res.updated, skipped: res.skipped };
+      },
+      batchDelete: async (pids) => {
+        const res = await batchDeleteProblemSetProblems(setId, pids);
+        return { deleted: res.updated };
+      },
+      batchCompleteSolutions: async (pids) => {
+        const res = await batchCompleteProblemSetSolutions(setId, { problem_ids: pids });
+        return { updated: res.updated_problems };
+      },
+      onTogglePaperShield: async (paper, override) => {
+        if (isGuest) {
+          setGuestPaperShieldOverride(paper.paper_id, override);
+        } else {
+          await setProblemSetPaperShieldPreference(setId, paper.paper_id, override);
+        }
+        await loadDetail();
+      },
+      onMutated: () => {
+        void loadDetail();
+        void loadWrongAnswers();
+      },
+      onStartPracticeSession: (res) => {
+        setPracticeItems(res.items);
+      },
+      onOpenImport: detail?.can_edit
+        ? () => {
+            setImportJobId(null);
+            setImportOpen(true);
+          }
+        : undefined,
+      onOpenCreateSection: detail?.can_edit
+        ? (secType) => {
+            if (secType === "paper") setActiveTab("papers");
+            else setSelectedChapterRail("all");
+          }
+        : undefined,
+    }),
+    [
+      chapters,
+      detail?.can_edit,
+      detail?.id,
+      detail?.knowledge_points,
+      detail?.visibility,
+      guestScopeKey,
+      health,
+      isGuest,
+      loadDetail,
+      loadWrongAnswers,
+      paperIdsInSet,
+      setId,
+    ],
+  );
+
+  const railFilterPatch = useMemo<Partial<ProblemBankFilterState>>(() => {
+    if (selectedChapterRail === "unassigned") {
+      return { sectionId: "", unassignedSectionOnly: true };
+    }
+    if (selectedChapterRail !== "all") {
+      return { sectionId: selectedChapterRail, unassignedSectionOnly: false };
+    }
+    return { sectionId: "", unassignedSectionOnly: false };
+  }, [selectedChapterRail]);
+
+  const showChapterRail = activeTab === "problems" && (chapters.length > 0 || Boolean(detail?.can_edit));
+
   const tabs: { id: DetailTab; label: string; show: boolean }[] = [
-    { id: "chapters", label: t("workshop.tabChapters"), show: detail?.organization_mode === "workbook" },
+    {
+      id: "problems",
+      label: `${t("problemBank.tabProblemsAndChapters")} (${detail?.problem_count ?? problemsTotal})`,
+      show: true,
+    },
     {
       id: "papers",
-      label: t("workshop.tabPapers"),
-      show: detail?.organization_mode === "past_papers" || papers.length > 0,
+      label: `${t("workshop.tabPapers")}${papers.length > 0 ? ` (${papers.length})` : ""}`,
+      show: true,
     },
-    { id: "practice", label: t("workshop.tabPractice"), show: true },
-    { id: "problems", label: `${t("workshop.tabProblems")} (${problemsTotal})`, show: true },
     { id: "wrong", label: t("workshop.tabWrong"), show: true },
     {
       id: "history",
       label: t("workshop.tabExamHistory"),
-      show: detail?.organization_mode === "past_papers" || papers.length > 0 || examHistory.length > 0,
+      show: papers.length > 0 || examHistory.length > 0,
     },
   ];
 
@@ -690,7 +805,7 @@ export default function ProblemSetDetailPage() {
             }}
             onReconfigure={() => {
               setPracticeItems(null);
-              setActiveTab("practice");
+              setActiveTab("problems");
             }}
           />
         </div>
@@ -761,7 +876,11 @@ export default function ProblemSetDetailPage() {
         />
 
         <main className="flex-1 overflow-y-auto scrollbar-thin">
-          <div className="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6 md:px-10 md:py-8">
+          <div
+            className={`mx-auto flex flex-col gap-6 px-4 py-6 sm:px-6 md:px-10 md:py-8 ${
+              showChapterRail ? "max-w-7xl" : "max-w-5xl"
+            }`}
+          >
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -982,163 +1101,117 @@ export default function ProblemSetDetailPage() {
                     ))}
                 </div>
 
-                {/* Tab 1: 开始刷题 */}
-                {activeTab === "practice" && (
-                  <section className="rounded-2xl border border-border/60 bg-card p-5 space-y-4">
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-medium text-foreground">
-                          {t("bank.questionType")}
-                        </label>
-                        <select
-                          value={practiceQType}
-                          onChange={(e) => setPracticeQType(e.target.value)}
-                          className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs text-foreground"
-                        >
-                          <option value="all">{t("bank.practice.status.all")}</option>
-                          {Object.entries(detail.by_question_type).map(([qt, cnt]) => (
-                            <option key={qt} value={qt}>
-                              {getQuestionTypeLabel(qt, t)} ({cnt})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      {!isGuest && (
-                        <div className="space-y-1.5">
-                          <label className="text-xs font-medium text-foreground">
-                            {t("workshop.practiceStatusLabel")}
-                          </label>
-                          <select
-                            value={practiceStatus}
-                            onChange={(e) =>
-                              setPracticeStatus(
-                                e.target.value as "all" | "unanswered" | "wrong" | "answered",
-                              )
-                            }
-                            className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs text-foreground"
-                          >
-                            <option value="all">{t("workshop.practiceStatus.all")}</option>
-                            <option value="unanswered">{t("workshop.practiceStatus.unanswered")}</option>
-                            <option value="wrong">{t("workshop.practiceStatus.wrong")}</option>
-                            <option value="answered">{t("workshop.practiceStatus.answered")}</option>
-                          </select>
+                {/* Tab 1: 题目与章节（左章节栏 + 唯一内核 ProblemBankCore） */}
+                {activeTab === "problems" && (
+                  <div className={showChapterRail ? "flex flex-col lg:flex-row gap-5 items-start" : ""}>
+                    {showChapterRail && (
+                      <aside className="w-full lg:w-60 shrink-0 rounded-2xl border border-border/60 bg-card p-3.5 space-y-2.5">
+                        <div className="text-xs font-semibold text-foreground px-1">
+                          {t("workshop.tabChapters")}
                         </div>
-                      )}
-
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-medium text-foreground">
-                          {t("workshop.practiceCountLabel")}
-                        </label>
-                        <select
-                          value={practiceLimit}
-                          onChange={(e) => setPracticeLimit(Number(e.target.value))}
-                          className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs text-foreground"
-                        >
-                          {[10, 20, 30, 50, 100].map((n) => (
-                            <option key={n} value={n}>
-                              {n}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                      <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={practiceShuffle}
-                          onChange={(e) => setPracticeShuffle(e.target.checked)}
-                        />
-                        {t("workshop.practiceShuffle")}
-                      </label>
-
-                      <Button
-                        type="button"
-                        disabled={startingPractice}
-                        onClick={() => void handleStartPractice()}
-                        className="rounded-full gap-1.5"
-                      >
-                        <Play className="size-3.5" />
-                        {t("workshop.practiceStartBtn")}
-                      </Button>
-                    </div>
-                  </section>
-                )}
-
-                {/* Tab 2: 练习册章节目录 */}
-                {activeTab === "chapters" && (
-                  <section className="space-y-4">
-                    {detail.can_edit && (
-                      <div className="flex flex-wrap gap-2 rounded-2xl border border-border/60 bg-card p-4">
-                        <input
-                          type="text"
-                          value={newSectionTitle}
-                          onChange={(e) => setNewSectionTitle(e.target.value)}
-                          placeholder={t("workshop.chapterTitlePlaceholder")}
-                          className="flex-1 min-w-[200px] rounded-xl border border-border bg-background px-3 py-1.5 text-xs text-foreground"
-                        />
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={!newSectionTitle.trim()}
-                          onClick={() => void handleCreateSection("chapter")}
-                        >
-                          <Plus className="size-3.5 mr-1" />
-                          {t("workshop.addChapterBtn")}
-                        </Button>
-                      </div>
-                    )}
-
-                    {chapters.length === 0 ? (
-                      <div className="rounded-2xl border border-border/60 bg-card p-8 text-center text-sm text-muted-foreground">
-                        {t("workshop.chaptersEmpty")}
-                      </div>
-                    ) : (
-                      <div className="space-y-2.5">
-                        {chapters.map((sec) => (
-                          <div
-                            key={sec.id}
-                            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card px-4 py-3"
+                        <div className="space-y-1 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedChapterRail("all")}
+                            className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                              selectedChapterRail === "all"
+                                ? "bg-brand/10 text-brand font-medium"
+                                : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                            }`}
                           >
-                            <div>
-                              <div className="text-sm font-medium text-foreground">{sec.title}</div>
-                              <div className="text-xs text-muted-foreground">
-                                {tf("workshop.cardProblems", { count: sec.problem_count })}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <Button
+                            <span>{t("problemBank.rail.allProblems")}</span>
+                            <span className="tabular-nums text-[11px]">{detail.problem_count}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedChapterRail("unassigned")}
+                            className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                              selectedChapterRail === "unassigned"
+                                ? "bg-brand/10 text-brand font-medium"
+                                : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                            }`}
+                          >
+                            <span>{t("problemBank.unassignedSection")}</span>
+                          </button>
+                          {chapters.map((sec) => (
+                            <div
+                              key={sec.id}
+                              className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-1.5 transition-colors ${
+                                selectedChapterRail === sec.id
+                                  ? "bg-brand/10 text-brand font-medium"
+                                  : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                              }`}
+                            >
+                              <button
                                 type="button"
-                                size="sm"
-                                variant="secondary"
-                                disabled={sec.problem_count === 0}
-                                onClick={() => void handleStartPractice({ sectionId: sec.id })}
+                                onClick={() => setSelectedChapterRail(sec.id)}
+                                className="flex-1 truncate text-left"
                               >
-                                <Play className="size-3.5 mr-1" />
-                                {t("workshop.practiceSectionBtn")}
-                              </Button>
+                                {sec.parent_id ? "└ " : ""}
+                                {sec.title}
+                              </button>
+                              <span className="tabular-nums text-[11px] shrink-0">
+                                {sec.problem_count}
+                              </span>
                               {detail.can_edit && (
-                                <Button
+                                <button
                                   type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => void handleDeleteSection(sec.id)}
-                                  className="text-destructive hover:text-destructive"
+                                  onClick={() => setDeletingSection(sec)}
+                                  className="opacity-0 group-hover:opacity-100 p-0.5 text-muted-foreground hover:text-destructive transition-opacity"
+                                  aria-label={t("common.delete")}
                                 >
-                                  <Trash2 className="size-3.5" />
-                                </Button>
+                                  <Trash2 className="size-3" />
+                                </button>
                               )}
                             </div>
+                          ))}
+                        </div>
+                        {detail.can_edit && (
+                          <div className="flex items-center gap-1.5 pt-2 border-t border-border/50">
+                            <input
+                              type="text"
+                              value={newSectionTitle}
+                              onChange={(e) => setNewSectionTitle(e.target.value)}
+                              placeholder={t("workshop.chapterTitlePlaceholder")}
+                              className="flex-1 min-w-0 rounded-lg border border-border bg-background px-2 py-1 text-xs text-foreground"
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={!newSectionTitle.trim()}
+                              onClick={() => void handleCreateSection("chapter")}
+                              className="h-7 px-2 text-xs shrink-0"
+                            >
+                              <Plus className="size-3.5" />
+                            </Button>
                           </div>
-                        ))}
-                      </div>
+                        )}
+                      </aside>
                     )}
-                  </section>
+
+                    <div className="flex-1 min-w-0 w-full">
+                      <ProblemBankCore
+                        adapter={setBankAdapter}
+                        externalFilterPatch={railFilterPatch}
+                        reloadSignal={coreReloadSignal}
+                        showQuickStartStrip
+                        allowCreateProblem={detail.can_edit}
+                        openCreateSignal={openCreateSignal}
+                        focusedProblemId={focusedProblemId}
+                        onForked={(newSetId, focusedNewProblemId) => {
+                          router.push(
+                            focusedNewProblemId
+                              ? `/sets/${newSetId}?focus=${encodeURIComponent(focusedNewProblemId)}`
+                              : `/sets/${newSetId}`,
+                          );
+                        }}
+                      />
+                    </div>
+                  </div>
                 )}
 
-                {/* Tab 3: 历年套卷模考 */}
+                {/* Tab 2: 试卷与模考（R3 已对所有题目集开放） */}
                 {activeTab === "papers" && (
                   <section className="space-y-4">
                     {detail.can_edit && (
@@ -1148,19 +1221,17 @@ export default function ProblemSetDetailPage() {
                             {t("exam.workbench.setPapersToolbarHint")}
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
-                            {detail.organization_mode === "past_papers" && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                data-testid="set-import-paper-btn"
-                                onClick={() => setPaperImportOpen(true)}
-                                className="gap-1.5"
-                              >
-                                <Upload className="size-3.5" />
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              data-testid="set-import-paper-btn"
+                              onClick={() => setPaperImportOpen(true)}
+                              className="gap-1.5"
+                            >
+                              <Upload className="size-3.5" />
                                 {t("exam.importPaperBtn")}
                               </Button>
-                            )}
                             <Button
                               type="button"
                               size="sm"
@@ -1339,8 +1410,8 @@ export default function ProblemSetDetailPage() {
                                     </Button>
                                   )}
                                 </div>
-                                {detail.can_edit && (
-                                  <div className="flex items-center gap-1">
+                                <div className="flex items-center gap-1">
+                                  {detail.can_edit && (
                                     <Button
                                       type="button"
                                       size="sm"
@@ -1369,17 +1440,69 @@ export default function ProblemSetDetailPage() {
                                       <Pencil className="size-3.5 mr-1" />
                                       {t("exam.workbench.editStructureBtn")}
                                     </Button>
+                                  )}
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={busyPaperSecId === sec.id}
+                                    onClick={async () => {
+                                      setBusyPaperSecId(sec.id);
+                                      try {
+                                        const currentlyShielded =
+                                          sec.paper_shield?.effective_shield ?? true;
+                                        if (isGuest) {
+                                          setGuestPaperShieldOverride(
+                                            sec.id,
+                                            currentlyShielded ? "unlock" : "lock",
+                                          );
+                                        } else {
+                                          await setProblemSetPaperShieldPreference(
+                                            detail.id,
+                                            sec.id,
+                                            currentlyShielded ? "unlock" : "lock",
+                                          );
+                                        }
+                                        toast.success(
+                                          currentlyShielded
+                                            ? t("problemBank.shield.unlockedToast")
+                                            : t("problemBank.shield.lockedToast"),
+                                        );
+                                        await loadDetail();
+                                        setCoreReloadSignal((n) => n + 1);
+                                      } catch (err) {
+                                        toast.error(
+                                          err instanceof Error
+                                            ? err.message
+                                            : t("workshop.actionFailed"),
+                                        );
+                                      } finally {
+                                        setBusyPaperSecId(null);
+                                      }
+                                    }}
+                                    className="gap-1 text-xs"
+                                  >
+                                    {(sec.paper_shield?.effective_shield ?? true) ? (
+                                      <Unlock className="size-3" />
+                                    ) : (
+                                      <Lock className="size-3" />
+                                    )}
+                                    {(sec.paper_shield?.effective_shield ?? true)
+                                      ? t("problemBank.shield.unlockForMe")
+                                      : t("problemBank.shield.lockForMe")}
+                                  </Button>
+                                  {detail.can_edit && (
                                     <Button
                                       type="button"
                                       size="sm"
                                       variant="ghost"
-                                      onClick={() => void handleDeleteSection(sec.id)}
+                                      onClick={() => setDeletingSection(sec)}
                                       className="text-destructive hover:text-destructive"
                                     >
                                       <Trash2 className="size-3.5" />
                                     </Button>
-                                  </div>
-                                )}
+                                  )}
+                                </div>
                               </div>
                             </div>
                           );
@@ -1389,106 +1512,7 @@ export default function ProblemSetDetailPage() {
                   </section>
                 )}
 
-                {/* Tab 4: 全部题目 */}
-                {activeTab === "problems" && (
-                  <section className="space-y-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="search"
-                          value={problemSearch}
-                          onChange={(e) => setProblemSearch(e.target.value)}
-                          placeholder={t("workshop.searchPlaceholder")}
-                          className="rounded-xl border border-border bg-card px-3 py-1.5 text-xs text-foreground"
-                        />
-                        {detail.sections.length > 0 && (
-                          <select
-                            value={problemSectionFilter}
-                            onChange={(e) => setProblemSectionFilter(e.target.value)}
-                            className="rounded-xl border border-border bg-card px-2.5 py-1.5 text-xs text-foreground"
-                          >
-                            <option value="">{t("bank.practice.status.all")}</option>
-                            {detail.sections.map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.title}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </div>
-                      {detail.can_edit && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() => setCreateProbOpen(true)}
-                          className="rounded-full gap-1"
-                        >
-                          <Plus className="size-3.5" />
-                          {t("workshop.addProblemBtn")}
-                        </Button>
-                      )}
-                    </div>
-
-                    {problems.length === 0 ? (
-                      <div className="rounded-2xl border border-border/60 bg-card p-8 text-center text-sm text-muted-foreground">
-                        {t("workshop.practiceEmpty")}
-                      </div>
-                    ) : (
-                      <div className="space-y-2.5">
-                        {problems.map((p, idx) => (
-                          <div
-                            key={p.id}
-                            className="rounded-xl border border-border/60 bg-card p-4 space-y-2"
-                          >
-                            <div className="flex items-start justify-between gap-3">
-                              <div className="min-w-0 flex-1 space-y-1.5">
-                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                                  <span className="font-mono">#{idx + 1}</span>
-                                  <span className="rounded-full bg-muted px-2 py-0.5 font-medium text-foreground/80">
-                                    {getQuestionTypeLabel(p.question_type, t)}
-                                  </span>
-                                  <span>L{p.difficulty_layer}</span>
-                                  {p.section_title && (
-                                    <span className="rounded-full bg-brand/10 px-2 py-0.5 text-brand">
-                                      {p.section_title}
-                                    </span>
-                                  )}
-                                </div>
-                                <MarkdownRenderer
-                                  content={p.question}
-                                  className="text-sm text-foreground"
-                                />
-                              </div>
-                              {detail.can_edit && (
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    onClick={() => void handleOpenEditProblem(p)}
-                                  >
-                                    <Pencil className="size-3.5" />
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    onClick={() => void handleDeleteProblem(p.id)}
-                                    className="text-destructive hover:text-destructive"
-                                  >
-                                    <Trash2 className="size-3.5" />
-                                  </Button>
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-                )}
-
-                {/* Tab 5: 错题复盘 */}
+                {/* Tab 3: 错题复盘 */}
                 {activeTab === "wrong" && (
                   <section className="space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1643,22 +1667,18 @@ export default function ProblemSetDetailPage() {
         />
       )}
 
-      {detail && createProbOpen && (
-        <ProblemEditorModal
-          mode="create"
-          sections={detail.sections}
-          onClose={() => setCreateProbOpen(false)}
-          onSubmit={(payload) => handleCreateProblem(payload as ProblemSetProblemCreatePayload)}
-        />
-      )}
-
-      {detail && editingProblem && (
-        <ProblemEditorModal
-          mode="edit"
-          sections={detail.sections}
-          initial={editingProblem}
-          onClose={() => setEditingProblem(null)}
-          onSubmit={(payload) => handleSaveEditProblem(payload as ProblemSetProblemUpdatePayload)}
+      {detail && (
+        <SectionDeleteDialog
+          setId={detail.id}
+          section={deletingSection}
+          onClose={() => setDeletingSection(null)}
+          onDeleted={() => {
+            if (deletingSection && selectedChapterRail === deletingSection.id) {
+              setSelectedChapterRail("all");
+            }
+            void loadDetail();
+            setCoreReloadSignal((n) => n + 1);
+          }}
         />
       )}
 
@@ -1683,12 +1703,13 @@ export default function ProblemSetDetailPage() {
             }
           }}
           onApplied={async () => {
-            await Promise.all([loadDetail(), loadProblems()]);
+            await loadDetail();
+            setCoreReloadSignal((n) => n + 1);
           }}
         />
       )}
 
-      {detail && detail.can_edit && detail.organization_mode === "past_papers" && (
+      {detail && detail.can_edit && (
         <PaperImportModal
           open={paperImportOpen}
           onOpenChange={setPaperImportOpen}
@@ -1696,7 +1717,7 @@ export default function ProblemSetDetailPage() {
           problemSetId={detail.id}
           onImported={() => {
             void loadDetail();
-            void loadProblems();
+            setCoreReloadSignal((n) => n + 1);
           }}
         />
       )}

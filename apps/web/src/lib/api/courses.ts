@@ -168,6 +168,7 @@ export interface MountedProblemSetSectionSummary {
   order_index: number;
   problem_count: number;
   paper_config?: Record<string, unknown> | null;
+  paper_shield?: import("./question-bank").PaperShieldState | null;
   mapped_content_node_id: string | null;
 }
 
@@ -204,6 +205,7 @@ export interface ForkProblemSetResult {
   copied_problems: number;
   migrated_bindings: number;
   replaced_old_mount: boolean;
+  focused_new_problem_id?: string | null;
   mount: MountedProblemSetItem | null;
 }
 
@@ -256,7 +258,7 @@ export async function reorderCourseProblemSets(
 export async function forkCourseProblemSet(
   courseId: string,
   problemSetId: string,
-  payload?: { title?: string; replace_mount?: boolean },
+  payload?: { title?: string; replace_mount?: boolean; focus_problem_id?: string | null },
 ): Promise<ForkProblemSetResult> {
   return request(`/courses/${courseId}/problem-sets/${problemSetId}/fork`, {
     method: "POST",

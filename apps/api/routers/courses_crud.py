@@ -507,24 +507,101 @@ async def post_exam_reset(
 @router.delete("/{course_id}", status_code=204, summary="Delete a course", description="Permanently delete a course and its associated data.")
 async def delete_course(course_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     from datetime import datetime, timezone
-    from sqlalchemy import update
+    from sqlalchemy import func, or_, select, update
+    from models.generated_asset import GeneratedAsset
+    from models.practice import PracticeProblem
+    from models.problem_set import CourseProblemSet, ProblemSet
     from models.quiz_round import QuizRound
+    from services.practice.exam_shield import SHIELD_TARGET_COURSE_PAPER, delete_paper_preferences
 
     course = await get_course_or_404(db, course_id, user_id=user.id)
     now_utc = datetime.now(timezone.utc)
-    # 删课前置清理：收敛进行中课程轮次并清空 problem_set_id，防止 ON DELETE SET NULL 撞工坊唯一索引或污染工坊记录
+    # 1. 收敛进行中课程轮次（已退出 in_progress 部分唯一索引，不会撞工坊唯一索引）
     await db.execute(
         update(QuizRound)
         .where(
             QuizRound.course_id == course.id,
             QuizRound.status == "in_progress",
         )
-        .values(status="abandoned", completed_at=now_utc, problem_set_id=None)
+        .values(status="abandoned", completed_at=now_utc)
+    )
+    # 2. R10：仅清空非挂载套卷轮次的 problem_set_id；完整保留课程内考过的挂载套卷考试历史与成绩单，
+    # 并显式将保留轮次及其 exam_round_meta 的 course_id 置空，避免 SQLite 未启用外键或级联差异导致成绩单 404
+    await db.execute(
+        update(QuizRound)
+        .where(
+            QuizRound.course_id == course.id,
+            or_(QuizRound.kind != "exam", QuizRound.section_id.is_(None)),
+        )
+        .values(problem_set_id=None)
     )
     await db.execute(
         update(QuizRound)
-        .where(QuizRound.course_id == course.id)
-        .values(problem_set_id=None)
+        .where(
+            QuizRound.course_id == course.id,
+            QuizRound.kind == "exam",
+            QuizRound.problem_set_id.is_not(None),
+            QuizRound.section_id.is_not(None),
+        )
+        .values(course_id=None)
     )
+    await db.execute(
+        update(GeneratedAsset)
+        .where(
+            GeneratedAsset.course_id == course.id,
+            GeneratedAsset.asset_type == "exam_round_meta",
+        )
+        .values(course_id=None)
+    )
+    # 3. 清理本课程动态试卷对应的个人模考保护偏好孤儿行
+    course_paper_ids = list(
+        (
+            await db.execute(
+                select(GeneratedAsset.id).where(
+                    GeneratedAsset.course_id == course.id,
+                    GeneratedAsset.asset_type == "exam_paper",
+                )
+            )
+        ).scalars().all()
+    )
+    if course_paper_ids:
+        await delete_paper_preferences(
+            db, target_type=SHIELD_TARGET_COURSE_PAPER, target_ids=course_paper_ids
+        )
+    # 4. R10：处理本课程默认题集——0 题空壳自动归档，非空默认题集转正为独立私有题集
+    default_sets = list(
+        (
+            await db.execute(
+                select(ProblemSet)
+                .join(CourseProblemSet, CourseProblemSet.problem_set_id == ProblemSet.id)
+                .where(
+                    CourseProblemSet.course_id == course.id,
+                    CourseProblemSet.is_default.is_(True),
+                    ProblemSet.is_course_default.is_(True),
+                    ProblemSet.is_archived.is_(False),
+                )
+            )
+        ).scalars().all()
+    )
+    for default_ps in default_sets:
+        active_cnt = int(
+            (
+                await db.execute(
+                    select(func.count(PracticeProblem.id)).where(
+                        PracticeProblem.problem_set_id == default_ps.id,
+                        PracticeProblem.is_archived.is_(False),
+                        PracticeProblem.is_diagnostic.is_(False),
+                    )
+                )
+            ).scalar_one()
+        )
+        if active_cnt == 0:
+            default_ps.is_archived = True
+            default_ps.visibility = "private"
+            default_ps.is_featured = False
+        else:
+            default_ps.is_course_default = False
+        default_ps.updated_at = now_utc
+
     await db.delete(course)
     await db.commit()

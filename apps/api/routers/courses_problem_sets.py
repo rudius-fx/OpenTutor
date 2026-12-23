@@ -125,6 +125,7 @@ async def post_course_problem_set_fork(
         title=payload.title,
         mount_course_id=course_id,
         replace_mount=payload.replace_mount,
+        focus_problem_id=payload.focus_problem_id,
     )
     await db.commit()
     return result

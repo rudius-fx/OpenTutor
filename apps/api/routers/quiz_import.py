@@ -341,7 +341,7 @@ async def batch_complete_course_solutions(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await get_course_or_404(db, course_id, user_id=user.id)
+    course = await get_course_or_404(db, course_id, user_id=user.id)
     req = body or BatchCompleteSolutionsRequest()
     outcome = await complete_course_missing_solutions(
         db,
@@ -349,6 +349,7 @@ async def batch_complete_course_solutions(
         problem_ids=req.problem_ids,
         only_imported=req.only_imported,
         max_problems=req.max_problems,
+        owner_user_id=course.user_id,
     )
     if outcome.updated_problems > 0:
         await db.commit()

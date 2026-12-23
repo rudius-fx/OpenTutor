@@ -363,7 +363,7 @@ async def test_v0440_sqlite_migration_and_idempotent_backfill(tmp_path):
     check = sqlite3.connect(db_file)
     try:
         rev = check.execute("SELECT revision FROM opentutor_schema_version").fetchone()[0]
-        assert rev == REVISION == "sqlite_20261222_04"
+        assert rev == REVISION
         fk_errors = check.execute("PRAGMA foreign_key_check").fetchall()
         assert fk_errors == []
 

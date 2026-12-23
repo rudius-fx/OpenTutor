@@ -125,7 +125,18 @@ async def _serialize_mounted_set_item(
             .scalars()
             .all()
         )
+        from services.auth.guest import is_guest_user
+        from services.practice.exam_shield import compute_paper_shield_states
         from services.problem_sets.service import count_paper_section_problems
+
+        shield_states: dict[uuid.UUID, dict[str, Any]] = {}
+        if any(sec.section_type == "paper" for sec in sec_rows):
+            shield_states = await compute_paper_shield_states(
+                db,
+                user_id=user.id,
+                is_guest=is_guest_user(user),
+                problem_set_ids=[ps.id],
+            )
 
         for sec in sec_rows:
             votes = sec_chapter_votes.get(sec.id, {})
@@ -144,6 +155,7 @@ async def _serialize_mounted_set_item(
                         sec, sec_problem_counts.get(sec.id, 0)
                     ),
                     "paper_config": sec.paper_config,
+                    "paper_shield": shield_states.get(sec.id),
                     "mapped_content_node_id": str(primary_node_id) if primary_node_id else None,
                 }
             )
@@ -347,6 +359,31 @@ def _remap_paper_config(
     return cloned
 
 
+def compute_fork_content_hash(
+    question: str | None,
+    options: Any,
+    correct_answer: str | None,
+    explanation: str | None,
+) -> str:
+    """R9 Fork 血缘内容哈希（规范化题干+选项+答案+解析 SHA-256 前 32 位，供二期 Pull Upstream 安全勘误比对）。"""
+    import hashlib
+    import json
+
+    norm_opts = (
+        {str(k).strip().upper(): str(v or "").strip() for k, v in sorted(options.items())}
+        if isinstance(options, dict)
+        else None
+    )
+    payload = {
+        "q": (question or "").strip(),
+        "o": norm_opts,
+        "a": (correct_answer or "").strip(),
+        "e": (explanation or "").strip(),
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
 async def fork_problem_set(
     db: AsyncSession,
     *,
@@ -355,6 +392,7 @@ async def fork_problem_set(
     title: str | None = None,
     mount_course_id: uuid.UUID | None = None,
     replace_mount: bool = False,
+    focus_problem_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
     """一键深拷贝题目集为当前用户的私有独立副本（支持 workbook 树、past_papers 题 ID 重映射与替换课程挂载）。"""
     from services.auth.guest import is_guest_user
@@ -438,13 +476,16 @@ async def fork_problem_set(
     for p in src_problems:
         new_pid = uuid.uuid4()
         problem_id_map[p.id] = new_pid
-        sanitized_meta = copy.deepcopy(p.problem_metadata) if isinstance(p.problem_metadata, dict) else None
-        if isinstance(sanitized_meta, dict):
-            sanitized_meta.pop("problem_code", None)
-            sanitized_meta.pop("note_coverage", None)
-            sanitized_meta.pop("chapter_assignment_source", None)
-            if not sanitized_meta:
-                sanitized_meta = None
+        sanitized_meta = copy.deepcopy(p.problem_metadata) if isinstance(p.problem_metadata, dict) else {}
+        sanitized_meta.pop("problem_code", None)
+        sanitized_meta.pop("note_coverage", None)
+        sanitized_meta.pop("chapter_assignment_source", None)
+        # R9：记录每题上游血缘与克隆时刻内容哈希，供后续轻量勘误拉取与防复活壓碑
+        sanitized_meta["cloned_from_problem_id"] = str(p.id)
+        sanitized_meta["cloned_from_set_id"] = str(src.id)
+        sanitized_meta["cloned_content_hash"] = compute_fork_content_hash(
+            p.question, p.options, p.correct_answer, p.explanation
+        )
         new_prob = PracticeProblem(
             id=new_pid,
             course_id=None,
@@ -478,12 +519,25 @@ async def fork_problem_set(
         if p.parent_problem_id and p.parent_problem_id in problem_id_map:
             new_problems_by_old_id[p.id].parent_problem_id = problem_id_map[p.parent_problem_id]
 
-    # 4. 重映射 past_papers 的 paper_config 题 ID 引用并置空 legacy_asset_id
+    # 4. 重映射 past_papers 的 paper_config 题 ID 引用并置空 legacy_asset_id，同时写入 R9 upstream_sync 血缘
     for sec in ordered_sections:
         if sec.paper_config is not None:
             new_sections_by_old_id[sec.id].paper_config = _remap_paper_config(
                 sec.paper_config, problem_id_map
             )
+    now_iso = datetime.now(timezone.utc).isoformat()
+    new_ps.metadata_ = {
+        "forked_from_id": str(src.id),
+        "forked_from_title": src.title,
+        "upstream_sync": {
+            "forked_from_id": str(src.id),
+            "forked_from_title": src.title,
+            "section_map": {str(old_sid): str(new_sid) for old_sid, new_sid in section_id_map.items()},
+            "deleted_section_ids": [],
+            "ignored_problem_ids": [],
+            "last_synced_at": now_iso,
+        },
+    }
     await db.flush()
 
     # 5. 若指定课程挂载（且可选 replace_mount），迁移 CourseProblemBinding 并卸载旧挂载
@@ -555,6 +609,11 @@ async def fork_problem_set(
             user=user,
         )
 
+    focused_new_id = (
+        str(problem_id_map[focus_problem_id])
+        if (focus_problem_id is not None and focus_problem_id in problem_id_map)
+        else None
+    )
     return {
         "problem_set_id": str(new_ps.id),
         "title": new_ps.title,
@@ -565,6 +624,7 @@ async def fork_problem_set(
         "copied_problems": len(src_problems),
         "migrated_bindings": migrated_bindings,
         "replaced_old_mount": replaced_old_mount,
+        "focused_new_problem_id": focused_new_id,
         "mount": mounted_item,
     }
 

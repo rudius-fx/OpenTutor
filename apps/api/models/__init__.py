@@ -11,6 +11,7 @@ from models.problem_set import (
     CourseProblemSet,
     ProblemSet,
     ProblemSetSection,
+    UserPaperPreference,
     UserProblemSetPreference,
 )
 from models.quiz_round import QuizRound, QuizRoundItem
@@ -54,6 +55,7 @@ __all__ = [
     "ProblemSetSection",
     "CourseProblemSet",
     "CourseProblemBinding",
+    "UserPaperPreference",
     "UserProblemSetPreference",
     "QuizRound",
     "QuizRoundItem",

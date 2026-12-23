@@ -163,6 +163,7 @@ def _serialize_bank_item(
     is_external: bool = False,
     can_edit: bool = True,
     is_hidden: bool = False,
+    shield_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """D23 零泄露序列化：列表项绝不返回 correct_answer / explanation 正文。"""
     total, correct, graded = stats_by_pid.get(problem.id, (0, 0, 0))
@@ -172,6 +173,11 @@ def _serialize_bank_item(
     bank_status = problem_bank_status(problem.source, meta, total_attempts=total)
     kps = extract_problem_concept_names(problem.knowledge_points)
     node_id = effective_content_node_id
+    shield = shield_payload or {
+        "is_exam_protected": False,
+        "protected_paper_ids": [],
+        "protected_paper_titles": [],
+    }
 
     return {
         "id": str(problem.id),
@@ -196,7 +202,10 @@ def _serialize_bank_item(
         "source_label": problem_source_label(meta),
         "source_weight": problem_source_weight(problem.source, meta),
         "bank_status": bank_status,
-        "is_daily_eligible": is_daily_eligible_priority(problem.source, meta),
+        "is_daily_eligible": not shield["is_exam_protected"],
+        "is_exam_protected": shield["is_exam_protected"],
+        "protected_paper_ids": shield["protected_paper_ids"],
+        "protected_paper_titles": shield["protected_paper_titles"],
         "has_answer": bool((problem.correct_answer or "").strip()),
         "has_explanation": bool((problem.explanation or "").strip()),
         "is_unclassified": _is_unclassified_problem(problem, known_canonicals),
@@ -290,6 +299,9 @@ async def list_question_bank(
     offset: int = 0,
     is_guest: bool = False,
     user: Any | None = None,
+    include_exam_protected: bool = False,
+    unlocked_paper_ids: Any = (),
+    locked_paper_ids: Any = (),
 ) -> dict[str, Any]:
     """查询课程独立题库（含挂载题集、课程绑定章节、单题隐藏筛选、D23 零泄露）。"""
     from models.problem_set import (
@@ -435,7 +447,22 @@ async def list_question_bank(
     label_filter = normalize_source_label(source_label) if source_label else None
     q_norm = (q or "").strip().lower()
 
+    from services.practice.exam_shield import compute_exam_shield_context
+
+    shield_ctx = await compute_exam_shield_context(
+        db,
+        user_id=None if is_guest else user_id,
+        is_guest=is_guest,
+        problem_ids=problem_ids,
+        course_ids=[course_id],
+        unlocked_paper_ids=unlocked_paper_ids or (),
+        locked_paper_ids=locked_paper_ids or (),
+        preloaded_attempted_pids=None if is_guest else {pid for pid, st in stats_by_pid.items() if st[0] > 0},
+    )
+
     items: list[dict[str, Any]] = []
+    matched_pids_before_shield: list[uuid.UUID] = []
+    exam_protected_hidden_count = 0
     for p in problems:
         total, correct, graded = stats_by_pid.get(p.id, (0, 0, 0))
         meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
@@ -480,6 +507,11 @@ async def list_question_bank(
             if q_norm not in haystack and q_norm not in kp_text:
                 continue
 
+        matched_pids_before_shield.append(p.id)
+        if not (include_exam_protected or exam_eligible_only) and shield_ctx.is_shielded(p.id):
+            exam_protected_hidden_count += 1
+            continue
+
         binding = bindings_by_pid.get(p.id)
         eff_nid = effective_problem_content_node_id(course_id, p, binding)
         ps = ps_by_id.get(p.problem_set_id) if p.problem_set_id else None
@@ -506,6 +538,7 @@ async def list_question_bank(
                 is_external=is_ext,
                 can_edit=can_edit_prob,
                 is_hidden=bool(binding.is_hidden) if binding is not None else False,
+                shield_payload=shield_ctx.problem_payload(p.id),
             )
         )
 
@@ -529,6 +562,8 @@ async def list_question_bank(
         "total": total_count,
         "limit": limit,
         "offset": offset,
+        "exam_protected_hidden_count": exam_protected_hidden_count,
+        "shielded_papers": shield_ctx.shielded_papers_summary(matched_pids_before_shield),
         "items": page,
     }
 
@@ -709,13 +744,23 @@ async def pull_problems_for_concept(
         db, user_id=user_id, problem_ids=[p.id for p in all_probs]
     )
 
-    # 筛选该概念下：作答 0 次 + 日常可用（非真题/押题/模拟题）+ 非 free_response
+    from services.practice.exam_shield import compute_exam_shield_context
+
+    shield_ctx = await compute_exam_shield_context(
+        db,
+        user_id=user_id,
+        is_guest=False,
+        problem_ids=[p.id for p in all_probs],
+        course_ids=[course.id],
+        preloaded_attempted_pids={pid for pid, st in stats_by_pid.items() if st[0] > 0},
+    )
+
+    # 筛选该概念下：作答 0 次 + 未受模考保护（R5）+ 非 free_response
     unanswered_by_lvl: dict[str, list[PracticeProblem]] = {"1": [], "2": [], "3": []}
     for p in all_probs:
         if not get_question_type_spec(p.question_type).supports_auto_grading:
             continue
-        meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
-        if not is_daily_eligible_priority(p.source, meta):
+        if shield_ctx.is_shielded(p.id):
             continue
         if p.id in suspended_pids:
             continue
@@ -927,6 +972,9 @@ async def build_question_bank_practice_set(
     limit: int = 20,
     preview_only: bool = False,
     is_guest: bool = False,
+    include_exam_protected: bool = False,
+    unlocked_paper_ids: Any = (),
+    locked_paper_ids: Any = (),
 ) -> dict[str, Any]:
     """按多维多选组合条件抽取题库原地练习题集（严格 D23 零泄露答案与解析）。
 
@@ -940,6 +988,7 @@ async def build_question_bank_practice_set(
             "course_id": str(course_id),
             "total_matched": 0,
             "excluded_ungradable_count": 0,
+            "excluded_exam_protected_count": 0,
             "selected_count": 0,
             "items": [],
         }
@@ -1024,8 +1073,22 @@ async def build_question_bank_practice_set(
     }
     q_norm = (q or "").strip().lower()
 
+    from services.practice.exam_shield import compute_exam_shield_context
+
+    shield_ctx = await compute_exam_shield_context(
+        db,
+        user_id=None if is_guest else user_id,
+        is_guest=is_guest,
+        problem_ids=all_pids,
+        course_ids=[course_id],
+        unlocked_paper_ids=unlocked_paper_ids or (),
+        locked_paper_ids=locked_paper_ids or (),
+        preloaded_attempted_pids=None if is_guest else {pid for pid, st in stats_by_pid.items() if st[0] > 0},
+    )
+
     matched_items: list[dict[str, Any]] = []
     excluded_ungradable_count = 0
+    excluded_exam_protected_count = 0
 
     for p in problems:
         total, correct, graded = stats_by_pid.get(p.id, (0, 0, 0))
@@ -1073,6 +1136,11 @@ async def build_question_bank_practice_set(
             if total <= 0:
                 continue
 
+        # R5 模考保护：显式传入 problem_ids（刷已选）或 include_exam_protected 时放行
+        if problem_ids is None and not include_exam_protected and shield_ctx.is_shielded(p.id):
+            excluded_exam_protected_count += 1
+            continue
+
         # 访客模式强制排除需 LLM 判分或不可自动判分题
         effective_exclude_ungradable = True if is_guest else exclude_ungradable
         if effective_exclude_ungradable and not is_auto_gradable_problem(p, allow_llm=not is_guest):
@@ -1095,6 +1163,7 @@ async def build_question_bank_practice_set(
                 is_external=bool(p.problem_set_id and default_ps_id and p.problem_set_id != default_ps_id),
                 can_edit=bool(ps is not None and ps.owner_id == user_id and not ps.is_archived) if ps is not None else (not is_guest),
                 is_hidden=bool(binding.is_hidden) if binding is not None else False,
+                shield_payload=shield_ctx.problem_payload(p.id),
             )
         )
 
@@ -1106,6 +1175,7 @@ async def build_question_bank_practice_set(
             "course_id": str(course_id),
             "total_matched": total_matched,
             "excluded_ungradable_count": excluded_ungradable_count,
+            "excluded_exam_protected_count": excluded_exam_protected_count,
             "selected_count": min(total_matched, clamped_limit),
             "items": [],
         }
@@ -1144,6 +1214,7 @@ async def build_question_bank_practice_set(
         "course_id": str(course_id),
         "total_matched": total_matched,
         "excluded_ungradable_count": excluded_ungradable_count,
+        "excluded_exam_protected_count": excluded_exam_protected_count,
         "selected_count": len(selected),
         "items": selected,
     }

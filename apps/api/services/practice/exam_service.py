@@ -1185,6 +1185,8 @@ async def list_exam_history(
             {
                 "id": r.id,
                 "course_id": r.course_id,
+                "problem_set_id": r.problem_set_id,
+                "section_id": r.section_id,
                 "status": r.status,
                 "paper_title": paper_title,
                 "total_points": total_points,
@@ -1800,3 +1802,11 @@ async def override_exam_round_scores(
     meta_asset.version = (meta_asset.version or 1) + 1
     await db.flush()
     return await _serialize_exam_report(db, round_obj)
+
+
+# ── 公共导出名（供 services.problem_sets 等跨包安全复用，满足架构守卫） ──
+build_breakdown = _build_breakdown
+compute_elapsed_seconds = _compute_elapsed_seconds
+derive_time_limit_minutes = _derive_time_limit_minutes
+load_round_meta_map = _load_round_meta_map
+serialize_active_exam = _serialize_active_exam

@@ -1,11 +1,12 @@
-"""独立题目集（ProblemSet）工坊核心模型（v0.44.0）。
+"""独立题目集（ProblemSet）工坊核心模型（v0.44.0 / v0.47.0）。
 
 包含：
 - ProblemSet：独立于课程的一等公民题目集（flat | workbook | past_papers）
-- ProblemSetSection：集内章节目录（workbook）或真题套卷元数据（past_papers）
+- ProblemSetSection：集内章节目录（chapter）或固定套卷元数据（paper）
 - CourseProblemSet：课程动态挂载题目集关联
 - CourseProblemBinding：课程维度的单题章节映射与单题隐藏覆写
 - UserProblemSetPreference：用户级题目集偏好（如主动开启「加入今日复习」）
+- UserPaperPreference：用户级单套卷模考保护偏好覆盖（v0.47.0 · sqlite_20261222_05）
 """
 
 from __future__ import annotations
@@ -76,7 +77,7 @@ class ProblemSet(Base):
 
 
 class ProblemSetSection(Base):
-    """题目集内部分组：练习册章节（chapter）或真题套卷（paper）。"""
+    """题目集内部分组：章节目录（chapter）或固定套卷（paper）。"""
 
     __tablename__ = "problem_set_sections"
     __table_args__ = (
@@ -99,7 +100,7 @@ class ProblemSetSection(Base):
     order_index: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
-    # 当 section_type == "paper" 时存储套卷配置（duration_minutes, total_points, year, source_label, sections 等）
+    # 当 section_type == "paper" 时存储套卷配置（duration_minutes, total_points, year, source_label, paper_kind, exam_shield, sections 等）
     paper_config: Mapped[Optional[dict]] = mapped_column(CompatJSONB, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -185,6 +186,31 @@ class UserProblemSetPreference(Base):
     include_in_today_queue: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="0"
     )
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class UserPaperPreference(Base):
+    """用户对单套固定套卷或课程动态试卷的模考保护个人偏好覆盖（v0.47.0 · sqlite_20261222_05）。"""
+
+    __tablename__ = "user_paper_preferences"
+    __table_args__ = (
+        UniqueConstraint("user_id", "target_type", "target_id", name="uq_user_paper_pref"),
+        Index("ix_user_paper_pref_user_type", "user_id", "target_type"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        CompatUUID, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    # section (ProblemSetSection) | course_paper (GeneratedAsset exam_paper)
+    target_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    target_id: Mapped[uuid.UUID] = mapped_column(CompatUUID, nullable=False)
+    # lock | unlock
+    shield_override: Mapped[str] = mapped_column(String(10), nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(

@@ -351,6 +351,96 @@ export default function ProblemSetsWorkshopPage() {
                   ? t("workshop.emptyMine")
                   : t("workshop.emptyDiscover")}
               </div>
+            ) : effectiveScope === "mine" &&
+              items.some((ps) => ps.is_course_default) &&
+              items.some((ps) => !ps.is_course_default) ? (
+              <div className="space-y-6">
+                {[
+                  {
+                    key: "independent",
+                    title: t("workshop.groupIndependentSets"),
+                    list: items.filter((ps) => !ps.is_course_default),
+                  },
+                  {
+                    key: "course_default",
+                    title: t("workshop.groupCourseDefaultSets"),
+                    list: items.filter((ps) => ps.is_course_default),
+                  },
+                ].map((grp) => (
+                  <div key={grp.key} className="space-y-3">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground">
+                      <span>{grp.title}</span>
+                      <span className="rounded-full bg-muted px-2 py-0.5 text-[10px]">
+                        {grp.list.length}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                      {grp.list.map((ps) => (
+                        <article
+                          key={ps.id}
+                          data-testid={`problem-set-card-${ps.id}`}
+                          className="group flex flex-col justify-between gap-4 rounded-2xl border border-border/60 bg-card p-5 transition-all hover:border-brand/40 card-shadow"
+                        >
+                          <div className="space-y-2.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center gap-1 rounded-full bg-brand/10 px-2 py-0.5 text-[10px] font-medium text-brand">
+                                {renderModeIcon(ps.organization_mode)}
+                                {t(`workshop.mode.${ps.organization_mode}`)}
+                              </span>
+                              {renderVisibilityBadge(ps.visibility)}
+                              {ps.is_course_default && ps.can_edit && (
+                                <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                  {t("workshop.defaultCourseBadge")}
+                                </span>
+                              )}
+                              {!isGuest && ps.include_in_today_queue && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-success-muted px-2 py-0.5 text-[10px] font-medium text-success">
+                                  <CalendarCheck2 className="size-2.5" />
+                                  {t("workshop.inTodayBadge")}
+                                </span>
+                              )}
+                            </div>
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() => router.push(`/sets/${ps.id}`)}
+                                className="text-left text-base font-semibold text-foreground group-hover:text-brand transition-colors"
+                              >
+                                {ps.title}
+                              </button>
+                              {ps.description && (
+                                <p className="mt-1 line-clamp-2 text-xs text-muted-foreground leading-relaxed">
+                                  {ps.description}
+                                </p>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                              <span>{tf("workshop.cardProblems", { count: ps.problem_count })}</span>
+                              {ps.chapter_count > 0 && (
+                                <span>{tf("workshop.cardChapters", { count: ps.chapter_count })}</span>
+                              )}
+                              {ps.paper_count > 0 && (
+                                <span>{tf("workshop.cardPapers", { count: ps.paper_count })}</span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-end gap-2 pt-2 border-t border-border/50">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => router.push(`/sets/${ps.id}`)}
+                              className="h-7 text-xs"
+                            >
+                              {t("workshop.openSet")}
+                            </Button>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
             ) : (
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 {items.map((ps) => (

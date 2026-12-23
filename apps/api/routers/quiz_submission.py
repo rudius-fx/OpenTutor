@@ -244,6 +244,9 @@ async def delete_problem(
 ):
     problem = await get_owned_problem_or_404(db, problem_id, user.id, include_archived=True)
     if archive_problem(problem):
+        from services.problem_sets.service import cascade_after_problems_removed
+
+        await cascade_after_problems_removed(db, [problem])
         await reconcile_rounds_after_problem_archive(
             db,
             user_id=user.id,
@@ -451,6 +454,7 @@ async def list_problems(
         source_category=None if source == "all" else source,
         coverage_status=None if coverage_status == "all" else coverage_status,
         exclude_exam_only=True,
+        user_id=None if is_guest_user(user) else user.id,
         limit=limit,
         offset=offset,
     )
