@@ -1479,6 +1479,60 @@ async def _run_unified_import_job_impl(
                                 )
                             ).scalars().all()
                         )
+                elif target_problem_set_id is not None:
+                    from dataclasses import dataclass
+                    from models.problem_set import ProblemSetSection
+
+                    @dataclass
+                    class _SectionAlignNode:
+                        id: uuid.UUID
+                        title: str
+                        parent_id: uuid.UUID | None
+                        level: int
+                        order_index: int
+                        created_at: Any
+                        retired_at: Any = None
+                        content_category: str = "textbook"
+
+                    async with session_factory() as read_db:
+                        sec_rows = list(
+                            (
+                                await read_db.execute(
+                                    select(ProblemSetSection)
+                                    .where(
+                                        ProblemSetSection.problem_set_id == target_problem_set_id,
+                                        ProblemSetSection.section_type == "chapter",
+                                    )
+                                    .order_by(
+                                        ProblemSetSection.order_index.asc(),
+                                        ProblemSetSection.created_at.asc(),
+                                    )
+                                )
+                            ).scalars().all()
+                        )
+                    sec_by_id = {s.id: s for s in sec_rows}
+
+                    def _sec_level(sec_obj: Any) -> int:
+                        lvl = 0
+                        cur_pid = sec_obj.parent_id
+                        visited: set[uuid.UUID] = {sec_obj.id}
+                        while cur_pid and cur_pid in sec_by_id and cur_pid not in visited and lvl < 2:
+                            visited.add(cur_pid)
+                            lvl += 1
+                            cur_pid = sec_by_id[cur_pid].parent_id
+                        return lvl
+
+                    existing_nodes = [
+                        _SectionAlignNode(
+                            id=s.id,
+                            title=s.title,
+                            parent_id=s.parent_id,
+                            level=_sec_level(s),
+                            order_index=int(s.order_index or 0),
+                            created_at=s.created_at,
+                        )
+                        for s in sec_rows
+                    ]
                 else:
                     existing_nodes = []
                 chapter_plan = await align_chapters_with_llm_fallback(
@@ -2171,27 +2225,41 @@ async def _ensure_sections_from_chapter_plan(
     organization_mode: str,
     chapter_plan: dict[str, Any] | None,
 ) -> tuple[dict[str, uuid.UUID], int]:
-    """将 chapter_plan 转为 ProblemSetSection 并返回 (章节标题/规范键 -> section_id, 新建数量)。"""
+    """将 chapter_plan 转为 ProblemSetSection 并返回 (章节标题/规范键/别名 -> section_id, 新建数量)。
+
+    支持复用 ``action == 'match'`` 的已有 ``matched_node_id``、按 ``parent_id`` / ``parent_title`` 建立层级，
+    并将全部 ``aliases`` 映射至同一 ``section_id``，避免重复建章或别名题落入未归章。
+    """
     from sqlalchemy import func
     from models.problem_set import ProblemSetSection
 
     if not isinstance(chapter_plan, dict) or not isinstance(chapter_plan.get("items"), list):
         return {}, 0
 
+    sec_type = "paper" if organization_mode == "past_papers" else "chapter"
     existing_secs = list(
         (
             await db.execute(
                 select(ProblemSetSection)
-                .where(ProblemSetSection.problem_set_id == problem_set_id)
+                .where(
+                    ProblemSetSection.problem_set_id == problem_set_id,
+                    ProblemSetSection.section_type == sec_type,
+                )
                 .order_by(ProblemSetSection.order_index.asc(), ProblemSetSection.created_at.asc())
             )
         )
         .scalars()
         .all()
     )
-    by_norm_title: dict[str, ProblemSetSection] = {
-        normalize_chapter_key(sec.title): sec for sec in existing_secs
-    }
+    by_id: dict[uuid.UUID, ProblemSetSection] = {sec.id: sec for sec in existing_secs}
+    by_parent_norm: dict[tuple[uuid.UUID | None, str], ProblemSetSection] = {}
+    by_norm_title: dict[str, ProblemSetSection] = {}
+    for sec in existing_secs:
+        nk = normalize_chapter_key(sec.title)
+        if nk:
+            by_parent_norm.setdefault((sec.parent_id, nk), sec)
+            by_norm_title.setdefault(nk, sec)
+
     max_order = (
         await db.execute(
             select(func.max(ProblemSetSection.order_index)).where(
@@ -2200,25 +2268,66 @@ async def _ensure_sections_from_chapter_plan(
         )
     ).scalar()
     next_order = int(max_order) + 1 if max_order is not None else 0
-    sec_type = "paper" if organization_mode == "past_papers" else "chapter"
 
     title_to_sec_id: dict[str, uuid.UUID] = {}
     created = 0
+
+    def _register_aliases(sec_id: uuid.UUID, raw_title: str, norm_key: str, aliases: Any) -> None:
+        if raw_title:
+            title_to_sec_id[raw_title] = sec_id
+        if norm_key:
+            title_to_sec_id[norm_key] = sec_id
+        if isinstance(aliases, list):
+            for raw_alias in aliases:
+                alias_s = str(raw_alias or "").strip()
+                if not alias_s:
+                    continue
+                title_to_sec_id.setdefault(alias_s, sec_id)
+                alias_nk = normalize_chapter_key(alias_s)
+                if alias_nk:
+                    title_to_sec_id.setdefault(alias_nk, sec_id)
+
     for item in chapter_plan.get("items") or []:
         if not isinstance(item, dict):
             continue
         raw_title = str(item.get("file_title") or item.get("title") or "").strip()
         if not raw_title:
             continue
-        norm_key = normalize_chapter_key(raw_title)
-        matched = by_norm_title.get(norm_key)
+        norm_key = str(item.get("normalized_key") or normalize_chapter_key(raw_title))
+        aliases = item.get("aliases")
+        action = str(item.get("action") or "create")
+
+        matched_id = _parse_optional_uuid(item.get("matched_node_id"))
+        if action == "match" and matched_id is not None and matched_id in by_id:
+            matched = by_id[matched_id]
+            _register_aliases(matched.id, raw_title, norm_key, aliases)
+            continue
+
+        resolved_parent_id: uuid.UUID | None = None
+        raw_parent_id = _parse_optional_uuid(item.get("parent_id"))
+        parent_title = str(item.get("parent_title") or "").strip()
+        if raw_parent_id is not None and raw_parent_id in by_id:
+            resolved_parent_id = raw_parent_id
+        elif parent_title:
+            resolved_parent_id = (
+                title_to_sec_id.get(parent_title)
+                or title_to_sec_id.get(normalize_chapter_key(parent_title))
+                or (
+                    by_norm_title[normalize_chapter_key(parent_title)].id
+                    if normalize_chapter_key(parent_title) in by_norm_title
+                    else None
+                )
+            )
+
+        matched = by_parent_norm.get((resolved_parent_id, norm_key)) if norm_key else None
+        if matched is None and resolved_parent_id is None and norm_key:
+            matched = by_norm_title.get(norm_key)
+
         if matched is None:
-            parent_title = str(item.get("parent_title") or "").strip()
-            parent_sec = by_norm_title.get(normalize_chapter_key(parent_title)) if parent_title else None
             matched = ProblemSetSection(
                 id=uuid.uuid4(),
                 problem_set_id=problem_set_id,
-                parent_id=parent_sec.id if parent_sec is not None else None,
+                parent_id=resolved_parent_id,
                 section_type=sec_type,
                 title=raw_title[:200],
                 description=None,
@@ -2226,11 +2335,15 @@ async def _ensure_sections_from_chapter_plan(
                 paper_config=None,
             )
             db.add(matched)
-            by_norm_title[norm_key] = matched
+            by_id[matched.id] = matched
+            if norm_key:
+                by_parent_norm[(resolved_parent_id, norm_key)] = matched
+                by_norm_title.setdefault(norm_key, matched)
             next_order += 1
             created += 1
-        title_to_sec_id[raw_title] = matched.id
-        title_to_sec_id[norm_key] = matched.id
+
+        _register_aliases(matched.id, raw_title, norm_key, aliases)
+
     if created:
         await db.flush()
     return title_to_sec_id, created
