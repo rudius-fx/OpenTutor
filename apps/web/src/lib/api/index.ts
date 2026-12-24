@@ -646,6 +646,7 @@ export {
   importProblemSetPaperText,
   importProblemSetPaperFile,
   reconcileProblemSetChapters,
+  batchManageProblemSetSections,
   forkProblemSet,
 } from "./problem-sets";
 
@@ -686,4 +687,7 @@ export type {
   ProblemTransferResponse,
   ProblemSetReconcileChaptersPayload,
   ProblemSetReconcileChaptersResponse,
+  SectionBatchAction,
+  SectionBatchActionPayload,
+  SectionBatchActionResponse,
 } from "./problem-sets";

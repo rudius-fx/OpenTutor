@@ -10,12 +10,15 @@ import {
   CalendarCheck2,
   Check,
   CheckCircle2,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   Clock,
   Download,
   FileText,
+  FolderInput,
   GitFork,
+  GitMerge,
   GitPullRequest,
   Globe,
   History,
@@ -41,6 +44,7 @@ import {
   abandonProblemSetExam,
   batchCompleteProblemSetSolutions,
   batchDeleteProblemSetProblems,
+  batchManageProblemSetSections,
   batchUpdateProblemSetProblems,
   buildProblemSetPracticeSet,
   createProblemSetSection,
@@ -205,6 +209,12 @@ export default function ProblemSetDetailPage() {
   const [reconcilingChapters, setReconcilingChapters] = useState(false);
   const [reconcileAllowCreate, setReconcileAllowCreate] = useState(true);
   const [reconcileMode, setReconcileMode] = useState<"unassigned_only" | "all">("unassigned_only");
+  const [chapterBatchMode, setChapterBatchMode] = useState(false);
+  const [selectedChapterIds, setSelectedChapterIds] = useState<Set<string>>(new Set());
+  const [chapterBatchDialog, setChapterBatchDialog] = useState<"reparent" | "merge" | "delete" | null>(null);
+  const [batchTargetParentId, setBatchTargetParentId] = useState<string>("");
+  const [batchMergeTargetId, setBatchMergeTargetId] = useState<string>("");
+  const [batchChapterActing, setBatchChapterActing] = useState(false);
 
   // 批量导入、Fork 与挂载到课程
   const [importOpen, setImportOpen] = useState(false);
@@ -427,6 +437,120 @@ export default function ProblemSetDetailPage() {
     () => (detail?.sections ?? []).filter((s) => s.section_type === "paper"),
     [detail?.sections],
   );
+
+  // 切换 Tab 时自动退出章节批量管理态并清空已选
+  useEffect(() => {
+    if (activeTab !== "problems" && chapterBatchMode) {
+      setChapterBatchMode(false);
+      setSelectedChapterIds(new Set());
+    }
+  }, [activeTab, chapterBatchMode]);
+
+  // 批量调层级时禁止选择已选章节及其后代，防止自环
+  const forbiddenBatchParentIds = useMemo(() => {
+    const out = new Set<string>(selectedChapterIds);
+    const kidsByParent = new Map<string, string[]>();
+    for (const ch of chapters) {
+      if (ch.parent_id) {
+        const arr = kidsByParent.get(ch.parent_id) ?? [];
+        arr.push(ch.id);
+        kidsByParent.set(ch.parent_id, arr);
+      }
+    }
+    const queue = Array.from(selectedChapterIds);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const kid of kidsByParent.get(cur) ?? []) {
+        if (!out.has(kid)) {
+          out.add(kid);
+          queue.push(kid);
+        }
+      }
+    }
+    return out;
+  }, [chapters, selectedChapterIds]);
+
+  const toggleChapterBatchSelect = (secId: string) => {
+    setSelectedChapterIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(secId)) next.delete(secId);
+      else next.add(secId);
+      return next;
+    });
+  };
+
+  const openChapterBatchDialog = (kind: "reparent" | "merge" | "delete") => {
+    if (selectedChapterIds.size === 0) return;
+    if (kind === "merge" && selectedChapterIds.size < 2) return;
+    // 移动端抽屉与 Radix Dialog 同为 z-50，先关闭抽屉再打开弹窗避免焦点冲突
+    setMobileChapterDrawerOpen(false);
+    if (kind === "reparent") {
+      setBatchTargetParentId("");
+    } else if (kind === "merge") {
+      const firstSelected = chapters.find((c) => selectedChapterIds.has(c.id))?.id ?? "";
+      setBatchMergeTargetId(firstSelected);
+    }
+    setChapterBatchDialog(kind);
+  };
+
+  const handleConfirmChapterBatch = async () => {
+    if (!detail || !chapterBatchDialog || selectedChapterIds.size === 0 || batchChapterActing) {
+      return;
+    }
+    const ids = Array.from(selectedChapterIds);
+    setBatchChapterActing(true);
+    try {
+      const res = await batchManageProblemSetSections(detail.id, {
+        action: chapterBatchDialog,
+        section_ids: ids,
+        ...(chapterBatchDialog === "reparent"
+          ? { target_parent_id: batchTargetParentId || null }
+          : {}),
+        ...(chapterBatchDialog === "merge"
+          ? { target_section_id: batchMergeTargetId }
+          : {}),
+      });
+      if (chapterBatchDialog === "reparent") {
+        toast.success(tf("workshop.chapterBatch.reparentSuccess", { count: res.affected_sections }));
+        if (batchTargetParentId) {
+          setCollapsedChapters((prev) => {
+            const next = new Set(prev);
+            next.delete(batchTargetParentId);
+            return next;
+          });
+        }
+      } else if (chapterBatchDialog === "merge") {
+        toast.success(
+          tf("workshop.chapterBatch.mergeSuccess", {
+            count: res.affected_sections + 1,
+            problems: res.reassigned_problems,
+          }),
+        );
+        if (selectedChapterIds.has(selectedChapterRail) && batchMergeTargetId) {
+          setSelectedChapterRail(batchMergeTargetId);
+        }
+      } else {
+        toast.success(
+          tf("workshop.chapterBatch.deleteSuccess", {
+            count: res.affected_sections,
+            problems: res.reassigned_problems,
+          }),
+        );
+        if (selectedChapterIds.has(selectedChapterRail)) {
+          setSelectedChapterRail("all");
+        }
+      }
+      setChapterBatchDialog(null);
+      setChapterBatchMode(false);
+      setSelectedChapterIds(new Set());
+      await loadDetail();
+      setCoreReloadSignal((n) => n + 1);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("workshop.actionFailed"));
+    } finally {
+      setBatchChapterActing(false);
+    }
+  };
 
   // 访客本地错题复盘：基于真实 GuestProblemStats 字段派生曾错题集合并与题集题目列表关联
   const guestWrongProblems = useMemo(() => {
@@ -1288,28 +1412,41 @@ export default function ProblemSetDetailPage() {
                           const kids = childrenByParent.get(sec.id) ?? [];
                           const hasKids = kids.length > 0;
                           const isCollapsed = collapsedChapters.has(sec.id);
-                          const isRenaming = renamingSectionId === sec.id;
+                          const isRenaming = !chapterBatchMode && renamingSectionId === sec.id;
+                          const isChecked = selectedChapterIds.has(sec.id);
                           return (
                             <div key={sec.id}>
                               <div
                                 style={{ paddingLeft: `${depth * 12 + 8}px` }}
+                                onClick={
+                                  chapterBatchMode
+                                    ? () => toggleChapterBatchSelect(sec.id)
+                                    : undefined
+                                }
                                 className={`group flex items-center justify-between gap-1 rounded-lg pr-2 py-1.5 transition-colors ${
-                                  selectedChapterRail === sec.id
-                                    ? "bg-brand/10 text-brand font-medium"
-                                    : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                                  chapterBatchMode ? "cursor-pointer" : ""
+                                } ${
+                                  chapterBatchMode
+                                    ? isChecked
+                                      ? "bg-brand/10 text-brand font-medium"
+                                      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                                    : selectedChapterRail === sec.id
+                                      ? "bg-brand/10 text-brand font-medium"
+                                      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
                                 }`}
                               >
                                 {hasKids ? (
                                   <button
                                     type="button"
-                                    onClick={() =>
+                                    onClick={(e) => {
+                                      e.stopPropagation();
                                       setCollapsedChapters((prev) => {
                                         const next = new Set(prev);
                                         if (next.has(sec.id)) next.delete(sec.id);
                                         else next.add(sec.id);
                                         return next;
-                                      })
-                                    }
+                                      });
+                                    }}
                                     className="p-0.5 text-muted-foreground hover:text-foreground shrink-0"
                                   >
                                     {isCollapsed ? (
@@ -1320,6 +1457,16 @@ export default function ProblemSetDetailPage() {
                                   </button>
                                 ) : (
                                   <span className="w-3 shrink-0" />
+                                )}
+                                {chapterBatchMode && (
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => toggleChapterBatchSelect(sec.id)}
+                                    onClick={(e) => e.stopPropagation()}
+                                    aria-label={sec.title}
+                                    className="size-3.5 shrink-0 accent-brand cursor-pointer"
+                                  />
                                 )}
                                 {isRenaming ? (
                                   <div className="flex flex-1 items-center gap-1 min-w-0">
@@ -1345,7 +1492,12 @@ export default function ProblemSetDetailPage() {
                                 ) : (
                                   <button
                                     type="button"
-                                    onClick={() => {
+                                    onClick={(e) => {
+                                      if (chapterBatchMode) {
+                                        e.stopPropagation();
+                                        toggleChapterBatchSelect(sec.id);
+                                        return;
+                                      }
                                       setSelectedChapterRail(sec.id);
                                       setMobileChapterDrawerOpen(false);
                                     }}
@@ -1357,7 +1509,7 @@ export default function ProblemSetDetailPage() {
                                 <span className="tabular-nums text-[11px] shrink-0">
                                   {sec.problem_count}
                                 </span>
-                                {detail.can_edit && !isRenaming && (
+                                {detail.can_edit && !isRenaming && !chapterBatchMode && (
                                   <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
                                     {idx > 0 && (
                                       <button
@@ -1409,74 +1561,179 @@ export default function ProblemSetDetailPage() {
 
                       const railContent = (
                         <div className="space-y-2.5">
-                          <div className="flex items-center justify-between gap-1.5 px-1">
-                            <span className="text-xs font-semibold text-foreground">
+                          <div className="space-y-1.5 px-1">
+                            <div className="text-xs font-semibold text-foreground">
                               {t("workshop.tabChapters")}
-                            </span>
-                            {detail.can_edit && detail.problem_count > 0 && (
-                              <button
-                                type="button"
-                                data-testid="set-reconcile-chapters-btn"
-                                onClick={() => setReconcileOpen(true)}
-                                className="inline-flex items-center gap-1 rounded-full border border-brand/30 bg-brand/5 px-2 py-0.5 text-[11px] font-medium text-brand hover:bg-brand/10 transition-colors"
-                              >
-                                <Sparkles className="size-3" />
-                                {t("workshop.reconcileChaptersBtn")}
-                              </button>
+                            </div>
+                            {detail.can_edit && (detail.problem_count > 0 || chapters.length > 0) && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {detail.problem_count > 0 && !chapterBatchMode && (
+                                  <button
+                                    type="button"
+                                    data-testid="set-reconcile-chapters-btn"
+                                    onClick={() => {
+                                      setMobileChapterDrawerOpen(false);
+                                      setReconcileOpen(true);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-full border border-brand/30 bg-brand/5 px-2 py-0.5 text-[11px] font-medium text-brand hover:bg-brand/10 transition-colors"
+                                  >
+                                    <Sparkles className="size-3" />
+                                    {t("workshop.reconcileChaptersBtn")}
+                                  </button>
+                                )}
+                                {chapters.length > 0 && (
+                                  <button
+                                    type="button"
+                                    data-testid="set-chapter-batch-toggle-btn"
+                                    onClick={() => {
+                                      if (chapterBatchMode) {
+                                        setChapterBatchMode(false);
+                                        setSelectedChapterIds(new Set());
+                                      } else {
+                                        setRenamingSectionId(null);
+                                        setChapterBatchMode(true);
+                                        setSelectedChapterIds(new Set());
+                                      }
+                                    }}
+                                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                      chapterBatchMode
+                                        ? "border-brand bg-brand text-brand-foreground"
+                                        : "border-border bg-background text-muted-foreground hover:text-foreground"
+                                    }`}
+                                  >
+                                    <CheckSquare className="size-3" />
+                                    {chapterBatchMode
+                                      ? t("workshop.chapterBatch.doneBtn")
+                                      : t("workshop.chapterBatch.manageBtn")}
+                                  </button>
+                                )}
+                              </div>
                             )}
                           </div>
+                          {chapterBatchMode && (
+                            <div className="flex items-center justify-between gap-1.5 rounded-lg bg-muted/40 px-2 py-1 text-[11px]">
+                              <span className="font-medium text-foreground">
+                                {tf("workshop.chapterBatch.selectedCount", {
+                                  count: selectedChapterIds.size,
+                                })}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedChapterIds(new Set(chapters.map((c) => c.id)))
+                                  }
+                                  className="text-brand hover:underline"
+                                >
+                                  {t("workshop.chapterBatch.selectAll")}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedChapterIds(new Set())}
+                                  className="text-muted-foreground hover:text-foreground"
+                                >
+                                  {t("workshop.chapterBatch.clearSelection")}
+                                </button>
+                              </div>
+                            </div>
+                          )}
                           <div className="space-y-1 text-xs">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedChapterRail("all");
-                                setMobileChapterDrawerOpen(false);
-                              }}
-                              className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors ${
-                                selectedChapterRail === "all"
-                                  ? "bg-brand/10 text-brand font-medium"
-                                  : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                              }`}
-                            >
-                              <span>{t("problemBank.rail.allProblems")}</span>
-                              <span className="tabular-nums text-[11px]">{detail.problem_count}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedChapterRail("unassigned");
-                                setMobileChapterDrawerOpen(false);
-                              }}
-                              className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors ${
-                                selectedChapterRail === "unassigned"
-                                  ? "bg-brand/10 text-brand font-medium"
-                                  : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                              }`}
-                            >
-                              <span>{t("problemBank.unassignedSection")}</span>
-                            </button>
+                            {!chapterBatchMode && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedChapterRail("all");
+                                    setMobileChapterDrawerOpen(false);
+                                  }}
+                                  className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                                    selectedChapterRail === "all"
+                                      ? "bg-brand/10 text-brand font-medium"
+                                      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                                  }`}
+                                >
+                                  <span>{t("problemBank.rail.allProblems")}</span>
+                                  <span className="tabular-nums text-[11px]">{detail.problem_count}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedChapterRail("unassigned");
+                                    setMobileChapterDrawerOpen(false);
+                                  }}
+                                  className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                                    selectedChapterRail === "unassigned"
+                                      ? "bg-brand/10 text-brand font-medium"
+                                      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                                  }`}
+                                >
+                                  <span>{t("problemBank.unassignedSection")}</span>
+                                </button>
+                              </>
+                            )}
                             {renderTreeNodes(null, 0)}
                           </div>
-                          {detail.can_edit && (
-                            <div className="flex items-center gap-1.5 pt-2 border-t border-border/50">
-                              <input
-                                type="text"
-                                value={newSectionTitle}
-                                onChange={(e) => setNewSectionTitle(e.target.value)}
-                                placeholder={t("workshop.chapterTitlePlaceholder")}
-                                className="flex-1 min-w-0 rounded-lg border border-border bg-background px-2 py-1 text-xs text-foreground"
-                              />
+                          {chapterBatchMode ? (
+                            <div className="grid grid-cols-3 gap-1 pt-2 border-t border-border/50">
                               <Button
                                 type="button"
                                 size="sm"
                                 variant="outline"
-                                disabled={!newSectionTitle.trim()}
-                                onClick={() => void handleCreateSection("chapter")}
-                                className="h-7 px-2 text-xs shrink-0"
+                                data-testid="chapter-batch-reparent-btn"
+                                disabled={selectedChapterIds.size === 0 || batchChapterActing}
+                                onClick={() => openChapterBatchDialog("reparent")}
+                                className="h-7 px-1.5 text-[11px] gap-0.5"
                               >
-                                <Plus className="size-3.5" />
+                                <FolderInput className="size-3 shrink-0" />
+                                <span className="truncate">{t("workshop.chapterBatch.reparentBtn")}</span>
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                data-testid="chapter-batch-merge-btn"
+                                disabled={selectedChapterIds.size < 2 || batchChapterActing}
+                                onClick={() => openChapterBatchDialog("merge")}
+                                className="h-7 px-1.5 text-[11px] gap-0.5"
+                              >
+                                <GitMerge className="size-3 shrink-0" />
+                                <span className="truncate">{t("workshop.chapterBatch.mergeBtn")}</span>
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="destructive"
+                                data-testid="chapter-batch-delete-btn"
+                                disabled={selectedChapterIds.size === 0 || batchChapterActing}
+                                onClick={() => openChapterBatchDialog("delete")}
+                                className="h-7 px-1.5 text-[11px] gap-0.5"
+                              >
+                                <Trash2 className="size-3 shrink-0" />
+                                <span className="truncate">{t("workshop.chapterBatch.deleteBtn")}</span>
                               </Button>
                             </div>
+                          ) : (
+                            detail.can_edit && (
+                              <div className="flex items-center gap-1.5 pt-2 border-t border-border/50">
+                                <input
+                                  type="text"
+                                  value={newSectionTitle}
+                                  onChange={(e) => setNewSectionTitle(e.target.value)}
+                                  placeholder={t("workshop.chapterTitlePlaceholder")}
+                                  className="flex-1 min-w-0 rounded-lg border border-border bg-background px-2 py-1 text-xs text-foreground"
+                                />
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={!newSectionTitle.trim()}
+                                  onClick={() => void handleCreateSection("chapter")}
+                                  className="h-7 px-2 text-xs shrink-0"
+                                >
+                                  <Plus className="size-3.5" />
+                                </Button>
+                              </div>
+                            )
                           )}
                         </div>
                       );
@@ -2056,6 +2313,102 @@ export default function ProblemSetDetailPage() {
           }}
         />
       )}
+
+      <Dialog
+        open={chapterBatchDialog !== null}
+        onOpenChange={(open) => {
+          if (!open && !batchChapterActing) setChapterBatchDialog(null);
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {chapterBatchDialog === "reparent"
+                ? t("workshop.chapterBatch.reparentTitle")
+                : chapterBatchDialog === "merge"
+                  ? t("workshop.chapterBatch.mergeTitle")
+                  : t("workshop.chapterBatch.deleteTitle")}
+            </DialogTitle>
+            <DialogDescription>
+              {chapterBatchDialog === "reparent"
+                ? tf("workshop.chapterBatch.reparentDesc", { count: selectedChapterIds.size })
+                : chapterBatchDialog === "merge"
+                  ? tf("workshop.chapterBatch.mergeDesc", { count: selectedChapterIds.size })
+                  : tf("workshop.chapterBatch.deleteDesc", { count: selectedChapterIds.size })}
+            </DialogDescription>
+          </DialogHeader>
+
+          {chapterBatchDialog === "reparent" && (
+            <div className="space-y-2 py-2">
+              <label className="text-xs font-medium text-foreground block">
+                {t("workshop.chapterBatch.targetParentLabel")}
+              </label>
+              <select
+                value={batchTargetParentId}
+                onChange={(e) => setBatchTargetParentId(e.target.value)}
+                className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs text-foreground"
+              >
+                <option value="">{t("workshop.chapterBatch.topLevelOption")}</option>
+                {chapters.map((ch) => (
+                  <option
+                    key={ch.id}
+                    value={ch.id}
+                    disabled={forbiddenBatchParentIds.has(ch.id)}
+                  >
+                    {ch.parent_id ? `↳ ${ch.title}` : ch.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {chapterBatchDialog === "merge" && (
+            <div className="space-y-2 py-2">
+              <label className="text-xs font-medium text-foreground block">
+                {t("workshop.chapterBatch.targetMergeLabel")}
+              </label>
+              <select
+                value={batchMergeTargetId}
+                onChange={(e) => setBatchMergeTargetId(e.target.value)}
+                className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs text-foreground"
+              >
+                {chapters
+                  .filter((ch) => selectedChapterIds.has(ch.id))
+                  .map((ch) => (
+                    <option key={ch.id} value={ch.id}>
+                      {ch.title} ({ch.problem_count})
+                    </option>
+                  ))}
+              </select>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setChapterBatchDialog(null)}
+              disabled={batchChapterActing}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              type="button"
+              variant={chapterBatchDialog === "delete" ? "destructive" : "default"}
+              data-testid="chapter-batch-confirm-btn"
+              onClick={() => void handleConfirmChapterBatch()}
+              disabled={
+                batchChapterActing ||
+                (chapterBatchDialog === "merge" && !batchMergeTargetId)
+              }
+              className="gap-1.5"
+            >
+              {batchChapterActing && <Loader2 className="size-3.5 animate-spin" />}
+              {t("common.confirm")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={reconcileOpen} onOpenChange={setReconcileOpen}>
         <DialogContent className="max-w-md">

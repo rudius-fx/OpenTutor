@@ -875,6 +875,32 @@ export async function reconcileProblemSetChapters(
   return res.json();
 }
 
+export type SectionBatchAction = "delete" | "reparent" | "merge";
+
+export interface SectionBatchActionPayload {
+  action: SectionBatchAction;
+  section_ids: string[];
+  target_parent_id?: string | null;
+  target_section_id?: string | null;
+}
+
+export interface SectionBatchActionResponse {
+  action: SectionBatchAction;
+  affected_sections: number;
+  reassigned_problems: number;
+  target_section_id: string | null;
+}
+
+export async function batchManageProblemSetSections(
+  setId: string,
+  payload: SectionBatchActionPayload,
+): Promise<SectionBatchActionResponse> {
+  return request(`/problem-sets/${setId}/sections/batch`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function forkProblemSet(
   setId: string,
   payload?: {

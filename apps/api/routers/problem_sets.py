@@ -29,6 +29,8 @@ from schemas.problem_set import (
     ProblemTransferRequest,
     ProblemTransferResponse,
     PullUpstreamRequest,
+    SectionBatchActionRequest,
+    SectionBatchActionResponse,
     SectionDeletePreviewResponse,
     SectionReorderRequest,
     SetProblemBatchIdsRequest,
@@ -78,6 +80,7 @@ from services.problem_sets.practice import (
 )
 from services.problem_sets.service import (
     batch_delete_set_problems,
+    batch_manage_chapter_sections,
     batch_update_set_problems,
     create_problem_set,
     create_section,
@@ -341,6 +344,27 @@ async def put_reorder_sections(
     )
     await db.commit()
     return data
+
+
+@router.post("/{set_id}/sections/batch", response_model=SectionBatchActionResponse)
+async def post_batch_sections(
+    set_id: uuid.UUID,
+    body: SectionBatchActionRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """题目集章节批量管理：批量删除（delete）、批量调层级（reparent）、合并章节（merge）。"""
+    data = await batch_manage_chapter_sections(
+        db,
+        problem_set_id=set_id,
+        user=user,
+        action=body.action,
+        section_ids=body.section_ids,
+        target_parent_id=body.target_parent_id,
+        target_section_id=body.target_section_id,
+    )
+    await db.commit()
+    return SectionBatchActionResponse(**data)
 
 
 @router.patch("/{set_id}/sections/{section_id}", response_model=ProblemSetSectionResponse)

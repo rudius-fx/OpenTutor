@@ -476,3 +476,155 @@ def test_dedupe_key_and_fingerprint_normalize_cjk_spaces_and_fullwidth_parens():
     s3 = "如果一个C类网络用掩码255.255.255.224划分子网，那么会有____个可用的子网。(    )"
     assert build_problem_content_fingerprint(s1) == build_problem_content_fingerprint(s2)
     assert build_problem_content_fingerprint(s1) != build_problem_content_fingerprint(s3)
+
+
+@pytest.mark.asyncio
+async def test_batch_manage_chapter_sections_reparent_merge_delete_and_guards(db_session):
+    from libs.exceptions import ValidationError
+    from services.problem_sets.service import batch_manage_chapter_sections
+
+    user = User(
+        id=uuid.uuid4(),
+        email=f"batch-{uuid.uuid4().hex[:8]}@test.local",
+        name="tester",
+        hashed_password="x",
+        role="user",
+    )
+    db_session.add(user)
+    ps = ProblemSet(
+        id=uuid.uuid4(),
+        owner_id=user.id,
+        title="章节批量管理测试集",
+        organization_mode="workbook",
+        visibility="private",
+    )
+    db_session.add(ps)
+
+    sec_a = ProblemSetSection(
+        id=uuid.uuid4(), problem_set_id=ps.id, section_type="chapter", title="章A", order_index=0
+    )
+    sec_b = ProblemSetSection(
+        id=uuid.uuid4(), problem_set_id=ps.id, section_type="chapter", title="章B", order_index=1
+    )
+    sec_c = ProblemSetSection(
+        id=uuid.uuid4(), problem_set_id=ps.id, section_type="chapter", title="章C", order_index=2
+    )
+    sec_d = ProblemSetSection(
+        id=uuid.uuid4(), problem_set_id=ps.id, section_type="chapter", title="章D", order_index=3
+    )
+    paper_sec = ProblemSetSection(
+        id=uuid.uuid4(), problem_set_id=ps.id, section_type="paper", title="试卷1", order_index=4
+    )
+    db_session.add_all([sec_a, sec_b, sec_c, sec_d, paper_sec])
+    await db_session.flush()
+
+    p_active = PracticeProblem(
+        id=uuid.uuid4(),
+        problem_set_id=ps.id,
+        section_id=sec_a.id,
+        question_type="mc",
+        question="章A 活跃题",
+        order_index=0,
+    )
+    p_archived = PracticeProblem(
+        id=uuid.uuid4(),
+        problem_set_id=ps.id,
+        section_id=sec_a.id,
+        question_type="mc",
+        question="章A 归档题",
+        is_archived=True,
+        order_index=1,
+    )
+    p_d = PracticeProblem(
+        id=uuid.uuid4(),
+        problem_set_id=ps.id,
+        section_id=sec_d.id,
+        question_type="mc",
+        question="章D 活跃题",
+        order_index=2,
+    )
+    db_session.add_all([p_active, p_archived, p_d])
+    await db_session.flush()
+
+    # 1. 禁止操作 paper 套卷
+    with pytest.raises(ValidationError):
+        await batch_manage_chapter_sections(
+            db_session,
+            problem_set_id=ps.id,
+            user=user,
+            action="delete",
+            section_ids=[paper_sec.id],
+        )
+
+    # 2. reparent：建立 A -> B -> C，随后拦截把 A 移到 C 下（防环）
+    res_rep1 = await batch_manage_chapter_sections(
+        db_session,
+        problem_set_id=ps.id,
+        user=user,
+        action="reparent",
+        section_ids=[sec_b.id],
+        target_parent_id=sec_a.id,
+    )
+    assert res_rep1["affected_sections"] == 1
+    res_rep2 = await batch_manage_chapter_sections(
+        db_session,
+        problem_set_id=ps.id,
+        user=user,
+        action="reparent",
+        section_ids=[sec_c.id],
+        target_parent_id=sec_b.id,
+    )
+    assert res_rep2["affected_sections"] == 1
+
+    with pytest.raises(ValidationError):
+        await batch_manage_chapter_sections(
+            db_session,
+            problem_set_id=ps.id,
+            user=user,
+            action="reparent",
+            section_ids=[sec_a.id],
+            target_parent_id=sec_c.id,
+        )
+
+    # 3. merge：把祖先 A 合并到孙子 C（A -> B -> C，B 为存活子节点），应无环：C 提顶层、B 挂到 C 下、A 的活跃与归档题全迁入 C
+    res_merge = await batch_manage_chapter_sections(
+        db_session,
+        problem_set_id=ps.id,
+        user=user,
+        action="merge",
+        section_ids=[sec_a.id, sec_c.id],
+        target_section_id=sec_c.id,
+    )
+    assert res_merge["affected_sections"] == 1
+    assert res_merge["reassigned_problems"] == 1
+    assert res_merge["target_section_id"] == sec_c.id
+
+    await db_session.refresh(sec_b)
+    await db_session.refresh(sec_c)
+    await db_session.refresh(p_active)
+    await db_session.refresh(p_archived)
+    assert sec_c.parent_id is None
+    assert sec_b.parent_id == sec_c.id
+    assert p_active.section_id == sec_c.id
+    assert p_archived.section_id == sec_c.id
+    assert (
+        await db_session.execute(select(ProblemSetSection).where(ProblemSetSection.id == sec_a.id))
+    ).scalar_one_or_none() is None
+
+    # 4. delete：删掉 C（含子章节 B）和 D，删章不删题，存活子章节 B 提升为顶层
+    res_del = await batch_manage_chapter_sections(
+        db_session,
+        problem_set_id=ps.id,
+        user=user,
+        action="delete",
+        section_ids=[sec_c.id, sec_d.id],
+    )
+    assert res_del["affected_sections"] == 2
+    assert res_del["reassigned_problems"] == 2
+
+    await db_session.refresh(sec_b)
+    await db_session.refresh(p_active)
+    await db_session.refresh(p_d)
+    assert sec_b.parent_id is None
+    assert p_active.section_id is None
+    assert p_d.section_id is None
