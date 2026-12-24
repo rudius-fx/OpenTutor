@@ -540,9 +540,9 @@ async def parse_text_with_line_pointers(
 
     async def _call_llm_for_chunk(c: NumberedChunk, extra_hint: str = "") -> tuple[list[dict[str, Any]] | None, str]:
         msg = (
-            f"Numbered source lines ({c.start_line}..{c.end_line}):\n"
             f"{c.numbered_text}\n\n"
-            "Extract all real questions as a compact JSON array of line-span pointers."
+            f"Extract all real questions from lines {c.start_line}..{c.end_line} "
+            "as a compact JSON array of line-span pointers."
         )
         if extra_hint:
             msg += f"\n\n{extra_hint}"
