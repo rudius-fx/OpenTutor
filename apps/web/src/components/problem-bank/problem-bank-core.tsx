@@ -1170,8 +1170,8 @@ export function ProblemBankCore({
                               )}
                             </div>
 
-                            <div className="text-sm text-foreground line-clamp-2 group-hover:text-brand transition-colors">
-                              <MarkdownRenderer content={item.question} />
+                            <div className="text-sm text-foreground line-clamp-3 leading-relaxed group-hover:text-brand transition-colors">
+                              <MarkdownRenderer content={item.question} compact />
                             </div>
                           </button>
                         )}
