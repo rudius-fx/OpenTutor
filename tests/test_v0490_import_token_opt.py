@@ -197,6 +197,20 @@ def test_layer3_anti_spoiler_cleaning_inline_slice_validation_and_overlap_dedupe
     assert "(空)" in importer._LLM_DEDUPE_PROMPT
     assert "(空)" in importer._LLM_DEDUPE_BATCH_PROMPT
 
+    # 1b) 解答题多小问同行自动换行 + 清理 题目（1）： 前缀 + Prompt 要求完整参考解答
+    subq_lines = {
+        1: "题目（1）：某链路总长 2100B。问：（1）窗口多大？（2）缓冲器作用？（3）确认号多少？",
+    }
+    subq_items, subq_inv, _ = assemble_pointer_items(
+        [{"no": "4.2", "t": "short_answer", "q": 1, "a": "完整推导"}],
+        subq_lines,
+    )
+    assert subq_inv == 0
+    assert subq_items[0]["question"] == "某链路总长 2100B。问：\n（1）窗口多大？\n（2）缓冲器作用？\n（3）确认号多少？"
+    from services.practice.line_pointer_parser import _LLM_LINE_POINTER_PROMPT
+
+    assert "COMPLETE reference solution span" in _LLM_LINE_POINTER_PROMPT
+
     # 2) 行内切片失配严格判无效，不静默返回整行
     bad_slice = [{"no": "2", "t": "mc", "q": {"line": 5, "after": "不存在的前缀"}}]
     items2, inv2, _ = assemble_pointer_items(bad_slice, lines_by_no)
