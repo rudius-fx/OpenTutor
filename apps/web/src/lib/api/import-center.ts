@@ -58,6 +58,14 @@ export interface UnifiedImportCreatePayload {
   llm_concurrency?: number;
 }
 
+export type UnifiedImportSectionChapterStrategy = "from_files" | "ai_reorganize" | "none";
+
+export interface UnifiedImportChapterHintStats {
+  total: number;
+  with_hint: number;
+  without_hint: number;
+}
+
 export interface UnifiedImportApplyPayload {
   apply_chapters?: boolean;
   create_new_chapters?: boolean;
@@ -77,6 +85,7 @@ export interface UnifiedImportApplyPayload {
   new_set_organization_mode?: "flat" | "workbook" | "past_papers";
   new_set_visibility?: "private" | "internal_public" | "guest_public";
   create_sections_from_chapters?: boolean;
+  section_chapter_strategy?: UnifiedImportSectionChapterStrategy;
   mount_to_course?: boolean;
   import_mode?: UnifiedImportMode | null;
   paper_groups?: UnifiedImportPaperGroupSpec[] | null;
@@ -190,6 +199,16 @@ export interface UnifiedImportApplyResult {
   mounted_to_course?: boolean;
   created_paper_sections?: UnifiedImportCreatedPaperItem[];
   created_course_papers?: UnifiedImportCreatedPaperItem[];
+  section_chapter_strategy?: UnifiedImportSectionChapterStrategy;
+  ai_chapter_reconcile?: {
+    status: "ok" | "failed";
+    sections_created?: number;
+    problems_assigned?: number;
+    problems_unchanged?: number;
+    problems_still_unassigned?: number;
+    error?: string;
+  } | null;
+  warnings?: string[];
 }
 
 export interface UnifiedImportPauseInfo {
@@ -240,6 +259,7 @@ export interface UnifiedImportJobResponse {
   options: Record<string, unknown>;
   sources_summary: UnifiedImportSourceSummary[];
   chapter_plan?: ChapterAlignmentPlan | null;
+  chapter_hint_stats?: UnifiedImportChapterHintStats | null;
   qa_match_report?: QAMatchReport | null;
   qa_verification?: QAVerificationReport | null;
   pause_info?: UnifiedImportPauseInfo | null;
@@ -298,10 +318,11 @@ export async function applyUnifiedImportJob(
   jobId: string,
   payload: UnifiedImportApplyPayload = {},
 ): Promise<UnifiedImportJobResponse> {
+  const timeoutMs = payload.section_chapter_strategy === "ai_reorganize" ? 300_000 : 120_000;
   const res = await apiFetch(`/import-center/jobs/${jobId}/apply`, {
     method: "POST",
     body: JSON.stringify(payload),
-    timeoutMs: 120_000,
+    timeoutMs,
   });
   if (!res.ok) {
     throw await parseApiError(res);
