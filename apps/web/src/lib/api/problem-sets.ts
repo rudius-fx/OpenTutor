@@ -22,7 +22,12 @@ import type {
   ShieldedPaperSummary,
   SourcePriority,
 } from "./question-bank";
-import type { BatchCompleteSolutionsResult } from "./practice";
+import type {
+  ApplySolutionFixesResponse,
+  AuditSolutionsResponse,
+  BatchCompleteSolutionsResult,
+  SolutionFixItemPayload,
+} from "./practice";
 
 export type ProblemSetOrganizationMode = "flat" | "workbook" | "past_papers";
 export type ProblemSetSectionType = "chapter" | "paper";
@@ -518,6 +523,31 @@ export async function batchCompleteProblemSetSolutions(
     throw await parseApiError(res);
   }
   return res.json();
+}
+
+export async function auditProblemSetSolutions(
+  setId: string,
+  problemIds: string[],
+): Promise<AuditSolutionsResponse> {
+  const res = await apiFetch(`/problem-sets/${setId}/problems/audit-solutions`, {
+    method: "POST",
+    body: JSON.stringify({ problem_ids: problemIds }),
+    timeoutMs: 300_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export async function applyProblemSetSolutionFixes(
+  setId: string,
+  fixes: SolutionFixItemPayload[],
+): Promise<ApplySolutionFixesResponse> {
+  return request(`/problem-sets/${setId}/problems/apply-solution-fixes`, {
+    method: "POST",
+    body: JSON.stringify({ fixes }),
+  });
 }
 
 export interface ProblemTransferPayload {

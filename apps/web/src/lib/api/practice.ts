@@ -666,6 +666,76 @@ export async function batchCompleteCourseSolutions(
   return res.json();
 }
 
+export type AuditSolutionStatus = "ok" | "needs_fix" | "uncertain";
+
+export interface AuditSolutionItem {
+  problem_id: string;
+  question_type: string;
+  question: string;
+  options: Record<string, string> | null;
+  current_correct_answer: string | null;
+  current_explanation: string | null;
+  status: AuditSolutionStatus;
+  issues: string[];
+  suggested_correct_answer: string | null;
+  suggested_explanation: string | null;
+  answer_changed: boolean;
+  explanation_changed: boolean;
+}
+
+export interface AuditSolutionsResponse {
+  checked_count: number;
+  ok_count: number;
+  needs_fix_count: number;
+  uncertain_count: number;
+  skipped_external_count: number;
+  llm_calls: number;
+  warnings: string[];
+  items: AuditSolutionItem[];
+}
+
+export interface SolutionFixItemPayload {
+  problem_id: string;
+  apply_answer: boolean;
+  correct_answer?: string | null;
+  answer_edited?: boolean;
+  apply_explanation: boolean;
+  explanation?: string | null;
+  explanation_edited?: boolean;
+}
+
+export interface ApplySolutionFixesResponse {
+  updated_count: number;
+  skipped_count: number;
+  updated_ids: string[];
+  errors: string[];
+}
+
+export async function auditCourseSolutions(
+  courseId: string,
+  problemIds: string[],
+): Promise<AuditSolutionsResponse> {
+  const res = await apiFetch(`/quiz/${courseId}/audit-solutions`, {
+    method: "POST",
+    body: JSON.stringify({ problem_ids: problemIds }),
+    timeoutMs: 300_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export async function applyCourseSolutionFixes(
+  courseId: string,
+  fixes: SolutionFixItemPayload[],
+): Promise<ApplySolutionFixesResponse> {
+  return request(`/quiz/${courseId}/apply-solution-fixes`, {
+    method: "POST",
+    body: JSON.stringify({ fixes }),
+  });
+}
+
 export async function getProblemDetail(problemId: string): Promise<QuizProblemDetail> {
   return request(`/quiz/problems/${problemId}`);
 }
