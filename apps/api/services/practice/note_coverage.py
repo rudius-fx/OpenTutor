@@ -406,6 +406,8 @@ async def _evaluate_batch_with_llm(
         problems[start : start + _LLM_COVERAGE_BATCH_SIZE]
         for start in range(0, len(problems), _LLM_COVERAGE_BATCH_SIZE)
     ]
+    # 将跨批不变的课程笔记放入 system_prompt 固定前缀以吃满 Prompt Caching（100% 保持 LLM 裁决）
+    effective_system_prompt = f"{_LLM_COVERAGE_PROMPT}\n\n{notes_context}"
 
     async def _run_batch(batch: Sequence[PracticeProblem]) -> dict[uuid.UUID, dict[str, Any]]:
         batch_problem_by_str_id = {str(p.id): p for p in batch}
@@ -420,7 +422,6 @@ async def _evaluate_batch_with_llm(
             for p in batch
         ]
         user_msg = (
-            f"{notes_context}\n\n"
             f"=== Practice Problems to Audit ===\n"
             f"{json.dumps(problems_payload, ensure_ascii=False)}"
         )
@@ -428,7 +429,7 @@ async def _evaluate_batch_with_llm(
         try:
             async with sem:
                 raw, _ = await asyncio.wait_for(
-                    client.chat(_LLM_COVERAGE_PROMPT, user_msg),
+                    client.chat(effective_system_prompt, user_msg),
                     timeout=_LLM_COVERAGE_TIMEOUT_SECONDS,
                 )
         except Exception as exc:

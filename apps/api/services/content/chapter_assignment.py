@@ -433,7 +433,9 @@ async def _match_batches_with_llm(
         else asyncio.Semaphore(resolve_import_llm_concurrency(max_concurrency))
     )
     has_note_body = any(bool((node.content or "").strip()) for node in knowledge_nodes)
-    system_prompt = _LLM_ASSIGN_PROMPT if has_note_body else _LLM_OUTLINE_ASSIGN_PROMPT
+    base_system_prompt = _LLM_ASSIGN_PROMPT if has_note_body else _LLM_OUTLINE_ASSIGN_PROMPT
+    # 将跨批不变的课程章节/笔记上下文放入 system_prompt 固定前缀以命中 Prompt Caching
+    effective_system_prompt = f"{base_system_prompt}\n\n{notes_context}"
     batches = [
         items[start : start + _LLM_ASSIGN_BATCH_SIZE]
         for start in range(0, len(items), _LLM_ASSIGN_BATCH_SIZE)
@@ -452,7 +454,6 @@ async def _match_batches_with_llm(
             for item in batch
         ]
         user_msg = (
-            f"{notes_context}\n\n"
             f"=== Items to Assign ===\n"
             f"{json.dumps(payload, ensure_ascii=False)}"
         )
@@ -460,7 +461,7 @@ async def _match_batches_with_llm(
         try:
             async with sem:
                 raw, _ = await asyncio.wait_for(
-                    client.chat(system_prompt, user_msg),
+                    client.chat(effective_system_prompt, user_msg),
                     timeout=_LLM_ASSIGN_TIMEOUT_SECONDS,
                 )
         except Exception as exc:
