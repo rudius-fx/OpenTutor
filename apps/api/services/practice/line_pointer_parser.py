@@ -22,8 +22,11 @@ from services.practice.annotation import strip_visual_mark_tags
 logger = logging.getLogger(__name__)
 
 _DEFAULT_OVERLAP_LINES = 18
+_DEFAULT_MAX_LINES_PER_CHUNK = 100
 _INVALID_REF_RATIO_LIMIT = 0.30
 _EMPTY_CHUNK_CONFIRM_MIN_CHARS = 400
+_GAP_MIN_LINES = 4
+_MAX_GAPS_PER_CHUNK = 3
 
 # 仅在纯空白（含全角空格 \u3000）分隔的多选项同行排版中无损拆行（跳过代码块内部）
 _INLINE_OPT_SPLIT_RE = re.compile(r"(?<=\S)[ \t\u3000]+(?=(?:<mark>)?[B-G][.、．]\s*\S)")
@@ -120,12 +123,14 @@ def chunk_numbered_lines(
     lines: list[str],
     *,
     max_chars: int = 5500,
+    max_lines: int = _DEFAULT_MAX_LINES_PER_CHUNK,
     overlap_lines: int = _DEFAULT_OVERLAP_LINES,
 ) -> list[NumberedChunk]:
-    """按字符上限切分编号行并保留滑动重叠区（双上限保护，杜绝极小 max_chars 死循环）。"""
+    """按字符上限与行数上限双约束切分编号行，保留滑动重叠区（杜绝单分片过密导致跳题及极小 max_chars 死循环）。"""
     if not lines:
         return []
     eff_max_chars = max(80, int(max_chars or 5500))
+    eff_max_lines = max(10, int(max_lines or _DEFAULT_MAX_LINES_PER_CHUNK))
     max_overlap_chars = max(0, eff_max_chars // 3)
     n = len(lines)
     chunks: list[NumberedChunk] = []
@@ -136,7 +141,10 @@ def chunk_numbered_lines(
         end_idx = start_idx
         while end_idx < n:
             entry_len = len(f"{end_idx + 1}|{lines[end_idx]}") + 1
-            if end_idx > start_idx and cur_len + entry_len > eff_max_chars:
+            if end_idx > start_idx and (
+                cur_len + entry_len > eff_max_chars
+                or (end_idx - start_idx) >= eff_max_lines
+            ):
                 break
             cur_len += entry_len
             end_idx += 1
@@ -336,19 +344,25 @@ def assemble_pointer_items(
         opts_raw = item.get("o")
         opts: dict[str, str] | None = None
         opt_had_invalid = False
+        span_end = q_end or q_start
         if isinstance(opts_raw, dict) and opts_raw:
             opts = {}
             for k, v in opts_raw.items():
-                ov, o_inv, _, _, _ = _resolve_field(v, lines_by_no, field_kind="option")
+                ov, o_inv, _, o_end, _ = _resolve_field(v, lines_by_no, field_kind="option")
                 if o_inv:
                     opt_had_invalid = True
                 elif ov:
                     opts[str(k).strip().upper()] = ov
+                    if o_end is not None and (span_end is None or o_end > span_end):
+                        span_end = o_end
             if not opts:
                 opts = None
 
-        ans_text, a_inv, _, _, _ = _resolve_field(item.get("a"), lines_by_no, field_kind="answer")
-        exp_text, e_inv, _, _, _ = _resolve_field(item.get("e"), lines_by_no, field_kind="explanation")
+        ans_text, a_inv, _, a_end, _ = _resolve_field(item.get("a"), lines_by_no, field_kind="answer")
+        exp_text, e_inv, _, e_end, _ = _resolve_field(item.get("e"), lines_by_no, field_kind="explanation")
+        for end_cand in (a_end, e_end):
+            if end_cand is not None and (span_end is None or end_cand > span_end):
+                span_end = end_cand
         if opt_had_invalid or a_inv or e_inv:
             invalid_refs += 1
 
@@ -373,6 +387,7 @@ def assemble_pointer_items(
             "knowledge_points": kps,
             "_q_start_line": q_start,
             "_q_end_line": q_end,
+            "_span_end_line": span_end,
             "_is_inline_slice": q_inline,
         }
         raw_d = item.get("d")
@@ -444,8 +459,55 @@ def merge_overlapping_chunk_items(
     for item in merged:
         item.pop("_q_start_line", None)
         item.pop("_q_end_line", None)
+        item.pop("_span_end_line", None)
         item.pop("_is_inline_slice", None)
     return merged
+
+
+def find_uncovered_question_gaps(
+    chunk: NumberedChunk,
+    items: list[dict[str, Any]],
+    lines_by_no: dict[int, str],
+) -> list[tuple[int, int]]:
+    """0 Token 本地行空洞检测：找出分片内未被任何已提取题目覆盖且含疑似题目结构的连续行区间。"""
+    pointer_items = [it for it in items if isinstance(it.get("_q_start_line"), int)]
+    if not pointer_items:
+        return []
+
+    covered: set[int] = set()
+    for it in pointer_items:
+        s = it["_q_start_line"]
+        e = it.get("_span_end_line") or it.get("_q_end_line") or s
+        if isinstance(s, int) and isinstance(e, int):
+            if s > e:
+                s, e = e, s
+            for ln in range(max(chunk.start_line, s), min(chunk.end_line, e) + 1):
+                covered.add(ln)
+
+    gaps: list[tuple[int, int]] = []
+    run_start: int | None = None
+    for ln in range(chunk.start_line, chunk.end_line + 1):
+        if ln not in covered:
+            if run_start is None:
+                run_start = ln
+        else:
+            if run_start is not None:
+                run_end = ln - 1
+                if run_end - run_start + 1 >= _GAP_MIN_LINES:
+                    gap_text = "\n".join(lines_by_no.get(i, "") for i in range(run_start, run_end + 1))
+                    if (_OPT_A_DETECT_RE.search(gap_text) and _OPT_B_DETECT_RE.search(gap_text)) or bool(
+                        _QNO_DETECT_RE.search(gap_text)
+                    ):
+                        gaps.append((max(chunk.start_line, run_start - 1), min(chunk.end_line, run_end + 1)))
+                run_start = None
+    if run_start is not None:
+        run_end = chunk.end_line
+        if run_end - run_start + 1 >= _GAP_MIN_LINES:
+            gap_text = "\n".join(lines_by_no.get(i, "") for i in range(run_start, run_end + 1))
+            if _OPT_A_DETECT_RE.search(gap_text) and _OPT_B_DETECT_RE.search(gap_text):
+                gaps.append((max(chunk.start_line, run_start - 1), run_end))
+
+    return gaps[:_MAX_GAPS_PER_CHUNK]
 
 
 def _chunk_looks_like_questions(plain_text: str) -> bool:
@@ -608,6 +670,46 @@ async def parse_text_with_line_pointers(
                         if len(cand) == 0 and warnings is not None:
                             warnings.append(f"line_pointer_empty_chunk_trusted:{idx + 1}")
                     items = cand
+                    # 0 Token 漏题空洞自检：仅把漏掉的局部几行发微型 LLM 补抽，绝不重跑整片
+                    gaps = find_uncovered_question_gaps(chunk, items, lines_by_no)
+                    if gaps:
+                        existing_starts = {
+                            it.get("_q_start_line")
+                            for it in items
+                            if isinstance(it.get("_q_start_line"), int)
+                        }
+                        for g_start, g_end in gaps:
+                            if is_cancelled is not None and is_cancelled():
+                                raise ImportJobCancelledError("Import job cancelled during gap recovery")
+                            g_lines = [lines_by_no[i] for i in range(g_start, g_end + 1) if i in lines_by_no]
+                            if not g_lines:
+                                continue
+                            gap_chunk = NumberedChunk(
+                                start_line=g_start,
+                                end_line=g_end,
+                                numbered_text="\n".join(
+                                    f"{i}|{lines_by_no[i]}" for i in range(g_start, g_end + 1) if i in lines_by_no
+                                ),
+                                plain_text="\n".join(g_lines),
+                            )
+                            try:
+                                recovered, _ = await _call_llm_for_chunk(
+                                    gap_chunk,
+                                    extra_hint="These lines were skipped in the previous pass. Extract ONLY the missed complete question(s) in this slice.",
+                                )
+                                if recovered:
+                                    for rec_it in recovered:
+                                        rs = rec_it.get("_q_start_line")
+                                        if not isinstance(rs, int) or rs not in existing_starts:
+                                            items.append(rec_it)
+                                            if isinstance(rs, int):
+                                                existing_starts.add(rs)
+                            except ImportJobCancelledError:
+                                raise
+                            except Exception:
+                                pass
+                        # 按起始行号重排保持原文顺序
+                        items.sort(key=lambda x: x.get("_q_start_line") if isinstance(x.get("_q_start_line"), int) else 10**9)
                     break
                 last_err = err
             except ImportJobCancelledError:

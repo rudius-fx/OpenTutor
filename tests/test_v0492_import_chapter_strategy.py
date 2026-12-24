@@ -51,13 +51,15 @@ async def test_chapters_ai_allows_over_24_sections_and_commits_phase1(tmp_path, 
                 )
             await db.commit()
 
-            # 模拟 LLM 返回 32 个二级目录节点（7 大章 + 25 子节），不得被旧 [:24] 截断
+            # 模拟 LLM 返回 35 个二级目录节点（7 大章 + 28 子节），不得被旧 [:24] 截断
             proposals = []
             for ch in range(1, 8):
                 parent_title = f"第{ch}章 主题{ch}"
                 proposals.append({"title": parent_title, "parent_title": None})
                 for sub in range(1, 5):
                     proposals.append({"title": f"子节{ch}.{sub}", "parent_title": parent_title})
+            # 额外加 1 个故意不分配题目的空叶子子节，验证自动剪枝
+            proposals.append({"title": "空叶子子节", "parent_title": "第7章 主题7"})
 
             class _StubClient:
                 provider_name = "openai"
@@ -66,10 +68,13 @@ async def test_chapters_ai_allows_over_24_sections_and_commits_phase1(tmp_path, 
                     if "Propose ONLY the NEW canonical chapters" in sys_p:
                         return json.dumps(proposals, ensure_ascii=False), {}
                     payload = json.loads(usr_p)
+                    # 验证候选目录仅含叶子章节（29 个），不包含 7 个父章
+                    assert "第1章 主题1" not in sys_p or '"parent_title": "第1章 主题1"' in sys_p
+                    # 仅分配到前 28 个子节，第 29 个（index 28）“空叶子子节”保持 0 题
                     return json.dumps(
                         {
                             "assignments": [
-                                {"i": p["i"], "chapter_index": (p["i"] % len(proposals))}
+                                {"i": p["i"], "chapter_index": (p["i"] % 28)}
                                 for p in payload["problems"]
                             ]
                         }
@@ -87,9 +92,24 @@ async def test_chapters_ai_allows_over_24_sections_and_commits_phase1(tmp_path, 
             )
             await db.commit()
 
-            assert res["sections_created"] == 35  # 7 大章 + 28 子节，完整保留不被 24 截断
+            # 7 大章 + 28 有题子节 = 35；“空叶子子节”已被自动剪枝
+            assert res["sections_created"] == 35
             assert res["problems_assigned"] == 34
             assert res["problems_still_unassigned"] == 0
+            # 验证所有父章直挂题目数为 0（父章数量严格等于子章之和）
+            all_secs = (
+                await db.execute(select(ProblemSetSection).where(ProblemSetSection.problem_set_id == ps.id))
+            ).scalars().all()
+            parent_ids = {s.parent_id for s in all_secs if s.parent_id is not None}
+            parent_direct_probs = (
+                await db.execute(
+                    select(PracticeProblem).where(
+                        PracticeProblem.problem_set_id == ps.id,
+                        PracticeProblem.section_id.in_(parent_ids),
+                    )
+                )
+            ).scalars().all()
+            assert parent_direct_probs == []
     finally:
         await engine.dispose()
 
