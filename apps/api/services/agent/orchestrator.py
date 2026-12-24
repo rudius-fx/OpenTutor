@@ -29,6 +29,7 @@ from services.agent.turn_pipeline import (
     consume_agent_stream,
     envelope_payload,
     finalize_token_usage,
+    should_run_reflection,
 )
 from services.agent.marker_parser import MarkerParser
 from services.agent.fatigue import detect_fatigue
@@ -197,7 +198,8 @@ async def prepare_agent_turn(
     ctx.transition(TaskPhase.ROUTING)
     ctx = await classify_intent(ctx)
     ctx = await load_context(ctx, db, db_factory=db_factory)
-    ctx = await _apply_turn_enrichment(ctx, db)
+    if not ctx.metadata.get("internal_step"):
+        ctx = await _apply_turn_enrichment(ctx, db)
 
     agent = get_agent(ctx.intent)
     ctx.delegated_agent = agent.name
@@ -217,6 +219,7 @@ async def run_agent_turn(
     tab_context: dict | None = None,
     scene: str | None = None,
     post_process_inline: bool = False,
+    internal_step: bool = False,
 ) -> AgentContext:
     """One-shot orchestration path reused by workflows and non-streaming entry points."""
     ctx = build_agent_context(
@@ -230,6 +233,8 @@ async def run_agent_turn(
         tab_context=tab_context,
         scene=scene,
     )
+    if internal_step:
+        ctx.metadata["internal_step"] = True
     clarify = _parse_clarify_inputs(message)
     if clarify:
         ctx.clarify_inputs.update(clarify)
@@ -464,12 +469,7 @@ async def orchestrate_stream(
             yield {"event": "warning", "data": json.dumps(warning)}
             emitted_warning_count += 1
 
-    should_reflect = (
-        bool(ctx.response)
-        and ctx.intent == IntentType.LEARN
-        and len(ctx.response) > 100
-    )
-    if should_reflect:
+    if should_run_reflection(ctx):
         yield {"event": "status", "data": json.dumps({"phase": "verifying"})}
         ctx = await apply_reflection(ctx)
         new_warnings = ctx.metadata.get("stream_warnings", [])[emitted_warning_count:]
