@@ -27,6 +27,14 @@ from schemas.quiz import (
 from services.auth.dependency import get_current_user
 from services.content.chapter_assignment import reconcile_course_chapters
 from services.course_access import get_course_or_404
+from services.practice.answer_audit_service import (
+    ApplySolutionFixesRequest,
+    ApplySolutionFixesResponse,
+    AuditSolutionsRequest,
+    AuditSolutionsResponse,
+    apply_course_solution_fixes,
+    audit_course_problems,
+)
 from services.practice.explanation_service import complete_course_missing_solutions
 from services.practice.import_jobs import (
     cancel_import_job,
@@ -365,3 +373,36 @@ async def batch_complete_course_solutions(
         llm_calls=outcome.llm_calls,
         warnings=outcome.warnings,
     )
+
+
+@router.post(
+    "/{course_id}/audit-solutions",
+    response_model=AuditSolutionsResponse,
+    summary="Audit selected problems' answers and explanations with AI",
+    description="Independently solve and audit selected editable course problems without mutating the database.",
+)
+async def audit_course_solutions(
+    course_id: uuid.UUID,
+    body: AuditSolutionsRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await audit_course_problems(db, course_id, user, body.problem_ids)
+
+
+@router.post(
+    "/{course_id}/apply-solution-fixes",
+    response_model=ApplySolutionFixesResponse,
+    summary="Apply confirmed AI solution fixes for selected course problems",
+    description="Validate and persist user-confirmed answer/explanation fixes in place without altering problem IDs.",
+)
+async def apply_course_solutions_fixes(
+    course_id: uuid.UUID,
+    body: ApplySolutionFixesRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await apply_course_solution_fixes(db, course_id, user, body.fixes)
+    if result.updated_count > 0:
+        await db.commit()
+    return result

@@ -23,6 +23,14 @@ from schemas.exam import (
 )
 from schemas.exam_paper import ExamScoreOverrideRequest
 from schemas.quiz import BatchCompleteSolutionsRequest, BatchCompleteSolutionsResponse
+from services.practice.answer_audit_service import (
+    ApplySolutionFixesRequest,
+    ApplySolutionFixesResponse,
+    AuditSolutionsRequest,
+    AuditSolutionsResponse,
+    apply_problem_set_solution_fixes,
+    audit_problem_set_problems,
+)
 from schemas.problem_set import (
     PaperShieldPreferenceRequest,
     PaperShieldStateResponse,
@@ -732,6 +740,35 @@ async def post_batch_complete_set_solutions(
         llm_calls=outcome.llm_calls,
         warnings=outcome.warnings,
     )
+
+
+@router.post(
+    "/{set_id}/problems/audit-solutions",
+    response_model=AuditSolutionsResponse,
+)
+async def post_audit_set_solutions(
+    set_id: uuid.UUID,
+    body: AuditSolutionsRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await audit_problem_set_problems(db, set_id, user, body.problem_ids)
+
+
+@router.post(
+    "/{set_id}/problems/apply-solution-fixes",
+    response_model=ApplySolutionFixesResponse,
+)
+async def post_apply_set_solution_fixes(
+    set_id: uuid.UUID,
+    body: ApplySolutionFixesRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await apply_problem_set_solution_fixes(db, set_id, user, body.fixes)
+    if result.updated_count > 0:
+        await db.commit()
+    return result
 
 
 @router.post("/{set_id}/problems")
