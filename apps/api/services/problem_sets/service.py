@@ -1338,6 +1338,249 @@ async def reorder_sections(
     ]
 
 
+async def batch_manage_chapter_sections(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    user: User,
+    action: str,
+    section_ids: list[uuid.UUID],
+    target_parent_id: uuid.UUID | None = None,
+    target_section_id: uuid.UUID | None = None,
+) -> dict[str, Any]:
+    """题目集章节批量管理：批量删除（delete）、批量调层级（reparent）、合并章节（merge）。
+
+    - 严格全量原子校验：所有涉及节点必须属于当前题目集且为 ``chapter`` 类型（禁止操作 ``paper`` 套卷）。
+    - 先统计活跃非诊断题数作为 ``reassigned_problems``，再全量更新题目 ``section_id``（含归档/诊断题），杜绝状态分裂。
+    - 统一通过 ORM 更新父指针并先 ``flush()`` 再删源节点，保障 SQLite 自引用外键与上游墓碑一致性。
+    """
+    if action not in {"delete", "reparent", "merge"}:
+        raise ValidationError(f"Unsupported section batch action: {action}")
+
+    ps = await get_problem_set_for_edit_or_404(db, problem_set_id, user)
+    unique_ids: list[uuid.UUID] = list(dict.fromkeys(section_ids))
+    if not unique_ids:
+        raise ValidationError("section_ids cannot be empty.")
+
+    all_sections = list(
+        (
+            await db.execute(
+                select(ProblemSetSection)
+                .where(ProblemSetSection.problem_set_id == ps.id)
+                .order_by(ProblemSetSection.order_index.asc(), ProblemSetSection.created_at.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    sec_by_id: dict[uuid.UUID, ProblemSetSection] = {s.id: s for s in all_sections}
+
+    def _require_chapter(sid: uuid.UUID, label: str = "Section") -> ProblemSetSection:
+        sec = sec_by_id.get(sid)
+        if sec is None:
+            raise ValidationError(f"{label} {sid} does not belong to this problem set.")
+        if sec.section_type != "chapter":
+            raise ValidationError(f"{label} '{sec.title}' is not a chapter section.")
+        return sec
+
+    for sid in unique_ids:
+        _require_chapter(sid, "Section")
+
+    def _assert_acyclic(parent_map: dict[uuid.UUID, uuid.UUID | None]) -> None:
+        for node_id in parent_map:
+            visited: set[uuid.UUID] = set()
+            curr: uuid.UUID | None = node_id
+            while curr is not None:
+                if curr in visited:
+                    raise ValidationError("Section hierarchy cannot contain a cycle.")
+                visited.add(curr)
+                curr = parent_map.get(curr)
+
+    now_utc = datetime.now(timezone.utc)
+    selected_set = set(unique_ids)
+
+    if action == "delete":
+        reassigned_problems = int(
+            (
+                await db.execute(
+                    select(func.count(PracticeProblem.id)).where(
+                        PracticeProblem.problem_set_id == ps.id,
+                        PracticeProblem.section_id.in_(unique_ids),
+                        PracticeProblem.is_archived.is_(False),
+                        PracticeProblem.is_diagnostic.is_(False),
+                    )
+                )
+            ).scalar_one()
+        )
+        # 1) 清空所有指向待删节点的 parent_id（含存活子章节与待删节点间自引用），并先 flush
+        for sec in all_sections:
+            if sec.parent_id in selected_set or sec.id in selected_set:
+                if sec.parent_id is not None:
+                    sec.parent_id = None
+                    sec.updated_at = now_utc
+        await db.flush()
+
+        # 2) 删章不删题：全量置空题目 section_id（含归档/诊断题）
+        await db.execute(
+            update(PracticeProblem)
+            .where(
+                PracticeProblem.problem_set_id == ps.id,
+                PracticeProblem.section_id.in_(unique_ids),
+            )
+            .values(section_id=None)
+        )
+        # 3) 记录 Fork 上游墓碑并删除章节
+        record_upstream_tombstones(ps, deleted_local_section_ids=unique_ids)
+        for sid in unique_ids:
+            await db.delete(sec_by_id[sid])
+        ps.updated_at = now_utc
+        await db.flush()
+        return {
+            "action": "delete",
+            "affected_sections": len(unique_ids),
+            "reassigned_problems": reassigned_problems,
+            "target_section_id": None,
+        }
+
+    if action == "reparent":
+        if target_parent_id is not None:
+            _require_chapter(target_parent_id, "Target parent section")
+            if target_parent_id in selected_set:
+                raise ValidationError("Target parent section cannot be one of the moved sections.")
+
+        merged_parent: dict[uuid.UUID, uuid.UUID | None] = {
+            s.id: (target_parent_id if s.id in selected_set else s.parent_id)
+            for s in all_sections
+        }
+        _assert_acyclic(merged_parent)
+
+        # 按原 (order_index, created_at) 顺序追加到目标父节点现有非选中子级末尾
+        existing_max_order = max(
+            (
+                int(s.order_index or 0)
+                for s in all_sections
+                if s.section_type == "chapter"
+                and s.parent_id == target_parent_id
+                and s.id not in selected_set
+            ),
+            default=-1,
+        )
+        ordered_selected = [s for s in all_sections if s.id in selected_set]
+        next_order = existing_max_order + 1
+        for sec in ordered_selected:
+            sec.parent_id = target_parent_id
+            sec.order_index = next_order
+            sec.updated_at = now_utc
+            next_order += 1
+        ps.updated_at = now_utc
+        await db.flush()
+        return {
+            "action": "reparent",
+            "affected_sections": len(ordered_selected),
+            "reassigned_problems": 0,
+            "target_section_id": target_parent_id,
+        }
+
+    # action == "merge"
+    if target_section_id is None:
+        raise ValidationError("target_section_id is required when action is 'merge'.")
+    target_sec = _require_chapter(target_section_id, "Target section")
+    source_ids = [sid for sid in unique_ids if sid != target_section_id]
+    if not source_ids:
+        raise ValidationError("At least one source section different from target_section_id is required for merge.")
+    source_set = set(source_ids)
+
+    # 1) 内存计算目标章节的新 parent_id（若其祖先链命中 source_ids，则向上跳过最高层被删祖先）
+    new_target_parent_id = target_sec.parent_id
+    anc_visited: set[uuid.UUID] = {target_section_id}
+    curr_anc = target_sec.parent_id
+    highest_deleted_anc: uuid.UUID | None = None
+    while curr_anc is not None and curr_anc not in anc_visited:
+        anc_visited.add(curr_anc)
+        if curr_anc in source_set:
+            highest_deleted_anc = curr_anc
+        curr_anc = sec_by_id[curr_anc].parent_id if curr_anc in sec_by_id else None
+    if highest_deleted_anc is not None:
+        safe_parent = sec_by_id[highest_deleted_anc].parent_id
+        while safe_parent is not None and safe_parent in source_set:
+            safe_parent = sec_by_id[safe_parent].parent_id if safe_parent in sec_by_id else None
+        new_target_parent_id = safe_parent
+
+    surviving_children_to_reparent = [
+        s
+        for s in all_sections
+        if s.section_type == "chapter"
+        and s.parent_id in source_set
+        and s.id not in source_set
+        and s.id != target_section_id
+    ]
+    surviving_child_ids = {s.id for s in surviving_children_to_reparent}
+
+    remaining_parent_map: dict[uuid.UUID, uuid.UUID | None] = {}
+    for s in all_sections:
+        if s.id in source_set:
+            continue
+        if s.id == target_section_id:
+            remaining_parent_map[s.id] = new_target_parent_id
+        elif s.id in surviving_child_ids:
+            remaining_parent_map[s.id] = target_section_id
+        else:
+            remaining_parent_map[s.id] = s.parent_id
+    _assert_acyclic(remaining_parent_map)
+
+    # 2) 先统计源章节下的活跃非诊断题数
+    reassigned_problems = int(
+        (
+            await db.execute(
+                select(func.count(PracticeProblem.id)).where(
+                    PracticeProblem.problem_set_id == ps.id,
+                    PracticeProblem.section_id.in_(source_ids),
+                    PracticeProblem.is_archived.is_(False),
+                    PracticeProblem.is_diagnostic.is_(False),
+                )
+            )
+        ).scalar_one()
+    )
+
+    # 3) 按 SQLite 外键安全顺序落库：更新目标与存活子章节 parent_id -> 清空源章节 parent_id -> flush
+    if target_sec.parent_id != new_target_parent_id:
+        target_sec.parent_id = new_target_parent_id
+        target_sec.updated_at = now_utc
+    for child_sec in surviving_children_to_reparent:
+        child_sec.parent_id = target_section_id
+        child_sec.updated_at = now_utc
+    for sid in source_ids:
+        src_sec = sec_by_id[sid]
+        if src_sec.parent_id is not None:
+            src_sec.parent_id = None
+            src_sec.updated_at = now_utc
+    await db.flush()
+
+    # 4) 迁移源章节下全部题目（含归档/诊断题）到目标章节
+    await db.execute(
+        update(PracticeProblem)
+        .where(
+            PracticeProblem.problem_set_id == ps.id,
+            PracticeProblem.section_id.in_(source_ids),
+        )
+        .values(section_id=target_section_id)
+    )
+
+    # 5) 记录源章节上游墓碑并删除源章节
+    record_upstream_tombstones(ps, deleted_local_section_ids=source_ids)
+    for sid in source_ids:
+        await db.delete(sec_by_id[sid])
+    ps.updated_at = now_utc
+    await db.flush()
+
+    return {
+        "action": "merge",
+        "affected_sections": len(source_ids),
+        "reassigned_problems": reassigned_problems,
+        "target_section_id": target_section_id,
+    }
+
+
 async def delete_section(
     db: AsyncSession,
     *,

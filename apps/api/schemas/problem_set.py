@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 OrganizationModeLiteral = Literal["flat", "workbook", "past_papers"]
 SectionTypeLiteral = Literal["chapter", "paper"]
@@ -75,6 +75,41 @@ class SectionReorderItem(BaseModel):
 
 class SectionReorderRequest(BaseModel):
     items: list[SectionReorderItem] = Field(..., min_length=1, max_length=500)
+
+
+class SectionBatchActionRequest(BaseModel):
+    """题目集章节批量管理请求（delete / reparent / merge，仅限 chapter 类型）。"""
+
+    action: Literal["delete", "reparent", "merge"]
+    section_ids: list[uuid.UUID] = Field(..., min_length=1, max_length=200)
+    target_parent_id: uuid.UUID | None = None
+    target_section_id: uuid.UUID | None = None
+
+    @field_validator("section_ids")
+    @classmethod
+    def dedupe_section_ids(cls, v: list[uuid.UUID]) -> list[uuid.UUID]:
+        out: list[uuid.UUID] = []
+        seen: set[uuid.UUID] = set()
+        for sid in v:
+            if sid not in seen:
+                seen.add(sid)
+                out.append(sid)
+        if not out:
+            raise ValueError("section_ids cannot be empty.")
+        return out
+
+    @model_validator(mode="after")
+    def validate_action_fields(self) -> "SectionBatchActionRequest":
+        if self.action == "merge" and self.target_section_id is None:
+            raise ValueError("target_section_id is required when action is 'merge'.")
+        return self
+
+
+class SectionBatchActionResponse(BaseModel):
+    action: str
+    affected_sections: int = 0
+    reassigned_problems: int = 0
+    target_section_id: uuid.UUID | None = None
 
 
 class PullUpstreamRequest(BaseModel):
