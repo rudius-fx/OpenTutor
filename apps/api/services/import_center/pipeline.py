@@ -986,10 +986,279 @@ async def _run_unified_import_job_impl(
         if _is_cancelled():
             raise ImportJobCancelledError("Cancelled")
 
-        # ── Stage 2：使用共享白名单 heading_map 逐文件切块、抽取章节/答案/题目 ──
+        # ── Stage 2：使用共享白名单 heading_map 并发解析多文件（共享 job_llm_sem + 严格前缀提交保序与断点续跑） ──
         if not skip_file_stage:
             current_stage = "file_parsing"
-            for p_src in prepared_sources:
+            import_mode_s2 = str(options.get("import_mode") or "bank")
+            is_paper_import_s2 = import_mode_s2 in ("single_paper", "multi_paper")
+            stage2_skip_dup_global = bool(options.get("skip_duplicates", True)) and not is_paper_import_s2
+
+            # 多文件共享同一份去重快照与 LLM client，避免每个文件重复查库
+            shared_dedupe_snapshot: Any | None = None
+            if stage2_skip_dup_global and len(prepared_sources) > 1:
+                if target_problem_set_id is not None or course_id is not None:
+                    async with session_factory() as snap_db:
+                        shared_dedupe_snapshot = await load_existing_dedupe_snapshot(
+                            snap_db, course_id, problem_set_id=target_problem_set_id
+                        )
+                else:
+                    shared_dedupe_snapshot = empty_dedupe_snapshot()
+
+            # 若是从某文件半途 span 断点恢复，先顺序跑完该文件，再将其余文件全部并行跑满并发池
+            serial_sources: list[dict[str, Any]] = []
+            parallel_sources: list[dict[str, Any]] = []
+            if len(prepared_sources) > 1 and effective_concurrency > 1:
+                if resume_checkpoint and cur_span_index > 0:
+                    serial_sources = prepared_sources[:1]
+                    parallel_sources = prepared_sources[1:]
+                else:
+                    parallel_sources = list(prepared_sources)
+            else:
+                serial_sources = list(prepared_sources)
+
+            async def _parse_independent_file(p_src: dict[str, Any]) -> dict[str, Any]:
+                """独立协程解析单个源文件（多文件并发时共享 job_llm_sem，绝不直接写外层共享列表）。"""
+                if _is_cancelled():
+                    raise ImportJobCancelledError("Cancelled")
+
+                src_idx = int(p_src["src_idx"])
+                src = p_src["src"]
+                filename = p_src["filename"]
+                req_role = p_src["req_role"]
+                format_hint = str(p_src.get("format_hint") or "auto")
+                is_structured_format = format_hint in _STRUCTURED_FORMATS
+                parser_engine = p_src["parser_engine"]
+                raw_text = p_src["raw_text"]
+                direct_items = p_src["direct_items"]
+                image_payload = p_src["image_payload"]
+                apkg_flashcards = list(p_src.get("apkg_flashcards") or [])
+
+                f_warnings: list[str] = []
+                f_problems: list[dict[str, Any]] = []
+                f_answers: list[AnswerEntry] = []
+                f_skipped_dups = 0
+
+                effective_role = (
+                    req_role
+                    if req_role != "auto"
+                    else (
+                        "questions"
+                        if (is_structured_format or direct_items is not None or image_payload is not None)
+                        else await _detect_auto_role_with_llm(
+                            filename,
+                            raw_text,
+                            use_llm_parser=use_llm_parser,
+                            raise_on_llm_unavailable=use_llm_parser,
+                        )
+                    )
+                )
+
+                chapters_in_file = (
+                    []
+                    if is_structured_format or not raw_text
+                    else extract_chapters_from_text(raw_text, heading_map=heading_map)
+                )
+                f_chapters = deduplicate_file_chapters(chapters_in_file) if extract_outline and chapters_in_file else []
+
+                prob_text = raw_text
+                ans_text = ""
+                if effective_role == "answers":
+                    prob_text = ""
+                    ans_text = raw_text
+                    direct_items = None
+                elif effective_role == "outline":
+                    prob_text = ""
+                    ans_text = ""
+                    direct_items = None
+                elif effective_role == "mixed" and raw_text:
+                    prob_text, ans_text, _ = await _split_mixed_text_with_llm(
+                        raw_text,
+                        use_llm_parser=use_llm_parser,
+                        raise_on_llm_unavailable=use_llm_parser,
+                    )
+
+                src_paper_group_id = str(
+                    src.get("paper_group_id")
+                    or (src["source_id"] if import_mode_s2 == "multi_paper" else "single")
+                )
+
+                if extract_answers and ans_text:
+                    if use_llm_parser:
+                        ans_entries, ans_warns = await extract_answer_entries_with_llm(
+                            ans_text,
+                            heading_map=heading_map,
+                            is_cancelled=_is_cancelled,
+                            raise_on_llm_unavailable=use_llm_parser,
+                            max_concurrency=effective_concurrency,
+                            semaphore=job_llm_sem,
+                        )
+                        f_warnings.extend(ans_warns)
+                    else:
+                        ans_entries = extract_answer_entries(ans_text, heading_map=heading_map)
+                    f_answers.extend(
+                        dataclass_replace(
+                            e,
+                            source_id=str(src["source_id"]),
+                            paper_group_id=src_paper_group_id,
+                        )
+                        for e in ans_entries
+                    )
+
+                if extract_problems and (direct_items or prob_text.strip() or image_payload):
+                    if is_structured_format:
+                        dry_res = await import_practice_problems(
+                            None,
+                            course_id=course_id,
+                            problem_set_id=target_problem_set_id,
+                            items=direct_items,
+                            raw_text=prob_text or None,
+                            input_format=format_hint,
+                            skip_duplicates=stage2_skip_dup_global,
+                            dry_run=True,
+                            check_coverage=False,
+                            use_llm_parser=use_llm_parser,
+                            auto_complete_solutions=True,
+                            source_priority=str(options.get("source_priority") or "exercise"),
+                            source_label=options.get("source_label"),
+                            filename=filename,
+                            is_cancelled=_is_cancelled,
+                            raise_on_llm_unavailable=use_llm_parser,
+                            existing_dedupe_snapshot=shared_dedupe_snapshot,
+                            skip_llm_dedupe=True,
+                            llm_concurrency=effective_concurrency,
+                            llm_semaphore=job_llm_sem,
+                        )
+                        f_warnings.extend(dry_res.warnings)
+                        f_skipped_dups += int(getattr(dry_res, "skipped_duplicates", 0) or 0)
+                        parsed_items = [dict(it) for it in dry_res.preview_items]
+                        tagged = _tag_problems_with_chapter_and_no(parsed_items, "", [])
+                        for t_item in tagged:
+                            t_item["_source_role"] = effective_role
+                            t_item["_source_id"] = str(src["source_id"])
+                            t_item["_paper_group_id"] = src_paper_group_id
+                            t_item["section_type"] = normalize_section_type(t_item.get("question_type")) or None
+                            if is_rule_fallback_mode or dry_res.parser_used == "rules_fallback":
+                                t_item["_parsed_by_rule_fallback"] = True
+                        f_problems.extend(tagged)
+                    elif direct_items or image_payload:
+                        dry_res = await import_practice_problems(
+                            None,
+                            course_id=course_id,
+                            problem_set_id=target_problem_set_id,
+                            items=direct_items,
+                            raw_text=None,
+                            input_format="json" if direct_items else "auto",
+                            skip_duplicates=stage2_skip_dup_global,
+                            dry_run=True,
+                            check_coverage=False,
+                            use_llm_parser=use_llm_parser and (direct_items is None),
+                            auto_complete_solutions=True,
+                            source_priority=str(options.get("source_priority") or "exercise"),
+                            source_label=options.get("source_label"),
+                            filename=filename,
+                            image_payload=image_payload,
+                            is_cancelled=_is_cancelled,
+                            raise_on_llm_unavailable=use_llm_parser and (direct_items is None),
+                            existing_dedupe_snapshot=shared_dedupe_snapshot,
+                            skip_llm_dedupe=True,
+                            llm_concurrency=effective_concurrency,
+                            llm_semaphore=job_llm_sem,
+                        )
+                        f_warnings.extend(dry_res.warnings)
+                        f_skipped_dups += int(getattr(dry_res, "skipped_duplicates", 0) or 0)
+                        parsed_items = [dict(it) for it in dry_res.preview_items]
+                        tagged = _tag_problems_with_chapter_and_no(parsed_items, prob_text, chapters_in_file)
+                        for t_item in tagged:
+                            t_item["_source_role"] = effective_role
+                            t_item["_source_id"] = str(src["source_id"])
+                            t_item["_paper_group_id"] = src_paper_group_id
+                            if is_rule_fallback_mode:
+                                t_item["_parsed_by_rule_fallback"] = True
+                        f_problems.extend(tagged)
+                    else:
+                        spans = extract_section_spans(prob_text, heading_map=heading_map)
+                        f_shared_client: Any | None = None
+                        if use_llm_parser and any(sp.text.strip() for sp in spans):
+                            try:
+                                f_shared_client = practice_importer.get_llm_client()
+                            except Exception:
+                                f_shared_client = None
+
+                        async def _run_span(sp_obj: Any) -> tuple[list[dict[str, Any]], list[str], int]:
+                            if not sp_obj.text.strip():
+                                return [], [], 0
+                            dry_r = await import_practice_problems(
+                                None,
+                                course_id=course_id,
+                                raw_text=sp_obj.text,
+                                input_format="auto",
+                                skip_duplicates=stage2_skip_dup_global,
+                                dry_run=True,
+                                check_coverage=False,
+                                use_llm_parser=use_llm_parser,
+                                auto_complete_solutions=True,
+                                source_priority=str(options.get("source_priority") or "exercise"),
+                                source_label=options.get("source_label"),
+                                filename=filename,
+                                is_cancelled=_is_cancelled,
+                                raise_on_llm_unavailable=use_llm_parser,
+                                existing_dedupe_snapshot=shared_dedupe_snapshot,
+                                skip_llm_dedupe=True,
+                                llm_concurrency=effective_concurrency,
+                                llm_semaphore=job_llm_sem,
+                                llm_client=f_shared_client,
+                            )
+                            sp_items = [
+                                dict(it) for it in dry_r.preview_items if not _is_noise_problem_item(it)
+                            ]
+                            t_span = _tag_problems_with_chapter_and_no(
+                                sp_items, sp_obj.text, [], default_chapter=sp_obj.chapter_title
+                            )
+                            for t_item in t_span:
+                                t_item["chapter_hint"] = sp_obj.chapter_title
+                                t_item["sub_group"] = sp_obj.sub_group
+                                t_item["_source_role"] = effective_role
+                                t_item["_source_id"] = str(src["source_id"])
+                                t_item["_paper_group_id"] = src_paper_group_id
+                                t_item["section_type"] = sp_obj.section_type or normalize_section_type(
+                                    t_item.get("question_type")
+                                ) or None
+                                if is_rule_fallback_mode or dry_r.parser_used == "rules_fallback":
+                                    t_item["_parsed_by_rule_fallback"] = True
+                            return (
+                                t_span,
+                                list(dry_r.warnings),
+                                int(getattr(dry_r, "skipped_duplicates", 0) or 0),
+                            )
+
+                        span_outcomes = await asyncio.gather(*(_run_span(sp_o) for sp_o in spans))
+                        for t_span, sp_warns, sp_skip in span_outcomes:
+                            f_problems.extend(t_span)
+                            f_warnings.extend(sp_warns)
+                            f_skipped_dups += sp_skip
+
+                p_src["raw_text"] = ""
+                p_src["image_payload"] = None
+                return {
+                    "src_idx": src_idx,
+                    "chapters": f_chapters,
+                    "problems": f_problems,
+                    "answers": f_answers,
+                    "flashcards": apkg_flashcards,
+                    "warnings": f_warnings,
+                    "skipped_duplicates": f_skipped_dups,
+                    "summary": {
+                        "source_id": src["source_id"],
+                        "filename": filename,
+                        "role": effective_role,
+                        "parser_engine": parser_engine,
+                        "chapters_found": len(deduplicate_file_chapters(chapters_in_file)),
+                        "problems_found": len(f_problems),
+                        "answers_found": len(f_answers),
+                    },
+                }
+
+            for p_src in serial_sources:
                 if _is_cancelled():
                     raise ImportJobCancelledError("Cancelled")
 
@@ -1460,6 +1729,103 @@ async def _run_unified_import_job_impl(
                 cur_file_mixed_split_done = False
                 cur_file_mixed_split_line = None
                 completed_steps += 1
+
+            if parallel_sources:
+                await _progress(
+                    f"正在并发解析 {len(parallel_sources)} 个文件（共享 {effective_concurrency} 并发池）",
+                    completed_steps,
+                )
+                p_task_to_pos: dict[asyncio.Task[dict[str, Any]], int] = {}
+                p_pending: set[asyncio.Task[dict[str, Any]]] = set()
+                for pos, p_src_item in enumerate(parallel_sources):
+                    t_file = asyncio.create_task(_parse_independent_file(p_src_item))
+                    p_task_to_pos[t_file] = pos
+                    p_pending.add(t_file)
+
+                p_completed: dict[int, dict[str, Any]] = {}
+                p_errors: dict[int, Exception] = {}
+                p_next_pos = 0
+                p_earliest_failed: int | None = None
+
+                async def _commit_file_prefix() -> None:
+                    nonlocal p_next_pos, cur_file_index, completed_steps, stage2_skipped_duplicates
+                    while p_next_pos < len(parallel_sources) and p_next_pos in p_completed:
+                        out = p_completed.pop(p_next_pos)
+                        all_chapter_titles.extend(out["chapters"])
+                        all_problems.extend(out["problems"])
+                        all_answers.extend(out["answers"])
+                        all_flashcards.extend(out["flashcards"])
+                        warnings.extend(out["warnings"])
+                        stage2_skipped_duplicates += int(out["skipped_duplicates"] or 0)
+                        sources_summary.append(out["summary"])
+                        cur_file_index = int(out["src_idx"]) + 1
+                        completed_steps += 1
+                        p_next_pos += 1
+                        await _progress(
+                            f"已完成并发解析：{out['summary']['filename']}（{p_next_pos}/{len(parallel_sources)} 文件）",
+                            completed_steps,
+                        )
+
+                try:
+                    while p_pending:
+                        p_done, p_pending = await asyncio.wait(
+                            p_pending,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        cancel_exc_f: BaseException | None = None
+                        if _is_cancelled():
+                            cancel_exc_f = ImportJobCancelledError("Cancelled")
+                        for t in p_done:
+                            if t.cancelled():
+                                if cancel_exc_f is None:
+                                    cancel_exc_f = asyncio.CancelledError()
+                                continue
+                            t_exc = t.exception()
+                            if cancel_exc_f is None and isinstance(
+                                t_exc, (ImportJobCancelledError, asyncio.CancelledError)
+                            ):
+                                cancel_exc_f = t_exc
+                        if cancel_exc_f is not None:
+                            raise cancel_exc_f
+
+                        for t in p_done:
+                            pos = p_task_to_pos[t]
+                            t_exc = t.exception()
+                            if t_exc is not None:
+                                if not isinstance(t_exc, Exception):
+                                    raise t_exc
+                                p_errors[pos] = t_exc
+                                if p_earliest_failed is None or pos < p_earliest_failed:
+                                    p_earliest_failed = pos
+                            else:
+                                p_completed[pos] = t.result()
+
+                        if p_earliest_failed is not None and p_pending:
+                            to_cancel_f = [
+                                t for t in p_pending if p_task_to_pos[t] > p_earliest_failed
+                            ]
+                            if to_cancel_f:
+                                for t in to_cancel_f:
+                                    p_pending.discard(t)
+                                    if not t.done():
+                                        t.cancel()
+                                await asyncio.gather(*to_cancel_f, return_exceptions=True)
+
+                        await _commit_file_prefix()
+
+                        if p_earliest_failed is not None and p_next_pos == p_earliest_failed:
+                            raise p_errors[p_earliest_failed]
+                finally:
+                    if p_pending:
+                        for t in p_pending:
+                            if not t.done():
+                                t.cancel()
+                        await asyncio.gather(*p_pending, return_exceptions=True)
+                        p_pending.clear()
+
+                if p_earliest_failed is not None:
+                    await _commit_file_prefix()
+                    raise p_errors[p_earliest_failed]
 
         if _is_cancelled():
             raise ImportJobCancelledError("Cancelled")
