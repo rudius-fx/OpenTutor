@@ -66,8 +66,8 @@ Strict rules:
    - `select_all`: return comma-separated matching option keys (e.g. "A,C").
    - `tf`: return ONLY "True" or "False".
    - `fill_blank`: return the concise exact reference answer (if `answer_type` is "number", return a finite numeric scalar).
-   - `short_answer` / `coding`: return a clean, complete reference solution (concise key points or step-by-step derivation/code).
-4. When `need_explanation` is true, write a clear, self-contained explanation (80-280 chars for objective questions; step-by-step points for calculation/coding/free-response) explaining WHY the answer is right and key pitfalls.
+   - `short_answer` / `coding`: return a clean, complete reference solution (concise key points or step-by-step derivation/code). For multi-part or multi-step solutions, separate sections and sub-answers with `\n` (e.g., `公式：...\n（1）...\n（2）...\n答案：...`) instead of cramming everything into one single line.
+4. When `need_explanation` is true, write a clear, self-contained explanation (80-280 chars for objective questions; step-by-step points separated by `\n` for calculation/coding/free-response) explaining WHY the answer is right and key pitfalls.
 5. Match the language of each question (Chinese for Chinese questions, English for English questions). Keep protocol enum/key answers (`A`/`B`/`True`/`False`) in English.
 6. Output ONLY the JSON array with no surrounding commentary."""
 
@@ -76,7 +76,7 @@ _EXPLANATION_SYSTEM_PROMPT = """You are a clear, concise tutor writing a reusabl
 Rules:
 - Explain WHY the correct answer is right (and briefly address key pitfalls or steps).
 - Match the language of the question (Chinese if the question is in Chinese, English if in English).
-- Keep the explanation focused and self-contained (80-280 words/characters for objective questions; structured step-by-step points for calculation/free-response questions).
+- Keep the explanation focused and self-contained (80-280 words/characters for objective questions; structured step-by-step points separated by `\n` for calculation/free-response questions, never cramming multiple steps onto one single line).
 - Output ONLY the plain explanation text (Markdown math/lists allowed), with no JSON wrapper or meta commentary."""
 
 
