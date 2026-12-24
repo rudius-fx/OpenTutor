@@ -424,11 +424,55 @@ function buildBlockComponents({
 }): Components {
   return {
     p({ children }) {
-      return compact ? (
-        <p className="whitespace-pre-line">{children}</p>
-      ) : (
-        <p>{children}</p>
+      return (
+        <p className="whitespace-pre-line break-words leading-relaxed">{children}</p>
       );
+    },
+    h1({ children }) {
+      return (
+        <h1 className={`${compact ? "mt-2.5 mb-1 text-sm" : "mt-3.5 mb-1.5 text-base"} font-semibold text-foreground`}>
+          {children}
+        </h1>
+      );
+    },
+    h2({ children }) {
+      return (
+        <h2 className={`${compact ? "mt-2 mb-1 text-[13px]" : "mt-3 mb-1.5 text-[15px]"} font-semibold text-foreground`}>
+          {children}
+        </h2>
+      );
+    },
+    h3({ children }) {
+      return (
+        <h3 className={`${compact ? "mt-2 mb-0.5 text-xs" : "mt-2.5 mb-1 text-sm"} font-semibold text-foreground`}>
+          {children}
+        </h3>
+      );
+    },
+    h4({ children }) {
+      return (
+        <h4 className={`${compact ? "mt-1.5 mb-0.5 text-xs" : "mt-2 mb-1 text-sm"} font-medium text-foreground`}>
+          {children}
+        </h4>
+      );
+    },
+    blockquote({ children }) {
+      return (
+        <blockquote
+          className={`${compact ? "my-1.5 pl-3 py-0.5" : "my-2.5 pl-3.5 py-1"} border-l-2 border-brand/40 bg-muted/25 rounded-r-lg text-muted-foreground`}
+        >
+          {children}
+        </blockquote>
+      );
+    },
+    hr() {
+      return <hr className="my-3 border-border/60" />;
+    },
+    li({ children }) {
+      return <li className="whitespace-pre-line break-words leading-relaxed">{children}</li>;
+    },
+    strong({ children }) {
+      return <strong className="font-semibold text-foreground">{children}</strong>;
     },
     ...(disableLinks
       ? {
@@ -548,14 +592,14 @@ export function MarkdownRenderer({
       ? DEFAULT_NOLINK_COMPONENTS
       : DEFAULT_BLOCK_COMPONENTS;
 
-  const compactSpacing = compact
-    ? "[&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p+p]:mt-2"
-    : "";
+  const blockSpacing = compact
+    ? "[&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p+p]:mt-2 [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1"
+    : "[&_p:first-child]:mt-0 [&_p:last-child]:mb-0 [&_p+p]:mt-2.5 [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1";
 
   return (
     <div
       role="article"
-      className={[compactSpacing, className].filter(Boolean).join(" ") || undefined}
+      className={[blockSpacing, className].filter(Boolean).join(" ") || undefined}
     >
       <ReactMarkdown
         remarkPlugins={REMARK_PLUGINS}
