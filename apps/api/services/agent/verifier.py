@@ -19,6 +19,40 @@ _MATERIAL_DISCLAIMER_PATTERNS = (
     "i couldn't find",
     "not found in the materials",
     "course materials do not contain",
+    # 中文免责/补充说明短语，避免无资料时中文正常回答被误判重写
+    "课程资料中未提及",
+    "课程资料未提及",
+    "资料中未包含",
+    "资料中未找到",
+    "未在课程资料中",
+    "没有提供相关资料",
+    "暂无相关课程资料",
+    "基于通用知识",
+    "根据通用知识",
+    "根据一般知识",
+    "课外补充",
+)
+
+_PLAN_TIME_TOKENS = (
+    "today",
+    "this week",
+    "day-by-day",
+    "daily",
+    "tomorrow",
+    "next week",
+    # 中文学习计划时间结构词表
+    "今天",
+    "明天",
+    "本周",
+    "下周",
+    "每天",
+    "每日",
+    "第1天",
+    "第一天",
+    "周计划",
+    "日程",
+    "阶段一",
+    "第一周",
 )
 
 _GENERIC_NONANSWER_PATTERNS = (
@@ -95,6 +129,15 @@ def _salient_terms(text: str) -> set[str]:
     }
 
 
+def _cjk_ratio(text: str) -> float:
+    """估算文本中中文汉字占比，用于避免纯英文词法规则误杀中文回答。"""
+    s = re.sub(r"\s+", "", text or "")
+    if not s:
+        return 0.0
+    cjk_count = sum(1 for ch in s if "\u4e00" <= ch <= "\u9fff")
+    return cjk_count / len(s)
+
+
 def _looks_like_generic_nonanswer(response: str) -> bool:
     lowered = response.lower()
     return any(pattern in lowered for pattern in _GENERIC_NONANSWER_PATTERNS)
@@ -157,6 +200,10 @@ def _find_issue(ctx: AgentContext, signals: dict[str, object]) -> VerificationIs
     evidence_overlap = set(signals.get("evidence_overlap_terms") or [])
     evidence_coverage = float(signals.get("evidence_coverage") or 0.0)
 
+    user_cjk_ratio = _cjk_ratio(ctx.user_message)
+    resp_cjk_ratio = _cjk_ratio(response)
+    is_zh_dominant = max(user_cjk_ratio, resp_cjk_ratio) >= 0.30
+
     if ctx.intent in (IntentType.LEARN, IntentType.GENERAL):
         if (
             response
@@ -169,16 +216,17 @@ def _find_issue(ctx: AgentContext, signals: dict[str, object]) -> VerificationIs
                 code="response_does_not_address_request",
                 message="The answer sounds helpful but does not clearly address the student's actual topic.",
             )
-        if (
-            response
-            and len(request_terms) >= 3
-            and len(response) < 360
-            and request_coverage < 0.3
-        ):
-            return VerificationIssue(
-                code="response_misses_requested_points",
-                message="The answer does not cover enough of the student's requested points to count as completed help.",
-            )
+        if response and len(request_terms) >= 3 and request_coverage < 0.3:
+            # 中文提问夹杂少量英文术语时，仅在回答极短且完全未命中任何术语时触发
+            if user_cjk_ratio >= 0.30:
+                should_flag_miss = len(response) < 200 and len(request_overlap) == 0
+            else:
+                should_flag_miss = len(response) < 360
+            if should_flag_miss:
+                return VerificationIssue(
+                    code="response_misses_requested_points",
+                    message="The answer does not cover enough of the student's requested points to count as completed help.",
+                )
         if content_count == 0 and response and not _contains_material_disclaimer(response):
             return VerificationIssue(
                 code="unsupported_claim_without_materials",
@@ -198,6 +246,7 @@ def _find_issue(ctx: AgentContext, signals: dict[str, object]) -> VerificationIs
             and request_coverage < 0.45
             and evidence_coverage < 0.12
             and not evidence_overlap
+            and not (is_zh_dominant and len(response) >= 80)
         ):
             return VerificationIssue(
                 code="answer_lacks_evidence_coverage",
@@ -266,7 +315,7 @@ def _find_issue(ctx: AgentContext, signals: dict[str, object]) -> VerificationIs
 
     if ctx.intent == IntentType.PLAN:
         lowered = response.lower()
-        has_time_structure = any(token in lowered for token in ("today", "this week", "day-by-day", "daily", "tomorrow", "next week"))
+        has_time_structure = any(token in lowered for token in _PLAN_TIME_TOKENS)
         has_action_items = bool(re.search(r"(^|\n)([-*]|\d+\.)\s+\S+", response))
         if not ctx.tool_calls:
             return VerificationIssue(
