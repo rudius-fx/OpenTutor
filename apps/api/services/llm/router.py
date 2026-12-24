@@ -334,6 +334,8 @@ async def _record_usage_detached(
     model_name: str,
     input_tokens: int,
     output_tokens: int,
+    cached_tokens: int = 0,
+    cache_creation_tokens: int = 0,
     tool_calls: int = 0,
 ) -> None:
     """以独立异步短事务持久化单次 LLM 调用账单，严禁异常干扰主业务流或测试清理。"""
@@ -350,6 +352,8 @@ async def _record_usage_detached(
                 model_name=model_name,
                 input_tokens=int(input_tokens or 0),
                 output_tokens=int(output_tokens or 0),
+                cached_tokens=int(cached_tokens or 0),
+                cache_creation_tokens=int(cache_creation_tokens or 0),
                 tool_calls=int(tool_calls or 0),
                 metadata={
                     "credential_source": credential_source,
@@ -369,7 +373,15 @@ class MeteredLLMClient:
         self._inner = inner
         self._ctx = ctx
 
-    def _schedule_record(self, input_tokens: int, output_tokens: int, tool_calls: int = 0) -> None:
+    def _schedule_record(
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        tool_calls: int = 0,
+        *,
+        cached_tokens: int = 0,
+        cache_creation_tokens: int = 0,
+    ) -> None:
         user_id = getattr(self._ctx, "user_id", None)
         if user_id is None:
             return
@@ -395,6 +407,8 @@ class MeteredLLMClient:
                     model_name=getattr(self._inner, "model", "unknown") or "unknown",
                     input_tokens=input_tokens,
                     output_tokens=output_tokens,
+                    cached_tokens=cached_tokens,
+                    cache_creation_tokens=cache_creation_tokens,
                     tool_calls=tool_calls,
                 )
             )
@@ -420,6 +434,8 @@ class MeteredLLMClient:
         self._schedule_record(
             int(usage_dict.get("input_tokens", 0) or 0),
             int(usage_dict.get("output_tokens", 0) or 0),
+            cached_tokens=int(usage_dict.get("cached_tokens", 0) or 0),
+            cache_creation_tokens=int(usage_dict.get("cache_creation_tokens", 0) or 0),
         )
         return text, usage
 
@@ -430,6 +446,8 @@ class MeteredLLMClient:
         self._schedule_record(
             int(usage_dict.get("input_tokens", 0) or 0),
             int(usage_dict.get("output_tokens", 0) or 0),
+            cached_tokens=int(usage_dict.get("cached_tokens", 0) or 0),
+            cache_creation_tokens=int(usage_dict.get("cache_creation_tokens", 0) or 0),
         )
         return text, usage
 
@@ -444,6 +462,8 @@ class MeteredLLMClient:
             int(usage_dict.get("input_tokens", 0) or 0),
             int(usage_dict.get("output_tokens", 0) or 0),
             tool_calls=len(tool_calls) if isinstance(tool_calls, list) else 0,
+            cached_tokens=int(usage_dict.get("cached_tokens", 0) or 0),
+            cache_creation_tokens=int(usage_dict.get("cache_creation_tokens", 0) or 0),
         )
         return text, tool_calls, usage
 
@@ -468,10 +488,17 @@ class MeteredLLMClient:
             usage = get_usage_fn() if callable(get_usage_fn) else {}
             in_tok = int(usage.get("input_tokens", 0) or 0) if isinstance(usage, dict) else 0
             out_tok = int(usage.get("output_tokens", 0) or 0) if isinstance(usage, dict) else 0
+            cached_tok = int(usage.get("cached_tokens", 0) or 0) if isinstance(usage, dict) else 0
+            creation_tok = int(usage.get("cache_creation_tokens", 0) or 0) if isinstance(usage, dict) else 0
             # 有真实 token 或流正常产出内容（兼容不返回 chunk.usage 的 custom 网关）时记录 1 次调用；
             # 异常中断且无 usage 时绝不误记陈旧账单；不清空 ContextVar 以便上游读取 get_last_usage()
             if in_tok > 0 or out_tok > 0 or (completed and yielded_chunks > 0):
-                self._schedule_record(in_tok, out_tok)
+                self._schedule_record(
+                    in_tok,
+                    out_tok,
+                    cached_tokens=cached_tok,
+                    cache_creation_tokens=creation_tok,
+                )
 
     def __getattr__(self, name: str) -> Any:
         if name == "chat_with_tools":

@@ -76,6 +76,35 @@ class LiteLLMClient(LLMClient):
         kwargs.update(overrides)
         return kwargs
 
+    @staticmethod
+    def _extract_litellm_usage(usage_obj: Any) -> dict[str, int]:
+        """提取 LiteLLM 统一 usage，按需附加缓存键。"""
+        if not usage_obj:
+            return {"input_tokens": 0, "output_tokens": 0}
+        in_tok = int(getattr(usage_obj, "prompt_tokens", 0) or 0)
+        out_tok = int(getattr(usage_obj, "completion_tokens", 0) or 0)
+        details = getattr(usage_obj, "prompt_tokens_details", None)
+        if isinstance(details, dict):
+            cached = int(details.get("cached_tokens", 0) or 0)
+            cache_write = int(details.get("cache_write_tokens", 0) or 0)
+        else:
+            cached = int(getattr(details, "cached_tokens", 0) or 0) if details is not None else 0
+            cache_write = int(getattr(details, "cache_write_tokens", 0) or 0) if details is not None else 0
+        if cached <= 0:
+            cached = int(
+                getattr(usage_obj, "prompt_cache_hit_tokens", 0)
+                or getattr(usage_obj, "cache_read_input_tokens", 0)
+                or 0
+            )
+        if cache_write <= 0:
+            cache_write = int(getattr(usage_obj, "cache_creation_input_tokens", 0) or 0)
+        result: dict[str, int] = {"input_tokens": in_tok, "output_tokens": out_tok}
+        if cached > 0:
+            result["cached_tokens"] = cached
+        if cache_write > 0:
+            result["cache_creation_tokens"] = cache_write
+        return result
+
     async def stream_chat(
         self, system_prompt: str, user_message: str, images: list[dict] | None = None
     ) -> AsyncIterator[str]:
@@ -93,11 +122,7 @@ class LiteLLMClient(LLMClient):
             marked_healthy = False
             async for chunk in response:
                 if hasattr(chunk, "usage") and chunk.usage:
-                    self._record_task_usage({
-                        "input_tokens": getattr(chunk.usage, "prompt_tokens", 0) or 0,
-                        "output_tokens": getattr(chunk.usage, "completion_tokens", 0)
-                        or 0,
-                    })
+                    self._record_task_usage(self._extract_litellm_usage(chunk.usage))
                 delta = chunk.choices[0].delta if chunk.choices else None
                 if delta and delta.content:
                     if not marked_healthy:
@@ -138,10 +163,7 @@ class LiteLLMClient(LLMClient):
             )
 
             self.mark_healthy()
-            usage = {
-                "input_tokens": getattr(response.usage, "prompt_tokens", 0) or 0,
-                "output_tokens": getattr(response.usage, "completion_tokens", 0) or 0,
-            }
+            usage = self._extract_litellm_usage(getattr(response, "usage", None))
             self._record_task_usage(usage)
             return response.choices[0].message.content or "", usage
         except (
@@ -196,10 +218,7 @@ class LiteLLMClient(LLMClient):
                         }
                     )
 
-            usage = {
-                "input_tokens": getattr(response.usage, "prompt_tokens", 0) or 0,
-                "output_tokens": getattr(response.usage, "completion_tokens", 0) or 0,
-            }
+            usage = self._extract_litellm_usage(getattr(response, "usage", None))
             self._record_task_usage(usage)
             return text, tool_calls, usage
         except (

@@ -106,6 +106,29 @@ class OpenAIClient(LLMClient):
             self.mark_unhealthy(f"probe_error: {e}")
             return False
 
+    @staticmethod
+    def _extract_openai_usage(usage_obj: Any) -> dict[str, int]:
+        """提取 OpenAI/DeepSeek 兼容的 token 用量，仅在命中缓存时附加缓存键以保持向后兼容。"""
+        if not usage_obj:
+            return {"input_tokens": 0, "output_tokens": 0}
+        in_tok = int(getattr(usage_obj, "prompt_tokens", 0) or 0)
+        out_tok = int(getattr(usage_obj, "completion_tokens", 0) or 0)
+        details = getattr(usage_obj, "prompt_tokens_details", None)
+        if isinstance(details, dict):
+            cached = int(details.get("cached_tokens", 0) or 0)
+            cache_write = int(details.get("cache_write_tokens", 0) or 0)
+        else:
+            cached = int(getattr(details, "cached_tokens", 0) or 0) if details is not None else 0
+            cache_write = int(getattr(details, "cache_write_tokens", 0) or 0) if details is not None else 0
+        if cached <= 0:
+            cached = int(getattr(usage_obj, "prompt_cache_hit_tokens", 0) or 0)
+        result: dict[str, int] = {"input_tokens": in_tok, "output_tokens": out_tok}
+        if cached > 0:
+            result["cached_tokens"] = cached
+        if cache_write > 0:
+            result["cache_creation_tokens"] = cache_write
+        return result
+
     async def stream_chat(self, system_prompt: str, user_message: str, images: list[dict] | None = None) -> AsyncIterator[str]:
         self._reset_task_usage()
         try:
@@ -124,10 +147,7 @@ class OpenAIClient(LLMClient):
             marked_healthy = False
             async for chunk in stream:
                 if chunk.usage:
-                    self._record_task_usage({
-                        "input_tokens": chunk.usage.prompt_tokens or 0,
-                        "output_tokens": chunk.usage.completion_tokens or 0,
-                    })
+                    self._record_task_usage(self._extract_openai_usage(chunk.usage))
                 if chunk.choices and chunk.choices[0].delta.content:
                     if not marked_healthy:
                         self.mark_healthy()
@@ -161,10 +181,7 @@ class OpenAIClient(LLMClient):
                 create_kwargs["temperature"] = temperature
             response = await self.client.chat.completions.create(**create_kwargs)
             self.mark_healthy()
-            usage = {
-                "input_tokens": response.usage.prompt_tokens if response.usage else 0,
-                "output_tokens": response.usage.completion_tokens if response.usage else 0,
-            }
+            usage = self._extract_openai_usage(response.usage)
             self._record_task_usage(usage)
             return response.choices[0].message.content or "", usage
         except (openai.APIConnectionError, openai.APITimeoutError, openai.RateLimitError, openai.APIError) as e:
@@ -211,10 +228,7 @@ class OpenAIClient(LLMClient):
                         "name": tc.function.name,
                         "arguments": args,
                     })
-            usage = {
-                "input_tokens": response.usage.prompt_tokens if response.usage else 0,
-                "output_tokens": response.usage.completion_tokens if response.usage else 0,
-            }
+            usage = self._extract_openai_usage(response.usage)
             self._record_task_usage(usage)
             return text, tool_calls, usage
         except (openai.APIConnectionError, openai.APITimeoutError, openai.RateLimitError, openai.APIError) as e:

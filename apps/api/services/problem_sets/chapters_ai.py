@@ -299,10 +299,14 @@ async def _assign_problems_with_llm(
     batches = [problems[i : i + batch_size] for i in range(0, len(problems), batch_size)]
     sem = asyncio.Semaphore(resolve_import_llm_concurrency())
     assigned: dict[uuid.UUID, uuid.UUID | None] = {}
+    # 将跨批不变的章节目录移入 system_prompt 固定前缀以命中 Prompt Caching（100% 保持 LLM 裁决）
+    effective_system_prompt = (
+        f"{_ASSIGN_PROBLEMS_PROMPT}\n\n"
+        f"Available chapters:\n{json.dumps(chapter_catalog, ensure_ascii=False)}"
+    )
 
     async def _run_batch(batch: list[PracticeProblem]) -> list[tuple[uuid.UUID, uuid.UUID | None]]:
         payload = {
-            "chapters": chapter_catalog,
             "problems": [
                 {
                     "i": idx,
@@ -315,7 +319,7 @@ async def _assign_problems_with_llm(
         try:
             async with sem:
                 raw, _ = await asyncio.wait_for(
-                    client.extract(_ASSIGN_PROBLEMS_PROMPT, json.dumps(payload, ensure_ascii=False)),
+                    client.extract(effective_system_prompt, json.dumps(payload, ensure_ascii=False)),
                     timeout=timeout_seconds,
                 )
             parsed = parse_llm_json(raw) if isinstance(raw, str) else None
