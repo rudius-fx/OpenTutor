@@ -45,9 +45,9 @@ _MAX_CONTEXT_CHARS = 1600
 _MAX_EXPLANATION_CHARS = 4000
 _MAX_ANSWER_CHARS = 5000
 
-_BATCH_SOLUTIONS_SYSTEM_PROMPT = """You are an expert tutor batch-completing missing reference answers and reusable explanations for a list of practice problems.
+_BATCH_SOLUTIONS_SYSTEM_PROMPT = """You are an expert tutor batch-completing missing reference answers, reusable explanations, and optional difficulty ratings for a list of practice problems.
 
-Input: A JSON object containing optional `course_context` and an array `problems`. Each problem has:
+Input: A JSON object containing an array `problems` (any shared course context is provided in this system prompt). Each problem has:
 - `id`: string identifier (MUST be returned unchanged)
 - `question_type`: mc | select_all | tf | fill_blank | short_answer | coding
 - `question`: stem text
@@ -56,10 +56,11 @@ Input: A JSON object containing optional `course_context` and an array `problems
 - `knowledge_points`: optional concept tags
 - `need_answer`: boolean — whether you MUST generate `correct_answer`
 - `need_explanation`: boolean — whether you MUST generate `explanation`
+- `need_difficulty`: optional boolean — when true, also output `difficulty_layer` (1=easy, 2=medium, 3=hard); when false or omitted, set `difficulty_layer` to null or omit it.
 
 Strict rules:
 1. Return ONLY a valid JSON array with one object per input problem:
-   [{"id": "...", "correct_answer": "..." | null, "explanation": "..." | null}]
+   [{"id": "...", "correct_answer": "..." | null, "explanation": "..." | null, "difficulty_layer": 1 | 2 | 3 | null}]
 2. NEVER alter or contradict `existing_correct_answer` when `need_answer` is false. In that case base your `explanation` strictly on `existing_correct_answer` and set `"correct_answer": null` (or echo it unchanged).
 3. When `need_answer` is true:
    - `mc`: return ONLY the single matching option key (e.g. "B").
@@ -238,6 +239,7 @@ class SolutionTarget:
     knowledge_points: list[str] = field(default_factory=list)
     need_answer: bool = False
     need_explanation: bool = False
+    need_difficulty: bool = False
     answer_type: str | None = None
 
 
@@ -245,6 +247,7 @@ class SolutionTarget:
 class SolutionPatch:
     correct_answer: str | None = None
     explanation: str | None = None
+    difficulty_layer: int | None = None
 
 
 @dataclass
@@ -369,7 +372,7 @@ async def batch_complete_solutions(
     raise_on_unavailable: bool = False,
 ) -> BatchSolutionOutcome:
     """一次性按批补全多道题缺失的答案和/或解析（无 DB 写锁，严格不覆写已有字段）。"""
-    pending = [t for t in targets if t.need_answer or t.need_explanation]
+    pending = [t for t in targets if t.need_answer or t.need_explanation or t.need_difficulty]
     if not pending:
         return BatchSolutionOutcome()
 
@@ -384,6 +387,11 @@ async def batch_complete_solutions(
     ]
     sem = asyncio.Semaphore(max(1, max_concurrency))
     trimmed_context = (course_context or "").strip()[:_MAX_CONTEXT_CHARS] or None
+    effective_system_prompt = (
+        f"{_BATCH_SOLUTIONS_SYSTEM_PROMPT}\n\nShared course context:\n{trimmed_context}"
+        if trimmed_context
+        else _BATCH_SOLUTIONS_SYSTEM_PROMPT
+    )
 
     async def _run_single_batch(
         batch_index: int,
@@ -399,6 +407,8 @@ async def batch_complete_solutions(
                 "need_answer": item.need_answer,
                 "need_explanation": item.need_explanation,
             }
+            if item.need_difficulty:
+                entry["need_difficulty"] = True
             if item.correct_answer is not None and str(item.correct_answer).strip():
                 entry["existing_correct_answer"] = str(item.correct_answer).strip()
             if item.knowledge_points:
@@ -408,14 +418,12 @@ async def batch_complete_solutions(
             payload_problems.append(entry)
 
         user_payload: dict[str, Any] = {"problems": payload_problems}
-        if trimmed_context:
-            user_payload["course_context"] = trimmed_context
         user_msg = json.dumps(user_payload, ensure_ascii=False)
 
         async with sem:
             try:
                 raw, _ = await asyncio.wait_for(
-                    client.chat(_BATCH_SOLUTIONS_SYSTEM_PROMPT, user_msg),
+                    client.chat(effective_system_prompt, user_msg),
                     timeout=timeout_seconds,
                 )
             except asyncio.TimeoutError:
@@ -463,10 +471,17 @@ async def batch_complete_solutions(
                 if len(cleaned_expl) >= 4:
                     filled_explanation = cleaned_expl
 
-            if filled_answer is not None or filled_explanation is not None:
+            filled_difficulty: int | None = None
+            if target.need_difficulty:
+                raw_diff = matched.get("difficulty_layer")
+                if isinstance(raw_diff, int) and not isinstance(raw_diff, bool) and raw_diff in (1, 2, 3):
+                    filled_difficulty = raw_diff
+
+            if filled_answer is not None or filled_explanation is not None or filled_difficulty is not None:
                 batch_patches[target.item_id] = SolutionPatch(
                     correct_answer=filled_answer,
                     explanation=filled_explanation,
+                    difficulty_layer=filled_difficulty,
                 )
 
         if len(batch_patches) < len(batch):
