@@ -975,6 +975,40 @@ async def _parse_text_with_llm_fallback(
         if is_cancelled is not None and is_cancelled():
             raise ImportJobCancelledError("Import parsing job was cancelled.")
 
+    def _split_chunk_in_half(text_piece: str) -> tuple[str, str] | None:
+        if len(text_piece) <= 1200:
+            return None
+        mid = len(text_piece) // 2
+        # 优先在中点附近的换行符处切分，避免截断题干或 JSON 行
+        search_start = max(200, mid - 600)
+        search_end = min(len(text_piece) - 200, mid + 600)
+        best_nl = text_piece.rfind("\n", search_start, mid)
+        if best_nl == -1:
+            best_nl = text_piece.find("\n", mid, search_end)
+        split_at = best_nl + 1 if best_nl != -1 else mid
+        left = text_piece[:split_at].strip()
+        right = text_piece[split_at:].strip()
+        if not left or not right:
+            return None
+        return left, right
+
+    async def _call_llm_split_once(msg: str) -> list[dict[str, Any]]:
+        async with sem:
+            _check_cancel()
+            raw, _ = await asyncio.wait_for(
+                client.chat(_LLM_SPLIT_PROMPT, msg, temperature=0.0),
+                timeout=LLM_CHUNK_TIMEOUT_SECONDS,
+            )
+        parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+        if isinstance(parsed, dict):
+            for key in ("items", "questions", "problems"):
+                if isinstance(parsed.get(key), list):
+                    parsed = parsed[key]
+                    break
+        if isinstance(parsed, list):
+            return [item for item in parsed if isinstance(item, dict)]
+        raise ValueError("LLM response is not a JSON array")
+
     async def _process_chunk(idx: int, chunk: str) -> None:
         nonlocal llm_succeeded_chunks, completed_chunks, failed_chunks, parsed_count
         _check_cancel()
@@ -992,22 +1026,7 @@ async def _parse_text_with_llm_fallback(
             _check_cancel()
             try:
                 # 单点加锁契约：仅在单次 LLM 请求期间占用并发槽位，退避睡眠与进度回调不占槽位
-                async with sem:
-                    _check_cancel()
-                    raw, _ = await asyncio.wait_for(
-                        client.chat(_LLM_SPLIT_PROMPT, user_msg, temperature=0.0),
-                        timeout=LLM_CHUNK_TIMEOUT_SECONDS,
-                    )
-                parsed = parse_llm_json(raw) if isinstance(raw, str) else None
-                if isinstance(parsed, dict):
-                    for key in ("items", "questions", "problems"):
-                        if isinstance(parsed.get(key), list):
-                            parsed = parsed[key]
-                            break
-                if isinstance(parsed, list):
-                    parsed_list = [item for item in parsed if isinstance(item, dict)]
-                else:
-                    raise ValueError("LLM response is not a JSON array")
+                parsed_list = await _call_llm_split_once(user_msg)
                 last_exc = None
                 break
             except ImportJobCancelledError:
@@ -1029,6 +1048,50 @@ async def _parse_text_with_llm_fallback(
                     delay = LLM_CHUNK_RETRY_BASE_SECONDS * (2**attempt)
                     if delay > 0:
                         await asyncio.sleep(delay)
+
+        # 大分片重试仍失败（常见于输出过长被截断或超时）：对半拆成两小块继续走 LLM 重跑，绝不直接降级规则
+        if last_exc is not None:
+            halves = _split_chunk_in_half(chunk)
+            if halves is not None:
+                logger.info(
+                    "LLM import chunk %d/%d failed after %d attempts, retrying via half-split LLM",
+                    idx + 1,
+                    total_chunks,
+                    LLM_CHUNK_MAX_ATTEMPTS,
+                )
+                half_results: list[dict[str, Any]] = []
+                half_failed = False
+                for h_idx, half_text in enumerate(halves):
+                    h_ok = False
+                    for h_attempt in range(2):
+                        _check_cancel()
+                        try:
+                            h_items = await _call_llm_split_once(
+                                f"Source text:\n{half_text}\n\nExtract all questions into a JSON array."
+                            )
+                            half_results.extend(h_items)
+                            h_ok = True
+                            break
+                        except ImportJobCancelledError:
+                            raise
+                        except Exception as h_exc:
+                            last_exc = h_exc
+                            logger.warning(
+                                "LLM import chunk %d/%d half %d attempt %d failed (%s)",
+                                idx + 1,
+                                total_chunks,
+                                h_idx + 1,
+                                h_attempt + 1,
+                                type(h_exc).__name__,
+                            )
+                            if h_attempt == 0 and LLM_CHUNK_RETRY_BASE_SECONDS > 0:
+                                await asyncio.sleep(LLM_CHUNK_RETRY_BASE_SECONDS)
+                    if not h_ok:
+                        half_failed = True
+                        break
+                if not half_failed:
+                    parsed_list = half_results
+                    last_exc = None
 
         _check_cancel()
         async with state_lock:
@@ -1057,19 +1120,18 @@ async def _parse_text_with_llm_fallback(
         await asyncio.gather(*tasks, return_exceptions=True)
         raise
 
-    # 没有任何一块经 LLM 成功解析时，统一抛出 LLMUnavailableError，交由外层对整篇做规则降级，
-    # 防止单块规则兜底被外层误标为 parser_used="llm" 或因切块截断题干。
+    # 没有任何一块经 LLM 成功解析时，统一抛出 LLMUnavailableError
     if llm_succeeded_chunks == 0:
         raise LLMUnavailableError("LLM question parser failed for all chunks.")
 
+    # 只要调用方禁止静默降级（raise_on_llm_unavailable=True），任何失败分片均中断并暂停等待用户决定重试或显式同意降级
     if failed_indices and raise_on_llm_unavailable:
-        last_cat = getattr(client, "last_error_category", None)
-        if getattr(client, "_circuit_open", False) or last_cat in {"quota_exhausted", "auth", "model_not_found"}:
-            raise LLMUnavailableError(
-                f"LLM question parser interrupted ({last_cat or 'circuit_open'})."
-            )
+        failed_nums = [i + 1 for i in sorted(failed_indices)]
+        raise LLMUnavailableError(
+            f"LLM question parser failed on {len(failed_nums)}/{total_chunks} chunk(s) ({failed_nums})."
+        )
 
-    # 仅部分块失败时，对失败块局部规则兜底并记录告警，保留已成功块的结果
+    # 仅在显式允许局部降级（raise_on_llm_unavailable=False）时才执行规则兜底
     fallback_fn = chunk_fallback_fn or _parse_plain_text_items
     for idx in sorted(failed_indices):
         fallback_items = fallback_fn(chunks[idx])

@@ -628,3 +628,58 @@ async def test_batch_manage_chapter_sections_reparent_merge_delete_and_guards(db
     assert sec_b.parent_id is None
     assert p_active.section_id is None
     assert p_d.section_id is None
+
+
+@pytest.mark.asyncio
+async def test_llm_chunk_failure_retries_half_split_and_never_silently_falls_back(monkeypatch):
+    from libs.exceptions import LLMUnavailableError
+    from services.practice import importer
+
+    monkeypatch.setattr(importer, "LLM_CHUNK_RETRY_BASE_SECONDS", 0.0)
+    monkeypatch.setattr(importer, "LLM_CHUNK_MAX_ATTEMPTS", 2)
+
+    # 1. 大分片首次 2 次失败后，自动对半拆块重跑成功，绝不触发规则降级
+    big_left = "1. " + ("左侧长题干内容测试" * 80) + "\nA. 1 B. 2\n"
+    big_right = "2. " + ("右侧长题干内容测试" * 80) + "\nA. 3 B. 4\n"
+    big_chunk = big_left + big_right
+    assert len(big_chunk) > 1200
+
+    class _HalfSplitRecoverLLM:
+        provider_name = "fake_real"
+
+        async def chat(self, system_prompt: str, user_msg: str, temperature: float = 0.0):
+            # 整块请求（同时含左和右）模拟截断失败；拆成单半块后成功返回
+            if "左侧长题干内容测试" in user_msg and "右侧长题干内容测试" in user_msg:
+                raise ValueError("simulated truncated json")
+            if "左侧长题干内容测试" in user_msg:
+                return json.dumps([{"question_type": "mc", "question": "左题", "options": {"A": "1", "B": "2"}, "correct_answer": "A"}], ensure_ascii=False), {}
+            return json.dumps([{"question_type": "mc", "question": "右题", "options": {"A": "3", "B": "4"}, "correct_answer": "B"}], ensure_ascii=False), {}
+
+    monkeypatch.setattr(importer, "get_llm_client", lambda *a, **kw: _HalfSplitRecoverLLM())
+    warnings: list[str] = []
+    items = await importer._parse_text_with_llm_fallback(
+        big_chunk,
+        warnings=warnings,
+        raise_on_llm_unavailable=True,
+    )
+    assert len(items) == 2
+    assert not warnings
+
+    # 2. 当某个分片在重试与对半拆块后仍失败，且 raise_on_llm_unavailable=True 时，必须抛 LLMUnavailableError 暂停待用户确认，绝不静默降级
+    class _PartialAlwaysFailLLM:
+        provider_name = "fake_real"
+
+        async def chat(self, system_prompt: str, user_msg: str, temperature: float = 0.0):
+            if "CHUNK_BAD" in user_msg:
+                raise RuntimeError("transient error")
+            return json.dumps([{"question_type": "tf", "question": "好题", "correct_answer": "True"}], ensure_ascii=False), {}
+
+    monkeypatch.setattr(importer, "get_llm_client", lambda *a, **kw: _PartialAlwaysFailLLM())
+    monkeypatch.setattr(importer, "LLM_CHUNK_MAX_CHARS", 80)
+    two_chunks = "1. CHUNK_GOOD 第一块测试内容用于验证成功\n\n" + ("2. CHUNK_BAD 第二块测试内容用于验证禁止静默降级" * 3)
+    with pytest.raises(LLMUnavailableError):
+        await importer._parse_text_with_llm_fallback(
+            two_chunks,
+            warnings=[],
+            raise_on_llm_unavailable=True,
+        )

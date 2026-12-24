@@ -235,22 +235,32 @@ async def _detect_auto_role_with_llm(
 
     sample = _sample_text_for_role_classification(text)
     user_prompt = f"Filename: {filename}\n\nContent excerpt:\n{sample}"
-    try:
-        raw, _ = await asyncio.wait_for(
-            client.chat(_LLM_ROLE_CLASSIFY_PROMPT, user_prompt, temperature=0.0),
-            timeout=20.0,
-        )
-        parsed = parse_llm_json(raw) if isinstance(raw, str) else None
-        if isinstance(parsed, dict):
-            role = str(parsed.get("role") or "").strip().lower()
-            if role in {"questions", "answers", "mixed", "outline"}:
-                return role  # type: ignore[return-value]
-    except LLMUnavailableError:
+    last_role_exc: Exception | None = None
+    for role_attempt in range(2):
+        try:
+            raw, _ = await asyncio.wait_for(
+                client.chat(_LLM_ROLE_CLASSIFY_PROMPT, user_prompt, temperature=0.0),
+                timeout=20.0,
+            )
+            parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+            if isinstance(parsed, dict):
+                role = str(parsed.get("role") or "").strip().lower()
+                if role in {"questions", "answers", "mixed", "outline"}:
+                    return role  # type: ignore[return-value]
+            raise ValueError("LLM role classification returned invalid role JSON")
+        except Exception as exc:
+            last_role_exc = exc
+            if role_attempt == 0:
+                logger.warning("LLM auto-role classification attempt 1 failed for %s (%s), retrying", filename, type(exc).__name__)
+
+    if last_role_exc is not None:
         if raise_on_llm_unavailable:
-            raise
-        logger.warning("LLM auto-role classification unavailable for %s, falling back to rules", filename)
-    except Exception:
-        logger.warning("LLM auto-role classification failed for %s, falling back to rules", filename, exc_info=True)
+            if isinstance(last_role_exc, LLMUnavailableError):
+                raise last_role_exc
+            raise LLMUnavailableError(
+                f"LLM auto-role classification failed for {filename} ({type(last_role_exc).__name__})."
+            ) from last_role_exc
+        logger.warning("LLM auto-role classification failed for %s, falling back to rules", filename)
 
     return _detect_auto_role(filename, text)
 
@@ -405,33 +415,43 @@ async def _split_mixed_text_with_llm(
         f"Total lines: {len(lines)}\n\n"
         f"Candidate anchor lines:\n" + "\n".join(anchor_blocks)
     )
-    try:
-        raw, _ = await asyncio.wait_for(
-            client.chat(_LLM_MIXED_SPLIT_PROMPT, user_prompt, temperature=0.0),
-            timeout=25.0,
-        )
-        parsed = parse_llm_json(raw) if isinstance(raw, str) else None
-        if isinstance(parsed, dict):
-            mode = str(parsed.get("mode") or "").strip().lower()
-            if mode == "inline":
-                return text, "", None
-            if mode == "split":
-                raw_line = parsed.get("split_line")
-                split_line: int | None = None
-                if isinstance(raw_line, int) and not isinstance(raw_line, bool):
-                    split_line = raw_line
-                elif isinstance(raw_line, str) and raw_line.strip().isdigit():
-                    split_line = int(raw_line.strip())
-                if split_line is not None and 1 < split_line <= len(lines):
-                    prob_part, ans_part = _slice_text_by_split_line(text, split_line)
-                    if prob_part and ans_part:
-                        return prob_part, ans_part, split_line
-    except LLMUnavailableError:
+    last_split_exc: Exception | None = None
+    for split_attempt in range(2):
+        try:
+            raw, _ = await asyncio.wait_for(
+                client.chat(_LLM_MIXED_SPLIT_PROMPT, user_prompt, temperature=0.0),
+                timeout=25.0,
+            )
+            parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+            if isinstance(parsed, dict):
+                mode = str(parsed.get("mode") or "").strip().lower()
+                if mode == "inline":
+                    return text, "", None
+                if mode == "split":
+                    raw_line = parsed.get("split_line")
+                    split_line: int | None = None
+                    if isinstance(raw_line, int) and not isinstance(raw_line, bool):
+                        split_line = raw_line
+                    elif isinstance(raw_line, str) and raw_line.strip().isdigit():
+                        split_line = int(raw_line.strip())
+                    if split_line is not None and 1 < split_line <= len(lines):
+                        prob_part, ans_part = _slice_text_by_split_line(text, split_line)
+                        if prob_part and ans_part:
+                            return prob_part, ans_part, split_line
+            raise ValueError("LLM mixed-document split returned invalid JSON")
+        except Exception as exc:
+            last_split_exc = exc
+            if split_attempt == 0:
+                logger.warning("LLM mixed-document split attempt 1 failed (%s), retrying", type(exc).__name__)
+
+    if last_split_exc is not None:
         if raise_on_llm_unavailable:
-            raise
-        logger.warning("LLM mixed-document split unavailable, falling back to rules")
-    except Exception:
-        logger.warning("LLM mixed-document split failed, falling back to rules", exc_info=True)
+            if isinstance(last_split_exc, LLMUnavailableError):
+                raise last_split_exc
+            raise LLMUnavailableError(
+                f"LLM mixed-document split failed ({type(last_split_exc).__name__})."
+            ) from last_split_exc
+        logger.warning("LLM mixed-document split failed, falling back to rules")
 
     return _split_mixed_text_with_line(text)
 
