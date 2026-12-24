@@ -562,6 +562,8 @@ export type {
   ImportCenterConfig,
   UnifiedImportMode,
   UnifiedImportTargetMode,
+  UnifiedImportSectionChapterStrategy,
+  UnifiedImportChapterHintStats,
   UnifiedImportSourceRole,
   UnifiedImportSourceSpec,
   UnifiedImportInlineTextSpec,

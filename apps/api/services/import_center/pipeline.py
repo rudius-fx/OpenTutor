@@ -606,8 +606,21 @@ def _build_import_action_url(
     return f"/sets?importJob={job_id}"
 
 
+def _compute_chapter_hint_stats(problems: Any) -> dict[str, int]:
+    if not isinstance(problems, list):
+        return {"total": 0, "with_hint": 0, "without_hint": 0}
+    total = len(problems)
+    with_hint = sum(
+        1 for p in problems if isinstance(p, dict) and str(p.get("chapter_hint") or "").strip()
+    )
+    return {"total": total, "with_hint": with_hint, "without_hint": total - with_hint}
+
+
 def _serialize_unified_job(asset: GeneratedAsset) -> dict[str, Any]:
     c = asset.content if isinstance(asset.content, dict) else {}
+    ch_stats = c.get("chapter_hint_stats")
+    if not isinstance(ch_stats, dict):
+        ch_stats = _compute_chapter_hint_stats(c.get("candidate_problems"))
     return {
         "job_id": str(asset.id),
         "course_id": str(asset.course_id) if asset.course_id is not None else None,
@@ -621,6 +634,7 @@ def _serialize_unified_job(asset: GeneratedAsset) -> dict[str, Any]:
         "options": c.get("options") or {},
         "sources_summary": c.get("sources_summary") or [],
         "chapter_plan": c.get("chapter_plan"),
+        "chapter_hint_stats": ch_stats,
         "qa_match_report": c.get("qa_match_report"),
         "qa_verification": c.get("qa_verification"),
         "problem_count": int(c.get("problem_count") or 0),
@@ -2224,6 +2238,8 @@ async def _run_unified_import_job_impl(
             for idx, p in enumerate(all_problems[:50])
         ]
 
+        chapter_hint_stats = _compute_chapter_hint_stats(all_problems)
+
         await _update_unified_job(
             session_factory,
             job_id,
@@ -2237,6 +2253,7 @@ async def _run_unified_import_job_impl(
                 "checkpoint": None,
                 "sources_summary": sources_summary,
                 "chapter_plan": chapter_plan,
+                "chapter_hint_stats": chapter_hint_stats,
                 "qa_match_report": qa_match_report,
                 "qa_verification": qa_verification,
                 "diagnostic_log": diagnostic_log,
@@ -2810,6 +2827,7 @@ async def apply_unified_import_job(
     new_set_organization_mode: Literal["flat", "workbook", "past_papers"] = "flat",
     new_set_visibility: Literal["private", "internal_public", "guest_public"] = "private",
     create_sections_from_chapters: bool = False,
+    section_chapter_strategy: Literal["from_files", "ai_reorganize", "none"] | None = None,
     mount_to_course: bool = True,
     import_mode: Literal["bank", "single_paper", "multi_paper"] | None = None,
     paper_groups: list[dict[str, Any]] | None = None,
@@ -2955,6 +2973,15 @@ async def apply_unified_import_job(
             section_id_by_chapter_title: dict[str, uuid.UUID] = {}
             mounted_to_course = False
 
+            eff_import_mode = str(import_mode or orig_opts.get("import_mode") or "bank")
+            if target_mode != "course_default" and eff_import_mode == "bank":
+                if section_chapter_strategy is not None:
+                    eff_section_strategy = section_chapter_strategy
+                else:
+                    eff_section_strategy = "from_files" if create_sections_from_chapters else "none"
+            else:
+                eff_section_strategy = "none"
+
             if target_mode == "new_set":
                 fallback_name = "导入题目集"
                 if resolved_sources and isinstance(resolved_sources[0], dict):
@@ -2973,7 +3000,7 @@ async def apply_unified_import_job(
                 )
                 resolved_ps_id = uuid.UUID(str(created_ps_detail["id"]))
                 resolved_ps_title = str(created_ps_detail["title"])
-                if create_sections_from_chapters:
+                if eff_section_strategy == "from_files":
                     section_id_by_chapter_title, sections_created = (
                         await _ensure_sections_from_chapter_plan(
                             db,
@@ -2994,7 +3021,7 @@ async def apply_unified_import_job(
             elif target_mode == "existing_set" and existing_target_ps is not None:
                 resolved_ps_id = existing_target_ps.id
                 resolved_ps_title = existing_target_ps.title
-                if create_sections_from_chapters:
+                if eff_section_strategy == "from_files":
                     section_id_by_chapter_title, sections_created = (
                         await _ensure_sections_from_chapter_plan(
                             db,
@@ -3019,7 +3046,8 @@ async def apply_unified_import_job(
             problems_skipped = 0
             created_paper_sections: list[dict[str, Any]] = []
             created_course_papers: list[dict[str, Any]] = []
-            eff_import_mode = str(import_mode or orig_opts.get("import_mode") or "bank")
+            ai_chapter_reconcile: dict[str, Any] | None = None
+            apply_warnings: list[str] = []
             eff_paper_groups = (
                 paper_groups
                 if paper_groups is not None
@@ -3154,6 +3182,37 @@ async def apply_unified_import_job(
                         course_fresh = await get_course_or_404(db, course_id, user_id=user_id)
                         register_course_source_label(course_fresh, eff_label)
                     await db.commit()
+
+                    # ── 阶段 2.5：若用户选择 ai_reorganize，跳过文件自带雏形，基于已入库题目统一 AI 建章与归章 ──
+                    if (
+                        eff_section_strategy == "ai_reorganize"
+                        and resolved_ps_id is not None
+                        and problems_created > 0
+                    ):
+                        from services.problem_sets.chapters_ai import reconcile_problem_set_chapters
+
+                        try:
+                            reconcile_summary = await reconcile_problem_set_chapters(
+                                db,
+                                problem_set_id=resolved_ps_id,
+                                user=user_obj,
+                                allow_create_sections=True,
+                                mode="unassigned_only",
+                                use_llm=True,
+                            )
+                            await db.commit()
+                            sections_created += int(reconcile_summary.get("sections_created") or 0)
+                            ai_chapter_reconcile = {"status": "ok", **reconcile_summary}
+                        except Exception as rec_exc:
+                            await db.rollback()
+                            logger.warning(
+                                "AI chapter reorganize after import failed for set %s: %s",
+                                resolved_ps_id,
+                                rec_exc,
+                            )
+                            err_msg_rec = str(rec_exc) or type(rec_exc).__name__
+                            ai_chapter_reconcile = {"status": "failed", "error": err_msg_rec}
+                            apply_warnings.append(f"ai_chapter_reconcile_failed:{err_msg_rec[:160]}")
                 else:
                     prepared_items: list[dict[str, Any]] = []
                     for p in candidate_problems:
@@ -3164,11 +3223,14 @@ async def apply_unified_import_job(
                             if title_to_node_id
                             else None
                         )
-                        mapped_sec_id = (
-                            section_id_by_chapter_title.get(ch_hint)
-                            or section_id_by_chapter_title.get(normalize_chapter_key(ch_hint))
-                            or target_section_id
-                        )
+                        if eff_section_strategy == "ai_reorganize":
+                            mapped_sec_id = None
+                        else:
+                            mapped_sec_id = (
+                                section_id_by_chapter_title.get(ch_hint)
+                                or section_id_by_chapter_title.get(normalize_chapter_key(ch_hint))
+                                or target_section_id
+                            )
                         prepared_items.append(
                             {
                                 "question": p.get("question"),
@@ -3217,7 +3279,7 @@ async def apply_unified_import_job(
                         db,
                         course_id=course_id,
                         problem_set_id=resolved_ps_id,
-                        section_id=target_section_id,
+                        section_id=None if eff_section_strategy == "ai_reorganize" else target_section_id,
                         write_course_id=is_course_default_mode,
                         bind_chapters_to_course_id=(
                             course_id
@@ -3245,6 +3307,37 @@ async def apply_unified_import_job(
                         course_fresh = await get_course_or_404(db, course_id, user_id=user_id)
                         register_course_source_label(course_fresh, eff_label)
                     await db.commit()
+
+                    # ── 阶段 2.5：若用户选择 ai_reorganize，跳过文件自带雏形，基于已入库题目统一 AI 建章与归章 ──
+                    if (
+                        eff_section_strategy == "ai_reorganize"
+                        and resolved_ps_id is not None
+                        and problems_created > 0
+                    ):
+                        from services.problem_sets.chapters_ai import reconcile_problem_set_chapters
+
+                        try:
+                            reconcile_summary = await reconcile_problem_set_chapters(
+                                db,
+                                problem_set_id=resolved_ps_id,
+                                user=user_obj,
+                                allow_create_sections=True,
+                                mode="unassigned_only",
+                                use_llm=True,
+                            )
+                            await db.commit()
+                            sections_created += int(reconcile_summary.get("sections_created") or 0)
+                            ai_chapter_reconcile = {"status": "ok", **reconcile_summary}
+                        except Exception as rec_exc:
+                            await db.rollback()
+                            logger.warning(
+                                "AI chapter reorganize after import failed for set %s: %s",
+                                resolved_ps_id,
+                                rec_exc,
+                            )
+                            err_msg_rec = str(rec_exc) or type(rec_exc).__name__
+                            ai_chapter_reconcile = {"status": "failed", "error": err_msg_rec}
+                            apply_warnings.append(f"ai_chapter_reconcile_failed:{err_msg_rec[:160]}")
 
             # ── 短事务 3：闪卡落库（仅课程上下文）与任务收敛 ──
             flashcards_created = 0
@@ -3308,6 +3401,9 @@ async def apply_unified_import_job(
                 "mounted_to_course": mounted_to_course,
                 "created_paper_sections": created_paper_sections,
                 "created_course_papers": created_course_papers,
+                "section_chapter_strategy": eff_section_strategy,
+                "ai_chapter_reconcile": ai_chapter_reconcile,
+                "warnings": apply_warnings,
             }
 
             row_fresh = (
@@ -3319,11 +3415,15 @@ async def apply_unified_import_job(
                     )
                 )
             ).scalar_one()
+            merged_warnings = list((row_fresh.content or {}).get("warnings") or [])
+            if apply_warnings:
+                merged_warnings.extend(apply_warnings)
             row_fresh.content = {
                 **(row_fresh.content or {}),
                 "status": "applied",
                 "phase": "已应用入库",
                 "apply_result": apply_result,
+                "warnings": merged_warnings,
                 "error": None,
             }
             row_fresh.updated_at = datetime.now(timezone.utc)
@@ -3338,11 +3438,16 @@ async def apply_unified_import_job(
                     completed=True,
                 )
                 done_label = "前往题目集" if target_mode != "course_default" else "前往题库"
+                reported_chapters = (
+                    apply_result["sections_created"]
+                    if target_mode != "course_default"
+                    else chapter_outcome["created_count"]
+                )
                 await finish_center_task(
                     center_task_id,
                     status="completed",
                     summary=(
-                        f"统一导入已应用：新建章节 {chapter_outcome['created_count']} 个，"
+                        f"统一导入已应用：新建章节 {reported_chapters} 个，"
                         f"入库题目 {problems_created} 道，闪卡 {flashcards_created} 张"
                     ),
                     result_json=apply_result,

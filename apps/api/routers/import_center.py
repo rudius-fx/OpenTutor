@@ -94,6 +94,7 @@ class ApplyUnifiedImportJobRequest(BaseModel):
     new_set_organization_mode: Literal["flat", "workbook", "past_papers"] = "flat"
     new_set_visibility: Literal["private", "internal_public", "guest_public"] = "private"
     create_sections_from_chapters: bool = False
+    section_chapter_strategy: Literal["from_files", "ai_reorganize", "none"] | None = None
     mount_to_course: bool = True
     import_mode: ImportMode | None = None
     paper_groups: list[UnifiedImportPaperGroupSpec] | None = None
@@ -187,6 +188,7 @@ async def apply_unified_import(
         new_set_organization_mode=req.new_set_organization_mode,
         new_set_visibility=req.new_set_visibility,
         create_sections_from_chapters=req.create_sections_from_chapters,
+        section_chapter_strategy=req.section_chapter_strategy,
         mount_to_course=req.mount_to_course,
         import_mode=req.import_mode,
         paper_groups=[g.model_dump() for g in req.paper_groups] if req.paper_groups is not None else None,

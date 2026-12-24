@@ -10,6 +10,8 @@ import {
   isSuspiciousChapterExplosion,
   type ProblemSetSummary,
   type UnifiedImportJobResponse,
+  type UnifiedImportMode,
+  type UnifiedImportSectionChapterStrategy,
   type UnifiedImportTargetMode,
 } from "@/lib/api";
 
@@ -38,8 +40,9 @@ interface UnifiedImportReviewPanelProps {
   onNewSetOrgModeChange?: (val: "flat" | "workbook" | "past_papers") => void;
   newSetVisibility?: "private" | "internal_public" | "guest_public";
   onNewSetVisibilityChange?: (val: "private" | "internal_public" | "guest_public") => void;
-  createSectionsFromChapters?: boolean;
-  onCreateSectionsFromChaptersChange?: (val: boolean) => void;
+  importMode?: UnifiedImportMode;
+  sectionChapterStrategy?: UnifiedImportSectionChapterStrategy;
+  onSectionChapterStrategyChange?: (val: UnifiedImportSectionChapterStrategy) => void;
   mountToCourse?: boolean;
   onMountToCourseChange?: (val: boolean) => void;
   isAdmin?: boolean;
@@ -71,8 +74,9 @@ export function UnifiedImportReviewPanel({
   onNewSetOrgModeChange,
   newSetVisibility = "private",
   onNewSetVisibilityChange,
-  createSectionsFromChapters = false,
-  onCreateSectionsFromChaptersChange,
+  importMode = "bank",
+  sectionChapterStrategy = "ai_reorganize",
+  onSectionChapterStrategyChange,
   mountToCourse = true,
   onMountToCourseChange,
   isAdmin = false,
@@ -85,6 +89,24 @@ export function UnifiedImportReviewPanel({
   const diagLog = job.diagnostic_log;
   const [diagExpanded, setDiagExpanded] = useState(false);
   const [diagFilter, setDiagFilter] = useState<string>("all");
+  const [fileChaptersExpanded, setFileChaptersExpanded] = useState(false);
+
+  const effectiveImportMode: UnifiedImportMode =
+    ((job.options?.import_mode as UnifiedImportMode | undefined) ?? importMode) || "bank";
+  const fileChapterItems = chapterPlan?.items ?? [];
+  const fileChapterCount = fileChapterItems.length;
+  const hintStats = job.chapter_hint_stats ?? {
+    total: job.problem_count || job.problem_previews.length,
+    with_hint: job.problem_previews.filter((p) => Boolean(p.chapter_hint?.trim())).length,
+    without_hint: Math.max(
+      0,
+      (job.problem_count || job.problem_previews.length) -
+        job.problem_previews.filter((p) => Boolean(p.chapter_hint?.trim())).length,
+    ),
+  };
+  const recommendAiReorganize =
+    fileChapterCount === 0 ||
+    (hintStats.total > 0 && hintStats.without_hint / hintStats.total > 0.3);
 
   const getDiagReasonLabel = (code: string) => {
     switch (code) {
@@ -301,20 +323,162 @@ export function UnifiedImportReviewPanel({
           ) : null}
 
           {targetMode !== "course_default" ? (
-            <div className="flex flex-wrap items-center gap-4 text-[11px] text-muted-foreground pt-0.5">
-              {chapterPlan && chapterPlan.items.length > 0 ? (
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={createSectionsFromChapters}
-                    disabled={disabled}
-                    onChange={(e) => onCreateSectionsFromChaptersChange?.(e.target.checked)}
-                  />
-                  {t("importCenter.createSectionsFromChaptersToggle")}
-                </label>
+            <div className="space-y-2.5 pt-1">
+              {effectiveImportMode === "bank" ? (
+                <div
+                  className="rounded-lg border border-border/80 bg-background/80 p-2.5 space-y-2"
+                  data-testid="import-section-chapter-strategy-box"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-foreground flex items-center gap-1.5 text-[11px]">
+                      <FolderTree className="size-3.5 text-brand" />
+                      {t("importCenter.sectionChapterStrategyTitle")}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      {t("importCenter.sectionChapterCoverageSummary")
+                        .replace("{chapters}", String(fileChapterCount))
+                        .replace("{withHint}", String(hintStats.with_hint))
+                        .replace("{withoutHint}", String(hintStats.without_hint))}
+                    </span>
+                  </div>
+
+                  {fileChapterCount > 0 ? (
+                    <div className="rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setFileChaptersExpanded((v) => !v)}
+                        className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                        data-testid="import-file-chapters-preview-toggle"
+                      >
+                        {fileChaptersExpanded ? (
+                          <ChevronDown className="size-3.5" />
+                        ) : (
+                          <ChevronRight className="size-3.5" />
+                        )}
+                        {t("importCenter.fileChaptersPreviewToggle").replace(
+                          "{count}",
+                          String(fileChapterCount),
+                        )}
+                      </button>
+                      {fileChaptersExpanded ? (
+                        <ul className="mt-1.5 max-h-36 overflow-y-auto space-y-0.5 text-[11px] text-foreground/85 pr-1">
+                          {fileChapterItems.map((ch, idx) => (
+                            <li
+                              key={`${ch.normalized_key}-${idx}`}
+                              style={{ paddingLeft: `${Math.min(ch.level ?? 0, 2) * 14}px` }}
+                              className="truncate"
+                            >
+                              {ch.level > 0 ? "└ " : "• "}
+                              {ch.file_title}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  <div className="grid grid-cols-1 gap-1.5">
+                    <label
+                      data-testid="import-chapter-strategy-ai"
+                      className={`flex items-start gap-2 rounded-md border px-2.5 py-2 cursor-pointer transition-colors ${
+                        sectionChapterStrategy === "ai_reorganize"
+                          ? "border-brand bg-brand/5"
+                          : "border-border/70 bg-background hover:bg-muted/20"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="sectionChapterStrategy"
+                        className="mt-0.5"
+                        checked={sectionChapterStrategy === "ai_reorganize"}
+                        disabled={disabled}
+                        onChange={() => onSectionChapterStrategyChange?.("ai_reorganize")}
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-medium text-foreground">
+                            {t("importCenter.chapterStrategyAiTitle")}
+                          </span>
+                          {recommendAiReorganize ? (
+                            <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                              {t("importCenter.recommendedBadge")}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <p className="text-[11px] text-muted-foreground leading-relaxed">
+                          {t("importCenter.chapterStrategyAiDesc")}
+                        </p>
+                      </div>
+                    </label>
+
+                    <label
+                      data-testid="import-chapter-strategy-files"
+                      className={`flex items-start gap-2 rounded-md border px-2.5 py-2 transition-colors ${
+                        fileChapterCount === 0
+                          ? "border-border/40 bg-muted/20 opacity-60 cursor-not-allowed"
+                          : sectionChapterStrategy === "from_files"
+                            ? "border-brand bg-brand/5 cursor-pointer"
+                            : "border-border/70 bg-background hover:bg-muted/20 cursor-pointer"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="sectionChapterStrategy"
+                        className="mt-0.5"
+                        checked={sectionChapterStrategy === "from_files"}
+                        disabled={disabled || fileChapterCount === 0}
+                        onChange={() => onSectionChapterStrategyChange?.("from_files")}
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-medium text-foreground">
+                            {t("importCenter.chapterStrategyFilesTitle")}
+                          </span>
+                          {!recommendAiReorganize && fileChapterCount > 0 ? (
+                            <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                              {t("importCenter.recommendedBadge")}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <p className="text-[11px] text-muted-foreground leading-relaxed">
+                          {fileChapterCount === 0
+                            ? t("importCenter.chapterStrategyFilesEmptyDesc")
+                            : t("importCenter.chapterStrategyFilesDesc")}
+                        </p>
+                      </div>
+                    </label>
+
+                    <label
+                      data-testid="import-chapter-strategy-none"
+                      className={`flex items-start gap-2 rounded-md border px-2.5 py-2 cursor-pointer transition-colors ${
+                        sectionChapterStrategy === "none"
+                          ? "border-brand bg-brand/5"
+                          : "border-border/70 bg-background hover:bg-muted/20"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="sectionChapterStrategy"
+                        className="mt-0.5"
+                        checked={sectionChapterStrategy === "none"}
+                        disabled={disabled}
+                        onChange={() => onSectionChapterStrategyChange?.("none")}
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <span className="text-[11px] font-medium text-foreground">
+                          {t("importCenter.chapterStrategyNoneTitle")}
+                        </span>
+                        <p className="text-[11px] text-muted-foreground leading-relaxed">
+                          {t("importCenter.chapterStrategyNoneDesc")}
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+                </div>
               ) : null}
+
               {hasCourseContext ? (
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] text-muted-foreground">
                   <input
                     type="checkbox"
                     checked={mountToCourse}
