@@ -81,19 +81,98 @@ class TutorAgent(ReActMixin, BaseAgent):
         "save_user_preference",
     ]
 
-    def build_system_prompt(self, ctx: AgentContext) -> str:
-        """Build a unified prompt with conditional sections based on message context."""
-        base = super().build_system_prompt(ctx)
-        msg = ctx.user_message
+    # 22 个真实注册工具的 100% 全覆盖分组（核心常驻 8 + 代码 1 + 刷题诊断 3 + 闪卡计划导出 6 + 笔记工作区 4 = 22）
+    _CORE_TOOLS: tuple[str, ...] = (
+        "search_content",
+        "lookup_progress",
+        "get_course_outline",
+        "get_mastery_report",
+        "web_search",
+        "record_comprehension",
+        "save_user_preference",
+        "list_wrong_answers",
+    )
+    _CODE_TOOLS: tuple[str, ...] = ("run_code",)
+    _QUIZ_DIAG_TOOLS: tuple[str, ...] = ("generate_quiz", "derive_diagnostic", "list_assignments")
+    _FLASHCARD_PLAN_TOOLS: tuple[str, ...] = (
+        "generate_flashcards",
+        "export_anki",
+        "export_calendar",
+        "create_study_plan",
+        "list_study_goals",
+        "list_recent_tasks",
+    )
+    _NOTES_WORKSPACE_TOOLS: tuple[str, ...] = (
+        "generate_notes",
+        "write_file",
+        "list_files",
+        "update_workspace",
+    )
+
+    _TOOL_CODE_RE = re.compile(
+        r"```|运行|执行|代码|报错|脚本|\b(?:python|java|c\+\+|debug|compile|code)\b",
+        re.I,
+    )
+    _TOOL_QUIZ_DIAG_RE = re.compile(
+        r"出题|测验|练习|刷题|作业|诊断|测试|题|\b(?:quiz|exam|diagnostic|assignment|practice)\b",
+        re.I,
+    )
+    _TOOL_FLASHCARD_PLAN_RE = re.compile(
+        r"闪卡|记忆卡|日历|计划|目标|任务|复习|导出|\b(?:anki|calendar|plan|goal|task|flashcard|export|review)\b",
+        re.I,
+    )
+    _TOOL_NOTES_WORKSPACE_RE = re.compile(
+        r"笔记|总结|整理|文件|工作区|面板|布局|\b(?:note|notes|summary|file|workspace|layout)\b",
+        re.I,
+    )
+
+    def select_react_tools(self, ctx: AgentContext) -> list[str]:
+        """按 scene 与中英文消息特征动态裁剪 ReAct 工具集（默认 8 个核心工具，命中场景/关键词立即放行）。"""
+        raw_scene = ctx.metadata.get("scene") or ctx.scene or ""
+        scene_val = getattr(raw_scene, "value", str(raw_scene))
+        msg = ctx.user_message or ""
+
+        selected: set[str] = set(self._CORE_TOOLS)
+        if self._TOOL_CODE_RE.search(msg):
+            selected.update(self._CODE_TOOLS)
+        if scene_val in {"exam_prep", "assignment", "review_drill", "problem_solving", "exam_review"} or self._TOOL_QUIZ_DIAG_RE.search(msg):
+            selected.update(self._QUIZ_DIAG_TOOLS)
+        if scene_val in {"exam_prep", "review_drill", "exam_review"} or self._TOOL_FLASHCARD_PLAN_RE.search(msg):
+            selected.update(self._FLASHCARD_PLAN_TOOLS)
+        if scene_val == "note_organize" or self._TOOL_NOTES_WORKSPACE_RE.search(msg):
+            selected.update(self._NOTES_WORKSPACE_TOOLS)
+
+        # 按 self.react_tools 原有顺序输出，确保确定性且与 Prompt Caching 顺序一致
+        return [name for name in self.react_tools if name in selected]
+
+    def _build_static_prompt_sections(self, ctx: AgentContext) -> list[str]:
+        """Layer 1 静态规则段：模式指令、Socratic 护栏（非疲劳）与场景工具说明前置以命中前缀缓存。"""
+        sections: list[str] = []
         fatigue_score = ctx.metadata.get("fatigue_score", 0.0)
 
-        parts = [base]
-
-        # ── Learning mode adaptation ──
         if ctx.learning_mode:
             mode_instructions = _MODE_INSTRUCTIONS.get(ctx.learning_mode)
             if mode_instructions:
-                parts.append(mode_instructions)
+                sections.append(mode_instructions)
+
+        if fatigue_score <= 0.7:
+            sections.append(SOCRATIC_GUARDRAILS)
+            sections.append(_COMPREHENSION_PROBING)
+
+        from services.agent.tool_loader import get_scene_tools
+        raw_scene = ctx.metadata.get("scene") or ctx.scene or ""
+        scene_val = getattr(raw_scene, "value", str(raw_scene))
+        scene_tools = get_scene_tools(scene_val, include_preference=False)
+        if scene_tools:
+            sections.append(scene_tools)
+
+        return sections
+
+    def _build_dynamic_prompt_sections(self, ctx: AgentContext) -> list[str]:
+        """Layer 3 动态段：按消息条件指令、认知负荷引导、疲劳/策略片段、Socratic FSM 与工作区布局。"""
+        msg = ctx.user_message or ""
+        fatigue_score = ctx.metadata.get("fatigue_score", 0.0)
+        parts: list[str] = []
 
         # ── Conditional section: quiz/exercise ──
         if _QUIZ_RE.search(msg):
@@ -134,7 +213,7 @@ class TutorAgent(ReActMixin, BaseAgent):
         if cl and cl.get("guidance"):
             parts.append(cl["guidance"])
 
-        # ── Teaching strategy ──
+        # ── Teaching strategy (疲劳分支保留 Supportive worked examples) ──
         if fatigue_score > 0.7:
             parts.append(
                 "\n## Teaching Mode: Supportive\n"
@@ -142,10 +221,8 @@ class TutorAgent(ReActMixin, BaseAgent):
                 "Offer step-by-step worked examples rather than questions.\n"
             )
         else:
-            # Only load relevant teaching strategy fragments (not all)
             fragments = _load_strategy_fragments()
             if fragments:
-                # Select at most 2 relevant fragments based on message context
                 relevant_keys = []
                 msg_lower = msg.lower()
                 for k in fragments:
@@ -153,14 +230,11 @@ class TutorAgent(ReActMixin, BaseAgent):
                     if any(word in msg_lower for word in k_lower.split()):
                         relevant_keys.append(k)
                 if not relevant_keys:
-                    # Default to first 2 fragments if none match
                     relevant_keys = list(fragments.keys())[:2]
                 else:
                     relevant_keys = relevant_keys[:2]
                 frag_text = "\n\n".join(f"### {k}\n{fragments[k]}" for k in relevant_keys)
                 parts.append(f"\n## Teaching Strategies\n{frag_text}\n")
-            parts.append(SOCRATIC_GUARDRAILS)
-            parts.append(_COMPREHENSION_PROBING)
 
         # ── Socratic engine directive (stateful FSM) ──
         socratic_directive = ctx.metadata.get("socratic_directive")
@@ -174,20 +248,6 @@ class TutorAgent(ReActMixin, BaseAgent):
             if math_fragment:
                 parts.append(f"\n{math_fragment}\n")
 
-        # ── Cross-course connections ──
-        cross_patterns = ctx.metadata.get("cross_course_patterns")
-        if cross_patterns:
-            lines = ["\n## Cross-Course Connections"]
-            lines.append("Point these out when relevant to help the student connect knowledge:")
-            for p in cross_patterns[:3]:
-                courses_str = ", ".join(c.get("course_name", "?") for c in p.get("courses", []))
-                mastery_info = ", ".join(
-                    f"{c.get('course_name', '?')}: {c.get('mastery', '?')}"
-                    for c in p.get("courses", [])
-                )
-                lines.append(f"- '{p.get('topic', '?')}' appears in: {courses_str} (mastery: {mastery_info})")
-            parts.append("\n".join(lines))
-
         # ── Block layout awareness ──
         layout_ctx = ctx.metadata.get("layout_context")
         if layout_ctx:
@@ -198,13 +258,11 @@ class TutorAgent(ReActMixin, BaseAgent):
                 "Do not re-suggest dismissed block types."
             )
 
-        # Scene-specific tools (only load relevant tools for current context)
-        from services.agent.tool_loader import get_scene_tools
-        scene = ctx.metadata.get("scene") or ctx.scene or ""
-        scene_tools = get_scene_tools(scene, include_preference=False)
-        parts.append(scene_tools)
+        return parts
 
-        return "\n".join(parts)
+    def build_system_prompt(self, ctx: AgentContext) -> str:
+        """Build a unified prompt via PromptBuildingMixin three-layer caching hooks."""
+        return super().build_system_prompt(ctx)
 
     def _build_grounding_context(self, ctx: AgentContext) -> str:
         """Build grounding context from structured annotations for review mode."""
@@ -311,8 +369,9 @@ class TutorAgent(ReActMixin, BaseAgent):
         if _ASSESS_RE.search(msg):
             ctx.metadata["assessment_data"] = await self._build_assessment_data(ctx, db)
 
-        # Load Socratic engine state
-        await self._load_socratic(ctx, db)
+        # Load Socratic engine state (后台多步内部步骤跳过，避免触发额外 LLM 与污染用户 FSM)
+        if not ctx.metadata.get("internal_step"):
+            await self._load_socratic(ctx, db)
 
         # LaTeX-OCR extraction for math images
         if ctx.images:
@@ -335,7 +394,8 @@ class TutorAgent(ReActMixin, BaseAgent):
         ctx.response, _ = await client.chat(system_prompt, ctx.user_message, images=ctx.images or None)
 
         # Save Socratic state after response
-        await self._save_socratic(ctx, db)
+        if not ctx.metadata.get("internal_step"):
+            await self._save_socratic(ctx, db)
 
         return ctx
 
@@ -347,7 +407,8 @@ class TutorAgent(ReActMixin, BaseAgent):
             ctx.metadata["assessment_data"] = await self._build_assessment_data(ctx, db)
 
         # Load Socratic engine state
-        await self._load_socratic(ctx, db)
+        if not ctx.metadata.get("internal_step"):
+            await self._load_socratic(ctx, db)
 
         if ctx.images:
             try:
@@ -367,7 +428,8 @@ class TutorAgent(ReActMixin, BaseAgent):
             yield chunk
 
         # Save Socratic state after streaming completes
-        await self._save_socratic(ctx, db)
+        if not ctx.metadata.get("internal_step"):
+            await self._save_socratic(ctx, db)
 
     async def _pre_execute_code(self, ctx: AgentContext) -> None:
         """Extract and execute code from message before LLM call."""
