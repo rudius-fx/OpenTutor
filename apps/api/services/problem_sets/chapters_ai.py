@@ -280,11 +280,12 @@ async def _assign_problems_with_llm(
     *,
     problems: list[PracticeProblem],
     chapters: list[ProblemSetSection],
+    all_sections_by_id: dict[uuid.UUID, ProblemSetSection] | None = None,
     batch_size: int = 40,
     timeout_seconds: float = 45.0,
 ) -> dict[uuid.UUID, uuid.UUID | None]:
-    """并发分批调用 LLM 将题目归属至最合适的章节。"""
-    sec_by_id = {s.id: s for s in chapters}
+    """并发分批调用 LLM 将题目归属至最合适的叶子章节。"""
+    sec_by_id = all_sections_by_id if all_sections_by_id is not None else {s.id: s for s in chapters}
     chapter_catalog = [
         {
             "chapter_index": idx,
@@ -505,13 +506,19 @@ async def reconcile_problem_set_chapters(
             "created_sections": [],
         }
 
-    # ── 阶段 2：批量归章 ──
+    # ── 阶段 2：批量归章（强制仅向叶子章节归章，杜绝有子章的父章直挂题目）──
+    parent_ids_with_children = {s.parent_id for s in existing_chapters if s.parent_id is not None}
+    leaf_chapters = [s for s in existing_chapters if s.id not in parent_ids_with_children]
+    assignable_chapters = leaf_chapters if leaf_chapters else existing_chapters
+    all_sections_by_id = {s.id: s for s in existing_chapters}
+
     llm_assignments: dict[uuid.UUID, uuid.UUID | None] = {}
     if client is not None:
         llm_assignments = await _assign_problems_with_llm(
             client,
             problems=target_problems,
-            chapters=existing_chapters,
+            chapters=assignable_chapters,
+            all_sections_by_id=all_sections_by_id,
         )
         if llm_assignments:
             used_llm = True
@@ -525,7 +532,7 @@ async def reconcile_problem_set_chapters(
         if prob.id in llm_assignments:
             chosen_sec_id = llm_assignments[prob.id]
         if chosen_sec_id is None:
-            chosen_sec_id = _match_problem_by_rules(prob, existing_chapters)
+            chosen_sec_id = _match_problem_by_rules(prob, assignable_chapters)
 
         if chosen_sec_id is None:
             if prob.section_id is None:
@@ -541,6 +548,39 @@ async def reconcile_problem_set_chapters(
             problems_assigned += 1
 
     await db.flush()
+
+    # ── 阶段 3：全量归章模式下自动剪枝本次新建的 0 题空叶子章节（避免产生如「UDP协议 (0)」的空章；局部 problem_ids 模式保留）──
+    if created_sections_objs and not problem_ids:
+        created_leaf_ids = {
+            s.id for s in created_sections_objs if s.id not in parent_ids_with_children
+        }
+        if created_leaf_ids:
+            non_empty_ids = set(
+                (
+                    await db.execute(
+                        select(PracticeProblem.section_id)
+                        .where(
+                            PracticeProblem.problem_set_id == ps.id,
+                            PracticeProblem.is_archived.is_(False),
+                            PracticeProblem.section_id.in_(created_leaf_ids),
+                        )
+                        .distinct()
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            empty_leaf_ids = created_leaf_ids - non_empty_ids
+            if empty_leaf_ids:
+                for sec_obj in list(created_sections_objs):
+                    if sec_obj.id in empty_leaf_ids:
+                        await db.delete(sec_obj)
+                empty_id_strs = {str(sid) for sid in empty_leaf_ids}
+                created_sections_snapshot = [
+                    row for row in created_sections_snapshot if row["id"] not in empty_id_strs
+                ]
+                await db.flush()
+
     return {
         "sections_created": len(created_sections_snapshot),
         "problems_assigned": problems_assigned,
