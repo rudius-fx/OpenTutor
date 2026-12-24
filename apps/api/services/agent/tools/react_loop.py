@@ -133,7 +133,12 @@ async def _react_function_calling(
     max_iterations: int,
 ) -> AsyncIterator[dict]:
     """ReAct loop using native LLM function calling."""
-    tool_schemas = [t.to_openai_schema() for t in tools]
+    from services.agent.compaction import prune_tool_schemas
+
+    tool_schemas = prune_tool_schemas(
+        [t.to_openai_schema() for t in tools],
+        {t.name for t in tools},
+    )
 
     # Build multimodal user content when images are attached
     user_content: str | list = user_message

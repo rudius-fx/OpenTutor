@@ -79,30 +79,26 @@ class PromptBuildingMixin:
         # --- Fallback: original Python-based prompt construction ---
         return self._build_fallback_prompt(ctx)
 
-    def _build_fallback_prompt(self, ctx: AgentContext) -> str:
-        """Build system prompt via Python string assembly (legacy path)."""
-        parts = [self.profile]
-        parts.append(f"\n## User Goal\n{ctx.user_message}")
+    def _build_static_prompt_sections(self, ctx: AgentContext) -> list[str]:
+        """子类可覆写：返回纯静态/模式级系统指令（置入 Layer 1 前缀以最大化 Prompt Caching 命中率）。"""
+        return []
 
-        # Preference injection
+    def _build_dynamic_prompt_sections(self, ctx: AgentContext) -> list[str]:
+        """子类可覆写：返回每轮动态变化的上下文段落（置入 Layer 3 末尾以避免击穿前缀缓存）。"""
+        return []
+
+    def _build_fallback_prompt(self, ctx: AgentContext) -> str:
+        """Build system prompt strictly ordered for Prompt Caching: Static -> Semi-Static -> Dynamic."""
+        # ── Layer 1：完全静态层（跨轮/跨会话稳定命中前缀缓存，不再在头部插入每轮变化的 User Goal）──
+        parts = [self.profile]
+        static_sections = self._build_static_prompt_sections(ctx)
+        if static_sections:
+            parts.extend(s for s in static_sections if s)
+
+        # ── Layer 2：课程/会话级半静态层 ──
         if ctx.preferences:
             pref_lines = [f"- {k}: {v}" for k, v in ctx.preferences.items()]
-            parts.append(f"\n## Preferences\n" + "\n".join(pref_lines))
-
-        # RAG context with source metadata for citations
-        if ctx.content_docs:
-            parts.append("\n## Course Materials\n")
-            parts.append(
-                "These sections were auto-retrieved. Use search_content only if you need different material.\n"
-                "IMPORTANT: When using information from these materials, cite the source using the format "
-                "[Source: <source_file>] or [Source: <title>]. Include citations inline in your response.\n"
-            )
-            for i, doc in enumerate(ctx.content_docs, 1):
-                source = doc.get("source_file") or "course material"
-                title = doc.get("title", "")
-                parts.append(f"### [{i}] {title}")
-                parts.append(f"**Source:** {source}")
-                parts.append(f"{doc.get('content', '')[:1500]}\n")
+            parts.append("\n## Preferences\n" + "\n".join(pref_lines))
 
         # Memory context -- organized by type for clarity
         if ctx.memories:
@@ -150,6 +146,42 @@ class PromptBuildingMixin:
                 strat_lines.append(f"- [{stype}] {desc}" + (f" (Topic: {topic})" if topic else ""))
             parts.append("\n".join(strat_lines))
 
+        # Phase 4: Cross-course concept connections (合并保留 mastery 信息，消除与子类重复拼接)
+        cross_patterns = ctx.metadata.get("cross_course_patterns")
+        if cross_patterns:
+            lines = [
+                "\n## Cross-Course Connections (from your other courses)",
+                "Point these out when relevant to help the student connect knowledge:",
+            ]
+            for p in cross_patterns[:3]:
+                courses = p.get("courses", [])
+                courses_str = ", ".join(c.get("course_name", "?") for c in courses)
+                has_mastery = any("mastery" in c for c in courses if isinstance(c, dict))
+                if has_mastery:
+                    mastery_info = ", ".join(
+                        f"{c.get('course_name', '?')}: {c.get('mastery', '?')}"
+                        for c in courses
+                    )
+                    lines.append(f"- Topic '{p.get('topic', '?')}' appears in: {courses_str} (mastery: {mastery_info})")
+                else:
+                    lines.append(f"- Topic '{p.get('topic', '?')}' appears in: {courses_str}")
+            parts.append("\n".join(lines))
+
+        # ── Layer 3：每轮动态层（RAG 检索结果、本轮任务偏好、技能匹配与子类动态指令）──
+        if ctx.content_docs:
+            parts.append("\n## Course Materials\n")
+            parts.append(
+                "These sections were auto-retrieved. Use search_content only if you need different material.\n"
+                "IMPORTANT: When using information from these materials, cite the source using the format "
+                "[Source: <source_file>] or [Source: <title>]. Include citations inline in your response.\n"
+            )
+            for i, doc in enumerate(ctx.content_docs, 1):
+                source = doc.get("source_file") or "course material"
+                title = doc.get("title", "")
+                parts.append(f"### [{i}] {title}")
+                parts.append(f"**Source:** {source}")
+                parts.append(f"{doc.get('content', '')[:1500]}\n")
+
         # Pre-task clarification context (OpenClaw Inputs pattern)
         if ctx.clarify_inputs:
             clarify_lines = ["## Student's Preferences for This Task"]
@@ -189,13 +221,8 @@ class PromptBuildingMixin:
                 except (ImportError, FileNotFoundError, ValueError) as e:
                     logger.exception("Experiment strategy skill injection skipped: %s", e)
 
-        # Phase 4: Cross-course concept connections
-        cross_patterns = ctx.metadata.get("cross_course_patterns")
-        if cross_patterns:
-            lines = ["## Cross-Course Connections (from your other courses)"]
-            for p in cross_patterns[:3]:
-                courses_str = ", ".join(c.get("course_name", "?") for c in p.get("courses", []))
-                lines.append(f"- Topic '{p.get('topic', '?')}' appears in: {courses_str}")
-            parts.append("\n".join(lines))
+        dynamic_sections = self._build_dynamic_prompt_sections(ctx)
+        if dynamic_sections:
+            parts.extend(s for s in dynamic_sections if s)
 
         return "\n".join(parts)
