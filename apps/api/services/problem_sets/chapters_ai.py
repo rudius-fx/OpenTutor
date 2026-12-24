@@ -43,7 +43,7 @@ Strict rules:
 1. NEVER duplicate or re-create an existing chapter (even with slightly different wording). If existing chapters already cover all problems, return an empty JSON array `[]`.
 2. Use clean, concise, textbook-style chapter titles in the same language as the problems (e.g. "第1章 计算机网络概述", "物理层与数据通信", "传输层（TCP/UDP）", "应用层协议").
 3. NEVER use question types ("选择题", "计算题", "填空题") or file/homework names ("作业9", "期末汇总") as chapter titles.
-4. Keep the total chapter count (existing + new) clean and practical: typically 4 to 14 top-level chapters (at most 2 levels: top-level chapter -> optional sub-section).
+4. Keep the total chapter count (existing + new) clean and practical: typically 4 to 14 top-level chapters (at most 2 levels: top-level chapter -> sub-section). When `target_problem_count >= 80`, you MUST organize into a complete 2-level textbook directory (typically 5 to 12 top-level chapters, each with 2 to 6 focused 2nd-level sub-sections) covering ALL major topic domains in `top_knowledge_points` without omitting later chapters.
 5. Output ONLY a valid JSON array of objects:
    [{"title": "<new chapter title>", "parent_title": "<null or exact title of an existing or earlier new top-level chapter>"}]
 6. No markdown fences, no commentary."""
@@ -215,7 +215,7 @@ async def _propose_chapters_with_llm(
     for p in problems:
         for kp in _extract_problem_kps(p):
             kp_counter[kp] += 1
-    top_kps = [{"name": k, "count": c} for k, c in kp_counter.most_common(60)]
+    top_kps = [{"name": k, "count": c} for k, c in kp_counter.most_common(80)]
 
     # 均匀抽样最多 80 道题，覆盖整批题目首尾与中间
     sample_limit = 80
@@ -263,7 +263,7 @@ async def _propose_chapters_with_llm(
         return None
 
     out: list[dict[str, str | None]] = []
-    for entry in parsed[:24]:
+    for entry in parsed[:80]:
         if not isinstance(entry, dict):
             continue
         title = clean_chapter_title(str(entry.get("title") or ""))
@@ -482,6 +482,19 @@ async def reconcile_problem_set_chapters(
             if created_sections_objs:
                 await db.flush()
 
+    # 在提交释放写锁前先快照纯 dict 列表，防止任何 expire_on_commit=True 调用方后续触发 ORM 懒加载
+    created_sections_snapshot = [
+        {
+            "id": str(s.id),
+            "title": s.title,
+            "parent_id": str(s.parent_id) if s.parent_id else None,
+        }
+        for s in created_sections_objs
+    ]
+    if created_sections_objs:
+        # 释放 SQLite 写锁再并发执行耗时数十秒的阶段 2 LLM 归章（依赖 session expire_on_commit=False）
+        await db.commit()
+
     if not existing_chapters:
         return {
             "sections_created": 0,
@@ -529,17 +542,10 @@ async def reconcile_problem_set_chapters(
 
     await db.flush()
     return {
-        "sections_created": len(created_sections_objs),
+        "sections_created": len(created_sections_snapshot),
         "problems_assigned": problems_assigned,
         "problems_unchanged": problems_unchanged,
         "problems_still_unassigned": problems_still_unassigned,
         "used_llm": used_llm,
-        "created_sections": [
-            {
-                "id": str(s.id),
-                "title": s.title,
-                "parent_id": str(s.parent_id) if s.parent_id else None,
-            }
-            for s in created_sections_objs
-        ],
+        "created_sections": created_sections_snapshot,
     }
