@@ -43,6 +43,8 @@ import { toast } from "sonner";
 import {
   abandonProblemSetExam,
   batchCompleteProblemSetSolutions,
+  auditProblemSetSolutions,
+  applyProblemSetSolutionFixes,
   batchDeleteProblemSetProblems,
   batchManageProblemSetSections,
   batchUpdateProblemSetProblems,
@@ -887,6 +889,8 @@ export default function ProblemSetDetailPage() {
         const res = await batchCompleteProblemSetSolutions(setId, { problem_ids: pids });
         return { updated: res.updated_problems };
       },
+      auditSolutions: (pids) => auditProblemSetSolutions(setId, pids),
+      applySolutionFixes: (fixes) => applyProblemSetSolutionFixes(setId, fixes),
       batchReconcileChapters: detail?.can_edit
         ? async (pids) => {
             const res = await reconcileProblemSetChapters(setId, {

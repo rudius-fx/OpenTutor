@@ -1,11 +1,14 @@
 import type { ReactNode } from "react";
 import type {
+  ApplySolutionFixesResponse,
+  AuditSolutionsResponse,
   BankPracticeOrder,
   BankPracticeSetResponse,
   ContentNode,
   ProblemSetSection,
   QuestionBankItem,
   ShieldedPaperSummary,
+  SolutionFixItemPayload,
   SourceLabelItem,
   SourcePriority,
 } from "@/lib/api";
@@ -90,6 +93,10 @@ export interface ProblemBankAdapter {
   batchDelete?: (problemIds: string[]) => Promise<{ deleted: number }>;
   /** 批量 AI 补全答案与解析 */
   batchCompleteSolutions?: (problemIds?: string[]) => Promise<{ updated: number; message?: string }>;
+  /** AI 独立核验所选题目答案与解析（只读预览） */
+  auditSolutions?: (problemIds: string[]) => Promise<AuditSolutionsResponse>;
+  /** 应用用户确认后的答案与解析修复 */
+  applySolutionFixes?: (fixes: SolutionFixItemPayload[]) => Promise<ApplySolutionFixesResponse>;
   /** 课程端批量隐藏/恢复 */
   batchSetHidden?: (problemIds: string[], isHidden: boolean) => Promise<{ updated: number }>;
   /** 课程端批量 AI 章节协调 */

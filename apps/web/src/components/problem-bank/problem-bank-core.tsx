@@ -36,6 +36,7 @@ import { ExamShieldBanner } from "./exam-shield-banner";
 import { ProblemBatchDock } from "./problem-batch-dock";
 import { ProblemDetailDrawer } from "./problem-detail-drawer";
 import { ProblemTransferDialog } from "./problem-transfer-dialog";
+import { SolutionAuditDialog } from "./solution-audit-dialog";
 import type { ProblemBankAdapter, ProblemBankFilterState } from "./types";
 
 const DEFAULT_FILTERS: ProblemBankFilterState = {
@@ -123,6 +124,8 @@ export function ProblemBankCore({
   const [revealedProtectedIds, setRevealedProtectedIds] = useState<Set<string>>(new Set());
   const [drawerProblemId, setDrawerProblemId] = useState<string | null>(null);
   const [drawerCreateMode, setDrawerCreateMode] = useState(false);
+  const [drawerRefreshNonce, setDrawerRefreshNonce] = useState(0);
+  const [auditTargetIds, setAuditTargetIds] = useState<string[] | null>(null);
   const [transferState, setTransferState] = useState<{
     open: boolean;
     mode: "copy" | "move";
@@ -1245,6 +1248,18 @@ export function ProblemBankCore({
         onBatchCompleteSolutions={
           adapter.batchCompleteSolutions ? () => void handleBatchComplete() : undefined
         }
+        onBatchAuditSolutions={
+          adapter.auditSolutions && adapter.applySolutionFixes
+            ? () => {
+                if (selectedArray.length === 0) return;
+                if (selectedArray.length > 50) {
+                  toast.warning(tf("problemBank.audit.maxLimitWarning", { max: 50 }));
+                  return;
+                }
+                setAuditTargetIds(selectedArray);
+              }
+            : undefined
+        }
         onBatchReconcileChapters={
           adapter.batchReconcileChapters ? () => void handleBatchReconcile() : undefined
         }
@@ -1284,6 +1299,16 @@ export function ProblemBankCore({
           }
         }}
         onForked={onForked}
+        onAuditSingleProblem={
+          adapter.canEdit &&
+          adapter.aiActionsEnabled &&
+          adapter.auditSolutions &&
+          adapter.applySolutionFixes
+            ? (pid) => setAuditTargetIds([pid])
+            : undefined
+        }
+        refreshNonce={drawerRefreshNonce}
+        disableEscapeClose={auditTargetIds !== null}
         onClose={() => {
           setDrawerProblemId(null);
           setDrawerCreateMode(false);
@@ -1293,6 +1318,24 @@ export function ProblemBankCore({
           adapterRef.current.onMutated?.();
         }}
       />
+
+      {/* AI 答案与解析核验修复弹窗（批量与单题共用） */}
+      {adapter.auditSolutions && adapter.applySolutionFixes && (
+        <SolutionAuditDialog
+          open={auditTargetIds !== null && auditTargetIds.length > 0}
+          problemIds={auditTargetIds ?? []}
+          onClose={() => setAuditTargetIds(null)}
+          auditSolutions={adapter.auditSolutions}
+          applySolutionFixes={adapter.applySolutionFixes}
+          onApplied={(updatedIds) => {
+            void fetchList();
+            adapterRef.current.onMutated?.();
+            if (drawerProblemId && updatedIds.includes(drawerProblemId)) {
+              setDrawerRefreshNonce((n) => n + 1);
+            }
+          }}
+        />
+      )}
 
       {/* R8 跨集复制 / 安全移动弹窗 */}
       <ProblemTransferDialog

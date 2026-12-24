@@ -9,6 +9,7 @@ import {
   EyeOff,
   FolderSync,
   Play,
+  ShieldCheck,
   Sparkles,
   Trash2,
   X,
@@ -50,6 +51,7 @@ interface ProblemBatchDockProps {
   onMoveToSet: () => void;
   onBatchDelete?: () => void;
   onBatchCompleteSolutions?: () => void;
+  onBatchAuditSolutions?: () => void;
   onBatchReconcileChapters?: () => void;
   onBatchSetHidden?: (isHidden: boolean) => void;
   onBatchUpdateTarget?: (targetId: string | null) => void;
@@ -72,6 +74,7 @@ export function ProblemBatchDock({
   onMoveToSet,
   onBatchDelete,
   onBatchCompleteSolutions,
+  onBatchAuditSolutions,
   onBatchReconcileChapters,
   onBatchSetHidden,
   onBatchUpdateTarget,
@@ -287,6 +290,20 @@ export function ProblemBatchDock({
               </Button>
             )}
 
+            {canEdit && aiActionsEnabled && onBatchAuditSolutions && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={onBatchAuditSolutions}
+                className="h-7 gap-1 text-xs"
+              >
+                <ShieldCheck className="size-3" />
+                {t("problemBank.dock.aiAudit")}
+              </Button>
+            )}
+
             {canEdit && aiActionsEnabled && onBatchReconcileChapters && (
               <Button
                 type="button"
@@ -404,6 +421,21 @@ export function ProblemBatchDock({
               >
                 <Sparkles className="size-4" />
                 {t("problemBank.dock.aiComplete")}
+              </Button>
+            )}
+            {canEdit && aiActionsEnabled && onBatchAuditSolutions && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="justify-start gap-2"
+                onClick={() => {
+                  setMobileSheetOpen(false);
+                  onBatchAuditSolutions();
+                }}
+              >
+                <ShieldCheck className="size-4" />
+                {t("problemBank.dock.aiAudit")}
               </Button>
             )}
             {canEdit && aiActionsEnabled && onBatchReconcileChapters && (
