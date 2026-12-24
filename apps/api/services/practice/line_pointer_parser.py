@@ -35,9 +35,11 @@ _QNO_DETECT_RE = re.compile(r"(?m)^\s*\d{1,4}\s*[.、．]\s*\S")
 _OPT_A_DETECT_RE = re.compile(r"(?:^|\s)(?:<mark>)?A[.、．]\s*\S")
 _OPT_B_DETECT_RE = re.compile(r"(?:^|\s)(?:<mark>)?B[.、．]\s*\S")
 
-_STEM_PREFIX_RE = re.compile(r"^(?:\*\*(?:题干|题目)[：:]\*\*\s*|(?:题干|题目)[：:]\s*)")
+_STEM_PREFIX_RE = re.compile(r"^(?:\*\*(?:题干|题目)(?:[（(]\d+[)）])?[：:]\*\*\s*|(?:题干|题目)(?:[（(]\d+[)）])?[：:]\s*)")
 # 剥离题干行首纯题号前缀（如 "13. 下面..."、"89、以下..."、"2.6 假设..."），避免小数/年份误伤
 _STEM_LEADING_QNO_RE = re.compile(r"^(?:\d{1,4}(?:\.\d{1,2})?\s*[.、．]\s+|\d{1,4}[、．]\s*|第\s*\d{1,4}\s*题[：:.\s]*)")
+_SUBQ_FULLWIDTH_RE = re.compile(r"(?<=[^\n])[ \t\u3000]*(?=（\d{1,2}）)")
+_SUBQ_HALFWIDTH_RE = re.compile(r"(?<=[^\n])[ \t\u3000]*(?=\(\d{1,2}\))")
 _ANS_PREFIX_RE = re.compile(r"^(?:\*\*(?:参考)?答案[：:]\*\*\s*|(?:参考)?答案[：:]\s*)")
 _EXP_PREFIX_RE = re.compile(r"^(?:\*\*解析[：:]\*\*\s*|解析[：:]\s*)")
 _MD_LIST_BULLET_RE = re.compile(r"^[-*+]\s+")
@@ -55,8 +57,8 @@ Each JSON object in the array uses compact keys:
 - "t": "mc" | "select_all" | "tf" | "fill_blank" | "short_answer" | "coding"
 - "q": stem pointer — single int `5`, inclusive range `[5, 8]`, or inline slice `{"line": 5, "after": "prefix", "before": "suffix"}`
 - "o": options dict mapping letter to pointer, e.g. `{"A": 6, "B": 7, "C": 8, "D": 9}` (omit if no options)
-- "a": correct answer — for mc/select_all/tf use short string directly (e.g. "B", "AC", "true"); for short_answer/coding/calculation use a line pointer `[10, 14]` or `{"line": 10, "after": "答案："}`. NOTE: if an option contains `<mark>...</mark>` highlight tags, that highlighted option is the correct answer!
-- "e": explanation/solution pointer (int, `[start, end]`, or `{"line": N, "after": "解析："}`), omit if none
+- "a": correct answer — for mc/select_all/tf use short string directly (e.g. "B", "AC", "true"); for short_answer/coding/calculation, point "a" to the COMPLETE reference solution span `[start, end]` covering ALL formula, step-by-step derivation, and final answer lines (do NOT point only to the last short numeric line!). NOTE: if an option contains `<mark>...</mark>` highlight tags, that highlighted option is the correct answer!
+- "e": explanation pointer (int, `[start, end]`, or `{"line": N, "after": "解析："}`) — for mc/select_all/tf/fill_blank point to explanation lines; for short_answer/coding/calculation omit "e" if the formula/steps/answer are already covered by "a", unless there is a separate conceptual commentary block.
 - "kp": optional array of 1-3 short knowledge point tags
 - "d": optional difficulty integer `1` (easy) | `2` (medium) | `3` (hard)
 - "strip_ans_in_q": set `true` ONLY if the stem line itself embeds the answer letter inside parentheses like `(B)`
@@ -190,6 +192,20 @@ def _unwrap_outer_bold(text: str) -> str:
     return s
 
 
+def _format_inline_subquestions(text: str) -> str:
+    """对挤在同一行的多小问题干（同时含（1）与（2）或 (1) 与 (2)）在各小问前补换行，跳过代码块。"""
+    if not text or "```" in text:
+        return text
+    out_lines: list[str] = []
+    for line in text.splitlines():
+        if "（1）" in line and "（2）" in line:
+            line = _SUBQ_FULLWIDTH_RE.sub("\n", line)
+        elif "(1)" in line and "(2)" in line:
+            line = _SUBQ_HALFWIDTH_RE.sub("\n", line)
+        out_lines.append(line)
+    return "\n".join(out_lines).strip()
+
+
 def _clean_option_text(text: str) -> str:
     """防泄题清洗：剥离 <mark>、Markdown 列表符、整段外层加粗与选项字母前缀。"""
     s = strip_visual_mark_tags(text).strip()
@@ -271,6 +287,7 @@ def _resolve_field(
         if field_kind == "stem":
             cleaned = _STEM_PREFIX_RE.sub("", cleaned).strip()
             cleaned = _STEM_LEADING_QNO_RE.sub("", cleaned).strip()
+            cleaned = _format_inline_subquestions(cleaned)
         elif field_kind == "answer":
             cleaned = _ANS_PREFIX_RE.sub("", cleaned).strip()
         elif field_kind == "explanation":
