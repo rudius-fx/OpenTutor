@@ -8,6 +8,7 @@ teaching, quiz generation, review, assessment, curriculum, and code help.
 """
 
 import logging
+import re
 from typing import AsyncIterator
 
 from sqlalchemy import select
