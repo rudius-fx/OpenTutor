@@ -254,6 +254,42 @@ async def test_layer3_valid_empty_chunk_does_not_abort(monkeypatch):
     assert len(client.calls) == 1
 
 
+@pytest.mark.asyncio
+async def test_layer3_gap_detection_recovers_skipped_question(monkeypatch):
+    monkeypatch.setattr(importer, "LLM_CHUNK_RETRY_BASE_SECONDS", 0.0)
+    src = "\n".join(
+        [
+            "1. 第一题题干",
+            "A. 甲",
+            "B. 乙",
+            "解析：第一题解析",
+            "2. 被模型意外跳过的第二题",
+            "A. 丙",
+            "B. 丁",
+            "解析：第二题解析",
+            "3. 第三题题干",
+            "A. 戊",
+            "B. 己",
+            "解析：第三题解析",
+        ]
+    )
+    # 第 1 次整片漏掉了第 2 题（L5..L8）；第 2 次局部空洞补抽将其补回
+    pass1 = json.dumps(
+        [
+            {"no": "1", "t": "mc", "q": 1, "o": {"A": 2, "B": 3}, "a": "A", "e": 4},
+            {"no": "3", "t": "mc", "q": 9, "o": {"A": 10, "B": 11}, "a": "B", "e": 12},
+        ]
+    )
+    pass2_gap = json.dumps(
+        [{"no": "2", "t": "mc", "q": 5, "o": {"A": 6, "B": 7}, "a": "A", "e": 8}]
+    )
+    client = _FakeChatClient([pass1, pass2_gap])
+    items = await parse_text_with_line_pointers(src, client=client, raise_on_llm_unavailable=True)
+    assert [it["question_no"] for it in items] == ["1", "2", "3"]
+    assert len(client.calls) == 2
+    assert "skipped in the previous pass" in client.calls[1][1]
+
+
 # ── 3. Batch Complete Solutions Prefix Cache & Piggybacked Difficulty ──
 
 
