@@ -36,6 +36,8 @@ _OPT_A_DETECT_RE = re.compile(r"(?:^|\s)(?:<mark>)?A[.、．]\s*\S")
 _OPT_B_DETECT_RE = re.compile(r"(?:^|\s)(?:<mark>)?B[.、．]\s*\S")
 
 _STEM_PREFIX_RE = re.compile(r"^(?:\*\*(?:题干|题目)[：:]\*\*\s*|(?:题干|题目)[：:]\s*)")
+# 剥离题干行首纯题号前缀（如 "13. 下面..."、"89、以下..."、"2.6 假设..."），避免小数/年份误伤
+_STEM_LEADING_QNO_RE = re.compile(r"^(?:\d{1,4}(?:\.\d{1,2})?\s*[.、．]\s+|\d{1,4}[、．]\s*|第\s*\d{1,4}\s*题[：:.\s]*)")
 _ANS_PREFIX_RE = re.compile(r"^(?:\*\*(?:参考)?答案[：:]\*\*\s*|(?:参考)?答案[：:]\s*)")
 _EXP_PREFIX_RE = re.compile(r"^(?:\*\*解析[：:]\*\*\s*|解析[：:]\s*)")
 _MD_LIST_BULLET_RE = re.compile(r"^[-*+]\s+")
@@ -268,6 +270,7 @@ def _resolve_field(
         cleaned = strip_visual_mark_tags(raw_text).strip()
         if field_kind == "stem":
             cleaned = _STEM_PREFIX_RE.sub("", cleaned).strip()
+            cleaned = _STEM_LEADING_QNO_RE.sub("", cleaned).strip()
         elif field_kind == "answer":
             cleaned = _ANS_PREFIX_RE.sub("", cleaned).strip()
         elif field_kind == "explanation":
