@@ -166,7 +166,9 @@ def test_layer3_anti_spoiler_cleaning_inline_slice_validation_and_overlap_dedupe
     ]
     lines_by_no = {i: line for i, line in enumerate(lines, start=1)}
 
-    # 1) 防泄题清洗 + 行内括号答案脱敏 + 题号透传
+    # 1) 防泄题清洗 + 行内括号答案脱敏 + 题号透传 + 行首纯题号剥离
+    lines_with_qno = list(lines) + ["13. 下面关于 ICMP 协议的描述中，正确的是（　）。"]
+    lines_by_no_ext = {i: line for i, line in enumerate(lines_with_qno, start=1)}
     raw_ptrs = [
         {
             "no": "25",
@@ -176,14 +178,24 @@ def test_layer3_anti_spoiler_cleaning_inline_slice_validation_and_overlap_dedupe
             "a": "D",
             "e": 4,
             "strip_ans_in_q": True,
-        }
+        },
+        {
+            "no": "13",
+            "t": "mc",
+            "q": 6,
+            "a": "D",
+        },
     ]
-    items, inv, total = assemble_pointer_items(raw_ptrs, lines_by_no)
-    assert inv == 0 and total == 1
+    items, inv, total = assemble_pointer_items(raw_ptrs, lines_by_no_ext)
+    assert inv == 0 and total == 2
     assert items[0]["question_no"] == "25"
     assert items[0]["question"] == "下列属于按信道带宽分类的是(  )"
     assert items[0]["options"] == {"A": "星型网", "D": "宽带网和窄带网"}
     assert items[0]["explanation"] == "按带宽可分为宽带网和窄带网。"
+    assert items[1]["question_no"] == "13"
+    assert items[1]["question"] == "下面关于 ICMP 协议的描述中，正确的是（　）。"
+    assert "(空)" in importer._LLM_DEDUPE_PROMPT
+    assert "(空)" in importer._LLM_DEDUPE_BATCH_PROMPT
 
     # 2) 行内切片失配严格判无效，不静默返回整行
     bad_slice = [{"no": "2", "t": "mc", "q": {"line": 5, "after": "不存在的前缀"}}]
