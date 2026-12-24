@@ -123,21 +123,21 @@ export function QuizResult({
 
         {showDetailedReference && result.correct_answer ? (
           <div
-            className="rounded-xl border border-border/60 bg-muted/25 px-3 py-2 text-xs space-y-1"
+            className="rounded-xl border border-emerald-200/70 dark:border-emerald-900/50 border-l-2 border-l-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20 px-3.5 py-2.5 text-[13px] space-y-1.5"
             data-testid="quiz-reference-answer"
           >
-            <p className="font-medium text-foreground">{t("quiz.correctAnswerLabel")}</p>
+            <p className="text-xs font-medium text-foreground">{t("quiz.correctAnswerLabel")}</p>
             <MarkdownRenderer
               content={result.correct_answer}
               compact
-              className="text-muted-foreground leading-relaxed"
+              className="text-foreground/90 leading-relaxed"
             />
           </div>
         ) : null}
 
         {result.explanation ? (
-          <div className="text-xs text-muted-foreground leading-relaxed space-y-1">
-            <span className="font-medium text-foreground">{t("quiz.explanation")}</span>
+          <div className="rounded-xl border border-border/70 border-l-2 border-l-brand/50 bg-muted/20 px-3.5 py-2.5 text-[13px] text-foreground/90 leading-relaxed space-y-1.5">
+            <p className="text-xs font-medium text-foreground">{t("quiz.explanation")}</p>
             <MarkdownRenderer content={result.explanation} compact />
           </div>
         ) : !showDetailedReference ? (

@@ -198,7 +198,9 @@ export function UnifiedImportDialog({
   const [newSetTitle, setNewSetTitle] = useState("");
   const [newSetOrgMode, setNewSetOrgMode] = useState<"flat" | "workbook" | "past_papers">("flat");
   const [newSetVisibility, setNewSetVisibility] = useState<"private" | "internal_public" | "guest_public">("private");
-  const [createSectionsFromChapters, setCreateSectionsFromChapters] = useState(false);
+  const [sectionChapterStrategy, setSectionChapterStrategy] = useState<
+    "from_files" | "ai_reorganize" | "none"
+  >("ai_reorganize");
   const [mountToCourse, setMountToCourse] = useState(true);
 
   // 审核应用配置
@@ -221,6 +223,8 @@ export function UnifiedImportDialog({
 
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const userEditedConcurrencyRef = useRef(false);
+  const sectionStrategyTouchedRef = useRef(false);
+  const newSetOrgModeTouchedRef = useRef(false);
   const maxLlmConcurrencyRef = useRef(maxLlmConcurrency);
   const llmConcurrencyRef = useRef(llmConcurrency);
   const targetModeRef = useRef(targetMode);
@@ -251,7 +255,9 @@ export function UnifiedImportDialog({
       setNewSetTitle("");
       setNewSetOrgMode("flat");
       setNewSetVisibility("private");
-      setCreateSectionsFromChapters(false);
+      setSectionChapterStrategy("ai_reorganize");
+      sectionStrategyTouchedRef.current = false;
+      newSetOrgModeTouchedRef.current = false;
       setMountToCourse(true);
       setApplyChapters(Boolean(courseId) && initialTargetMode === "course_default");
       setCreateNewChapters(true);
@@ -272,12 +278,17 @@ export function UnifiedImportDialog({
         setApplyChapters(Boolean(courseId));
       } else {
         setApplyChapters(false);
-        if (nextMode === "new_set" && (job?.chapter_plan?.items?.length ?? 0) > 0) {
-          setCreateSectionsFromChapters(true);
+        if (
+          nextMode === "new_set" &&
+          importMode === "bank" &&
+          sectionChapterStrategy !== "none" &&
+          !newSetOrgModeTouchedRef.current
+        ) {
+          setNewSetOrgMode("workbook");
         }
       }
     },
-    [courseId, job?.chapter_plan?.items?.length],
+    [courseId, importMode, sectionChapterStrategy],
   );
 
   // 打开弹窗时拉取当前用户可编辑的题目集列表（供「追加到已有题集」下拉框使用）
@@ -414,6 +425,14 @@ export function UnifiedImportDialog({
         const snap = await getUnifiedImportJob(activeJobId, ctrl.signal);
         if (stopped) return;
         setJob(snap);
+        const snapImportMode = snap.options?.import_mode;
+        if (
+          snapImportMode === "bank" ||
+          snapImportMode === "single_paper" ||
+          snapImportMode === "multi_paper"
+        ) {
+          setImportMode(snapImportMode);
+        }
         if (snap.status === "ready_for_review") {
           const effectiveCid = snap.course_id ?? courseId;
           const resolvedMode: UnifiedImportTargetMode =
@@ -431,8 +450,22 @@ export function UnifiedImportDialog({
           setReorderByFile(Boolean(effectiveCid && snap.chapter_plan?.reorder_by_file));
           setApplyChapters(Boolean(effectiveCid) && resolvedMode === "course_default");
           setCreateNewChapters(!isSuspiciousChapterExplosion(snap.chapter_plan));
-          if (resolvedMode !== "course_default" && (snap.chapter_plan?.items?.length ?? 0) > 0) {
-            setCreateSectionsFromChapters(true);
+          if (resolvedMode !== "course_default" && !sectionStrategyTouchedRef.current) {
+            const fileChapterCount = snap.chapter_plan?.items?.length ?? 0;
+            const totalCnt = snap.chapter_hint_stats?.total ?? snap.problem_count ?? 0;
+            const withoutCnt = snap.chapter_hint_stats?.without_hint ?? 0;
+            const nextStrategy: "from_files" | "ai_reorganize" =
+              fileChapterCount === 0 || (totalCnt > 0 && withoutCnt / totalCnt > 0.3)
+                ? "ai_reorganize"
+                : "from_files";
+            setSectionChapterStrategy(nextStrategy);
+            if (
+              resolvedMode === "new_set" &&
+              (snapImportMode ?? importMode) === "bank" &&
+              !newSetOrgModeTouchedRef.current
+            ) {
+              setNewSetOrgMode("workbook");
+            }
           }
           return;
         }
@@ -667,7 +700,13 @@ export function UnifiedImportDialog({
           importMode !== "bank" ? "past_papers" : newSetOrgMode,
         new_set_visibility: newSetVisibility,
         create_sections_from_chapters:
-          targetMode !== "course_default" ? createSectionsFromChapters : false,
+          targetMode !== "course_default" && importMode === "bank"
+            ? sectionChapterStrategy === "from_files"
+            : false,
+        section_chapter_strategy:
+          targetMode !== "course_default" && importMode === "bank"
+            ? sectionChapterStrategy
+            : undefined,
         mount_to_course: Boolean(effectiveCourseId) && mountToCourse,
         import_mode: importMode,
         paper_groups:
@@ -706,8 +745,12 @@ export function UnifiedImportDialog({
       setJob(done);
       notifyTaskCenterUpdated();
       const res = done.apply_result;
+      const reportedChapters =
+        targetMode !== "course_default"
+          ? (res?.sections_created ?? 0)
+          : (res?.chapters_created ?? 0);
       const baseMsg = t("importCenter.applySuccess")
-        .replace("{chapters}", String(res?.chapters_created ?? 0))
+        .replace("{chapters}", String(reportedChapters))
         .replace("{problems}", String(res?.problems_created ?? 0))
         .replace("{flashcards}", String(res?.flashcards_created ?? 0));
       const skippedCount = res?.problems_skipped_duplicates ?? 0;
@@ -716,6 +759,9 @@ export function UnifiedImportDialog({
           ? t("importCenter.applySuccessSkippedSuffix").replace("{skipped}", String(skippedCount))
           : "";
       toast.success(`${baseMsg}${skippedSuffix}`);
+      if (res?.ai_chapter_reconcile?.status === "failed") {
+        toast.warning(t("importCenter.aiChapterReconcileFallbackWarning"));
+      }
       setActiveJobId(null);
       setJob(null);
       setSelectedItems([]);
@@ -759,6 +805,9 @@ export function UnifiedImportDialog({
     setTargetMode(initialTargetMode);
     setApplyChapters(Boolean(courseId) && initialTargetMode === "course_default");
     setCreateNewChapters(true);
+    setSectionChapterStrategy("ai_reorganize");
+    sectionStrategyTouchedRef.current = false;
+    newSetOrgModeTouchedRef.current = false;
   };
 
   const isRunning = Boolean(job && (job.status === "running" || job.status === "applying"));
@@ -1694,11 +1743,26 @@ export function UnifiedImportDialog({
               newSetTitle={newSetTitle}
               onNewSetTitleChange={setNewSetTitle}
               newSetOrgMode={newSetOrgMode}
-              onNewSetOrgModeChange={setNewSetOrgMode}
+              onNewSetOrgModeChange={(mode) => {
+                newSetOrgModeTouchedRef.current = true;
+                setNewSetOrgMode(mode);
+              }}
               newSetVisibility={newSetVisibility}
               onNewSetVisibilityChange={setNewSetVisibility}
-              createSectionsFromChapters={createSectionsFromChapters}
-              onCreateSectionsFromChaptersChange={setCreateSectionsFromChapters}
+              importMode={importMode}
+              sectionChapterStrategy={sectionChapterStrategy}
+              onSectionChapterStrategyChange={(strategy) => {
+                sectionStrategyTouchedRef.current = true;
+                setSectionChapterStrategy(strategy);
+                if (
+                  targetMode === "new_set" &&
+                  importMode === "bank" &&
+                  strategy !== "none" &&
+                  !newSetOrgModeTouchedRef.current
+                ) {
+                  setNewSetOrgMode("workbook");
+                }
+              }}
               mountToCourse={mountToCourse}
               onMountToCourseChange={setMountToCourse}
               isAdmin={isAdmin}
@@ -1728,7 +1792,13 @@ export function UnifiedImportDialog({
             className="shrink-0 flex items-center gap-2 rounded-lg border border-brand/40 bg-brand/10 px-3 py-2 text-xs text-foreground"
           >
             <Loader2 className="size-4 animate-spin text-brand shrink-0" />
-            <span>{t("importCenter.applyingBanner")}</span>
+            <span>
+              {targetMode !== "course_default" &&
+              importMode === "bank" &&
+              sectionChapterStrategy === "ai_reorganize"
+                ? t("importCenter.applyingBannerAiChapters")
+                : t("importCenter.applyingBanner")}
+            </span>
           </div>
         ) : null}
 

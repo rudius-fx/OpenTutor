@@ -38,6 +38,10 @@ class ReActMixin:
     react_enabled: bool = True
     react_max_iterations: int = DEFAULT_MAX_ITERATIONS
 
+    def select_react_tools(self, ctx: AgentContext) -> list[str]:
+        """子类可覆写：按当前上下文动态筛选本轮需注入的工具名列表，减少无关 Schema Token 消耗。"""
+        return list(self.react_tools)
+
     async def stream(self, ctx: AgentContext, db: AsyncSession) -> AsyncIterator[str]:
         """Override stream to use ReAct loop when tools are available.
 
@@ -48,8 +52,10 @@ class ReActMixin:
         ctx.delegated_agent = self.name  # type: ignore[attr-defined]
         ctx.transition(TaskPhase.REASONING)
 
+        selected_names = self.select_react_tools(ctx) if self.react_enabled else []
+
         # If no tools or ReAct disabled, fall back to normal BaseAgent.stream()
-        if not self.react_tools or not self.react_enabled:
+        if not selected_names or not self.react_enabled:
             system_prompt = self.build_system_prompt(ctx)  # type: ignore[attr-defined]
             client = self.get_llm_client(ctx)  # type: ignore[attr-defined]
             ctx.transition(TaskPhase.STREAMING)
@@ -71,7 +77,7 @@ class ReActMixin:
             user_message=ctx.user_message,
             ctx=ctx,
             db=db,
-            tool_names=self.react_tools,
+            tool_names=selected_names,
             max_iterations=self.react_max_iterations,
         ):
             event_type = event["type"]

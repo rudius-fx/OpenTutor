@@ -476,3 +476,210 @@ def test_dedupe_key_and_fingerprint_normalize_cjk_spaces_and_fullwidth_parens():
     s3 = "如果一个C类网络用掩码255.255.255.224划分子网，那么会有____个可用的子网。(    )"
     assert build_problem_content_fingerprint(s1) == build_problem_content_fingerprint(s2)
     assert build_problem_content_fingerprint(s1) != build_problem_content_fingerprint(s3)
+
+
+@pytest.mark.asyncio
+async def test_batch_manage_chapter_sections_reparent_merge_delete_and_guards(db_session):
+    from libs.exceptions import ValidationError
+    from services.problem_sets.service import batch_manage_chapter_sections
+
+    user = User(
+        id=uuid.uuid4(),
+        email=f"batch-{uuid.uuid4().hex[:8]}@test.local",
+        name="tester",
+        hashed_password="x",
+        role="user",
+    )
+    db_session.add(user)
+    ps = ProblemSet(
+        id=uuid.uuid4(),
+        owner_id=user.id,
+        title="章节批量管理测试集",
+        organization_mode="workbook",
+        visibility="private",
+    )
+    db_session.add(ps)
+
+    sec_a = ProblemSetSection(
+        id=uuid.uuid4(), problem_set_id=ps.id, section_type="chapter", title="章A", order_index=0
+    )
+    sec_b = ProblemSetSection(
+        id=uuid.uuid4(), problem_set_id=ps.id, section_type="chapter", title="章B", order_index=1
+    )
+    sec_c = ProblemSetSection(
+        id=uuid.uuid4(), problem_set_id=ps.id, section_type="chapter", title="章C", order_index=2
+    )
+    sec_d = ProblemSetSection(
+        id=uuid.uuid4(), problem_set_id=ps.id, section_type="chapter", title="章D", order_index=3
+    )
+    paper_sec = ProblemSetSection(
+        id=uuid.uuid4(), problem_set_id=ps.id, section_type="paper", title="试卷1", order_index=4
+    )
+    db_session.add_all([sec_a, sec_b, sec_c, sec_d, paper_sec])
+    await db_session.flush()
+
+    p_active = PracticeProblem(
+        id=uuid.uuid4(),
+        problem_set_id=ps.id,
+        section_id=sec_a.id,
+        question_type="mc",
+        question="章A 活跃题",
+        order_index=0,
+    )
+    p_archived = PracticeProblem(
+        id=uuid.uuid4(),
+        problem_set_id=ps.id,
+        section_id=sec_a.id,
+        question_type="mc",
+        question="章A 归档题",
+        is_archived=True,
+        order_index=1,
+    )
+    p_d = PracticeProblem(
+        id=uuid.uuid4(),
+        problem_set_id=ps.id,
+        section_id=sec_d.id,
+        question_type="mc",
+        question="章D 活跃题",
+        order_index=2,
+    )
+    db_session.add_all([p_active, p_archived, p_d])
+    await db_session.flush()
+
+    # 1. 禁止操作 paper 套卷
+    with pytest.raises(ValidationError):
+        await batch_manage_chapter_sections(
+            db_session,
+            problem_set_id=ps.id,
+            user=user,
+            action="delete",
+            section_ids=[paper_sec.id],
+        )
+
+    # 2. reparent：建立 A -> B -> C，随后拦截把 A 移到 C 下（防环）
+    res_rep1 = await batch_manage_chapter_sections(
+        db_session,
+        problem_set_id=ps.id,
+        user=user,
+        action="reparent",
+        section_ids=[sec_b.id],
+        target_parent_id=sec_a.id,
+    )
+    assert res_rep1["affected_sections"] == 1
+    res_rep2 = await batch_manage_chapter_sections(
+        db_session,
+        problem_set_id=ps.id,
+        user=user,
+        action="reparent",
+        section_ids=[sec_c.id],
+        target_parent_id=sec_b.id,
+    )
+    assert res_rep2["affected_sections"] == 1
+
+    with pytest.raises(ValidationError):
+        await batch_manage_chapter_sections(
+            db_session,
+            problem_set_id=ps.id,
+            user=user,
+            action="reparent",
+            section_ids=[sec_a.id],
+            target_parent_id=sec_c.id,
+        )
+
+    # 3. merge：把祖先 A 合并到孙子 C（A -> B -> C，B 为存活子节点），应无环：C 提顶层、B 挂到 C 下、A 的活跃与归档题全迁入 C
+    res_merge = await batch_manage_chapter_sections(
+        db_session,
+        problem_set_id=ps.id,
+        user=user,
+        action="merge",
+        section_ids=[sec_a.id, sec_c.id],
+        target_section_id=sec_c.id,
+    )
+    assert res_merge["affected_sections"] == 1
+    assert res_merge["reassigned_problems"] == 1
+    assert res_merge["target_section_id"] == sec_c.id
+
+    await db_session.refresh(sec_b)
+    await db_session.refresh(sec_c)
+    await db_session.refresh(p_active)
+    await db_session.refresh(p_archived)
+    assert sec_c.parent_id is None
+    assert sec_b.parent_id == sec_c.id
+    assert p_active.section_id == sec_c.id
+    assert p_archived.section_id == sec_c.id
+    assert (
+        await db_session.execute(select(ProblemSetSection).where(ProblemSetSection.id == sec_a.id))
+    ).scalar_one_or_none() is None
+
+    # 4. delete：删掉 C（含子章节 B）和 D，删章不删题，存活子章节 B 提升为顶层
+    res_del = await batch_manage_chapter_sections(
+        db_session,
+        problem_set_id=ps.id,
+        user=user,
+        action="delete",
+        section_ids=[sec_c.id, sec_d.id],
+    )
+    assert res_del["affected_sections"] == 2
+    assert res_del["reassigned_problems"] == 2
+
+    await db_session.refresh(sec_b)
+    await db_session.refresh(p_active)
+    await db_session.refresh(p_d)
+    assert sec_b.parent_id is None
+    assert p_active.section_id is None
+    assert p_d.section_id is None
+
+
+@pytest.mark.asyncio
+async def test_llm_chunk_failure_retries_half_split_and_never_silently_falls_back(monkeypatch):
+    from libs.exceptions import LLMUnavailableError
+    from services.practice import importer
+
+    monkeypatch.setattr(importer, "LLM_CHUNK_RETRY_BASE_SECONDS", 0.0)
+    monkeypatch.setattr(importer, "LLM_CHUNK_MAX_ATTEMPTS", 2)
+
+    # 1. 大分片首次 2 次失败后，自动对半拆块重跑成功，绝不触发规则降级
+    big_left = "1. " + ("左侧长题干内容测试" * 80) + "\nA. 1 B. 2\n"
+    big_right = "2. " + ("右侧长题干内容测试" * 80) + "\nA. 3 B. 4\n"
+    big_chunk = big_left + big_right
+    assert len(big_chunk) > 1200
+
+    class _HalfSplitRecoverLLM:
+        provider_name = "fake_real"
+
+        async def chat(self, system_prompt: str, user_msg: str, temperature: float = 0.0):
+            # 整块请求（同时含左和右）模拟截断失败；拆成单半块后成功返回
+            if "左侧长题干内容测试" in user_msg and "右侧长题干内容测试" in user_msg:
+                raise ValueError("simulated truncated json")
+            if "左侧长题干内容测试" in user_msg:
+                return json.dumps([{"question_type": "mc", "question": "左题", "options": {"A": "1", "B": "2"}, "correct_answer": "A"}], ensure_ascii=False), {}
+            return json.dumps([{"question_type": "mc", "question": "右题", "options": {"A": "3", "B": "4"}, "correct_answer": "B"}], ensure_ascii=False), {}
+
+    monkeypatch.setattr(importer, "get_llm_client", lambda *a, **kw: _HalfSplitRecoverLLM())
+    warnings: list[str] = []
+    items = await importer._parse_text_with_llm_fallback(
+        big_chunk,
+        warnings=warnings,
+        raise_on_llm_unavailable=True,
+    )
+    assert len(items) == 2
+    assert not warnings
+
+    # 2. 当某个分片在重试与对半拆块后仍失败，且 raise_on_llm_unavailable=True 时，必须抛 LLMUnavailableError 暂停待用户确认，绝不静默降级
+    class _PartialAlwaysFailLLM:
+        provider_name = "fake_real"
+
+        async def chat(self, system_prompt: str, user_msg: str, temperature: float = 0.0):
+            if "CHUNK_BAD" in user_msg:
+                raise RuntimeError("transient error")
+            return json.dumps([{"question_type": "tf", "question": "好题", "correct_answer": "True"}], ensure_ascii=False), {}
+
+    monkeypatch.setattr(importer, "get_llm_client", lambda *a, **kw: _PartialAlwaysFailLLM())
+    monkeypatch.setattr(importer, "LLM_CHUNK_MAX_CHARS", 80)
+    two_chunks = "1. CHUNK_GOOD 第一块测试内容用于验证成功\n\n" + ("2. CHUNK_BAD 第二块测试内容用于验证禁止静默降级" * 3)
+    with pytest.raises(LLMUnavailableError):
+        await importer._parse_text_with_llm_fallback(
+            two_chunks,
+            warnings=[],
+            raise_on_llm_unavailable=True,
+        )

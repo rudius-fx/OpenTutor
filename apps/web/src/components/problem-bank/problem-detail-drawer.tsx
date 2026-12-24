@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   ChevronDown,
@@ -13,6 +13,7 @@ import {
   Play,
   Plus,
   Save,
+  ShieldCheck,
   Trash2,
   X,
 } from "lucide-react";
@@ -103,6 +104,12 @@ export interface ProblemDetailDrawerProps {
   onNext?: () => void;
   onSourceLabelsUpdated?: (labels: SourceLabelItem[]) => void;
   onForked?: (newSetId: string, focusedNewProblemId?: string | null) => void;
+  /** 单题 AI 核验修复回调（仅当具备编辑权且启用 AI 时传入） */
+  onAuditSingleProblem?: (problemId: string) => void;
+  /** 递增时强制重新拉取当前同题详情，并保持/展开答案区 */
+  refreshNonce?: number;
+  /** 审核弹窗等上层 Dialog 打开期间，暂停抽屉的 Escape 与方向键监听 */
+  disableEscapeClose?: boolean;
   onClose: () => void;
   onUpdated: () => void;
 }
@@ -126,6 +133,9 @@ export function ProblemDetailDrawer({
   onNext,
   onSourceLabelsUpdated,
   onForked,
+  onAuditSingleProblem,
+  refreshNonce = 0,
+  disableEscapeClose = false,
   onClose,
   onUpdated,
 }: ProblemDetailDrawerProps) {
@@ -169,9 +179,9 @@ export function ProblemDetailDrawer({
     };
   }, [open, openDrawer, closeDrawer]);
 
-  // 键盘上下题切换（非编辑态）
+  // 键盘上下题切换（非编辑态，且无上层审核弹窗时）
   useEffect(() => {
-    if (!open || isEditing || createMode) return;
+    if (!open || isEditing || createMode || disableEscapeClose) return;
     const handler = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
@@ -187,7 +197,7 @@ export function ProblemDetailDrawer({
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [open, isEditing, createMode, hasPrev, hasNext, onPrev, onNext, onClose]);
+  }, [open, isEditing, createMode, disableEscapeClose, hasPrev, hasNext, onPrev, onNext, onClose]);
 
   const isExternal = Boolean(bankItem?.is_external);
   const canEditOriginal = !readOnly && (createMode || (bankItem ? bankItem.can_edit !== false : true));
@@ -197,9 +207,15 @@ export function ProblemDetailDrawer({
     setLocalHidden(Boolean(bankItem?.is_hidden));
   }, [bankItem?.id, bankItem?.is_hidden]);
 
+  const lastLoadedRef = useRef<{ problemId: string | null; nonce: number }>({
+    problemId: null,
+    nonce: 0,
+  });
+
   useEffect(() => {
     if (!open) return;
     if (createMode) {
+      lastLoadedRef.current = { problemId: null, nonce: refreshNonce };
       setDetail(null);
       setLoading(false);
       setIsEditing(true);
@@ -224,9 +240,14 @@ export function ProblemDetailDrawer({
       return;
     }
     if (!problemId) return;
+    const isSameProblemRefresh =
+      lastLoadedRef.current.problemId === problemId &&
+      lastLoadedRef.current.nonce !== refreshNonce;
+    lastLoadedRef.current = { problemId, nonce: refreshNonce };
+
     let cancelled = false;
     setLoading(true);
-    setRevealAnswer(false);
+    setRevealAnswer(isSameProblemRefresh);
     setIsEditing(false);
     getProblemDetail(problemId)
       .then((res) => {
@@ -260,7 +281,7 @@ export function ProblemDetailDrawer({
     return () => {
       cancelled = true;
     };
-  }, [open, createMode, problemId, bankItem?.content_node_id, bankItem?.section_id, t]);
+  }, [open, createMode, problemId, refreshNonce, bankItem?.content_node_id, bankItem?.section_id, t]);
 
   const flatChapters = useMemo(() => flattenChapters(courseChapters), [courseChapters]);
   const chapterOptions = useMemo(
@@ -734,14 +755,14 @@ export function ProblemDetailDrawer({
                     {isEditing && canEditOriginal ? (
                       <>
                         <textarea
-                          rows={4}
+                          rows={5}
                           value={question}
                           onChange={(e) => setQuestion(e.target.value)}
                           placeholder={t("problemBank.drawer.questionPlaceholder")}
-                          className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-brand"
+                          className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm leading-relaxed text-foreground focus:outline-none focus:ring-1 focus:ring-brand"
                         />
                         {question.trim() && (
-                          <div className="rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-xs">
+                          <div className="rounded-lg border border-border/70 bg-muted/20 px-3.5 py-2.5 text-sm">
                             <div className="text-[10px] text-muted-foreground mb-1">
                               {t("problemBank.drawer.latexPreview")}
                             </div>
@@ -750,7 +771,7 @@ export function ProblemDetailDrawer({
                         )}
                       </>
                     ) : (
-                      <div className="rounded-xl border border-border bg-card p-3.5 text-sm text-foreground">
+                      <div className="rounded-xl border border-border bg-card p-4 text-sm text-foreground">
                         <MarkdownRenderer content={question} />
                       </div>
                     )}
@@ -820,56 +841,92 @@ export function ProblemDetailDrawer({
 
                   {/* D23 参考答案与解析（默认折叠防剧透） */}
                   <div className="rounded-xl border border-border bg-card/50 p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-medium text-foreground">
                         {t("bank.detail.answerAndExplanation")}
                       </span>
-                      {!createMode && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          className="h-7 px-2 text-xs gap-1"
-                          onClick={() => setRevealAnswer((prev) => !prev)}
-                        >
-                          {revealAnswer ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                          {revealAnswer ? t("bank.detail.hideAnswer") : t("bank.detail.revealAnswer")}
-                        </Button>
-                      )}
+                      <div className="flex items-center gap-1">
+                        {!createMode && problemId && canEditOriginal && onAuditSingleProblem && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={isEditing}
+                            title={isEditing ? t("problemBank.audit.disabledWhileEditing") : undefined}
+                            className="h-7 px-2 text-xs gap-1"
+                            onClick={() => onAuditSingleProblem(problemId)}
+                          >
+                            <ShieldCheck className="size-3.5 text-brand" />
+                            {t("problemBank.audit.singleBtn")}
+                          </Button>
+                        )}
+                        {!createMode && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-xs gap-1"
+                            onClick={() => setRevealAnswer((prev) => !prev)}
+                          >
+                            {revealAnswer ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                            {revealAnswer ? t("bank.detail.hideAnswer") : t("bank.detail.revealAnswer")}
+                          </Button>
+                        )}
+                      </div>
                     </div>
 
                     {revealAnswer ? (
-                      <div className="space-y-2.5">
+                      <div className="space-y-3">
                         <div>
-                          <div className="text-[11px] text-muted-foreground mb-1">
+                          <div className="text-[11px] font-medium text-muted-foreground mb-1.5">
                             {t("bank.detail.correctAnswer")}
                           </div>
                           {isEditing && canEditOriginal ? (
-                            <textarea
-                              rows={2}
-                              value={correctAnswer}
-                              onChange={(e) => setCorrectAnswer(e.target.value)}
-                              className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
-                            />
+                            <div className="space-y-1.5">
+                              <textarea
+                                rows={4}
+                                value={correctAnswer}
+                                onChange={(e) => setCorrectAnswer(e.target.value)}
+                                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs leading-relaxed text-foreground focus:outline-none focus:ring-1 focus:ring-brand"
+                              />
+                              {correctAnswer.trim() && (
+                                <div className="rounded-lg border border-emerald-200/70 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/20 px-3 py-2 text-xs">
+                                  <div className="text-[10px] text-muted-foreground mb-1">
+                                    {t("problemBank.drawer.latexPreview")}
+                                  </div>
+                                  <MarkdownRenderer content={correctAnswer} compact />
+                                </div>
+                              )}
+                            </div>
                           ) : (
-                            <div className="rounded-lg bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/50 px-3 py-2 text-sm">
+                            <div className="rounded-lg bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/50 border-l-2 border-l-emerald-500 px-3.5 py-2.5 text-sm text-foreground">
                               <MarkdownRenderer content={correctAnswer || t("bank.detail.noAnswer")} />
                             </div>
                           )}
                         </div>
                         <div>
-                          <div className="text-[11px] text-muted-foreground mb-1">
+                          <div className="text-[11px] font-medium text-muted-foreground mb-1.5">
                             {t("bank.detail.explanation")}
                           </div>
                           {isEditing && canEditOriginal ? (
-                            <textarea
-                              rows={4}
-                              value={explanation}
-                              onChange={(e) => setExplanation(e.target.value)}
-                              className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
-                            />
+                            <div className="space-y-1.5">
+                              <textarea
+                                rows={5}
+                                value={explanation}
+                                onChange={(e) => setExplanation(e.target.value)}
+                                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs leading-relaxed text-foreground focus:outline-none focus:ring-1 focus:ring-brand"
+                              />
+                              {explanation.trim() && (
+                                <div className="rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-xs">
+                                  <div className="text-[10px] text-muted-foreground mb-1">
+                                    {t("problemBank.drawer.latexPreview")}
+                                  </div>
+                                  <MarkdownRenderer content={explanation} compact />
+                                </div>
+                              )}
+                            </div>
                           ) : (
-                            <div className="rounded-lg border border-border/70 bg-background px-3 py-2 text-sm">
+                            <div className="rounded-lg border border-border/70 border-l-2 border-l-brand/50 bg-background px-3.5 py-2.5 text-sm text-foreground">
                               <MarkdownRenderer content={explanation || t("bank.detail.noExplanation")} />
                             </div>
                           )}

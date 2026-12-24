@@ -279,12 +279,31 @@ async def apply_verifier(ctx: AgentContext, agent: BaseAgent) -> AgentContext:
     return ctx
 
 
-async def apply_reflection(ctx: AgentContext) -> AgentContext:
-    """Optionally improve longer substantive answers."""
+def should_run_reflection(ctx: AgentContext) -> bool:
+    """判断本轮是否需要执行 Reflection（收敛触发条件，避免日常问答每轮主模型翻倍开销）。"""
+    if not ctx.response or len(ctx.response) <= 100:
+        return False
+    if ctx.metadata.get("internal_step"):
+        return False
+    if ctx.intent not in (IntentType.LEARN, IntentType.GENERAL):
+        return False
     verifier_status = (ctx.metadata.get("verifier") or {}).get("status")
     if verifier_status == "failed":
-        return ctx
-    if not ctx.response or ctx.intent not in (IntentType.LEARN, IntentType.GENERAL) or len(ctx.response) <= 100:
+        return False
+    if verifier_status == "repaired":
+        return True
+    if ctx.metadata.get("force_reflection"):
+        return True
+    raw_scene = ctx.scene or ctx.metadata.get("scene") or ""
+    scene_val = getattr(raw_scene, "value", str(raw_scene))
+    if scene_val == "exam_prep" and len(ctx.response) > 400:
+        return True
+    return False
+
+
+async def apply_reflection(ctx: AgentContext) -> AgentContext:
+    """Optionally improve high-value substantive answers."""
+    if not should_run_reflection(ctx):
         return ctx
     elapsed = _turn_elapsed_seconds(ctx)
     if elapsed >= _REFLECTION_BUDGET_SECONDS:

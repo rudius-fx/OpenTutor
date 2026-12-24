@@ -22,7 +22,12 @@ import type {
   ShieldedPaperSummary,
   SourcePriority,
 } from "./question-bank";
-import type { BatchCompleteSolutionsResult } from "./practice";
+import type {
+  ApplySolutionFixesResponse,
+  AuditSolutionsResponse,
+  BatchCompleteSolutionsResult,
+  SolutionFixItemPayload,
+} from "./practice";
 
 export type ProblemSetOrganizationMode = "flat" | "workbook" | "past_papers";
 export type ProblemSetSectionType = "chapter" | "paper";
@@ -520,6 +525,31 @@ export async function batchCompleteProblemSetSolutions(
   return res.json();
 }
 
+export async function auditProblemSetSolutions(
+  setId: string,
+  problemIds: string[],
+): Promise<AuditSolutionsResponse> {
+  const res = await apiFetch(`/problem-sets/${setId}/problems/audit-solutions`, {
+    method: "POST",
+    body: JSON.stringify({ problem_ids: problemIds }),
+    timeoutMs: 300_000,
+  });
+  if (!res.ok) {
+    throw await parseApiError(res);
+  }
+  return res.json();
+}
+
+export async function applyProblemSetSolutionFixes(
+  setId: string,
+  fixes: SolutionFixItemPayload[],
+): Promise<ApplySolutionFixesResponse> {
+  return request(`/problem-sets/${setId}/problems/apply-solution-fixes`, {
+    method: "POST",
+    body: JSON.stringify({ fixes }),
+  });
+}
+
 export interface ProblemTransferPayload {
   mode: "copy" | "move";
   problem_ids: string[];
@@ -873,6 +903,32 @@ export async function reconcileProblemSetChapters(
     throw await parseApiError(res);
   }
   return res.json();
+}
+
+export type SectionBatchAction = "delete" | "reparent" | "merge";
+
+export interface SectionBatchActionPayload {
+  action: SectionBatchAction;
+  section_ids: string[];
+  target_parent_id?: string | null;
+  target_section_id?: string | null;
+}
+
+export interface SectionBatchActionResponse {
+  action: SectionBatchAction;
+  affected_sections: number;
+  reassigned_problems: number;
+  target_section_id: string | null;
+}
+
+export async function batchManageProblemSetSections(
+  setId: string,
+  payload: SectionBatchActionPayload,
+): Promise<SectionBatchActionResponse> {
+  return request(`/problem-sets/${setId}/sections/batch`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function forkProblemSet(

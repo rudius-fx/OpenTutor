@@ -232,6 +232,7 @@ async def execute_plan_step(
             db=db,
             db_factory=db_factory,
             history=history,
+            internal_step=True,
         )
         envelope = ctx.metadata.get("turn_envelope") if isinstance(ctx.metadata.get("turn_envelope"), dict) else None
         verifier = envelope.get("verifier") if envelope else ctx.metadata.get("verifier")

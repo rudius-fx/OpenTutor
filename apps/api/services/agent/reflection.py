@@ -61,16 +61,24 @@ Student's preferences: {preferences}
 Output ONLY the improved response (no meta-commentary):"""
 
 
+def _get_reflection_eval_client():
+    """评分阶段优先使用 fast 轻量档位；若单测 monkeypatch 了无参 get_llm_client 则安全回退。"""
+    try:
+        return get_llm_client("fast")
+    except TypeError:
+        return get_llm_client()
+
+
 async def reflect_and_improve(ctx: AgentContext) -> AgentContext:
     """Run reflection on the generated response. Improve if score < 7.
 
     This is an optional VERIFYING phase (OpenAkita pattern).
-    Only called when enabled — adds ~1 extra LLM call for quality.
+    Uses fast tier for critique and primary tier only when rewriting is needed.
     """
     if not ctx.response or len(ctx.response) < 20:
         return ctx
 
-    client = get_llm_client()
+    eval_client = _get_reflection_eval_client()
 
     # Summarize context for review
     context_summary = ""
@@ -81,14 +89,14 @@ async def reflect_and_improve(ctx: AgentContext) -> AgentContext:
         )
 
     try:
-        # Step 1: Critique
+        # Step 1: Critique (lightweight fast tier)
         review_prompt = REFLECTION_PROMPT.format(
             user_message=ctx.user_message[:300],
             preferences=json.dumps(ctx.preferences, ensure_ascii=False),
             response=ctx.response[:1500],
             context_summary=context_summary[:800],
         )
-        review_result, _ = await client.extract(
+        review_result, _ = await eval_client.extract(
             "You are a quality reviewer. Output valid JSON only.",
             review_prompt,
         )
@@ -110,8 +118,9 @@ async def reflect_and_improve(ctx: AgentContext) -> AgentContext:
             score, len(issues), ctx.delegated_agent,
         )
 
-        # Step 2: Improve if needed
+        # Step 2: Improve if needed (primary tier for high-quality rewrite)
         if score < 7 and (issues or suggestion):
+            rewrite_client = get_llm_client()
             improve_prompt = IMPROVEMENT_PROMPT.format(
                 original_response=ctx.response[:2000],
                 issues="\n".join(f"- {i}" for i in issues),
@@ -119,7 +128,7 @@ async def reflect_and_improve(ctx: AgentContext) -> AgentContext:
                 user_message=ctx.user_message[:300],
                 preferences=json.dumps(ctx.preferences, ensure_ascii=False),
             )
-            improved, _ = await client.chat(
+            improved, _ = await rewrite_client.chat(
                 "You are a learning assistant. Improve the response as instructed.",
                 improve_prompt,
             )

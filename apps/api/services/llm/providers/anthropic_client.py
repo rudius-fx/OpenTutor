@@ -49,6 +49,32 @@ class AnthropicClient(LLMClient):
         except Exception:
             logger.debug("Ignoring AnthropicClient.close() error")
 
+    @staticmethod
+    def _build_system_param(system_prompt: Any) -> Any:
+        """对长字符串 system_prompt（>=2000 字符）附加 Anthropic ephemeral 缓存控制。"""
+        if isinstance(system_prompt, str) and len(system_prompt) >= 2000:
+            return [{"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}]
+        return system_prompt
+
+    @staticmethod
+    def _extract_anthropic_usage(usage_obj: Any) -> dict[str, int]:
+        """提取 Anthropic usage 并统一折算 input_tokens 为总输入量（含缓存读写）。"""
+        if not usage_obj:
+            return {"input_tokens": 0, "output_tokens": 0}
+        uncached = int(getattr(usage_obj, "input_tokens", 0) or 0)
+        cached = int(getattr(usage_obj, "cache_read_input_tokens", 0) or 0)
+        cache_creation = int(getattr(usage_obj, "cache_creation_input_tokens", 0) or 0)
+        out_tok = int(getattr(usage_obj, "output_tokens", 0) or 0)
+        result: dict[str, int] = {
+            "input_tokens": uncached + cached + cache_creation,
+            "output_tokens": out_tok,
+        }
+        if cached > 0:
+            result["cached_tokens"] = cached
+        if cache_creation > 0:
+            result["cache_creation_tokens"] = cache_creation
+        return result
+
     async def stream_chat(self, system_prompt: str, user_message: str, images: list[dict] | None = None) -> AsyncIterator[str]:
         self._reset_task_usage()
         try:
@@ -56,7 +82,7 @@ class AnthropicClient(LLMClient):
             async with self.client.messages.stream(
                 model=self.model,
                 max_tokens=4096,
-                system=system_prompt,
+                system=self._build_system_param(system_prompt),
                 messages=[{"role": "user", "content": user_content}],
             ) as stream:
                 marked_healthy = False
@@ -67,10 +93,7 @@ class AnthropicClient(LLMClient):
                     yield text
                 # Capture usage after stream completes
                 final = await stream.get_final_message()
-                self._record_task_usage({
-                    "input_tokens": final.usage.input_tokens if final.usage else 0,
-                    "output_tokens": final.usage.output_tokens if final.usage else 0,
-                })
+                self._record_task_usage(self._extract_anthropic_usage(final.usage))
         except (anthropic.APIConnectionError, anthropic.RateLimitError, anthropic.APIError) as e:
             self.mark_unhealthy(e)
             raise
@@ -91,17 +114,14 @@ class AnthropicClient(LLMClient):
             create_kwargs: dict = {
                 "model": self.model,
                 "max_tokens": 4096,
-                "system": system_prompt,
+                "system": self._build_system_param(system_prompt),
                 "messages": [{"role": "user", "content": user_content}],
             }
             if temperature is not None:
                 create_kwargs["temperature"] = temperature
             response = await self.client.messages.create(**create_kwargs)
             self.mark_healthy()
-            usage = {
-                "input_tokens": response.usage.input_tokens if response.usage else 0,
-                "output_tokens": response.usage.output_tokens if response.usage else 0,
-            }
+            usage = self._extract_anthropic_usage(response.usage)
             self._record_task_usage(usage)
             return response.content[0].text, usage
         except (anthropic.APIConnectionError, anthropic.RateLimitError, anthropic.APIError) as e:
@@ -186,7 +206,7 @@ class AnthropicClient(LLMClient):
             response = await self.client.messages.create(
                 model=self.model,
                 max_tokens=4096,
-                system=system_prompt,
+                system=self._build_system_param(system_prompt),
                 messages=merged_messages,
                 tools=anthropic_tools,
             )
@@ -204,10 +224,7 @@ class AnthropicClient(LLMClient):
                         "arguments": block.input,
                     })
 
-            usage = {
-                "input_tokens": response.usage.input_tokens if response.usage else 0,
-                "output_tokens": response.usage.output_tokens if response.usage else 0,
-            }
+            usage = self._extract_anthropic_usage(response.usage)
             self._record_task_usage(usage)
             return text, tool_calls, usage
         except (anthropic.APIConnectionError, anthropic.RateLimitError, anthropic.APIError) as e:

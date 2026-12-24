@@ -163,12 +163,12 @@ Strict rules:
 1. Extract EVERY real question from the input WITHOUT inventing extra questions.
 2. SKIP cover pages, promotional blurbs, tables of contents, preface/study-guide notes, and section headings/dividers (such as "一、选择题（基础语法与程序阅读）", "二、填空题", "三、编程题", "Part 1", "CONTENTS", "易考题型"). NEVER output non-question text as a question. If the input contains NO real questions, return an empty JSON array [].
 3. Split distinct top-level numbered questions cleanly ("1.", "1、", "题型1：", "Q1:", etc.) and NEVER merge two distinct top-level questions into one item. HOWEVER, multiple sub-questions under the SAME top-level question number (such as "(1)", "（1）", "①", "a)", e.g. "1. 计算下列极限：(1) ... (2) ...") MUST be kept MERGED together as ONE single complete problem carrying the top-level question_no (e.g. "1"); NEVER split sub-questions (1)(2) into separate problems.
-4. Keep the original question stem wording faithful; format code snippets inside questions using fenced Markdown code blocks (e.g. ```c ... ```).
+4. Keep the original question stem wording faithful; format code snippets inside questions using fenced Markdown code blocks (e.g. ```c ... ```). For multi-part questions with sub-questions such as `(1)` / `(2)` / `（1）` / `（2）` / `①` / `②` or multi-statement stems (`Ⅰ.` / `Ⅱ.` / `Ⅲ.`), format each sub-question or statement on its own line using `\n` so the stem is cleanly readable instead of one unbroken line.
 5. SEPARATE answers, reference code, solution steps, and explanations OUT of "question":
    - For objective questions (`mc`, `select_all`, `tf`): if the input writes "答案：C。C语言标识符不能以数字开头。", set "correct_answer": "C" and "explanation": "C语言标识符不能以数字开头。".
    - Visual emphasis tags (`<mark>...</mark>`) represent colored or highlighted text in the original Word/document (e.g. red-colored or yellow-highlighted answer options like `<mark>B. 1968 年 NATO 会议</mark>`). When one or more options or inline answer text is wrapped in `<mark>...</mark>`, treat the marked option(s)/text as the EXPLICITLY provided "correct_answer", and ALWAYS strip `<mark>` and `</mark>` tags from the output "question", "options", "correct_answer", and "explanation".
    - For fill-in-the-blank notes written as complete statements under a "填空题" section (e.g. "C语言中，字符串在内存中存储时，末尾会被系统自动加上字符 '\\0' 作为结束标志。"), convert the key answer into a blank "_____" in "question", set "question_type": "fill_blank", put the exact target term in "correct_answer" (e.g. "'\\0'"), and put any reasoning into "explanation".
-   - For written/calculation/derivation/proof/essay problems (`short_answer`): "correct_answer" MUST contain the COMPLETE reference solution (formula + key calculation/derivation steps + final value & unit). Even when the source splits them into separate lines such as "公式：...", "解答：...", "答案：...", you MUST merge the formula, derivation steps, and final result together into "correct_answer" (NEVER keep only the bare final number in "correct_answer"). Put ONLY extra concept takeaways, key points, or pitfall notes into "explanation" (or null if the source has no extra commentary beyond the solution steps).
+   - For written/calculation/derivation/proof/essay problems (`short_answer`): "correct_answer" MUST contain the COMPLETE reference solution (formula + key calculation/derivation steps + final value & unit). Even when the source splits them into separate lines such as "公式：...", "解答：...", "答案：...", you MUST merge the formula, derivation steps, and final result together into "correct_answer" (NEVER keep only the bare final number in "correct_answer"), AND format distinct sections/steps/sub-answers on separate lines using `\n` (e.g., `公式：...\n解答：\n（1）...\n（2）...\n答案：...`) rather than cramming everything into a single line. Put ONLY extra concept takeaways, key points, or pitfall notes into "explanation" (or null if the source has no extra commentary beyond the solution steps), also using `\n` between distinct points.
    - For programming problems with reference code / solution outline, set "question_type": "coding", put only the problem statement in "question", put the reference code in "correct_answer", and put the solution outline/notes in "explanation".
    - For code-output reading problems with a concrete output value (e.g. "分析以下代码的输出结果" -> 1), set "question_type": "short_answer", put the exact output (plus brief trace if given as the reference solution) in "correct_answer", and put extra analysis in "explanation".
    - If the input does NOT explicitly provide an answer for a question, you MUST set "correct_answer": null. NEVER solve the question yourself or guess/fabricate "correct_answer".
@@ -975,6 +975,40 @@ async def _parse_text_with_llm_fallback(
         if is_cancelled is not None and is_cancelled():
             raise ImportJobCancelledError("Import parsing job was cancelled.")
 
+    def _split_chunk_in_half(text_piece: str) -> tuple[str, str] | None:
+        if len(text_piece) <= 1200:
+            return None
+        mid = len(text_piece) // 2
+        # 优先在中点附近的换行符处切分，避免截断题干或 JSON 行
+        search_start = max(200, mid - 600)
+        search_end = min(len(text_piece) - 200, mid + 600)
+        best_nl = text_piece.rfind("\n", search_start, mid)
+        if best_nl == -1:
+            best_nl = text_piece.find("\n", mid, search_end)
+        split_at = best_nl + 1 if best_nl != -1 else mid
+        left = text_piece[:split_at].strip()
+        right = text_piece[split_at:].strip()
+        if not left or not right:
+            return None
+        return left, right
+
+    async def _call_llm_split_once(msg: str) -> list[dict[str, Any]]:
+        async with sem:
+            _check_cancel()
+            raw, _ = await asyncio.wait_for(
+                client.chat(_LLM_SPLIT_PROMPT, msg, temperature=0.0),
+                timeout=LLM_CHUNK_TIMEOUT_SECONDS,
+            )
+        parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+        if isinstance(parsed, dict):
+            for key in ("items", "questions", "problems"):
+                if isinstance(parsed.get(key), list):
+                    parsed = parsed[key]
+                    break
+        if isinstance(parsed, list):
+            return [item for item in parsed if isinstance(item, dict)]
+        raise ValueError("LLM response is not a JSON array")
+
     async def _process_chunk(idx: int, chunk: str) -> None:
         nonlocal llm_succeeded_chunks, completed_chunks, failed_chunks, parsed_count
         _check_cancel()
@@ -992,22 +1026,7 @@ async def _parse_text_with_llm_fallback(
             _check_cancel()
             try:
                 # 单点加锁契约：仅在单次 LLM 请求期间占用并发槽位，退避睡眠与进度回调不占槽位
-                async with sem:
-                    _check_cancel()
-                    raw, _ = await asyncio.wait_for(
-                        client.chat(_LLM_SPLIT_PROMPT, user_msg, temperature=0.0),
-                        timeout=LLM_CHUNK_TIMEOUT_SECONDS,
-                    )
-                parsed = parse_llm_json(raw) if isinstance(raw, str) else None
-                if isinstance(parsed, dict):
-                    for key in ("items", "questions", "problems"):
-                        if isinstance(parsed.get(key), list):
-                            parsed = parsed[key]
-                            break
-                if isinstance(parsed, list):
-                    parsed_list = [item for item in parsed if isinstance(item, dict)]
-                else:
-                    raise ValueError("LLM response is not a JSON array")
+                parsed_list = await _call_llm_split_once(user_msg)
                 last_exc = None
                 break
             except ImportJobCancelledError:
@@ -1029,6 +1048,50 @@ async def _parse_text_with_llm_fallback(
                     delay = LLM_CHUNK_RETRY_BASE_SECONDS * (2**attempt)
                     if delay > 0:
                         await asyncio.sleep(delay)
+
+        # 大分片重试仍失败（常见于输出过长被截断或超时）：对半拆成两小块继续走 LLM 重跑，绝不直接降级规则
+        if last_exc is not None:
+            halves = _split_chunk_in_half(chunk)
+            if halves is not None:
+                logger.info(
+                    "LLM import chunk %d/%d failed after %d attempts, retrying via half-split LLM",
+                    idx + 1,
+                    total_chunks,
+                    LLM_CHUNK_MAX_ATTEMPTS,
+                )
+                half_results: list[dict[str, Any]] = []
+                half_failed = False
+                for h_idx, half_text in enumerate(halves):
+                    h_ok = False
+                    for h_attempt in range(2):
+                        _check_cancel()
+                        try:
+                            h_items = await _call_llm_split_once(
+                                f"Source text:\n{half_text}\n\nExtract all questions into a JSON array."
+                            )
+                            half_results.extend(h_items)
+                            h_ok = True
+                            break
+                        except ImportJobCancelledError:
+                            raise
+                        except Exception as h_exc:
+                            last_exc = h_exc
+                            logger.warning(
+                                "LLM import chunk %d/%d half %d attempt %d failed (%s)",
+                                idx + 1,
+                                total_chunks,
+                                h_idx + 1,
+                                h_attempt + 1,
+                                type(h_exc).__name__,
+                            )
+                            if h_attempt == 0 and LLM_CHUNK_RETRY_BASE_SECONDS > 0:
+                                await asyncio.sleep(LLM_CHUNK_RETRY_BASE_SECONDS)
+                    if not h_ok:
+                        half_failed = True
+                        break
+                if not half_failed:
+                    parsed_list = half_results
+                    last_exc = None
 
         _check_cancel()
         async with state_lock:
@@ -1057,19 +1120,18 @@ async def _parse_text_with_llm_fallback(
         await asyncio.gather(*tasks, return_exceptions=True)
         raise
 
-    # 没有任何一块经 LLM 成功解析时，统一抛出 LLMUnavailableError，交由外层对整篇做规则降级，
-    # 防止单块规则兜底被外层误标为 parser_used="llm" 或因切块截断题干。
+    # 没有任何一块经 LLM 成功解析时，统一抛出 LLMUnavailableError
     if llm_succeeded_chunks == 0:
         raise LLMUnavailableError("LLM question parser failed for all chunks.")
 
+    # 只要调用方禁止静默降级（raise_on_llm_unavailable=True），任何失败分片均中断并暂停等待用户决定重试或显式同意降级
     if failed_indices and raise_on_llm_unavailable:
-        last_cat = getattr(client, "last_error_category", None)
-        if getattr(client, "_circuit_open", False) or last_cat in {"quota_exhausted", "auth", "model_not_found"}:
-            raise LLMUnavailableError(
-                f"LLM question parser interrupted ({last_cat or 'circuit_open'})."
-            )
+        failed_nums = [i + 1 for i in sorted(failed_indices)]
+        raise LLMUnavailableError(
+            f"LLM question parser failed on {len(failed_nums)}/{total_chunks} chunk(s) ({failed_nums})."
+        )
 
-    # 仅部分块失败时，对失败块局部规则兜底并记录告警，保留已成功块的结果
+    # 仅在显式允许局部降级（raise_on_llm_unavailable=False）时才执行规则兜底
     fallback_fn = chunk_fallback_fn or _parse_plain_text_items
     for idx in sorted(failed_indices):
         fallback_items = fallback_fn(chunks[idx])
@@ -1117,19 +1179,35 @@ _LLM_DEDUPE_PROMPT = """你是题库去重判定器。下面给你一条【待�
 
 判为同一道题：
 - 考查同一个知识点、题干主体相同；差异只是措辞、标点、排版、题号、分值标注、样例提示语（例如“输入格式：4” ↔ “输入格式：输入金字塔层数（例如 4）”）这类改写；
-- 选择题：选项实质相同且答案一致；编程/解答题：题意、输入输出要求与样例实质相同。
+- 选择题：选项实质相同且答案一致；编程/解答题：题意、输入输出要求与样例实质相同；
+- 注意：若其中一方的参考答案为 `(空)`，仅表示该来源缺失答案，不算答案冲突——只要题干与选项实质相同，仍判为同一道题。
 
 判为不同题：
 - 数字、变量、关键字、条件不同（如 10BASE-2 与 10BASE-5、一台计算机与两台计算机）；
 - 选项或答案不同，或只是同一考点下的另一道题。
 
 只输出一段 JSON，不要 markdown 围栏：
-{"duplicate": true, "match_index": 1, "reason": "一句话理由"}
+{"duplicate": true, "match_index": 1}
 或
-{"duplicate": false, "match_index": null, "reason": "一句话理由"}
+{"duplicate": false, "match_index": null}
 match_index 是【已有题目】的编号（从 1 开始）；duplicate 为 false 时 match_index 写 null。"""
 
+_LLM_DEDUPE_BATCH_PROMPT = """你是题库批量去重判定器。下面给你多组待判定案例（每组含 `case_id`、一条【待导入题目】与若干条【已有题目】）。
+请对每组分别判断【待导入题目】是否与该组内某一条【已有题目】为同一道题。
+
+判为同一道题：考点与题干主体实质相同，仅措辞/标点/排版/题号/样例提示语改写；选择题选项与答案实质一致（若其中一方参考答案为 `(空)` 仅表示缺失答案，不算答案冲突，题干与选项实质相同仍判同一道题）。
+判为不同题：数字/变量/关键字/条件/选项/答案不同，或仅同考点另一题。
+
+只输出纯 JSON 数组（不要 markdown 围栏），长度与输入组数一致，每项格式：
+{"case_id": 0, "duplicate": true, "match_index": 1}
+或
+{"case_id": 0, "duplicate": false, "match_index": null}
+match_index 为该组【已有题目】编号（1-based）；duplicate 为 false 时写 null。"""
+
 _LLM_DEDUPE_TIMEOUT_SECONDS = 30.0
+_LLM_DEDUPE_BATCH_MIN_CASES = 3
+_LLM_DEDUPE_BATCH_SIZE = 6
+_LLM_DEDUPE_BATCH_MAX_CHARS = 10000
 
 
 def _format_dedupe_block(
@@ -1140,19 +1218,265 @@ def _format_dedupe_block(
     options: Any,
     correct_answer: str | None,
 ) -> str:
-    lines = [label, f"题型: {question_type or ''}", "题干:", (question or "")[:2000]]
+    is_coding = str(question_type or "").strip().lower() == "coding"
+    q_limit = 1200 if is_coding else 800
+    opt_limit = 300 if is_coding else 200
+    ans_limit = 800 if is_coding else 400
+    lines = [label, f"题型: {question_type or ''}", "题干:", (question or "")[:q_limit]]
     if isinstance(options, dict) and options:
         lines.append("选项:")
         for key in sorted(options, key=str):
-            lines.append(f"{key}. {str(options[key])[:500]}")
+            lines.append(f"{key}. {str(options[key])[:opt_limit]}")
     elif options:
-        lines.append(f"选项: {str(options)[:800]}")
+        lines.append(f"选项: {str(options)[:opt_limit * 2]}")
     else:
         lines.append("选项: 无")
     answer = (correct_answer or "").strip()
     lines.append("参考答案:")
-    lines.append(answer[:1500] if answer else "(空)")
+    lines.append(answer[:ans_limit] if answer else "(空)")
     return "\n".join(lines)
+
+
+async def _llm_adjudicate_duplicates_batch(
+    cases: list[tuple[int, dict[str, Any], list[dict[str, Any]]]],
+    *,
+    semaphore: asyncio.Semaphore | None = None,
+    client: Any | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
+) -> tuple[dict[int, int | None], bool]:
+    """对 >=3 道灰区题按双上限（6 题 / 10000 字符）微批裁决；批失败先释放锁再并发逐题 LLM 回退（绝不降级规则）。"""
+    from libs.text_utils import parse_llm_json
+
+    if not cases:
+        return {}, True
+
+    # 按 batch_size 和 max_batch_chars 双上限切分微批
+    formatted_cases: list[tuple[int, dict[str, Any], list[dict[str, Any]], str]] = []
+    for s_idx, view, cand_views in cases:
+        parts = [
+            f"=== CASE case_id={s_idx} ===",
+            _format_dedupe_block(
+                "【待导入题目】",
+                question_type=view.get("question_type"),
+                question=view.get("question"),
+                options=view.get("options"),
+                correct_answer=view.get("correct_answer"),
+            ),
+        ]
+        for ci, cand in enumerate(cand_views, start=1):
+            parts.append(
+                _format_dedupe_block(
+                    f"【已有题目 {ci}】",
+                    question_type=cand.get("question_type"),
+                    question=cand.get("question"),
+                    options=cand.get("options"),
+                    correct_answer=cand.get("correct_answer"),
+                )
+            )
+        formatted_cases.append((s_idx, view, cand_views, "\n\n".join(parts)))
+
+    batches: list[list[tuple[int, dict[str, Any], list[dict[str, Any]], str]]] = []
+    cur_batch: list[tuple[int, dict[str, Any], list[dict[str, Any]], str]] = []
+    cur_chars = 0
+    for entry in formatted_cases:
+        elen = len(entry[3])
+        if cur_batch and (
+            len(cur_batch) >= _LLM_DEDUPE_BATCH_SIZE
+            or cur_chars + elen > _LLM_DEDUPE_BATCH_MAX_CHARS
+        ):
+            batches.append(cur_batch)
+            cur_batch = []
+            cur_chars = 0
+        cur_batch.append(entry)
+        cur_chars += elen
+    if cur_batch:
+        batches.append(cur_batch)
+
+    async def _run_one_batch(
+        batch: list[tuple[int, dict[str, Any], list[dict[str, Any]], str]],
+    ) -> tuple[dict[int, int | None], bool]:
+        if is_cancelled is not None and is_cancelled():
+            raise ImportJobCancelledError("Import job cancelled during batch dedupe")
+        user_msg = "\n\n".join(x[3] for x in batch) + "\n\n请逐组判断并只输出 JSON 数组。"
+        batch_ok = False
+        batch_map: dict[int, int | None] = {}
+        try:
+            # 仅在单次 LLM 调用期间持锁，退出后再决定是否回退逐题调用以杜绝死锁
+            if semaphore is not None:
+                async with semaphore:
+                    raw, _ = await asyncio.wait_for(
+                        client.chat(_LLM_DEDUPE_BATCH_PROMPT, user_msg, temperature=0.0),
+                        timeout=_LLM_DEDUPE_TIMEOUT_SECONDS * 2,
+                    )
+            else:
+                raw, _ = await asyncio.wait_for(
+                    client.chat(_LLM_DEDUPE_BATCH_PROMPT, user_msg, temperature=0.0),
+                    timeout=_LLM_DEDUPE_TIMEOUT_SECONDS * 2,
+                )
+            parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+            if isinstance(parsed, list) and len(parsed) == len(batch):
+                cand_lens = {x[0]: len(x[2]) for x in batch}
+                valid_all = True
+                for entry_obj in parsed:
+                    if not isinstance(entry_obj, dict) or not isinstance(entry_obj.get("duplicate"), bool):
+                        valid_all = False
+                        break
+                    cid = entry_obj.get("case_id")
+                    if not isinstance(cid, int) or isinstance(cid, bool) or cid not in cand_lens:
+                        valid_all = False
+                        break
+                    if not entry_obj["duplicate"]:
+                        batch_map[cid] = None
+                    else:
+                        raw_idx = entry_obj.get("match_index")
+                        if (
+                            isinstance(raw_idx, bool)
+                            or not isinstance(raw_idx, int)
+                            or not (1 <= raw_idx <= cand_lens[cid])
+                        ):
+                            valid_all = False
+                            break
+                        batch_map[cid] = raw_idx - 1
+                if valid_all and len(batch_map) == len(batch):
+                    batch_ok = True
+        except ImportJobCancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("LLM batch dedupe failed (%s), falling back to per-item LLM", type(exc).__name__)
+
+        if batch_ok:
+            return batch_map, True
+
+        # 已退出 semaphore 锁，并发回退为逐题 LLM 裁决（仍受 semaphore 限流，绝不降级规则）
+        async def _fallback_single(
+            s_idx: int,
+            view: dict[str, Any],
+            cand_views: list[dict[str, Any]],
+        ) -> tuple[int, int | None, bool]:
+            if is_cancelled is not None and is_cancelled():
+                raise ImportJobCancelledError("Import job cancelled during dedupe fallback")
+            res_idx, ok = await _llm_adjudicate_duplicate_with_status(
+                item_question_type=view.get("question_type"),
+                item_question=view.get("question"),
+                item_options=view.get("options"),
+                item_correct_answer=view.get("correct_answer"),
+                candidates=cand_views,
+                semaphore=semaphore,
+                client=client,
+            )
+            return s_idx, res_idx, ok
+
+        single_outcomes = await asyncio.gather(
+            *[_fallback_single(x[0], x[1], x[2]) for x in batch]
+        )
+        out_map: dict[int, int | None] = {}
+        all_ok = True
+        for s_idx, res_idx, ok in single_outcomes:
+            out_map[s_idx] = res_idx
+            if not ok:
+                all_ok = False
+        return out_map, all_ok
+
+    batch_tasks = [asyncio.create_task(_run_one_batch(b)) for b in batches]
+    try:
+        batch_outcomes = await asyncio.gather(*batch_tasks)
+    except BaseException:
+        for t in batch_tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*batch_tasks, return_exceptions=True)
+        raise
+
+    merged: dict[int, int | None] = {}
+    overall_ok = True
+    for bmap, bok in batch_outcomes:
+        merged.update(bmap)
+        if not bok:
+            overall_ok = False
+    return merged, overall_ok
+
+
+async def _run_step2_gray_dedupe(
+    *,
+    near_by_sidx: dict[int, list[tuple[int, float]]],
+    get_target_view: Callable[[int], dict[str, Any]],
+    get_candidate_views: Callable[[list[tuple[int, float]]], list[dict[str, Any]]],
+    use_default_adjudicator: bool,
+    dedupe_sem: asyncio.Semaphore,
+    fast_client: Any | None,
+    is_cancelled: Callable[[], bool] | None = None,
+) -> tuple[dict[int, int | None], bool]:
+    """公共 Step 2 灰区并发裁决：>=3 题且未 monkeypatch 时走微批，1~2 题走并发单题通道。"""
+    if not near_by_sidx:
+        return {}, True
+
+    if use_default_adjudicator and len(near_by_sidx) >= _LLM_DEDUPE_BATCH_MIN_CASES:
+        cases = [
+            (s_idx, get_target_view(s_idx), get_candidate_views(near_list))
+            for s_idx, near_list in near_by_sidx.items()
+        ]
+        return await _llm_adjudicate_duplicates_batch(
+            cases,
+            semaphore=dedupe_sem,
+            client=fast_client,
+            is_cancelled=is_cancelled,
+        )
+
+    async def _adjudicate_one(
+        target_sidx: int,
+        near_list: list[tuple[int, float]],
+    ) -> tuple[int, int | None, bool]:
+        if is_cancelled is not None and is_cancelled():
+            raise ImportJobCancelledError("Import job cancelled during gray dedupe")
+        view = get_target_view(target_sidx)
+        cand_views = get_candidate_views(near_list)
+        if use_default_adjudicator:
+            res_idx, ok = await _llm_adjudicate_duplicate_with_status(
+                item_question_type=view.get("question_type"),
+                item_question=view.get("question"),
+                item_options=view.get("options"),
+                item_correct_answer=view.get("correct_answer"),
+                candidates=cand_views,
+                semaphore=dedupe_sem,
+                client=fast_client,
+            )
+            return target_sidx, res_idx, ok
+        try:
+            res_idx = await _llm_adjudicate_duplicate(
+                item_question_type=view.get("question_type"),
+                item_question=view.get("question"),
+                item_options=view.get("options"),
+                item_correct_answer=view.get("correct_answer"),
+                candidates=cand_views,
+                semaphore=dedupe_sem,
+                client=fast_client,
+            )
+            return target_sidx, res_idx, True
+        except ImportJobCancelledError:
+            raise
+        except Exception:
+            return target_sidx, None, False
+
+    adjudicate_tasks = [
+        asyncio.create_task(_adjudicate_one(s_idx, near_list))
+        for s_idx, near_list in near_by_sidx.items()
+    ]
+    try:
+        outcomes = await asyncio.gather(*adjudicate_tasks)
+    except BaseException:
+        for t in adjudicate_tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*adjudicate_tasks, return_exceptions=True)
+        raise
+
+    picked: dict[int, int | None] = {}
+    all_ok = True
+    for target_sidx, res_idx, ok in outcomes:
+        picked[target_sidx] = res_idx
+        if not ok:
+            all_ok = False
+    return picked, all_ok
 
 
 async def _llm_adjudicate_duplicate_with_status(
@@ -1779,35 +2103,21 @@ async def deduplicate_candidate_problems(
                 can_llm_adjudicate = True
 
         if can_llm_adjudicate and near_by_sidx:
-            async def _adjudicate_one(
-                target_sidx: int,
-                near_list: list[tuple[int, float]],
-            ) -> tuple[int, int | None, bool]:
-                cand_views = [
+            pass2_picked, step2_ok = await _run_step2_gray_dedupe(
+                near_by_sidx=near_by_sidx,
+                get_target_view=lambda idx: survivor_views[idx],
+                get_candidate_views=lambda near_list: [
                     existing_similarity_raw[pool_index]
                     if pool_index < n_existing
                     else survivor_views[pool_index - n_existing]
                     for pool_index, _score in near_list
-                ]
-                res_idx, ok = await _adjudicate_checked(survivor_views[target_sidx], cand_views)
-                return target_sidx, res_idx, ok
-
-            adjudicate_tasks = [
-                asyncio.create_task(_adjudicate_one(s_idx, near_list))
-                for s_idx, near_list in near_by_sidx.items()
-            ]
-            try:
-                outcomes = await asyncio.gather(*adjudicate_tasks)
-            except BaseException:
-                for t in adjudicate_tasks:
-                    if not t.done():
-                        t.cancel()
-                await asyncio.gather(*adjudicate_tasks, return_exceptions=True)
-                raise
-            for target_sidx, res_idx, ok in outcomes:
-                pass2_picked[target_sidx] = res_idx
-                if not ok:
-                    all_llm_calls_ok = False
+                ],
+                use_default_adjudicator=use_default_adjudicator,
+                dedupe_sem=dedupe_sem,
+                fast_client=fast_client,
+            )
+            if not step2_ok:
+                all_llm_calls_ok = False
 
     # Step 3：严格按序决议 + 规范身份比对复核 + 互补字段合并 + 下标映射
     accepted: list[dict[str, Any]] = []
@@ -2126,19 +2436,35 @@ async def import_practice_problems(
         detected_format = _detect_format(raw_text, input_format)
         if detected_format == "json":
             if use_llm_parser:
+                from services.practice.json_spec_parser import parse_json_with_schema_spec
+                from services.practice.line_pointer_parser import parse_text_with_line_pointers
+
+                resolved_client = llm_client if llm_client is not None else get_llm_client()
                 try:
-                    raw_items = await _parse_text_with_llm_fallback(
+                    spec_items = await parse_json_with_schema_spec(
                         raw_text,
                         warnings=warnings,
                         on_progress=on_progress,
                         is_cancelled=is_cancelled,
                         raise_on_llm_unavailable=raise_on_llm_unavailable,
-                        chunks_override=_split_json_for_llm_chunks(raw_text, max_chars=LLM_CHUNK_MAX_CHARS),
-                        chunk_fallback_fn=_parse_json_items,
-                        max_concurrency=llm_concurrency,
                         semaphore=llm_semaphore,
-                        client=llm_client,
+                        client=resolved_client,
                     )
+                    if spec_items is not None:
+                        raw_items = spec_items
+                    else:
+                        # 非标准 JSON 记录数组，平滑转交 Layer 3 行号指针拆题
+                        raw_items = await parse_text_with_line_pointers(
+                            raw_text,
+                            warnings=warnings,
+                            on_progress=on_progress,
+                            is_cancelled=is_cancelled,
+                            raise_on_llm_unavailable=raise_on_llm_unavailable,
+                            chunk_fallback_fn=_parse_json_items,
+                            max_concurrency=llm_concurrency,
+                            semaphore=llm_semaphore,
+                            client=resolved_client,
+                        )
                     parser_used = "llm"
                 except LLMUnavailableError as exc:
                     if raise_on_llm_unavailable and not getattr(exc, "is_mock_client", False):
@@ -2176,8 +2502,11 @@ async def import_practice_problems(
                 parser_used = "csv"
         else:
             if use_llm_parser:
+                from services.practice.line_pointer_parser import parse_text_with_line_pointers
+
+                resolved_client = llm_client if llm_client is not None else get_llm_client()
                 try:
-                    raw_items = await _parse_text_with_llm_fallback(
+                    raw_items = await parse_text_with_line_pointers(
                         raw_text,
                         warnings=warnings,
                         on_progress=on_progress,
@@ -2185,7 +2514,7 @@ async def import_practice_problems(
                         raise_on_llm_unavailable=raise_on_llm_unavailable,
                         max_concurrency=llm_concurrency,
                         semaphore=llm_semaphore,
-                        client=llm_client,
+                        client=resolved_client,
                     )
                     # LLM 正常返回合法空数组 [] 表示当前区块不含真实题目（如封面/目录/导学文案），
                     # 直接信任 LLM 判断，不再降级到规则拆题器强行切碎。
@@ -2407,50 +2736,35 @@ async def import_practice_problems(
                     can_llm_adjudicate = True
 
             if can_llm_adjudicate and near_by_sidx:
-                async def _adjudicate_one(
-                    target_sidx: int,
-                    near_list: list[tuple[int, float]],
-                ) -> tuple[int, int | None]:
-                    target_norm = survivors[target_sidx]
-                    candidate_views: list[dict[str, Any]] = []
+                use_default_adj = _llm_adjudicate_duplicate is _DEFAULT_LLM_ADJUDICATE_DUPLICATE
+
+                def _get_surv_view(idx: int) -> dict[str, Any]:
+                    it = survivors[idx]
+                    return {
+                        "question_type": it.question_type,
+                        "question": it.question,
+                        "options": it.options,
+                        "correct_answer": it.correct_answer,
+                    }
+
+                def _get_cand_views(near_list: list[tuple[int, float]]) -> list[dict[str, Any]]:
+                    out: list[dict[str, Any]] = []
                     for pool_index, _score in near_list:
                         if pool_index < n_existing:
-                            candidate_views.append(existing_similarity_raw[pool_index])
+                            out.append(existing_similarity_raw[pool_index])
                         else:
-                            prev_item = survivors[pool_index - n_existing]
-                            candidate_views.append(
-                                {
-                                    "question_type": prev_item.question_type,
-                                    "question": prev_item.question,
-                                    "options": prev_item.options,
-                                    "correct_answer": prev_item.correct_answer,
-                                }
-                            )
-                    res_idx = await _llm_adjudicate_duplicate(
-                        item_question_type=target_norm.question_type,
-                        item_question=target_norm.question,
-                        item_options=target_norm.options,
-                        item_correct_answer=target_norm.correct_answer,
-                        candidates=candidate_views,
-                        semaphore=dedupe_sem,
-                        client=fast_client,
-                    )
-                    return target_sidx, res_idx
+                            out.append(_get_surv_view(pool_index - n_existing))
+                    return out
 
-                adjudicate_tasks = [
-                    asyncio.create_task(_adjudicate_one(s_idx, near_list))
-                    for s_idx, near_list in near_by_sidx.items()
-                ]
-                try:
-                    adjudicate_outcomes = await asyncio.gather(*adjudicate_tasks)
-                except BaseException:
-                    for t in adjudicate_tasks:
-                        if not t.done():
-                            t.cancel()
-                    await asyncio.gather(*adjudicate_tasks, return_exceptions=True)
-                    raise
-                for target_sidx, res_idx in adjudicate_outcomes:
-                    pass2_picked[target_sidx] = res_idx
+                pass2_picked, _ = await _run_step2_gray_dedupe(
+                    near_by_sidx=near_by_sidx,
+                    get_target_view=_get_surv_view,
+                    get_candidate_views=_get_cand_views,
+                    use_default_adjudicator=use_default_adj,
+                    dedupe_sem=dedupe_sem,
+                    fast_client=fast_client,
+                    is_cancelled=is_cancelled,
+                )
 
         # Step 3：严格按序决议 + 规范身份比对 + Top-K 挤占/传递链全量复核
         accepted_cands: list[Any] = []
@@ -2617,7 +2931,7 @@ async def import_practice_problems(
         else []
     )
 
-    # 正式导入无写锁阶段：先一次性按批补全缺失答案与解析，绝不覆写原文自带字段
+    # 正式导入无写锁阶段：先一次性按批补全缺失答案与解析，并顺带标定缺失难度，绝不覆写原文自带字段
     if auto_complete_solutions and accepted:
         targets = [
             SolutionTarget(
@@ -2630,6 +2944,7 @@ async def import_practice_problems(
                 knowledge_points=item.knowledge_points,
                 need_answer=not item.answer_provided,
                 need_explanation=not item.explanation_provided,
+                need_difficulty=not item.difficulty_provided,
             )
             for item in accepted
             if (not item.answer_provided) or (not item.explanation_provided)
@@ -2655,6 +2970,9 @@ async def import_practice_problems(
                     item.correct_answer = patch.correct_answer
                 if not item.explanation_provided and patch.explanation is not None:
                     item.explanation = patch.explanation
+                if not item.difficulty_provided and patch.difficulty_layer in (1, 2, 3):
+                    item.difficulty_layer = patch.difficulty_layer
+                    item.difficulty_provided = True
 
     # D15: 对导入时未显式标定难度的题目批量交由轻量 LLM 标记 1/2/3 级（失败静默保留默认 2）
     unlabeled_diff_items = [item for item in accepted if not item.difficulty_provided]

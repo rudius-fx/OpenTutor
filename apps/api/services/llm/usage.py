@@ -68,12 +68,19 @@ MODEL_PRICING: list[tuple[str, float, float]] = [
 DEFAULT_PRICING = (1.0, 3.0)  # $1/M input, $3/M output
 
 
-def estimate_cost(model_name: str, input_tokens: int, output_tokens: int) -> float:
-    """Estimate USD cost for a single LLM call.
+def estimate_cost(
+    model_name: str,
+    input_tokens: int,
+    output_tokens: int,
+    *,
+    cached_tokens: int = 0,
+    cache_creation_tokens: int = 0,
+) -> float:
+    """Estimate USD cost for a single LLM call (input_tokens 为含缓存的总输入量).
 
-    Uses pattern matching against the pricing table.
+    Uses pattern matching against the pricing table and applies provider cache discounts.
     """
-    model_lower = model_name.lower()
+    model_lower = (model_name or "").lower()
     input_rate, output_rate = DEFAULT_PRICING
 
     for pattern, in_rate, out_rate in MODEL_PRICING:
@@ -81,7 +88,27 @@ def estimate_cost(model_name: str, input_tokens: int, output_tokens: int) -> flo
             input_rate, output_rate = in_rate, out_rate
             break
 
-    cost = (input_tokens * input_rate + output_tokens * output_rate) / 1_000_000
+    in_tok = max(0, int(input_tokens or 0))
+    out_tok = max(0, int(output_tokens or 0))
+    eff_cached = min(max(0, int(cached_tokens or 0)), in_tok)
+    eff_creation = min(max(0, int(cache_creation_tokens or 0)), in_tok - eff_cached)
+    uncached = in_tok - eff_cached - eff_creation
+
+    # 缓存读/写倍率：Claude 与 DeepSeek 缓存读按 0.1x，OpenAI/其他按 0.5x；Claude 缓存写按 1.25x
+    if "claude" in model_lower:
+        cache_read_mult = 0.1
+        cache_write_mult = 1.25
+    elif "deepseek" in model_lower:
+        cache_read_mult = 0.1
+        cache_write_mult = 1.0
+    else:
+        cache_read_mult = 0.5
+        cache_write_mult = 1.0
+
+    effective_input_tokens = (
+        uncached + eff_cached * cache_read_mult + eff_creation * cache_write_mult
+    )
+    cost = (effective_input_tokens * input_rate + out_tok * output_rate) / 1_000_000
     return round(cost, 6)
 
 
@@ -133,6 +160,8 @@ async def record_usage(
     model_name: str = "unknown",
     input_tokens: int = 0,
     output_tokens: int = 0,
+    cached_tokens: int = 0,
+    cache_creation_tokens: int = 0,
     tool_calls: int = 0,
     metadata: dict | None = None,
 ) -> UsageEvent | None:
@@ -142,7 +171,24 @@ async def record_usage(
         logger.debug("Skipping usage recording for local model: %s/%s", model_provider, model_name)
         return None
 
-    cost = estimate_cost(model_name, input_tokens, output_tokens)
+    eff_cached = max(0, int(cached_tokens or 0))
+    eff_creation = max(0, int(cache_creation_tokens or 0))
+    cost = estimate_cost(
+        model_name,
+        input_tokens,
+        output_tokens,
+        cached_tokens=eff_cached,
+        cache_creation_tokens=eff_creation,
+    )
+
+    meta_out: dict | None = dict(metadata) if isinstance(metadata, dict) else None
+    if eff_cached > 0 or eff_creation > 0:
+        if meta_out is None:
+            meta_out = {}
+        if eff_cached > 0:
+            meta_out["cached_tokens"] = eff_cached
+        if eff_creation > 0:
+            meta_out["cache_creation_tokens"] = eff_creation
 
     event = UsageEvent(
         user_id=user_id,
@@ -155,7 +201,7 @@ async def record_usage(
         output_tokens=output_tokens,
         estimated_cost_usd=cost,
         tool_calls=tool_calls,
-        metadata_json=metadata,
+        metadata_json=meta_out,
     )
     db.add(event)
     await db.commit()

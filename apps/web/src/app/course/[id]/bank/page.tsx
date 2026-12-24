@@ -16,6 +16,8 @@ import {
   alignQuestionBankConcepts,
   batchArchiveProblems,
   batchCompleteCourseSolutions,
+  auditCourseSolutions,
+  applyCourseSolutionFixes,
   batchUpdateQuestionBankProblems,
   buildQuestionBankPracticeSet,
   getQuestionBankSummary,
@@ -348,6 +350,8 @@ function QuestionBankWorkspace({
             .replace("{remaining}", String(res.remaining_missing)),
         };
       },
+      auditSolutions: (problemIds) => auditCourseSolutions(courseId, problemIds),
+      applySolutionFixes: (fixes) => applyCourseSolutionFixes(courseId, fixes),
       batchSetHidden: async (problemIds, isHidden) => {
         const res = await setCourseProblemsVisibility(courseId, problemIds, isHidden);
         return { updated: res.updated_count };

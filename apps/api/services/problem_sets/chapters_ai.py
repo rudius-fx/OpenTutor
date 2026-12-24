@@ -43,7 +43,7 @@ Strict rules:
 1. NEVER duplicate or re-create an existing chapter (even with slightly different wording). If existing chapters already cover all problems, return an empty JSON array `[]`.
 2. Use clean, concise, textbook-style chapter titles in the same language as the problems (e.g. "第1章 计算机网络概述", "物理层与数据通信", "传输层（TCP/UDP）", "应用层协议").
 3. NEVER use question types ("选择题", "计算题", "填空题") or file/homework names ("作业9", "期末汇总") as chapter titles.
-4. Keep the total chapter count (existing + new) clean and practical: typically 4 to 14 top-level chapters (at most 2 levels: top-level chapter -> optional sub-section).
+4. Keep the total chapter count (existing + new) clean and practical: typically 4 to 14 top-level chapters (at most 2 levels: top-level chapter -> sub-section). When `target_problem_count >= 80`, you MUST organize into a complete 2-level textbook directory (typically 5 to 12 top-level chapters, each with 2 to 6 focused 2nd-level sub-sections) covering ALL major topic domains in `top_knowledge_points` without omitting later chapters.
 5. Output ONLY a valid JSON array of objects:
    [{"title": "<new chapter title>", "parent_title": "<null or exact title of an existing or earlier new top-level chapter>"}]
 6. No markdown fences, no commentary."""
@@ -215,7 +215,7 @@ async def _propose_chapters_with_llm(
     for p in problems:
         for kp in _extract_problem_kps(p):
             kp_counter[kp] += 1
-    top_kps = [{"name": k, "count": c} for k, c in kp_counter.most_common(60)]
+    top_kps = [{"name": k, "count": c} for k, c in kp_counter.most_common(80)]
 
     # 均匀抽样最多 80 道题，覆盖整批题目首尾与中间
     sample_limit = 80
@@ -263,7 +263,7 @@ async def _propose_chapters_with_llm(
         return None
 
     out: list[dict[str, str | None]] = []
-    for entry in parsed[:24]:
+    for entry in parsed[:80]:
         if not isinstance(entry, dict):
             continue
         title = clean_chapter_title(str(entry.get("title") or ""))
@@ -280,11 +280,12 @@ async def _assign_problems_with_llm(
     *,
     problems: list[PracticeProblem],
     chapters: list[ProblemSetSection],
+    all_sections_by_id: dict[uuid.UUID, ProblemSetSection] | None = None,
     batch_size: int = 40,
     timeout_seconds: float = 45.0,
 ) -> dict[uuid.UUID, uuid.UUID | None]:
-    """并发分批调用 LLM 将题目归属至最合适的章节。"""
-    sec_by_id = {s.id: s for s in chapters}
+    """并发分批调用 LLM 将题目归属至最合适的叶子章节。"""
+    sec_by_id = all_sections_by_id if all_sections_by_id is not None else {s.id: s for s in chapters}
     chapter_catalog = [
         {
             "chapter_index": idx,
@@ -299,10 +300,14 @@ async def _assign_problems_with_llm(
     batches = [problems[i : i + batch_size] for i in range(0, len(problems), batch_size)]
     sem = asyncio.Semaphore(resolve_import_llm_concurrency())
     assigned: dict[uuid.UUID, uuid.UUID | None] = {}
+    # 将跨批不变的章节目录移入 system_prompt 固定前缀以命中 Prompt Caching（100% 保持 LLM 裁决）
+    effective_system_prompt = (
+        f"{_ASSIGN_PROBLEMS_PROMPT}\n\n"
+        f"Available chapters:\n{json.dumps(chapter_catalog, ensure_ascii=False)}"
+    )
 
     async def _run_batch(batch: list[PracticeProblem]) -> list[tuple[uuid.UUID, uuid.UUID | None]]:
         payload = {
-            "chapters": chapter_catalog,
             "problems": [
                 {
                     "i": idx,
@@ -315,7 +320,7 @@ async def _assign_problems_with_llm(
         try:
             async with sem:
                 raw, _ = await asyncio.wait_for(
-                    client.extract(_ASSIGN_PROBLEMS_PROMPT, json.dumps(payload, ensure_ascii=False)),
+                    client.extract(effective_system_prompt, json.dumps(payload, ensure_ascii=False)),
                     timeout=timeout_seconds,
                 )
             parsed = parse_llm_json(raw) if isinstance(raw, str) else None
@@ -478,6 +483,19 @@ async def reconcile_problem_set_chapters(
             if created_sections_objs:
                 await db.flush()
 
+    # 在提交释放写锁前先快照纯 dict 列表，防止任何 expire_on_commit=True 调用方后续触发 ORM 懒加载
+    created_sections_snapshot = [
+        {
+            "id": str(s.id),
+            "title": s.title,
+            "parent_id": str(s.parent_id) if s.parent_id else None,
+        }
+        for s in created_sections_objs
+    ]
+    if created_sections_objs:
+        # 释放 SQLite 写锁再并发执行耗时数十秒的阶段 2 LLM 归章（依赖 session expire_on_commit=False）
+        await db.commit()
+
     if not existing_chapters:
         return {
             "sections_created": 0,
@@ -488,13 +506,19 @@ async def reconcile_problem_set_chapters(
             "created_sections": [],
         }
 
-    # ── 阶段 2：批量归章 ──
+    # ── 阶段 2：批量归章（强制仅向叶子章节归章，杜绝有子章的父章直挂题目）──
+    parent_ids_with_children = {s.parent_id for s in existing_chapters if s.parent_id is not None}
+    leaf_chapters = [s for s in existing_chapters if s.id not in parent_ids_with_children]
+    assignable_chapters = leaf_chapters if leaf_chapters else existing_chapters
+    all_sections_by_id = {s.id: s for s in existing_chapters}
+
     llm_assignments: dict[uuid.UUID, uuid.UUID | None] = {}
     if client is not None:
         llm_assignments = await _assign_problems_with_llm(
             client,
             problems=target_problems,
-            chapters=existing_chapters,
+            chapters=assignable_chapters,
+            all_sections_by_id=all_sections_by_id,
         )
         if llm_assignments:
             used_llm = True
@@ -508,7 +532,7 @@ async def reconcile_problem_set_chapters(
         if prob.id in llm_assignments:
             chosen_sec_id = llm_assignments[prob.id]
         if chosen_sec_id is None:
-            chosen_sec_id = _match_problem_by_rules(prob, existing_chapters)
+            chosen_sec_id = _match_problem_by_rules(prob, assignable_chapters)
 
         if chosen_sec_id is None:
             if prob.section_id is None:
@@ -524,18 +548,44 @@ async def reconcile_problem_set_chapters(
             problems_assigned += 1
 
     await db.flush()
+
+    # ── 阶段 3：全量归章模式下自动剪枝本次新建的 0 题空叶子章节（避免产生如「UDP协议 (0)」的空章；局部 problem_ids 模式保留）──
+    if created_sections_objs and not problem_ids:
+        created_leaf_ids = {
+            s.id for s in created_sections_objs if s.id not in parent_ids_with_children
+        }
+        if created_leaf_ids:
+            non_empty_ids = set(
+                (
+                    await db.execute(
+                        select(PracticeProblem.section_id)
+                        .where(
+                            PracticeProblem.problem_set_id == ps.id,
+                            PracticeProblem.is_archived.is_(False),
+                            PracticeProblem.section_id.in_(created_leaf_ids),
+                        )
+                        .distinct()
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            empty_leaf_ids = created_leaf_ids - non_empty_ids
+            if empty_leaf_ids:
+                for sec_obj in list(created_sections_objs):
+                    if sec_obj.id in empty_leaf_ids:
+                        await db.delete(sec_obj)
+                empty_id_strs = {str(sid) for sid in empty_leaf_ids}
+                created_sections_snapshot = [
+                    row for row in created_sections_snapshot if row["id"] not in empty_id_strs
+                ]
+                await db.flush()
+
     return {
-        "sections_created": len(created_sections_objs),
+        "sections_created": len(created_sections_snapshot),
         "problems_assigned": problems_assigned,
         "problems_unchanged": problems_unchanged,
         "problems_still_unassigned": problems_still_unassigned,
         "used_llm": used_llm,
-        "created_sections": [
-            {
-                "id": str(s.id),
-                "title": s.title,
-                "parent_id": str(s.parent_id) if s.parent_id else None,
-            }
-            for s in created_sections_objs
-        ],
+        "created_sections": created_sections_snapshot,
     }

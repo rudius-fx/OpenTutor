@@ -12,7 +12,7 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from services.agent.state import AgentContext
+from services.agent.state import AgentContext, IntentType
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +64,11 @@ def _estimate_tokens(text: str) -> int:
         return ascii_chars // 4 + max(1, int(non_ascii / 1.5))
 
 
+def _is_history_consumed_by_llm(ctx: AgentContext) -> bool:
+    """仅当下游 Agent 实际将 conversation_history 发送给 LLM 时才值得花 LLM Token 做摘要/压缩。"""
+    return ctx.intent == IntentType.ONBOARDING or bool(ctx.metadata.get("history_consumed_by_llm"))
+
+
 async def _apply_context_guard(ctx: AgentContext) -> AgentContext:
     """Session-level context window guard (OpenFang-inspired).
 
@@ -110,6 +115,13 @@ async def _apply_context_guard(ctx: AgentContext) -> AgentContext:
         ctx.metadata["compaction"] = {"action": "emergency_trim", "fill_pct": round(fill_pct, 3)}
 
     elif fill_pct >= COMPACTION_TRIGGER_PCT:
+        if not _is_history_consumed_by_llm(ctx):
+            # 下游 Agent 不消费 conversation_history，直接零 LLM 本地裁剪，避免浪费 fast 模型调用
+            ctx.conversation_history = emergency_trim(
+                ctx.conversation_history, int(context_window * 0.5),
+            )
+            ctx.metadata["compaction"] = {"action": "local_trim", "fill_pct": round(fill_pct, 3)}
+            return ctx
         logger.info(
             "Context guard: compacting session (%.0f%% of %d window)",
             fill_pct * 100, context_window,
@@ -153,28 +165,32 @@ async def _trim_context(ctx: AgentContext, db: AsyncSession) -> AgentContext:
     )
 
     if history_tokens > history_budget and len(ctx.conversation_history) > HISTORY_KEEP_RECENT:
-        keep_count = HISTORY_KEEP_RECENT
-        messages_to_drop = ctx.conversation_history[:-keep_count]
-        messages_to_keep = ctx.conversation_history[-keep_count:]
-
-        await _flush_memories_before_trim(ctx, messages_to_drop, db)
-        summary = await _summarize_history(messages_to_drop)
-
-        if summary:
-            summary_msg = {
-                "role": "system",
-                "content": f"[Previous conversation summary] {summary}",
-            }
-            ctx.conversation_history = [summary_msg] + messages_to_keep
+        if not _is_history_consumed_by_llm(ctx):
+            # 仅保留最近 6 条供本地状态与复杂度打分读取，跳过无意义的 LLM 摘要调用
+            ctx.conversation_history = ctx.conversation_history[-max(HISTORY_KEEP_RECENT, 6):]
         else:
-            ctx.conversation_history = messages_to_keep
+            keep_count = HISTORY_KEEP_RECENT
+            messages_to_drop = ctx.conversation_history[:-keep_count]
+            messages_to_keep = ctx.conversation_history[-keep_count:]
 
-        history_tokens = sum(
-            _estimate_tokens(m.get("content", "")) for m in ctx.conversation_history
-        )
-        while history_tokens > history_budget and len(ctx.conversation_history) > 2:
-            removed = ctx.conversation_history.pop(0)
-            history_tokens -= _estimate_tokens(removed.get("content", ""))
+            await _flush_memories_before_trim(ctx, messages_to_drop, db)
+            summary = await _summarize_history(messages_to_drop)
+
+            if summary:
+                summary_msg = {
+                    "role": "system",
+                    "content": f"[Previous conversation summary] {summary}",
+                }
+                ctx.conversation_history = [summary_msg] + messages_to_keep
+            else:
+                ctx.conversation_history = messages_to_keep
+
+            history_tokens = sum(
+                _estimate_tokens(m.get("content", "")) for m in ctx.conversation_history
+            )
+            while history_tokens > history_budget and len(ctx.conversation_history) > 2:
+                removed = ctx.conversation_history.pop(0)
+                history_tokens -= _estimate_tokens(removed.get("content", ""))
 
     # 2. Trim RAG docs
     rag_tokens = sum(_estimate_tokens(d.get("content", "")) for d in ctx.content_docs)
