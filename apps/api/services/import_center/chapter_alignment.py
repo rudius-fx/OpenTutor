@@ -1586,47 +1586,53 @@ async def align_chapters_with_llm_fallback(
     )
 
     extra_matches: dict[int, tuple[CourseContentTree, float]] = {}
-    try:
-        raw, _ = await asyncio.wait_for(
-            client.chat(_LLM_CHAPTER_ALIGN_PROMPT, user_msg, temperature=0.0),
-            timeout=timeout_seconds,
+    last_align_exc: Exception | None = None
+    for align_attempt in range(2):
+        try:
+            raw, _ = await asyncio.wait_for(
+                client.chat(_LLM_CHAPTER_ALIGN_PROMPT, user_msg, temperature=0.0),
+                timeout=timeout_seconds,
+            )
+            parsed = parse_llm_json(raw) if isinstance(raw, str) else None
+            raw_matches = parsed.get("matches") if isinstance(parsed, dict) else parsed
+            if isinstance(raw_matches, list):
+                for row in raw_matches:
+                    if not isinstance(row, dict):
+                        continue
+                    f_idx = row.get("file_index")
+                    nid = str(row.get("node_id") or "").strip()
+                    if not (isinstance(f_idx, int) and not isinstance(f_idx, bool)):
+                        continue
+                    if f_idx not in unmatched_set or f_idx in extra_matches:
+                        continue
+                    if nid not in unclaimed_by_str_id:
+                        continue
+                    try:
+                        conf = float(row.get("confidence", 0.85))
+                    except (TypeError, ValueError):
+                        conf = 0.85
+                    if conf < 0.70:
+                        continue
+                    conf = min(1.0, max(0.70, conf))
+                    extra_matches[f_idx] = (unclaimed_by_str_id[nid], round(conf, 4))
+            last_align_exc = None
+            break
+        except Exception as exc:
+            last_align_exc = exc
+            if align_attempt == 0:
+                logger.warning("LLM chapter alignment attempt 1 failed (%s), retrying", type(exc).__name__)
+
+    if last_align_exc is not None:
+        if raise_on_llm_unavailable:
+            if isinstance(last_align_exc, LLMUnavailableError):
+                raise last_align_exc
+            raise LLMUnavailableError(
+                f"LLM chapter alignment failed ({type(last_align_exc).__name__})."
+            ) from last_align_exc
+        logger.warning(
+            "LLM chapter alignment failed (%s), falling back to rule alignment",
+            type(last_align_exc).__name__,
         )
-        parsed = parse_llm_json(raw) if isinstance(raw, str) else None
-        raw_matches = parsed.get("matches") if isinstance(parsed, dict) else parsed
-        if isinstance(raw_matches, list):
-            for row in raw_matches:
-                if not isinstance(row, dict):
-                    continue
-                f_idx = row.get("file_index")
-                nid = str(row.get("node_id") or "").strip()
-                if not (isinstance(f_idx, int) and not isinstance(f_idx, bool)):
-                    continue
-                if f_idx not in unmatched_set or f_idx in extra_matches:
-                    continue
-                if nid not in unclaimed_by_str_id:
-                    continue
-                try:
-                    conf = float(row.get("confidence", 0.85))
-                except (TypeError, ValueError):
-                    conf = 0.85
-                if conf < 0.70:
-                    continue
-                conf = min(1.0, max(0.70, conf))
-                # 节点冲突与严格父子约束统一交由 build_chapter_alignment_plan 的 _try_claim_chapter_match 仲裁，
-                # 避免被父子校验拦截的非法建议提前占坑阻塞后续合法建议。
-                extra_matches[f_idx] = (unclaimed_by_str_id[nid], round(conf, 4))
-    except LLMUnavailableError:
-        if raise_on_llm_unavailable:
-            raise
-        logger.warning("LLM chapter alignment unavailable, falling back to rule alignment")
-    except Exception as exc:
-        if raise_on_llm_unavailable:
-            last_cat = getattr(client, "last_error_category", None)
-            if getattr(client, "_circuit_open", False) or last_cat in {"quota_exhausted", "auth", "model_not_found"}:
-                raise LLMUnavailableError(
-                    f"LLM chapter alignment interrupted ({last_cat or 'circuit_open'})."
-                ) from exc
-        logger.warning("LLM chapter alignment failed (%s), falling back to rule alignment", type(exc).__name__)
 
     return build_chapter_alignment_plan(
         file_chapter_titles,
