@@ -255,7 +255,7 @@ def normalize_select_all_answer(
         raw = _clean_string(value)
         if not raw:
             return None
-        parts = [p.strip() for p in re.split(r"[,/;|、\s]+", raw) if p.strip()]
+        parts = [p.strip() for p in re.split(r"[,，/;；|、\s]+", raw) if p.strip()]
         if len(parts) == 1 and len(parts[0]) > 1 and all(ch.lower() in key_lookup for ch in parts[0]):
             parts = list(parts[0])
 
@@ -296,9 +296,9 @@ def _normalize_knowledge_points(raw: Any) -> list[str]:
 
 def normalize_tf_answer(value: Any) -> str | None:
     candidate = _clean_string(value).lower()
-    if candidate in {"true", "t", "yes", "正确", "对", "是", "真"}:
+    if candidate in {"true", "t", "yes", "正确", "对", "是", "真", "√", "✓"}:
         return "True"
-    if candidate in {"false", "f", "no", "错误", "错", "否", "假"}:
+    if candidate in {"false", "f", "no", "错误", "错", "否", "假", "×", "✗"}:
         return "False"
     return _normalize_text_answer(value)
 
