@@ -587,11 +587,16 @@ async def parse_text_with_line_pointers(
 ) -> list[dict[str, Any]]:
     """Layer 3 独立入口：无损原子换行 + 滑动重叠行号指针拆题。"""
     import services.practice.importer as importer_mod
+    from services.llm.errors import is_fatal_llm_error
     from services.practice.importer import ImportJobCancelledError, LLMUnavailableError
     from services.practice.json_spec_parser import is_mock_llm_client
 
     if client is None:
-        client = importer_mod.get_llm_client()
+        try:
+            client = importer_mod.get_llm_client()
+        except Exception as exc:
+            fatal, fatal_msg = is_fatal_llm_error(exc)
+            raise LLMUnavailableError(fatal_msg if fatal else f"LLM client unavailable: {exc}") from exc
     is_mock = is_mock_llm_client(client)
     if is_mock:
         exc = LLMUnavailableError("Mock LLM client cannot parse text with line pointers")
@@ -663,10 +668,12 @@ async def parse_text_with_line_pointers(
                             )
                             if retry_cand is not None:
                                 cand = retry_cand
-                        except ImportJobCancelledError:
+                        except (ImportJobCancelledError, LLMUnavailableError):
                             raise
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            fatal, fatal_msg = is_fatal_llm_error(exc, client)
+                            if fatal:
+                                raise LLMUnavailableError(fatal_msg) from exc
                         if len(cand) == 0 and warnings is not None:
                             warnings.append(f"line_pointer_empty_chunk_trusted:{idx + 1}")
                     items = cand
@@ -704,17 +711,22 @@ async def parse_text_with_line_pointers(
                                             items.append(rec_it)
                                             if isinstance(rs, int):
                                                 existing_starts.add(rs)
-                            except ImportJobCancelledError:
+                            except (ImportJobCancelledError, LLMUnavailableError):
                                 raise
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                fatal, fatal_msg = is_fatal_llm_error(exc, client)
+                                if fatal:
+                                    raise LLMUnavailableError(fatal_msg) from exc
                         # 按起始行号重排保持原文顺序
                         items.sort(key=lambda x: x.get("_q_start_line") if isinstance(x.get("_q_start_line"), int) else 10**9)
                     break
                 last_err = err
-            except ImportJobCancelledError:
+            except (ImportJobCancelledError, LLMUnavailableError):
                 raise
             except Exception as exc:
+                fatal, fatal_msg = is_fatal_llm_error(exc, client)
+                if fatal:
+                    raise LLMUnavailableError(fatal_msg) from exc
                 last_err = str(exc)
             if attempt + 1 < max_attempts:
                 if is_cancelled is not None and is_cancelled():
@@ -737,10 +749,12 @@ async def parse_text_with_line_pointers(
                             if cand is not None:
                                 h_items = cand
                                 break
-                        except ImportJobCancelledError:
+                        except (ImportJobCancelledError, LLMUnavailableError):
                             raise
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            fatal, fatal_msg = is_fatal_llm_error(exc, client)
+                            if fatal:
+                                raise LLMUnavailableError(fatal_msg) from exc
                         if h_attempt == 0:
                             await asyncio.sleep(retry_base)
                     if h_items is None:
@@ -764,8 +778,15 @@ async def parse_text_with_line_pointers(
             logger.warning("Layer 3 chunk %d/%d failed after retries+half-split: %s", idx + 1, total_chunks, last_err)
         return idx, out_items, succeeded
 
-    tasks = [_process_one_chunk(i, c) for i, c in enumerate(chunks)]
-    raw_results = await asyncio.gather(*tasks)
+    tasks = [asyncio.create_task(_process_one_chunk(i, c)) for i, c in enumerate(chunks)]
+    try:
+        raw_results = await asyncio.gather(*tasks)
+    except BaseException:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
     raw_results.sort(key=lambda x: x[0])
 
     llm_succeeded = sum(1 for _, _, ok in raw_results if ok)

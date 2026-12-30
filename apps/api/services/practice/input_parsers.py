@@ -45,13 +45,18 @@ MAX_IMAGE_PIXELS = 40_000_000  # ~40MP 防像素炸弹
 
 _TABLE_HEADER_ALIASES: dict[str, tuple[str, ...]] = {
     "question": ("question", "stem", "prompt", "题干", "题目", "问题"),
-    "question_type": ("question_type", "type", "qtype", "题型", "类型"),
+    "question_type": ("question_type", "type", "qtype", "题型", "类型", "题目类型"),
     "options": ("options", "choices", "选项"),
     "correct_answer": ("correct_answer", "answer", "key", "答案", "参考答案", "标准答案"),
     "explanation": ("explanation", "analysis", "solution", "解析", "答案解析", "详解"),
     "knowledge_points": ("knowledge_points", "concepts", "tags", "kp", "知识点", "考点"),
     "difficulty_layer": ("difficulty_layer", "difficulty", "level", "难度", "难度层级"),
+    "chapter": ("chapter", "chapter_hint", "section", "章节", "所属章节", "_section_heading"),
+    "question_requirements": ("题目要求", "要求", "requirements"),
+    "runtime_requirements": ("运行要求", "环境要求", "runtime"),
+    "grading_rubric": ("评分要点", "评分标准", "rubric"),
 }
+_TABULAR_PLACEHOLDERS = frozenset({"", "-", "--", "—", "——", "无", "无。", "暂无", "n/a", "na", "none", "null"})
 
 _SOUND_TAG_RE = re.compile(r"\[sound:[^\]]+\]", flags=re.IGNORECASE)
 _HTML_BLOCK_BREAK_RE = re.compile(r"<\s*(?:br\s*/?|/p|/div|/li|/tr)\s*>", flags=re.IGNORECASE)
@@ -134,6 +139,9 @@ def normalize_tabular_rows(
                     return str(val).strip()
         return None
 
+    from services.import_center.chapter_alignment import is_question_type_group_heading
+    from services.practice.json_spec_parser import _parse_delimited_options_string
+
     items: list[dict[str, Any]] = []
     for row in rows:
         if not any(val is not None and str(val).strip() for val in row.values()):
@@ -141,19 +149,21 @@ def normalize_tabular_rows(
         options_raw = _pick(row, "options")
         options_map: dict[str, str] | None = None
         if options_raw:
-            if options_raw.startswith("{") or options_raw.startswith("["):
-                try:
-                    options_map = normalize_question_options(json.loads(options_raw))
-                except json.JSONDecodeError:
-                    options_map = None
+            options_map = _parse_delimited_options_string(options_raw)
             if options_map is None:
-                parts = re.split(r"\s*[|\n;；]\s*", options_raw)
-                parsed_opts: dict[str, str] = {}
-                for part in parts:
-                    m = re.match(r"^([A-Ha-h])[.、:：)\]]\s*(.+)$", part.strip())
-                    if m:
-                        parsed_opts[m.group(1).upper()] = m.group(2).strip()
-                options_map = parsed_opts or None
+                if options_raw.startswith("{") or options_raw.startswith("["):
+                    try:
+                        options_map = normalize_question_options(json.loads(options_raw))
+                    except json.JSONDecodeError:
+                        options_map = None
+                if options_map is None:
+                    parts = re.split(r"\s*[|\n;；]\s*", options_raw)
+                    parsed_opts: dict[str, str] = {}
+                    for part in parts:
+                        m = re.match(r"^([A-Ha-h])[.、:：)\]]\s*(.+)$", part.strip())
+                        if m:
+                            parsed_opts[m.group(1).upper()] = m.group(2).strip()
+                    options_map = parsed_opts or None
         else:
             col_opts: dict[str, str] = {}
             for letter in ("A", "B", "C", "D", "E", "F"):
@@ -164,17 +174,45 @@ def normalize_tabular_rows(
                         break
             options_map = col_opts or None
 
-        items.append(
-            {
-                "question": _pick(row, "question") or "",
-                "question_type": _pick(row, "question_type"),
-                "options": options_map,
-                "correct_answer": _pick(row, "correct_answer"),
-                "explanation": _pick(row, "explanation"),
-                "knowledge_points": _pick(row, "knowledge_points"),
-                "difficulty_layer": _pick(row, "difficulty_layer"),
-            }
+        q_text = _pick(row, "question") or ""
+        q_extras: list[str] = []
+        for field_key, label in (("question_requirements", "题目要求"), ("runtime_requirements", "运行要求")):
+            val = _pick(row, field_key)
+            if val and val.strip().lower() not in _TABULAR_PLACEHOLDERS:
+                q_extras.append(f"**{label}**：{val}")
+        if q_text and q_extras:
+            q_text = q_text + "\n\n" + "\n".join(q_extras)
+
+        exp_parts: list[str] = []
+        raw_exp = _pick(row, "explanation")
+        if raw_exp and raw_exp.strip().lower() not in _TABULAR_PLACEHOLDERS:
+            exp_parts.append(raw_exp)
+        rubric = _pick(row, "grading_rubric")
+        if rubric and rubric.strip().lower() not in _TABULAR_PLACEHOLDERS:
+            exp_parts.append(f"评分要点：{rubric}")
+        final_exp = "\n".join(exp_parts) if exp_parts else None
+
+        raw_ch = _pick(row, "chapter")
+        chapter_hint = (
+            raw_ch
+            if raw_ch
+            and raw_ch.strip().lower() not in _TABULAR_PLACEHOLDERS
+            and not is_question_type_group_heading(raw_ch)
+            else None
         )
+
+        item_dict: dict[str, Any] = {
+            "question": q_text,
+            "question_type": _pick(row, "question_type"),
+            "options": options_map,
+            "correct_answer": _pick(row, "correct_answer"),
+            "explanation": final_exp,
+            "knowledge_points": _pick(row, "knowledge_points"),
+            "difficulty_layer": _pick(row, "difficulty_layer"),
+        }
+        if chapter_hint:
+            item_dict["chapter_hint"] = chapter_hint
+        items.append(item_dict)
     return items
 
 
