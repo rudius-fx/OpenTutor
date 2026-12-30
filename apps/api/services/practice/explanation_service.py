@@ -25,6 +25,7 @@ from libs.text_utils import parse_llm_json
 from models.content import CourseContentTree
 from models.course import Course
 from models.practice import PracticeProblem
+from services.llm.errors import is_fatal_llm_error
 from services.llm.router import get_llm_client
 from services.practice.annotation import (
     normalize_mc_answer,
@@ -158,8 +159,9 @@ async def generate_explanation_text(
     try:
         client = get_llm_client()
     except Exception as exc:
+        fatal, fatal_msg = is_fatal_llm_error(exc)
         raise LLMUnavailableError(
-            "Explanation generation requires a configured LLM provider."
+            fatal_msg if fatal else "Explanation generation requires a configured LLM provider."
         ) from exc
     if getattr(client, "provider_name", None) == "mock":
         raise LLMUnavailableError(
@@ -179,6 +181,9 @@ async def generate_explanation_text(
     except LLMUnavailableError:
         raise
     except Exception as exc:
+        fatal, fatal_msg = is_fatal_llm_error(exc, client)
+        if fatal:
+            raise LLMUnavailableError(fatal_msg) from exc
         logger.warning("Explanation LLM call failed (%s)", type(exc).__name__)
         raise LLMUnavailableError("Explanation generation is temporarily unavailable.") from exc
 
@@ -348,9 +353,10 @@ def _resolve_real_llm_client(*, raise_on_unavailable: bool) -> Any | None:
     try:
         client = get_llm_client()
     except Exception as exc:
+        fatal, fatal_msg = is_fatal_llm_error(exc)
         if raise_on_unavailable:
             raise LLMUnavailableError(
-                "Batch solution generation requires a configured LLM provider."
+                fatal_msg if fatal else "Batch solution generation requires a configured LLM provider."
             ) from exc
         return None
     if getattr(client, "provider_name", None) == "mock":
@@ -429,12 +435,19 @@ async def batch_complete_solutions(
             except asyncio.TimeoutError:
                 logger.warning("Batch solution completion timed out on batch %d", batch_index)
                 return {}, 1, [f"batch_solutions_timeout_batch_{batch_index}"]
-            except LLMUnavailableError:
+            except LLMUnavailableError as exc:
+                fatal, fatal_msg = is_fatal_llm_error(exc, client)
+                if fatal:
+                    raise LLMUnavailableError(fatal_msg) from exc
                 if raise_on_unavailable and len(batches) == 1:
                     raise
                 logger.warning("Batch solution LLM unavailable on batch %d", batch_index)
                 return {}, 1, [f"batch_solutions_unavailable_batch_{batch_index}"]
             except Exception as exc:
+                fatal, fatal_msg = is_fatal_llm_error(exc, client)
+                if fatal:
+                    logger.warning("Batch solution aborted on fatal LLM error (batch %d): %s", batch_index, fatal_msg)
+                    raise LLMUnavailableError(fatal_msg) from exc
                 logger.warning("Batch solution LLM call failed on batch %d (%s)", batch_index, type(exc).__name__)
                 return {}, 1, [f"batch_solutions_failed_batch_{batch_index}"]
 
@@ -488,11 +501,33 @@ async def batch_complete_solutions(
             batch_warnings.append(f"batch_solutions_partial_batch_{batch_index}")
         return batch_patches, 1, batch_warnings
 
-    batch_results = await asyncio.gather(
-        *[_run_single_batch(idx + 1, batch) for idx, batch in enumerate(batches)]
-    )
+    tasks = [
+        asyncio.create_task(_run_single_batch(idx + 1, batch))
+        for idx, batch in enumerate(batches)
+    ]
+    fatal_warning: str | None = None
+    try:
+        batch_results = await asyncio.gather(*tasks)
+    except LLMUnavailableError as exc:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        settled = await asyncio.gather(*tasks, return_exceptions=True)
+        if raise_on_unavailable:
+            raise
+        # 非阻塞路径（如导入落库后顺手补全）保留已完成批次，立即中止其余批次并记录清晰告警
+        batch_results = [r for r in settled if isinstance(r, tuple)]
+        fatal_warning = f"batch_solutions_fatal_llm:{str(exc)[:160]}"
+    except BaseException:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
     outcome = BatchSolutionOutcome()
+    if fatal_warning:
+        outcome.warnings.append(fatal_warning)
     for batch_patches, calls, batch_warnings in batch_results:
         outcome.llm_calls += calls
         outcome.warnings.extend(batch_warnings)

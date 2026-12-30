@@ -547,6 +547,8 @@ async def classify_headings_with_llm(
     )
 
     async def _classify_batch(batch_idx: int, batch: list[str]) -> tuple[int, Any, Exception | None]:
+        from services.llm.errors import is_fatal_llm_error
+
         parsed_val: Any = None
         last_exc: Exception | None = None
         for attempt in range(2):
@@ -568,6 +570,11 @@ async def classify_headings_with_llm(
                 last_exc = None
                 break
             except Exception as exc:
+                fatal, fatal_msg = is_fatal_llm_error(exc, client)
+                if fatal:
+                    from libs.exceptions import LLMUnavailableError
+
+                    raise LLMUnavailableError(fatal_msg) from exc
                 last_exc = exc
                 if attempt == 0:
                     logger.warning(
@@ -580,6 +587,17 @@ async def classify_headings_with_llm(
     tasks = [asyncio.create_task(_classify_batch(bi, b)) for bi, b in enumerate(batches)]
     try:
         batch_outcomes = await asyncio.gather(*tasks)
+    except Exception as exc:
+        from libs.exceptions import LLMUnavailableError
+
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if isinstance(exc, LLMUnavailableError) and not raise_on_llm_unavailable:
+            logger.warning("LLM heading classification aborted on fatal error: %s", exc)
+            return None
+        raise
     except BaseException:
         for t in tasks:
             if not t.done():
@@ -1618,6 +1636,12 @@ async def align_chapters_with_llm_fallback(
             last_align_exc = None
             break
         except Exception as exc:
+            from services.llm.errors import is_fatal_llm_error
+
+            fatal, fatal_msg = is_fatal_llm_error(exc, client)
+            if fatal:
+                last_align_exc = LLMUnavailableError(fatal_msg)
+                break
             last_align_exc = exc
             if align_attempt == 0:
                 logger.warning("LLM chapter alignment attempt 1 failed (%s), retrying", type(exc).__name__)
