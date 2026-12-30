@@ -356,6 +356,7 @@ class ImportPreviewItem(BaseModel):
     missing_answer: bool = False
     knowledge_points: list[str] = Field(default_factory=list)
     difficulty_layer: int = 2
+    chapter_hint: str | None = None
 
 
 class ImportProblemsResponse(BaseModel):

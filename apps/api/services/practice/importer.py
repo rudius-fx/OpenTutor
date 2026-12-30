@@ -40,6 +40,7 @@ from services.content.chapter_assignment import (
     match_items_to_chapters,
     pick_most_specific_node,
 )
+from services.llm.errors import is_fatal_llm_error
 from services.llm.router import get_llm_client
 from services.practice.annotation import (
     VALID_QUESTION_TYPES,
@@ -202,6 +203,7 @@ class NormalizedImportItem:
     source_priority: str = "exercise"
     question_no: str | None = None
     section_id: uuid.UUID | None = None
+    chapter_hint: str | None = None
 
 
 @dataclass
@@ -349,14 +351,14 @@ def _canonical_question_type(raw: Any, *, options: dict[str, str] | None, answer
     # 无显式题型时按选项与答案自动推断
     ans = (answer or "").strip()
     if options and len(options) >= 2:
-        letters = [p.strip().upper() for p in re.split(r"[,/;|、\s]+", ans) if p.strip()]
+        letters = [p.strip().upper() for p in re.split(r"[,，/;；|、\s]+", ans) if p.strip()]
         if len(letters) == 1 and len(letters[0]) > 1 and all(ch in options for ch in letters[0]):
             return "select_all"
         if len(letters) >= 2 and all(ch in options for ch in letters):
             return "select_all"
         return "mc"
     if ans and normalize_tf_answer(ans) in {"True", "False"} and ans.lower() in {
-        "true", "false", "t", "f", "yes", "no", "对", "错", "正确", "错误", "是", "否", "真", "假"
+        "true", "false", "t", "f", "yes", "no", "对", "错", "正确", "错误", "是", "否", "真", "假", "√", "×", "✓", "✗"
     }:
         return "tf"
     if re.search(r"_{3,}|（\s*）|\(\s*\)", question) and (not ans or len(ans) <= 80):
@@ -384,12 +386,12 @@ def _parse_knowledge_points(raw: Any) -> list[str]:
 
 
 def _parse_difficulty_layer(raw: Any) -> int:
-    if isinstance(raw, int) and raw in (1, 2, 3):
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw in (1, 2, 3):
         return raw
     text = str(raw or "").strip().lower()
-    if text in {"1", "easy", "基础", "简单"}:
+    if text in {"1", "easy", "基础", "简单", "易", "识记"}:
         return 1
-    if text in {"3", "hard", "困难", "拔高", "压轴"}:
+    if text in {"3", "hard", "困难", "拔高", "压轴", "较难", "难", "应用", "综合"}:
         return 3
     return 2
 
@@ -1032,6 +1034,10 @@ async def _parse_text_with_llm_fallback(
             except ImportJobCancelledError:
                 raise
             except (asyncio.TimeoutError, LLMUnavailableError, Exception) as exc:
+                fatal, fatal_msg = is_fatal_llm_error(exc, client)
+                if fatal:
+                    logger.warning("LLM import chunk %d/%d aborted on fatal error: %s", idx + 1, total_chunks, fatal_msg)
+                    raise LLMUnavailableError(fatal_msg) from exc
                 last_exc = exc
                 status_code = getattr(exc, "status_code", None)
                 if status_code is None:
@@ -1075,6 +1081,9 @@ async def _parse_text_with_llm_fallback(
                         except ImportJobCancelledError:
                             raise
                         except Exception as h_exc:
+                            fatal, fatal_msg = is_fatal_llm_error(h_exc, client)
+                            if fatal:
+                                raise LLMUnavailableError(fatal_msg) from h_exc
                             last_exc = h_exc
                             logger.warning(
                                 "LLM import chunk %d/%d half %d attempt %d failed (%s)",
@@ -1153,23 +1162,56 @@ def _build_safe_dedupe_key(question: str) -> str:
 
 
 _FENCED_BLOCK_START_RE = re.compile(r"^\s*```")
+_CHINESE_BLANK_FILL_RE = re.compile(r"第\s*\d+\s*空")
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+_STRONG_CODE_STRUCTURE_RE = re.compile(
+    r"(?:"
+    r"\b(?:import\s+java\.|public\s+class\b|class\s+\w+\s*[\{:(]|System\.out\b|implements\s+\w+|extends\s+\w+|function\s+\w+\s*\()"
+    r"|^\s*(?:def\s+\w+\(|import\s+\w+|from\s+\w+\s+import\b|print\()"
+    r"|<\s*(?:html|body|form|table|jsp:|c:|!DOCTYPE|web-app|\?xml|%|/[a-zA-Z][\w:-]*\s*>)"
+    r"|\b(?:SELECT\s+.+\s+FROM\b|CREATE\s+TABLE\b|ALTER\s+TABLE\b|INSERT\s+INTO\b|UPDATE\s+\w+\s+SET\b|DELETE\s+FROM\b)"
+    r"|\{[\s\S]*\}"
+    r")",
+    flags=re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _looks_like_chinese_prose_answer(text: str) -> bool:
+    """识别编码题中的中文分空说明或文字设计要点（不应强包进不换行的代码块围栏）。"""
+    if _CHINESE_BLANK_FILL_RE.search(text):
+        return True
+    # 含强代码结构特征（含 XML/HTML 闭合标签、SQL、Java/Python 定义、大括号代码块）时视为代码
+    if _STRONG_CODE_STRUCTURE_RE.search(text):
+        # 特殊情形：无换行且只是用中文叙述提及了 EL `${...}` 或少量符号（汉字密集且含中文句号/分号）
+        if "\n" not in text:
+            cjk_cnt = len(_CJK_CHAR_RE.findall(text))
+            if cjk_cnt >= 10 and ("；" in text or "。" in text) and not re.match(
+                r"^\s*(?:import|public|class|def|SELECT|CREATE|ALTER|INSERT|UPDATE|DELETE|<)",
+                text,
+                flags=re.IGNORECASE,
+            ):
+                return True
+        return False
+    # 无强代码结构特征时，含明显中文叙述（单行或 <br> 展开的多行中文要点）均跳过围栏
+    cjk_cnt = len(_CJK_CHAR_RE.findall(text))
+    return cjk_cnt >= 6 or ("；" in text) or ("。" in text)
 
 
 def ensure_fenced_code_answer(answer: str) -> str:
-    """把编码题的参考答案统一包进 Markdown 代码围栏（幂等）。
-
-    LLM 按 chunk 切题时，有的 chunk 返回 ```java 围栏、有的返回裸代码（v0.38.3 的
-    Java 题库：24 条带围栏、10 条裸代码）。裸代码会被前端当 Markdown 解析成
-    「段落 + 4 空格缩进代码块 + 段落」，长行还会在代码块中间冒出横向滚动条。
-    这里在入库前补齐围栏；已经带围栏的原样返回。
-    """
+    """把编码题的裸代码参考答案统一包进 Markdown 代码围栏（幂等）；中文分空/设计要点保持普通段落。"""
     text = (answer or "").strip()
     if not text or _FENCED_BLOCK_START_RE.match(text):
+        return text
+    if _looks_like_chinese_prose_answer(text):
         return text
     if re.search(r"\b(?:import\s+java\.|public\s+class\b|System\.out\b|implements\s+\w+)", text):
         language = "java"
     elif re.search(r"^\s*(?:def\s+\w+\(|import\s+\w+|print\()", text, flags=re.M):
         language = "python"
+    elif re.search(r"\b(?:SELECT\s+.+\s+FROM\b|CREATE\s+TABLE\b|ALTER\s+TABLE\b|INSERT\s+INTO\b|DELETE\s+FROM\b)", text, flags=re.IGNORECASE):
+        language = "sql"
+    elif re.search(r"<\s*(?:html|form|table|jsp:|c:|%|web-app|/[a-zA-Z][\w:-]*\s*>)", text, flags=re.IGNORECASE):
+        language = "html"
     else:
         language = ""
     return f"```{language}\n{text}\n```"
@@ -1339,9 +1381,13 @@ async def _llm_adjudicate_duplicates_batch(
                         batch_map[cid] = raw_idx - 1
                 if valid_all and len(batch_map) == len(batch):
                     batch_ok = True
-        except ImportJobCancelledError:
+        except (ImportJobCancelledError, LLMUnavailableError):
             raise
         except Exception as exc:
+            fatal, fatal_msg = is_fatal_llm_error(exc, client)
+            if fatal:
+                logger.warning("LLM batch dedupe aborted on fatal error: %s", fatal_msg)
+                raise LLMUnavailableError(fatal_msg) from exc
             logger.warning("LLM batch dedupe failed (%s), falling back to per-item LLM", type(exc).__name__)
 
         if batch_ok:
@@ -1366,9 +1412,18 @@ async def _llm_adjudicate_duplicates_batch(
             )
             return s_idx, res_idx, ok
 
-        single_outcomes = await asyncio.gather(
-            *[_fallback_single(x[0], x[1], x[2]) for x in batch]
-        )
+        single_tasks = [
+            asyncio.create_task(_fallback_single(x[0], x[1], x[2]))
+            for x in batch
+        ]
+        try:
+            single_outcomes = await asyncio.gather(*single_tasks)
+        except BaseException:
+            for t in single_tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*single_tasks, return_exceptions=True)
+            raise
         out_map: dict[int, int | None] = {}
         all_ok = True
         for s_idx, res_idx, ok in single_outcomes:
@@ -1452,9 +1507,12 @@ async def _run_step2_gray_dedupe(
                 client=fast_client,
             )
             return target_sidx, res_idx, True
-        except ImportJobCancelledError:
+        except (ImportJobCancelledError, LLMUnavailableError):
             raise
-        except Exception:
+        except Exception as exc:
+            fatal, fatal_msg = is_fatal_llm_error(exc, fast_client)
+            if fatal:
+                raise LLMUnavailableError(fatal_msg) from exc
             return target_sidx, None, False
 
     adjudicate_tasks = [
@@ -1495,7 +1553,10 @@ async def _llm_adjudicate_duplicate_with_status(
     if client is None:
         try:
             client = get_llm_client("fast")
-        except Exception:
+        except Exception as exc:
+            fatal, fatal_msg = is_fatal_llm_error(exc)
+            if fatal:
+                raise LLMUnavailableError(fatal_msg) from exc
             logger.warning("LLM dedupe adjudication unavailable (no client)")
             return None, False
     if (
@@ -1540,7 +1601,13 @@ async def _llm_adjudicate_duplicate_with_status(
                 client.chat(_LLM_DEDUPE_PROMPT, user_message, temperature=0.0),
                 timeout=_LLM_DEDUPE_TIMEOUT_SECONDS,
             )
-    except Exception as exc:  # noqa: BLE001 - any failure means "cannot adjudicate"
+    except LLMUnavailableError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - any non-fatal failure means "cannot adjudicate"
+        fatal, fatal_msg = is_fatal_llm_error(exc, client)
+        if fatal:
+            logger.warning("LLM dedupe adjudication aborted on fatal error: %s", fatal_msg)
+            raise LLMUnavailableError(fatal_msg) from exc
         logger.warning("LLM dedupe adjudication call failed: %s", type(exc).__name__)
         return None, False
 
@@ -1624,9 +1691,17 @@ def _normalize_single_item(
         question=question,
     )
 
-    # 容错：若 LLM 把无选项的填空题误标为 mc / select_all，自动归类为 fill_blank 避免误报错丢题
+    # 容错：若 LLM 把无选项的填空题误标为 mc / select_all，自动归类为 fill_blank 避免误报错丢题；
+    # 但若答案明显是选择题选项字母组合（如 "B" / "A,B,D"），严禁静默改为 fill_blank，必须显式报错暴露。
     if qtype in {"mc", "select_all"} and (not options or len(options) < 2):
-        if not options and re.search(r"_{2,}|（[\s\u3000]*）|\([\s\u3000]*\)", question):
+        looks_like_choice_letters = bool(
+            answer and re.fullmatch(r"[A-Ha-h](?:[,，/;；、\s]*[A-Ha-h])*", answer.strip())
+        )
+        if (
+            not options
+            and not looks_like_choice_letters
+            and re.search(r"_{2,}|（[\s\u3000]*）|\([\s\u3000]*\)", question)
+        ):
             qtype = "fill_blank"
 
     if qtype == "mc":
@@ -1694,6 +1769,15 @@ def _normalize_single_item(
     raw_qno = raw.get("question_no")
     cleaned_qno = str(raw_qno).strip() if raw_qno is not None and str(raw_qno).strip() else None
 
+    raw_chapter = raw.get("chapter_hint") or raw.get("chapter")
+    cleaned_chapter: str | None = None
+    if raw_chapter is not None and str(raw_chapter).strip():
+        cand_ch = str(raw_chapter).strip()
+        from services.import_center.chapter_alignment import is_question_type_group_heading
+
+        if not is_question_type_group_heading(cand_ch):
+            cleaned_chapter = cand_ch
+
     return (
         NormalizedImportItem(
             index=index,
@@ -1713,6 +1797,7 @@ def _normalize_single_item(
             source_priority=item_priority,
             question_no=cleaned_qno,
             section_id=item_section_id,
+            chapter_hint=cleaned_chapter,
         ),
         None,
     )
@@ -1732,6 +1817,7 @@ def _build_preview_items(items: list[NormalizedImportItem]) -> list[dict[str, An
             "missing_answer": not bool(item.correct_answer),
             "knowledge_points": item.knowledge_points,
             "difficulty_layer": item.difficulty_layer,
+            "chapter_hint": item.chapter_hint,
         }
         for item in items
     ]
@@ -1772,6 +1858,7 @@ class CandidateDedupeResult:
     skipped_duplicates: int
     llm_adjudicated: bool
     old_to_new_index: dict[int, int]
+    warnings: tuple[str, ...] = ()
 
 
 def empty_dedupe_snapshot() -> _ExistingDedupeSnapshot:
@@ -1944,6 +2031,7 @@ async def deduplicate_candidate_problems(
     skip_llm_dedupe: bool = False,
     llm_concurrency: int | None = None,
     llm_semaphore: asyncio.Semaphore | None = None,
+    raise_on_fatal_llm: bool = False,
 ) -> CandidateDedupeResult:
     """对多文件汇总后的候选题目字典执行跨文件 + 对库预去重，保留全部元数据并做互补字段合并。"""
     if not items:
@@ -2045,6 +2133,7 @@ async def deduplicate_candidate_problems(
     fast_client: Any | None = None
     can_llm_adjudicate = False
     all_llm_calls_ok = True
+    dedupe_warnings: list[str] = []
     use_default_adjudicator = _llm_adjudicate_duplicate is _DEFAULT_LLM_ADJUDICATE_DUPLICATE
 
     async def _adjudicate_checked(
@@ -2072,7 +2161,12 @@ async def deduplicate_candidate_problems(
                 client=fast_client,
             )
             return res, True
-        except Exception:
+        except (ImportJobCancelledError, LLMUnavailableError):
+            raise
+        except Exception as exc:
+            fatal, fatal_msg = is_fatal_llm_error(exc, fast_client)
+            if fatal:
+                raise LLMUnavailableError(fatal_msg) from exc
             return None, False
 
     if not skip_llm_dedupe and survivors:
@@ -2097,27 +2191,41 @@ async def deduplicate_candidate_problems(
                     ):
                         fast_client = cand_client
                         can_llm_adjudicate = True
-                except Exception:
-                    logger.warning("LLM preview dedupe adjudication unavailable (no client)")
+                except Exception as exc:
+                    fatal, fatal_msg = is_fatal_llm_error(exc)
+                    if fatal:
+                        if raise_on_fatal_llm:
+                            raise LLMUnavailableError(fatal_msg) from exc
+                        dedupe_warnings.append(f"llm_dedupe_fatal:{fatal_msg}")
+                        all_llm_calls_ok = False
+                    else:
+                        logger.warning("LLM preview dedupe adjudication unavailable (no client)")
             else:
                 can_llm_adjudicate = True
 
         if can_llm_adjudicate and near_by_sidx:
-            pass2_picked, step2_ok = await _run_step2_gray_dedupe(
-                near_by_sidx=near_by_sidx,
-                get_target_view=lambda idx: survivor_views[idx],
-                get_candidate_views=lambda near_list: [
-                    existing_similarity_raw[pool_index]
-                    if pool_index < n_existing
-                    else survivor_views[pool_index - n_existing]
-                    for pool_index, _score in near_list
-                ],
-                use_default_adjudicator=use_default_adjudicator,
-                dedupe_sem=dedupe_sem,
-                fast_client=fast_client,
-            )
-            if not step2_ok:
+            try:
+                pass2_picked, step2_ok = await _run_step2_gray_dedupe(
+                    near_by_sidx=near_by_sidx,
+                    get_target_view=lambda idx: survivor_views[idx],
+                    get_candidate_views=lambda near_list: [
+                        existing_similarity_raw[pool_index]
+                        if pool_index < n_existing
+                        else survivor_views[pool_index - n_existing]
+                        for pool_index, _score in near_list
+                    ],
+                    use_default_adjudicator=use_default_adjudicator,
+                    dedupe_sem=dedupe_sem,
+                    fast_client=fast_client,
+                )
+                if not step2_ok:
+                    all_llm_calls_ok = False
+            except LLMUnavailableError as exc:
+                if raise_on_fatal_llm:
+                    raise
+                can_llm_adjudicate = False
                 all_llm_calls_ok = False
+                dedupe_warnings.append(f"llm_dedupe_fatal:{str(exc)[:160]}")
 
     # Step 3：严格按序决议 + 规范身份比对复核 + 互补字段合并 + 下标映射
     accepted: list[dict[str, Any]] = []
@@ -2180,10 +2288,18 @@ async def deduplicate_candidate_problems(
                             else accepted_views[pool_index - n_existing]
                             for pool_index, _score in fresh_near
                         ]
-                        fresh_picked, fresh_ok = await _adjudicate_checked(
-                            survivor_views[s_idx],
-                            fresh_views,
-                        )
+                        try:
+                            fresh_picked, fresh_ok = await _adjudicate_checked(
+                                survivor_views[s_idx],
+                                fresh_views,
+                            )
+                        except LLMUnavailableError as exc:
+                            if raise_on_fatal_llm:
+                                raise
+                            can_llm_adjudicate = False
+                            all_llm_calls_ok = False
+                            dedupe_warnings.append(f"llm_dedupe_fatal:{str(exc)[:160]}")
+                            fresh_picked, fresh_ok = None, False
                         if not fresh_ok:
                             all_llm_calls_ok = False
                         if fresh_picked is not None and 0 <= fresh_picked < len(fresh_near):
@@ -2229,6 +2345,7 @@ async def deduplicate_candidate_problems(
         skipped_duplicates=skipped_duplicates,
         llm_adjudicated=llm_adjudicated,
         old_to_new_index=old_to_new_index,
+        warnings=tuple(dict.fromkeys(dedupe_warnings)),
     )
 
 
@@ -2298,6 +2415,10 @@ async def _batch_tag_import_difficulties(
                 if isinstance(val, int) and not isinstance(val, bool) and val in (1, 2, 3):
                     it.difficulty_layer = val
         except Exception as exc:
+            fatal, fatal_msg = is_fatal_llm_error(exc, client)
+            if fatal:
+                logger.warning("Batch difficulty tagging aborted on fatal error: %s", fatal_msg)
+                raise LLMUnavailableError(fatal_msg) from exc
             logger.warning(
                 "Batch difficulty tagging chunk failed (%s), keeping default layer 2",
                 type(exc).__name__,
@@ -2306,6 +2427,12 @@ async def _batch_tag_import_difficulties(
     tasks = [asyncio.create_task(_tag_chunk(ch)) for ch in chunks]
     try:
         await asyncio.gather(*tasks)
+    except LLMUnavailableError:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        return
     except BaseException:
         for t in tasks:
             if not t.done():
@@ -2377,6 +2504,34 @@ async def import_practice_problems(
     parser_used: str
     warnings: list[str] = list(pre_warnings or [])
 
+    def _resolve_import_llm_client(provided_client: Any | None, tier: str = "default") -> Any:
+        """在 try 块内受保护地解析 LLM 客户端，避免熔断 RuntimeError 绕过暂停断点。"""
+        if provided_client is not None:
+            return provided_client
+        try:
+            return get_llm_client(tier)
+        except Exception as exc:
+            fatal, fatal_msg = is_fatal_llm_error(exc)
+            raise LLMUnavailableError(fatal_msg if fatal else f"LLM client unavailable: {exc}") from exc
+
+    def _parse_markdown_tables_offline(text: str) -> list[dict[str, Any]]:
+        """仅在用户显式关闭 LLM（use_llm_parser=False）时，对 Markdown 表格做确定性解析。"""
+        from services.practice.input_parsers import normalize_tabular_rows
+        from services.practice.markdown_table_parser import extract_markdown_table_records
+
+        split = extract_markdown_table_records(text)
+        if not split.groups:
+            return _parse_plain_text_items(text)
+        out_items: list[dict[str, Any]] = []
+        for grp in split.groups:
+            headers_with_meta = list(grp.headers)
+            if any("_section_heading" in r for r in grp.records):
+                headers_with_meta.append("_section_heading")
+            out_items.extend(normalize_tabular_rows(headers_with_meta, grp.records))
+        if split.has_substantive_residual_text:
+            out_items.extend(_parse_plain_text_items(split.residual_text))
+        return out_items
+
     if image_payload is not None:
         if not use_llm_parser:
             raise ValidationError("Image import requires AI vision parsing to be enabled.")
@@ -2439,8 +2594,8 @@ async def import_practice_problems(
                 from services.practice.json_spec_parser import parse_json_with_schema_spec
                 from services.practice.line_pointer_parser import parse_text_with_line_pointers
 
-                resolved_client = llm_client if llm_client is not None else get_llm_client()
                 try:
+                    resolved_client = _resolve_import_llm_client(llm_client)
                     spec_items = await parse_json_with_schema_spec(
                         raw_text,
                         warnings=warnings,
@@ -2478,6 +2633,7 @@ async def import_practice_problems(
         elif detected_format == "csv":
             if use_llm_parser:
                 try:
+                    resolved_client = _resolve_import_llm_client(llm_client)
                     raw_items = await _parse_text_with_llm_fallback(
                         raw_text,
                         warnings=warnings,
@@ -2488,7 +2644,7 @@ async def import_practice_problems(
                         chunk_fallback_fn=_parse_csv_items,
                         max_concurrency=llm_concurrency,
                         semaphore=llm_semaphore,
-                        client=llm_client,
+                        client=resolved_client,
                     )
                     parser_used = "llm"
                 except LLMUnavailableError as exc:
@@ -2502,20 +2658,92 @@ async def import_practice_problems(
                 parser_used = "csv"
         else:
             if use_llm_parser:
+                from services.practice.json_spec_parser import parse_records_with_schema_spec
                 from services.practice.line_pointer_parser import parse_text_with_line_pointers
+                from services.practice.markdown_table_parser import extract_markdown_table_records
 
-                resolved_client = llm_client if llm_client is not None else get_llm_client()
                 try:
-                    raw_items = await parse_text_with_line_pointers(
-                        raw_text,
-                        warnings=warnings,
-                        on_progress=on_progress,
-                        is_cancelled=is_cancelled,
-                        raise_on_llm_unavailable=raise_on_llm_unavailable,
-                        max_concurrency=llm_concurrency,
-                        semaphore=llm_semaphore,
-                        client=resolved_client,
-                    )
+                    resolved_client = _resolve_import_llm_client(llm_client)
+                    md_split = extract_markdown_table_records(raw_text)
+                    if md_split.groups:
+                        warnings.extend(md_split.warnings)
+                        table_items: list[dict[str, Any]] = []
+                        rejected_blocks: list[str] = []
+                        accepted_group_count = 0
+
+                        for g_idx, grp in enumerate(md_split.groups, start=1):
+                            grp_items = await parse_records_with_schema_spec(
+                                grp.records,
+                                items_path=f"$md_table[{g_idx}]",
+                                source_kind="markdown_table",
+                                warnings=warnings,
+                                on_progress=on_progress if len(md_split.groups) == 1 and not md_split.has_substantive_residual_text else None,
+                                is_cancelled=is_cancelled,
+                                raise_on_llm_unavailable=raise_on_llm_unavailable,
+                                semaphore=llm_semaphore,
+                                client=resolved_client,
+                            )
+                            if grp_items is None:
+                                # LLM 显式判定该组并非题库表：仅退还该组原始行，不波及其他已通过的题库表组
+                                for raw_blk in grp.raw_blocks:
+                                    rejected_blocks.append("\n".join(raw_blk))
+                            else:
+                                accepted_group_count += 1
+                                table_items.extend(grp_items)
+
+                        if accepted_group_count == 0:
+                            # 全部表格组都被 LLM 显式拒绝：放弃拆表，将完整原 raw_text 交回 Layer 3，绝不挖空题干
+                            raw_items = await parse_text_with_line_pointers(
+                                raw_text,
+                                warnings=warnings,
+                                on_progress=on_progress,
+                                is_cancelled=is_cancelled,
+                                raise_on_llm_unavailable=raise_on_llm_unavailable,
+                                max_concurrency=llm_concurrency,
+                                semaphore=llm_semaphore,
+                                client=resolved_client,
+                            )
+                        else:
+                            # 按原文 _row_order 还原多组表格合并顺序
+                            table_items.sort(
+                                key=lambda x: x.get("_row_order") if isinstance(x.get("_row_order"), int) else 10**9
+                            )
+                            for it in table_items:
+                                it.pop("_row_order", None)
+
+                            # 若存在需要 Layer 3 处理的实质非表格残余文本（或被拒绝组退回的内容），合并处理
+                            extra_residual_parts: list[str] = []
+                            if md_split.has_substantive_residual_text and md_split.residual_text.strip():
+                                extra_residual_parts.append(md_split.residual_text.strip())
+                            if rejected_blocks:
+                                extra_residual_parts.extend(rejected_blocks)
+                            combined_residual = "\n\n".join(extra_residual_parts).strip()
+
+                            if combined_residual and (md_split.has_substantive_residual_text or len(combined_residual) >= 80):
+                                residual_items = await parse_text_with_line_pointers(
+                                    combined_residual,
+                                    warnings=warnings,
+                                    on_progress=on_progress,
+                                    is_cancelled=is_cancelled,
+                                    raise_on_llm_unavailable=raise_on_llm_unavailable,
+                                    max_concurrency=llm_concurrency,
+                                    semaphore=llm_semaphore,
+                                    client=resolved_client,
+                                )
+                                raw_items = table_items + residual_items
+                            else:
+                                raw_items = table_items
+                    else:
+                        raw_items = await parse_text_with_line_pointers(
+                            raw_text,
+                            warnings=warnings,
+                            on_progress=on_progress,
+                            is_cancelled=is_cancelled,
+                            raise_on_llm_unavailable=raise_on_llm_unavailable,
+                            max_concurrency=llm_concurrency,
+                            semaphore=llm_semaphore,
+                            client=resolved_client,
+                        )
                     # LLM 正常返回合法空数组 [] 表示当前区块不含真实题目（如封面/目录/导学文案），
                     # 直接信任 LLM 判断，不再降级到规则拆题器强行切碎。
                     parser_used = "llm"
@@ -2523,10 +2751,10 @@ async def import_practice_problems(
                     if raise_on_llm_unavailable and not getattr(exc, "is_mock_client", False):
                         raise
                     warnings.append("llm_parser_unavailable_fallback_to_rules")
-                    raw_items = _parse_plain_text_items(raw_text)
+                    raw_items = _parse_markdown_tables_offline(raw_text)
                     parser_used = "rules_fallback"
             else:
-                raw_items = _parse_plain_text_items(raw_text)
+                raw_items = _parse_markdown_tables_offline(raw_text)
                 parser_used = "rules"
     else:
         raise ValidationError("Either 'items' or non-empty 'raw_text' must be provided.")
@@ -2729,8 +2957,14 @@ async def import_practice_problems(
                         ):
                             fast_client = cand_client
                             can_llm_adjudicate = True
-                    except Exception:
-                        logger.warning("LLM dedupe adjudication unavailable (no client)")
+                    except Exception as exc:
+                        fatal, fatal_msg = is_fatal_llm_error(exc)
+                        if fatal:
+                            if raise_on_llm_unavailable:
+                                raise LLMUnavailableError(fatal_msg) from exc
+                            warnings.append(f"llm_dedupe_fatal:{fatal_msg}")
+                        else:
+                            logger.warning("LLM dedupe adjudication unavailable (no client)")
                 else:
                     # 兼容测试直接 monkeypatch _llm_adjudicate_duplicate
                     can_llm_adjudicate = True
@@ -2756,15 +2990,21 @@ async def import_practice_problems(
                             out.append(_get_surv_view(pool_index - n_existing))
                     return out
 
-                pass2_picked, _ = await _run_step2_gray_dedupe(
-                    near_by_sidx=near_by_sidx,
-                    get_target_view=_get_surv_view,
-                    get_candidate_views=_get_cand_views,
-                    use_default_adjudicator=use_default_adj,
-                    dedupe_sem=dedupe_sem,
-                    fast_client=fast_client,
-                    is_cancelled=is_cancelled,
-                )
+                try:
+                    pass2_picked, _ = await _run_step2_gray_dedupe(
+                        near_by_sidx=near_by_sidx,
+                        get_target_view=_get_surv_view,
+                        get_candidate_views=_get_cand_views,
+                        use_default_adjudicator=use_default_adj,
+                        dedupe_sem=dedupe_sem,
+                        fast_client=fast_client,
+                        is_cancelled=is_cancelled,
+                    )
+                except LLMUnavailableError as exc:
+                    if raise_on_llm_unavailable:
+                        raise
+                    can_llm_adjudicate = False
+                    warnings.append(f"llm_dedupe_fatal:{str(exc)[:160]}")
 
         # Step 3：严格按序决议 + 规范身份比对 + Top-K 挤占/传递链全量复核
         accepted_cands: list[Any] = []
@@ -2833,15 +3073,22 @@ async def import_practice_problems(
                                             "correct_answer": acc_item.correct_answer,
                                         }
                                     )
-                            fresh_picked = await _llm_adjudicate_duplicate(
-                                item_question_type=norm.question_type,
-                                item_question=norm.question,
-                                item_options=norm.options,
-                                item_correct_answer=norm.correct_answer,
-                                candidates=fresh_views,
-                                semaphore=dedupe_sem,
-                                client=fast_client,
-                            )
+                            try:
+                                fresh_picked = await _llm_adjudicate_duplicate(
+                                    item_question_type=norm.question_type,
+                                    item_question=norm.question,
+                                    item_options=norm.options,
+                                    item_correct_answer=norm.correct_answer,
+                                    candidates=fresh_views,
+                                    semaphore=dedupe_sem,
+                                    client=fast_client,
+                                )
+                            except LLMUnavailableError as exc:
+                                if raise_on_llm_unavailable:
+                                    raise
+                                can_llm_adjudicate = False
+                                warnings.append(f"llm_dedupe_fatal:{str(exc)[:160]}")
+                                fresh_picked = None
                             if fresh_picked is not None and 0 <= fresh_picked < len(fresh_near):
                                 resolved_pool_index = fresh_near[fresh_picked][0]
                     else:

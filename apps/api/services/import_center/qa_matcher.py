@@ -565,6 +565,16 @@ async def extract_answer_entries_with_llm(
             except ImportJobCancelledError:
                 raise
             except Exception as exc:
+                from services.llm.errors import is_fatal_llm_error
+
+                fatal, fatal_msg = is_fatal_llm_error(exc, client)
+                if fatal:
+                    if raise_on_llm_unavailable:
+                        from libs.exceptions import LLMUnavailableError
+
+                        raise LLMUnavailableError(fatal_msg) from exc
+                    last_exc = exc
+                    break
                 last_exc = exc
                 logger.warning(
                     "LLM answer chunk %d/%d attempt %d failed (%s)",
@@ -648,13 +658,14 @@ async def extract_answer_entries_with_llm(
         )
 
     if failed_indices and raise_on_llm_unavailable:
-        last_cat = getattr(client, "last_error_category", None)
-        if getattr(client, "_circuit_open", False) or last_cat in {"quota_exhausted", "auth", "model_not_found"}:
-            from libs.exceptions import LLMUnavailableError
+        if not getattr(client, "is_healthy", True):
+            last_cat = getattr(client, "last_error_category", None)
+            if getattr(client, "_circuit_open", False) or last_cat in {"quota_exhausted", "auth", "model_not_found"}:
+                from libs.exceptions import LLMUnavailableError
 
-            raise LLMUnavailableError(
-                f"LLM answer extraction interrupted ({last_cat or 'circuit_open'})."
-            )
+                raise LLMUnavailableError(
+                    f"LLM answer extraction interrupted ({last_cat or 'circuit_open'})."
+                )
 
     if failed_indices:
         for idx in sorted(failed_indices):
@@ -1155,15 +1166,23 @@ async def match_remaining_with_llm(
         except ImportJobCancelledError:
             raise
         except Exception as exc:
+            from services.llm.errors import is_fatal_llm_error
+
             logger.warning("LLM semantic QA matching bucket %d failed (%s), skipping", order, type(exc).__name__)
             if raise_on_llm_unavailable:
-                last_cat = getattr(client, "last_error_category", None)
-                if getattr(client, "_circuit_open", False) or last_cat in {"quota_exhausted", "auth", "model_not_found"}:
+                fatal, fatal_msg = is_fatal_llm_error(exc, client)
+                if fatal:
                     from libs.exceptions import LLMUnavailableError
 
-                    raise LLMUnavailableError(
-                        f"LLM semantic QA matching interrupted ({last_cat or 'circuit_open'})."
-                    ) from exc
+                    raise LLMUnavailableError(fatal_msg) from exc
+                if not getattr(client, "is_healthy", True):
+                    last_cat = getattr(client, "last_error_category", None)
+                    if getattr(client, "_circuit_open", False) or last_cat in {"quota_exhausted", "auth", "model_not_found"}:
+                        from libs.exceptions import LLMUnavailableError
+
+                        raise LLMUnavailableError(
+                            f"LLM semantic QA matching interrupted ({last_cat or 'circuit_open'})."
+                        ) from exc
             return order, set(p_idxs), set(a_idxs), []
 
     def _commit_results(

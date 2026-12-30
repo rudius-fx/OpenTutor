@@ -77,6 +77,9 @@ def _is_real_llm_client(client: Any) -> bool:
 
 
 def _get_optional_llm_client(tier: str = "fast") -> Any | None:
+    from libs.exceptions import LLMUnavailableError
+    from services.llm.errors import is_fatal_llm_error
+
     try:
         from services.llm.router import get_llm_client
 
@@ -84,7 +87,11 @@ def _get_optional_llm_client(tier: str = "fast") -> Any | None:
         if _is_real_llm_client(client):
             return client
         return None
-    except Exception:
+    except Exception as exc:
+        # 401/402/403 或熔断欠费/鉴权错误严禁静默返回 None 降级规则，必须立即向上抛出
+        fatal, fatal_msg = is_fatal_llm_error(exc)
+        if fatal:
+            raise LLMUnavailableError(fatal_msg) from exc
         return None
 
 
@@ -259,6 +266,15 @@ async def _propose_chapters_with_llm(
         if not isinstance(parsed, list):
             return None
     except Exception as exc:
+        from libs.exceptions import LLMUnavailableError
+        from services.llm.errors import is_fatal_llm_error
+
+        if isinstance(exc, LLMUnavailableError):
+            raise
+        fatal, fatal_msg = is_fatal_llm_error(exc, client)
+        if fatal:
+            logger.warning("LLM chapter generation aborted on fatal error: %s", fatal_msg)
+            raise LLMUnavailableError(fatal_msg) from exc
         logger.warning("LLM chapter generation failed (%s), falling back to rules", type(exc).__name__)
         return None
 
@@ -328,6 +344,15 @@ async def _assign_problems_with_llm(
             if not isinstance(rows, list):
                 return []
         except Exception as exc:
+            from libs.exceptions import LLMUnavailableError
+            from services.llm.errors import is_fatal_llm_error
+
+            if isinstance(exc, LLMUnavailableError):
+                raise
+            fatal, fatal_msg = is_fatal_llm_error(exc, client)
+            if fatal:
+                logger.warning("LLM problem-to-chapter batch aborted on fatal error: %s", fatal_msg)
+                raise LLMUnavailableError(fatal_msg) from exc
             logger.warning("LLM problem-to-chapter batch failed (%s)", type(exc).__name__)
             return []
 
@@ -347,7 +372,15 @@ async def _assign_problems_with_llm(
                 batch_out.append((batch[p_idx].id, chapters[ch_idx].id))
         return batch_out
 
-    results = await asyncio.gather(*(_run_batch(b) for b in batches))
+    tasks = [asyncio.create_task(_run_batch(b)) for b in batches]
+    try:
+        results = await asyncio.gather(*tasks)
+    except BaseException:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
     for batch_pairs in results:
         for pid, sec_id in batch_pairs:
             assigned[pid] = sec_id

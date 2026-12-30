@@ -218,13 +218,17 @@ async def _detect_auto_role_with_llm(
         return _detect_auto_role(filename, text)
 
     from libs.text_utils import parse_llm_json
+    from services.llm.errors import is_fatal_llm_error
     from services.llm.router import get_llm_client
 
     try:
         client = get_llm_client()
     except Exception as exc:
+        fatal, fatal_msg = is_fatal_llm_error(exc)
         if raise_on_llm_unavailable:
-            raise LLMUnavailableError("LLM client unavailable for file role classification.") from exc
+            raise LLMUnavailableError(
+                fatal_msg if fatal else "LLM client unavailable for file role classification."
+            ) from exc
         return _detect_auto_role(filename, text)
 
     if (
@@ -249,6 +253,10 @@ async def _detect_auto_role_with_llm(
                     return role  # type: ignore[return-value]
             raise ValueError("LLM role classification returned invalid role JSON")
         except Exception as exc:
+            fatal, fatal_msg = is_fatal_llm_error(exc, client)
+            if fatal:
+                last_role_exc = LLMUnavailableError(fatal_msg)
+                break
             last_role_exc = exc
             if role_attempt == 0:
                 logger.warning("LLM auto-role classification attempt 1 failed for %s (%s), retrying", filename, type(exc).__name__)
@@ -384,13 +392,17 @@ async def _split_mixed_text_with_llm(
         return _split_mixed_text_with_line(text)
 
     from libs.text_utils import parse_llm_json
+    from services.llm.errors import is_fatal_llm_error
     from services.llm.router import get_llm_client
 
     try:
         client = get_llm_client()
     except Exception as exc:
+        fatal, fatal_msg = is_fatal_llm_error(exc)
         if raise_on_llm_unavailable:
-            raise LLMUnavailableError("LLM client unavailable for mixed document split.") from exc
+            raise LLMUnavailableError(
+                fatal_msg if fatal else "LLM client unavailable for mixed document split."
+            ) from exc
         return _split_mixed_text_with_line(text)
 
     if (
@@ -440,6 +452,10 @@ async def _split_mixed_text_with_llm(
                             return prob_part, ans_part, split_line
             raise ValueError("LLM mixed-document split returned invalid JSON")
         except Exception as exc:
+            fatal, fatal_msg = is_fatal_llm_error(exc, client)
+            if fatal:
+                last_split_exc = LLMUnavailableError(fatal_msg)
+                break
             last_split_exc = exc
             if split_attempt == 0:
                 logger.warning("LLM mixed-document split attempt 1 failed (%s), retrying", type(exc).__name__)
@@ -951,6 +967,19 @@ async def _run_unified_import_job_impl(
                 if _is_cancelled():
                     raise ImportJobCancelledError("Cancelled")
 
+                is_md_table_structured = False
+                if (
+                    format_hint not in _STRUCTURED_FORMATS
+                    and direct_items is None
+                    and image_payload is None
+                    and raw_text
+                    and "|" in raw_text
+                ):
+                    from services.practice.markdown_table_parser import extract_markdown_table_records
+
+                    md_probe = extract_markdown_table_records(raw_text)
+                    is_md_table_structured = md_probe.is_pure_question_bank_table_doc
+
                 prepared_sources.append(
                     {
                         "src_idx": src_idx,
@@ -958,6 +987,7 @@ async def _run_unified_import_job_impl(
                         "filename": filename,
                         "req_role": req_role,
                         "format_hint": format_hint,
+                        "is_md_table_structured": is_md_table_structured,
                         "parser_engine": parser_engine,
                         "raw_text": raw_text,
                         "direct_items": direct_items,
@@ -980,7 +1010,7 @@ async def _run_unified_import_job_impl(
             all_raw_headings: list[str] = []
             seen_h: set[str] = set()
             for p_src in prepared_sources:
-                if p_src.get("format_hint") in _STRUCTURED_FORMATS:
+                if p_src.get("format_hint") in _STRUCTURED_FORMATS or p_src.get("is_md_table_structured"):
                     continue
                 if p_src["raw_text"]:
                     for h in collect_raw_headings(p_src["raw_text"]):
@@ -1040,7 +1070,9 @@ async def _run_unified_import_job_impl(
                 filename = p_src["filename"]
                 req_role = p_src["req_role"]
                 format_hint = str(p_src.get("format_hint") or "auto")
-                is_structured_format = format_hint in _STRUCTURED_FORMATS
+                is_structured_format = (format_hint in _STRUCTURED_FORMATS) or bool(
+                    p_src.get("is_md_table_structured")
+                )
                 parser_engine = p_src["parser_engine"]
                 raw_text = p_src["raw_text"]
                 direct_items = p_src["direct_items"]
@@ -1229,7 +1261,7 @@ async def _run_unified_import_job_impl(
                                 sp_items, sp_obj.text, [], default_chapter=sp_obj.chapter_title
                             )
                             for t_item in t_span:
-                                t_item["chapter_hint"] = sp_obj.chapter_title
+                                t_item["chapter_hint"] = t_item.get("chapter_hint") or sp_obj.chapter_title
                                 t_item["sub_group"] = sp_obj.sub_group
                                 t_item["_source_role"] = effective_role
                                 t_item["_source_id"] = str(src["source_id"])
@@ -1245,7 +1277,15 @@ async def _run_unified_import_job_impl(
                                 int(getattr(dry_r, "skipped_duplicates", 0) or 0),
                             )
 
-                        span_outcomes = await asyncio.gather(*(_run_span(sp_o) for sp_o in spans))
+                        span_tasks = [asyncio.create_task(_run_span(sp_o)) for sp_o in spans]
+                        try:
+                            span_outcomes = await asyncio.gather(*span_tasks)
+                        except BaseException:
+                            for t in span_tasks:
+                                if not t.done():
+                                    t.cancel()
+                            await asyncio.gather(*span_tasks, return_exceptions=True)
+                            raise
                         for t_span, sp_warns, sp_skip in span_outcomes:
                             f_problems.extend(t_span)
                             f_warnings.extend(sp_warns)
@@ -1293,7 +1333,9 @@ async def _run_unified_import_job_impl(
                 filename = p_src["filename"]
                 req_role = p_src["req_role"]
                 format_hint = str(p_src.get("format_hint") or "auto")
-                is_structured_format = format_hint in _STRUCTURED_FORMATS
+                is_structured_format = (format_hint in _STRUCTURED_FORMATS) or bool(
+                    p_src.get("is_md_table_structured")
+                )
                 parser_engine = p_src["parser_engine"]
                 raw_text = p_src["raw_text"]
                 direct_items = p_src["direct_items"]
@@ -1615,7 +1657,7 @@ async def _run_unified_import_job_impl(
                                     default_chapter=sp.chapter_title,
                                 )
                                 for t_item in tagged_span:
-                                    t_item["chapter_hint"] = sp.chapter_title
+                                    t_item["chapter_hint"] = t_item.get("chapter_hint") or sp.chapter_title
                                     t_item["sub_group"] = sp.sub_group
                                     t_item["_source_role"] = effective_role
                                     t_item["_source_id"] = str(src["source_id"])
@@ -1847,6 +1889,18 @@ async def _run_unified_import_job_impl(
         # 倒数第二步：章节目录对齐 + 跨文件题↔答匹配与抽样校验
         current_stage = "chapter_structuring"
         await _progress("正在对齐章节目录与匹配答案", completed_steps)
+
+        # 若结构化源（JSON / Markdown 表格等）自带有效 chapter_hint，保序汇总进 all_chapter_titles，
+        # 打通 chapter_hint → chapter_plan → section_chapter_strategy="from_files" 建章闭环
+        if extract_outline and all_problems:
+            from services.import_center.chapter_alignment import is_question_type_group_heading
+
+            for p_obj in all_problems:
+                if not isinstance(p_obj, dict):
+                    continue
+                ch_h = str(p_obj.get("chapter_hint") or "").strip()
+                if ch_h and not is_question_type_group_heading(ch_h):
+                    all_chapter_titles.append(ch_h)
 
         dedup_chapters: list[str] = []
         seen_keys: set[str] = set()
@@ -2189,8 +2243,11 @@ async def _run_unified_import_job_impl(
                 skip_llm_dedupe=not use_llm_parser,
                 llm_concurrency=effective_concurrency,
                 llm_semaphore=job_llm_sem,
+                raise_on_fatal_llm=use_llm_parser,
             )
             all_problems = dedupe_res.items
+            if dedupe_res.warnings:
+                warnings.extend(dedupe_res.warnings)
             preview_duplicates_skipped = stage2_skipped_duplicates + dedupe_res.skipped_duplicates
             preview_dedupe_llm_done = dedupe_res.llm_adjudicated
             preview_dedupe_existing_fingerprint = preview_snapshot.content_fingerprint
@@ -3205,12 +3262,19 @@ async def apply_unified_import_job(
                             ai_chapter_reconcile = {"status": "ok", **reconcile_summary}
                         except Exception as rec_exc:
                             await db.rollback()
+                            from services.llm.errors import is_fatal_llm_error
+
+                            fatal_rec, fatal_rec_msg = is_fatal_llm_error(rec_exc)
+                            err_msg_rec = (
+                                f"AI 章节重组失败：{fatal_rec_msg}"
+                                if fatal_rec
+                                else (str(rec_exc) or type(rec_exc).__name__)
+                            )
                             logger.warning(
                                 "AI chapter reorganize after import failed for set %s: %s",
                                 resolved_ps_id,
-                                rec_exc,
+                                err_msg_rec,
                             )
-                            err_msg_rec = str(rec_exc) or type(rec_exc).__name__
                             ai_chapter_reconcile = {"status": "failed", "error": err_msg_rec}
                             apply_warnings.append(f"ai_chapter_reconcile_failed:{err_msg_rec[:160]}")
                 else:
@@ -3330,12 +3394,19 @@ async def apply_unified_import_job(
                             ai_chapter_reconcile = {"status": "ok", **reconcile_summary}
                         except Exception as rec_exc:
                             await db.rollback()
+                            from services.llm.errors import is_fatal_llm_error
+
+                            fatal_rec, fatal_rec_msg = is_fatal_llm_error(rec_exc)
+                            err_msg_rec = (
+                                f"AI 章节重组失败：{fatal_rec_msg}"
+                                if fatal_rec
+                                else (str(rec_exc) or type(rec_exc).__name__)
+                            )
                             logger.warning(
                                 "AI chapter reorganize after import failed for set %s: %s",
                                 resolved_ps_id,
-                                rec_exc,
+                                err_msg_rec,
                             )
-                            err_msg_rec = str(rec_exc) or type(rec_exc).__name__
                             ai_chapter_reconcile = {"status": "failed", "error": err_msg_rec}
                             apply_warnings.append(f"ai_chapter_reconcile_failed:{err_msg_rec[:160]}")
 
