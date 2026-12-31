@@ -1,11 +1,12 @@
-"""Layer 3：零格式假设每题建议正则解析器（Per-Item Suggested Regex Parser）。
+"""Layer 3：零格式假设建议正则解析器（Chunk-Local Rules + Per-Item Override Regex Parser）。
 
 核心设计：
 - 无格式猜测分片：仅做非空行 1-based 编号与字符/行数双上限滑动重叠分片（不依赖题号或标题正则）；
-- 每题局部正则提取：LLM 定位每道完整题目的行区间 `lines: [start, end]` 并针对该题局部切片给出 Python 正则
-  （`q_re`/`o_re`/`a_re`/`e_re`）及显式 `code` 布尔标记，一套机制通吃列表块、表格、同行选项与复杂多行公式题；
-- 零魔数确定性字段自愈：仅当 Python `re` 出现明确编译/安全/匹配/捕获失败或选择题领头选项拓扑异常时，对单题做最多
-  1 次定向轻量修复，并附严格防 `None`/`""` 抹空与非退化守卫；
+- 分片内规则复用 + 单题按需覆写：LLM 在单分片内将同排版题目的 Python 正则抽成局部 `rules` 字典（`r1`/`r2`…），
+  每道题仅输出行区间 `lines: [start, end]`、引用 `r`（支持单字段局部覆写或 `null` 清空，特例题也可不引用 `r` 独立书写）
+  及显式 `code` 布尔标记；既通吃任意混排/表格/列表/多行公式，又显著削减重复输出 Token 与转义笔误；
+- 零魔数确定性字段自愈：仅当 Python `re` 出现明确编译/安全/匹配/捕获失败或选择题领头选项拓扑异常时，对单题展开后的
+  具体正则做最多 1 次定向轻量修复，并附严格防 `None`/`""` 抹空与非退化守卫；
 - 纯拓扑中间空洞复核：仅当单题切片首末已消费行之间存在连续 >= 2 行未消费实质正文块时触发 1 次中性复核；
 - 纯数学跨分片行区间去重：严格仅跨分片去重（不互杀同片共材料兄弟题），区分单命中与多命中防止后片误合并吞并真题，
   并采用 `log1p` 无饱和完整性打分与降级/直通条目保序锚点。
@@ -14,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+from functools import lru_cache
 import json
 import logging
 import math
@@ -41,6 +43,8 @@ _QNO_DETECT_RE = re.compile(r"(?m)^\s*\d{1,4}\s*[.、．]\s*\S")
 _OPT_A_DETECT_RE = re.compile(r"(?:^|\s)(?:<mark>)?A[.、．]\s*\S")
 _OPT_B_DETECT_RE = re.compile(r"(?:^|\s)(?:<mark>)?B[.、．]\s*\S")
 
+_RULE_REGEX_FIELDS: tuple[str, ...] = ("q_re", "o_re", "a_re", "e_re")
+
 _INTERNAL_ITEM_KEYS: tuple[str, ...] = (
     "_span_start",
     "_span_end",
@@ -55,13 +59,21 @@ _INTERNAL_ITEM_KEYS: tuple[str, ...] = (
 
 _SYSTEM_PROMPT_ITEM_REGEX = """You are a precise, format-agnostic exam question extractor.
 The input chunk contains 1-based numbered lines in the format `LINE_NO|TEXT`.
-Instead of copying long question text, locate EVERY complete real question in this chunk by its inclusive line span and provide PER-QUESTION Python regular expressions to extract each clean field from that question's raw slice (WITHOUT the `LINE_NO|` prefix).
+Instead of copying long question text or repeating identical regexes for every question, locate EVERY complete real question in this chunk by its inclusive line span and extract clean fields using Python regular expressions executed on each question's raw slice (WITHOUT the `LINE_NO|` prefix).
 
-Return ONLY a compact JSON array. Each item object supports:
+Return ONLY a compact JSON object: `{"rules": {...}, "items": [...]}` (return `{"rules": {}, "items": []}` if no complete real question exists).
+
+1. `"rules"` (chunk-local reusable regex templates):
+- Map short rule IDs (e.g. `"r1"`, `"r2"`) to objects containing ONLY reusable regex fields (`q_re`, optional `o_re`, `a_re`, `e_re`) shared by multiple questions in THIS chunk that have the exact same layout and present fields.
+- Inside any shared rule in `"rules"`, NEVER hardcode a specific question's literal number (e.g. use `^\\d+\\.\\s*`, NOT `^1\\.\\s*`).
+- Define separate rules when layout or optional fields differ (e.g. `r1` with `e_re` vs `r2` without `e_re`, or table layout vs list layout) so items do not inherit a regex for an absent field.
+
+2. `"items"` (array of every complete real question in this chunk). Each item object supports:
 - "no": optional original question number string
 - "t": one of "mc", "select_all", "tf", "fill_blank", "short_answer", "coding"
 - "lines": `[start_line, end_line]` — inclusive 1-based line span covering ONLY this single question in the chunk
-- "q_re": REQUIRED Python regex whose capture group 1 `(...)` matches the COMPLETE clean question stem (excluding leading numbering, bullets, field labels, or table delimiters). If the stem spans multiple lines (e.g. continuation lines, sub-conditions, embedded media/tables/code), `q_re` MUST capture ALL stem lines using `[\\s\\S]+?` up to the next section boundary or `\\Z` — NEVER truncate a multi-line stem with single-line `(.+)` or `([^\\n]+)`!
+- "r": optional rule ID referencing `"rules"` (e.g. `"r1"`). The item inherits `q_re`/`o_re`/`a_re`/`e_re` from that rule. Any regex field explicitly specified on the item overrides the rule; set an inherited optional field to `null` (e.g. `"e_re": null`) if that specific item omits it. For one-off layouts, omit `"r"` and write the item's regexes directly.
+- "q_re": REQUIRED (via `"r"` or directly on item) Python regex whose capture group 1 `(...)` matches the COMPLETE clean question stem (excluding leading numbering, bullets, field labels, or table delimiters). If the stem spans multiple lines (e.g. continuation lines, sub-conditions, embedded media/tables/code), `q_re` MUST capture ALL stem lines using `[\\s\\S]+?` up to the next section boundary or `\\Z` — NEVER truncate a multi-line stem with single-line `(.+)` or `([^\\n]+)`!
 - "o_re": optional Python regex (executed with `re.finditer`) whose capture group 1 matches the option key letter (A-Z) and capture group 2 matches ONLY the clean option text. Omit if the question has no options.
 - "a_re": optional Python regex whose capture group 1 matches the COMPLETE clean reference answer. For `short_answer` or `coding` (open/calculation/derivation/written problems), `a_re` MUST capture the ENTIRE multi-line solution block (including any leading formula/definition lines, intermediate derivation steps, and final result line) using `[\\s\\S]+?` — NEVER leave out leading formula lines or capture only a short final number! Omit if no explicit answer text exists in the slice.
 - "a_val": optional concise canonical answer string (e.g. "B", "A,C", "True", "False"). ONLY set `a_val` when an explicit answer or visual highlight (`<mark>...</mark>`) ACTUALLY exists in the slice (for example, an option highlighted with `<mark>`, or an explicit objective answer that contains extra parenthetical/trailing commentary beyond the option letter or boolean value). NEVER solve the question yourself or infer/guess an answer for question-only documents — omit BOTH `a_re` and `a_val` if no answer is present in the text!
@@ -75,8 +87,8 @@ REGEX EXECUTION RULES:
 2. Each regex runs ONLY on the joined raw lines `start_line..end_line` of that single question (with `LINE_NO|` stripped).
 3. Keep regexes simple, non-backtracking (NO nested quantifiers like `(.+)+`), and exact to that question's local layout (pay special attention to optional whitespace `\\s*` around delimiters and proper JSON string escaping such as `\\s`, `\\(`, `\\|`).
 4. Skip incomplete/truncated fragments at the very start or very end of the chunk (e.g., trailing field lines whose question stem was cut off before this chunk, or a stem cut off before its options/content ends) — adjacent overlapping chunks contain the complete question.
-5. Exclude non-question content such as titles, prefaces, summaries, tables of contents, column headers, or standalone answer-key appendices without stems. If no complete real question exists, return `[]`.
-6. Output ONLY a valid compact JSON array (no markdown fences, no commentary)."""
+5. Exclude non-question content such as titles, prefaces, summaries, tables of contents, column headers, or standalone answer-key appendices without stems. If no complete real question exists, return `{"rules": {}, "items": []}`.
+6. Output ONLY a valid compact JSON object (no markdown fences, no commentary)."""
 
 _FIELD_HEAL_PROMPT = """You are fixing broken Python regular expression(s) for ONE single extracted question slice.
 Below is the raw slice of ONE question (lines `R0|`, `R1|`, ... — note that regexes execute on the joined text WITHOUT the `R0|` prefix, with `re.MULTILINE` ONLY), the previous JSON spec, and the exact deterministic regex error(s) encountered.
@@ -307,9 +319,8 @@ def _has_nested_quantifier(pattern: str) -> bool:
     return False
 
 
-def _safe_compile(pattern: Any) -> tuple[re.Pattern[str] | None, str | None]:
-    if not isinstance(pattern, str) or not pattern.strip():
-        return None, None
+@lru_cache(maxsize=512)
+def _safe_compile_str(pattern: str) -> tuple[re.Pattern[str] | None, str | None]:
     if len(pattern) > _MAX_REGEX_LEN:
         return None, "too_long"
     if _has_nested_quantifier(pattern):
@@ -318,6 +329,12 @@ def _safe_compile(pattern: Any) -> tuple[re.Pattern[str] | None, str | None]:
         return re.compile(pattern, flags=re.MULTILINE), None
     except re.error as exc:
         return None, f"compile_error({exc})"
+
+
+def _safe_compile(pattern: Any) -> tuple[re.Pattern[str] | None, str | None]:
+    if not isinstance(pattern, str) or not pattern.strip():
+        return None, None
+    return _safe_compile_str(pattern)
 
 
 def _char_span_to_line_indices(slice_text: str, start: int, end: int) -> set[int]:
@@ -738,31 +755,99 @@ def _chunk_looks_like_questions(plain_text: str) -> bool:
     return len(qnos) >= 3
 
 
-def _extract_json_array(text: str) -> list[Any] | None:
+def _sanitize_chunk_rules(raw_rules: Any) -> dict[str, dict[str, Any]]:
+    """清洗分片局部 rules 字典：仅保留合法的正则字段（q_re/o_re/a_re/e_re），杜绝元字段污染。"""
+    if not isinstance(raw_rules, dict):
+        return {}
+    cleaned: dict[str, dict[str, Any]] = {}
+    for rule_id, rule_body in raw_rules.items():
+        if not isinstance(rule_body, dict):
+            continue
+        rid = str(rule_id).strip()
+        if not rid:
+            continue
+        entry: dict[str, Any] = {}
+        for fk in _RULE_REGEX_FIELDS:
+            val = rule_body.get(fk)
+            if isinstance(val, str) and val.strip():
+                entry[fk] = val
+        if entry:
+            cleaned[rid] = entry
+    return cleaned
+
+
+def _resolve_item_with_rules(
+    raw: dict[str, Any],
+    rules: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """将引用 `r` 的单题展开为具体正则字典；单题显式字段优先，显式 `null`/空串清空继承字段。"""
+    resolved = dict(raw)
+    rule_ref = resolved.pop("r", None)
+    if not isinstance(rule_ref, str):
+        return resolved
+    base = rules.get(rule_ref.strip())
+    if not base:
+        return resolved
+    for fk in _RULE_REGEX_FIELDS:
+        if fk in raw:
+            val = raw[fk]
+            if val is None or (isinstance(val, str) and not val.strip()):
+                resolved.pop(fk, None)
+        elif fk in base:
+            resolved[fk] = base[fk]
+    return resolved
+
+
+def _extract_chunk_payload(text: str) -> tuple[dict[str, dict[str, Any]], list[Any]] | None:
+    """解析分片返回载荷：同时兼容新版 `{"rules": {...}, "items": [...]}` 与旧版扁平 JSON 数组 `[...]`。"""
     cleaned = (text or "").strip()
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned).strip()
-    try:
-        parsed = json.loads(cleaned)
+
+    def _coerce(parsed: Any) -> tuple[dict[str, dict[str, Any]], list[Any]] | None:
         if isinstance(parsed, list):
-            return parsed
+            return {}, parsed
         if isinstance(parsed, dict):
+            rules = _sanitize_chunk_rules(parsed.get("rules"))
             for k in ("items", "questions", "problems"):
                 if isinstance(parsed.get(k), list):
-                    return parsed[k]
+                    return rules, parsed[k]
+        return None
+
+    try:
+        res = _coerce(json.loads(cleaned))
+        if res is not None:
+            return res
     except json.JSONDecodeError:
         pass
-    start = cleaned.find("[")
-    end = cleaned.rfind("]")
-    if start != -1 and end > start:
+
+    obj_start, obj_end = cleaned.find("{"), cleaned.rfind("}")
+    arr_start, arr_end = cleaned.find("["), cleaned.rfind("]")
+    candidates: list[tuple[int, int]] = []
+    if obj_start != -1 and obj_end > obj_start and (arr_start == -1 or obj_start < arr_start):
+        candidates.append((obj_start, obj_end))
+        if arr_start != -1 and arr_end > arr_start:
+            candidates.append((arr_start, arr_end))
+    else:
+        if arr_start != -1 and arr_end > arr_start:
+            candidates.append((arr_start, arr_end))
+        if obj_start != -1 and obj_end > obj_start:
+            candidates.append((obj_start, obj_end))
+
+    for s_pos, e_pos in candidates:
         try:
-            parsed = json.loads(cleaned[start : end + 1])
-            if isinstance(parsed, list):
-                return parsed
+            res = _coerce(json.loads(cleaned[s_pos : e_pos + 1]))
+            if res is not None:
+                return res
         except json.JSONDecodeError:
-            pass
+            continue
     return None
+
+
+def _extract_json_array(text: str) -> list[Any] | None:
+    payload = _extract_chunk_payload(text)
+    return payload[1] if payload is not None else None
 
 
 def _extract_json_object(text: str) -> dict[str, Any] | None:
@@ -1026,30 +1111,34 @@ async def parse_text_with_item_regex(
     async def _assemble_chunk(
         raw_arr: list[Any],
         c: NumberedChunk,
+        rules: dict[str, dict[str, Any]] | None = None,
     ) -> tuple[list[dict[str, Any]] | None, str]:
         slots: list[dict[str, Any] | None] = []
         heal_jobs: list[tuple[int, dict[str, Any], dict[str, Any] | None, list[str], str, int, int, dict[str, str]]] = []
         gap_jobs: list[tuple[int, dict[str, Any], dict[str, Any], list[str], str, int, int, list[int]]] = []
         hard_q_drops = 0
         total_items = 0
+        chunk_rules = rules or {}
 
-        for raw in raw_arr:
-            if not isinstance(raw, dict):
+        for raw_entry in raw_arr:
+            if not isinstance(raw_entry, dict):
                 hard_q_drops += 1
                 total_items += 1
                 continue
 
-            # 直通兼容：历史测试桩直接返回旧版全量题目 dict（不含 lines 与 q_re，含非空 question）
+            # 直通兼容：历史测试桩直接返回旧版全量题目 dict（不含 lines/q_re/r，含非空 question）
             if (
-                "lines" not in raw
-                and "q_re" not in raw
-                and isinstance(raw.get("question"), str)
-                and raw.get("question", "").strip()
+                "lines" not in raw_entry
+                and "q_re" not in raw_entry
+                and "r" not in raw_entry
+                and isinstance(raw_entry.get("question"), str)
+                and raw_entry.get("question", "").strip()
             ):
                 total_items += 1
-                slots.append(_passthrough_legacy_item(raw))
+                slots.append(_passthrough_legacy_item(raw_entry))
                 continue
 
+            raw = _resolve_item_with_rules(raw_entry, chunk_rules)
             total_items += 1
             span = raw.get("lines")
             if isinstance(span, int) and not isinstance(span, bool):
@@ -1156,7 +1245,7 @@ async def parse_text_with_item_regex(
         msg = (
             f"{c.numbered_text}\n\n"
             f"Extract all complete real questions within lines {c.start_line}..{c.end_line} "
-            "as a compact JSON array with per-question line spans and Python regexes."
+            'as compact JSON `{"rules": {...}, "items": [...]}` (reuse shared chunk-local regex rules via `"r"`).'
         )
         if extra_hint:
             msg += f"\n\n{extra_hint}"
@@ -1165,10 +1254,11 @@ async def parse_text_with_item_regex(
             msg,
             "Import job cancelled during item-regex parsing",
         )
-        raw_arr = _extract_json_array(response_text)
-        if raw_arr is None:
-            return None, "invalid JSON array"
-        return await _assemble_chunk(raw_arr, c)
+        payload = _extract_chunk_payload(response_text)
+        if payload is None:
+            return None, "invalid JSON payload"
+        chunk_rules, raw_arr = payload
+        return await _assemble_chunk(raw_arr, c, chunk_rules)
 
     async def _process_one_chunk(
         idx: int,
