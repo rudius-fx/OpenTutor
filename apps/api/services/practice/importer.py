@@ -1222,16 +1222,21 @@ def ensure_fenced_code_answer(answer: str, *, force: bool = False) -> str:
     return f"```{language}\n{text}\n```"
 
 
-_LLM_DEDUPE_PROMPT = """你是题库去重判定器。下面给你一条【待导入题目】和若干条【已有题目】——它们与待导入题目最相似，但字面相似度没到自动合并的阈值。请判断待导入题目是否其实与其中某一条是同一道题。
+_LLM_DEDUPE_PROMPT = """你是题库去重判定器。下面给你一条【待导入题目】和若干条【已有题目】——它们与待导入题目在字面上最接近，但未达到自动合并阈值。请严格判断待导入题目是否与其中某一条是「同一道原题」。
 
-判为同一道题：
-- 考查同一个知识点、题干主体相同；差异只是措辞、标点、排版、题号、分值标注、样例提示语（例如“输入格式：4” ↔ “输入格式：输入金字塔层数（例如 4）”）这类改写；
-- 选择题：选项实质相同且答案一致；编程/解答题：题意、输入输出要求与样例实质相同；
-- 注意：若其中一方的参考答案为 `(空)`，仅表示该来源缺失答案，不算答案冲突——只要题干与选项实质相同，仍判为同一道题。
+核心原则：严守“宁漏不误杀”，宁可保留两道相近题，也绝不误合并不同题；不确定时一律判 `false`。
 
-判为不同题：
-- 数字、变量、关键字、条件不同（如 10BASE-2 与 10BASE-5、一台计算机与两台计算机）；
-- 选项或答案不同，或只是同一考点下的另一道题。
+仅当满足以下全部条件时，才判为同一道题 (`duplicate: true`)：
+- 两题本质上是同一道原题在不同文件/重解析中的排版或轻度措辞漂移（例如 OCR 差异、标点/空格/题号/分值标注/样例提示语增删、个别同义词或语序微调）；
+- 核心考查对象、限定范围、关键术语/类/接口/方法/事件与条件完全等价；
+- 选择题：选项集合高度一致且正确选项所指内容一致（不能只看选项字母 A/B/C/D 相同）；编程/解答题：题意、输入输出要求与样例实质相同；
+- 注意：若其中一方的参考答案为 `(空)`，仅表示该来源缺失答案，不算答案冲突——只要题干与选项实质为同一道原题，仍判为同一道题。
+
+出现以下任意情况，一律判为不同题 (`duplicate: false`)：
+- 数字、变量、关键字、API/类/接口/对象名、限定条件或正反断言不同（如 10BASE-2 与 10BASE-5、一台计算机与两台计算机、不同 API 类名与内置对象名）；
+- 考查范围、粒度或侧重点不同（如一题泛指某机制/概念定义，另一题特指具体类名、具体对象列表或具体生命周期事件/方法）；
+- 选项集合差异明显或正确选项内容不同；
+- 只是同一知识点下的两道相近练习题。
 
 只输出一段 JSON，不要 markdown 围栏：
 {"duplicate": true, "match_index": 1}
@@ -1240,10 +1245,10 @@ _LLM_DEDUPE_PROMPT = """你是题库去重判定器。下面给你一条【待�
 match_index 是【已有题目】的编号（从 1 开始）；duplicate 为 false 时 match_index 写 null。"""
 
 _LLM_DEDUPE_BATCH_PROMPT = """你是题库批量去重判定器。下面给你多组待判定案例（每组含 `case_id`、一条【待导入题目】与若干条【已有题目】）。
-请对每组分别判断【待导入题目】是否与该组内某一条【已有题目】为同一道题。
+请严守“宁漏不误杀”原则，对每组严格判断【待导入题目】是否与某一条【已有题目】为「同一道原题」；不确定时一律判 `false`。
 
-判为同一道题：考点与题干主体实质相同，仅措辞/标点/排版/题号/样例提示语改写；选择题选项与答案实质一致（若其中一方参考答案为 `(空)` 仅表示缺失答案，不算答案冲突，题干与选项实质相同仍判同一道题）。
-判为不同题：数字/变量/关键字/条件/选项/答案不同，或仅同考点另一题。
+判为同一道题 (`duplicate: true`)：必须是同一道原题的排版/标点/题号/分值/样例提示语或极轻度措辞漂移，核心考查对象、限定范围、具体类/接口/对象/事件、选项集合与正确选项所指内容完全等价（若其中一方参考答案为 `(空)` 仅表示缺失答案，不算答案冲突，题干与选项实质为同一道原题仍判同一道题）。
+判为不同题 (`duplicate: false`)：数字/变量/关键字/API/类/对象名/条件/正反断言不同；考查粒度或范围不同（如泛指机制 vs 特指具体类名、对象列表或生命周期事件）；选择题正确选项内容不同（禁止只看字母相同）或选项集合差异明显；仅同知识点下的另一道相近题。
 
 只输出纯 JSON 数组（不要 markdown 围栏），长度与输入组数一致，每项格式：
 {"case_id": 0, "duplicate": true, "match_index": 1}
@@ -1265,6 +1270,8 @@ def _format_dedupe_block(
     options: Any,
     correct_answer: str | None,
 ) -> str:
+    from services.practice.question_similarity import resolve_objective_answer_display
+
     is_coding = str(question_type or "").strip().lower() == "coding"
     q_limit = 1200 if is_coding else 800
     opt_limit = 300 if is_coding else 200
@@ -1280,8 +1287,40 @@ def _format_dedupe_block(
         lines.append("选项: 无")
     answer = (correct_answer or "").strip()
     lines.append("参考答案:")
-    lines.append(answer[:ans_limit] if answer else "(空)")
+    if answer:
+        resolved_display = resolve_objective_answer_display(question_type, options, answer)
+        if resolved_display and resolved_display.casefold() != answer.casefold():
+            lines.append(f"{answer[:ans_limit]}（对应选项内容：{resolved_display[:opt_limit]}）")
+        else:
+            lines.append(answer[:ans_limit])
+    else:
+        lines.append("(空)")
     return "\n".join(lines)
+
+
+def _passes_post_llm_dedupe_guard(
+    item_view: dict[str, Any],
+    cand_view: dict[str, Any],
+) -> bool:
+    """LLM 裁决返回 duplicate=true 后的客观题答案/选项兼容性硬复核，防止模型误合并冲突题目。"""
+    from services.practice.question_similarity import (
+        DedupeCandidate,
+        are_objective_answers_compatible,
+    )
+
+    item_cand = DedupeCandidate.build(
+        question_type=item_view.get("question_type"),
+        question=item_view.get("question"),
+        options=item_view.get("options"),
+        correct_answer=item_view.get("correct_answer"),
+    )
+    cand_cand = DedupeCandidate.build(
+        question_type=cand_view.get("question_type"),
+        question=cand_view.get("question"),
+        options=cand_view.get("options"),
+        correct_answer=cand_view.get("correct_answer"),
+    )
+    return are_objective_answers_compatible(item_cand, cand_cand)
 
 
 async def _llm_adjudicate_duplicates_batch(
@@ -1362,16 +1401,17 @@ async def _llm_adjudicate_duplicates_batch(
                 )
             parsed = parse_llm_json(raw) if isinstance(raw, str) else None
             if isinstance(parsed, list) and len(parsed) == len(batch):
-                cand_lens = {x[0]: len(x[2]) for x in batch}
+                case_by_id = {x[0]: (x[1], x[2]) for x in batch}
                 valid_all = True
                 for entry_obj in parsed:
                     if not isinstance(entry_obj, dict) or not isinstance(entry_obj.get("duplicate"), bool):
                         valid_all = False
                         break
                     cid = entry_obj.get("case_id")
-                    if not isinstance(cid, int) or isinstance(cid, bool) or cid not in cand_lens:
+                    if not isinstance(cid, int) or isinstance(cid, bool) or cid not in case_by_id:
                         valid_all = False
                         break
+                    item_view, cand_views = case_by_id[cid]
                     if not entry_obj["duplicate"]:
                         batch_map[cid] = None
                     else:
@@ -1379,11 +1419,20 @@ async def _llm_adjudicate_duplicates_batch(
                         if (
                             isinstance(raw_idx, bool)
                             or not isinstance(raw_idx, int)
-                            or not (1 <= raw_idx <= cand_lens[cid])
+                            or not (1 <= raw_idx <= len(cand_views))
                         ):
                             valid_all = False
                             break
-                        batch_map[cid] = raw_idx - 1
+                        picked_idx = raw_idx - 1
+                        if not _passes_post_llm_dedupe_guard(item_view, cand_views[picked_idx]):
+                            logger.warning(
+                                "LLM batch dedupe rejected case_id=%s match_index=%s due to objective answer/option conflict",
+                                cid,
+                                raw_idx,
+                            )
+                            batch_map[cid] = None
+                        else:
+                            batch_map[cid] = picked_idx
                 if valid_all and len(batch_map) == len(batch):
                     batch_ok = True
         except (ImportJobCancelledError, LLMUnavailableError):
@@ -1628,7 +1677,20 @@ async def _llm_adjudicate_duplicate_with_status(
         return None, False
     if isinstance(raw_index, bool) or not (1 <= match_index <= len(candidates)):
         return None, False
-    return match_index - 1, True
+    picked_idx = match_index - 1
+    item_view = {
+        "question_type": item_question_type,
+        "question": item_question,
+        "options": item_options,
+        "correct_answer": item_correct_answer,
+    }
+    if not _passes_post_llm_dedupe_guard(item_view, candidates[picked_idx]):
+        logger.warning(
+            "LLM dedupe rejected match_index=%s due to objective answer/option conflict",
+            match_index,
+        )
+        return None, True
+    return picked_idx, True
 
 
 async def _llm_adjudicate_duplicate(
@@ -2067,6 +2129,7 @@ async def deduplicate_candidate_problems(
         LLM_ADJUDICATION_FLOOR,
         LLM_ADJUDICATION_TOP_K,
         find_similar_index,
+        is_exact_stem_duplicate_compatible,
         top_similar_candidates,
     )
 
@@ -2077,31 +2140,26 @@ async def deduplicate_candidate_problems(
     existing_similarity_raw: list[dict[str, Any]] = (
         list(existing_snapshot.similarity_raw) if existing_snapshot is not None else []
     )
+    existing_indices_by_key: dict[str, list[int]] = {}
+    for e_idx, raw_existing in enumerate(existing_similarity_raw):
+        eq_text = str(raw_existing.get("question") or "").strip()
+        ek = _build_safe_dedupe_key(eq_text) if eq_text else ""
+        if ek:
+            existing_indices_by_key.setdefault(ek, []).append(e_idx)
 
-    # Step 1：确定性精确键 + 高相似度预筛（空题干防护 + 题型/选项非破坏性视图归一）
+    # Step 1：确定性精确键（含客观题选项/答案兼容复核） + 高相似度预筛（空题干防护 + 题型/选项非破坏性视图归一）
     survivors: list[dict[str, Any]] = []
     survivor_views: list[dict[str, Any]] = []
     survivor_cands: list[Any] = []
     survivor_orig_indices: list[int] = []
     aliases_by_sidx: dict[int, list[tuple[int, dict[str, Any]]]] = {}
-    seen_survivor_by_key: dict[str, int] = {}
+    seen_survivors_by_key: dict[str, list[int]] = {}
     skipped_duplicates = 0
 
     for orig_idx, raw_entry in enumerate(items):
         entry = dict(raw_entry)
         q_text = str(entry.get("question") or "").strip()
         dedupe_key = _build_safe_dedupe_key(q_text) if q_text else ""
-
-        if dedupe_key:
-            if dedupe_key in existing_keys:
-                skipped_duplicates += 1
-                continue
-            if dedupe_key in seen_survivor_by_key:
-                skipped_duplicates += 1
-                target_sidx = seen_survivor_by_key[dedupe_key]
-                aliases_by_sidx.setdefault(target_sidx, []).append((orig_idx, entry))
-                continue
-
         norm_opts = normalize_question_options(entry.get("options"))
         raw_ans = entry.get("correct_answer")
         ans_str = str(raw_ans).strip() if raw_ans is not None and str(raw_ans).strip() else None
@@ -2117,6 +2175,31 @@ async def deduplicate_candidate_problems(
             options=norm_opts,
             correct_answer=ans_str,
         )
+
+        if dedupe_key:
+            if dedupe_key in existing_keys:
+                matched_existing_indices = existing_indices_by_key.get(dedupe_key)
+                if not matched_existing_indices or any(
+                    is_exact_stem_duplicate_compatible(candidate, existing_similarity_candidates[e_idx])
+                    for e_idx in matched_existing_indices
+                ):
+                    skipped_duplicates += 1
+                    continue
+            prior_same_key = seen_survivors_by_key.get(dedupe_key)
+            if prior_same_key:
+                matched_sidx = next(
+                    (
+                        prev_sidx
+                        for prev_sidx in prior_same_key
+                        if is_exact_stem_duplicate_compatible(candidate, survivor_cands[prev_sidx])
+                    ),
+                    None,
+                )
+                if matched_sidx is not None:
+                    skipped_duplicates += 1
+                    aliases_by_sidx.setdefault(matched_sidx, []).append((orig_idx, entry))
+                    continue
+
         if find_similar_index(candidate, existing_similarity_candidates) is not None:
             skipped_duplicates += 1
             continue
@@ -2139,7 +2222,7 @@ async def deduplicate_candidate_problems(
         survivor_cands.append(candidate)
         survivor_orig_indices.append(orig_idx)
         if dedupe_key:
-            seen_survivor_by_key[dedupe_key] = s_idx
+            seen_survivors_by_key.setdefault(dedupe_key, []).append(s_idx)
 
     # Step 2：并发灰区预判（严格追踪每次裁决 ok 状态，任何超时/异常/坏 JSON 均置 all_llm_calls_ok=False）
     n_existing = len(existing_similarity_candidates)
@@ -2864,7 +2947,7 @@ async def import_practice_problems(
                 )
                 continue
             accepted.append(norm)
-            ordered_slots.append(("new", norm.dedupe_key))
+            ordered_slots.append(("new_idx", norm.index))
     else:
         # 四步保序无悬空引用并发灰区去重仲裁
         from services.practice.question_similarity import (
@@ -2872,13 +2955,21 @@ async def import_practice_problems(
             LLM_ADJUDICATION_FLOOR,
             LLM_ADJUDICATION_TOP_K,
             find_similar_index,
+            is_exact_stem_duplicate_compatible,
             top_similar_candidates,
         )
 
-        # Step 1：确定性精确键 + 高相似度预筛，建立保序占位 slot_records 与批内索引 seen_survivor_by_key
+        existing_indices_by_key: dict[str, list[int]] = {}
+        for e_idx, raw_existing in enumerate(existing_similarity_raw):
+            eq_text = str(raw_existing.get("question") or "").strip()
+            ek = _build_safe_dedupe_key(eq_text) if eq_text else ""
+            if ek:
+                existing_indices_by_key.setdefault(ek, []).append(e_idx)
+
+        # Step 1：确定性精确键（含客观题选项/答案兼容复核） + 高相似度预筛，建立保序占位 slot_records
         survivors: list[NormalizedImportItem] = []
         survivor_cands: list[Any] = []
-        seen_survivor_by_key: dict[str, int] = {}
+        seen_survivors_by_key: dict[str, list[int]] = {}
         slot_records: list[tuple[str, Any]] = []
 
         for idx, raw_item in enumerate(raw_items, start=1):
@@ -2910,22 +3001,48 @@ async def import_practice_problems(
                 )
                 continue
 
-            if norm.dedupe_key in existing_keys:
-                skipped_duplicates += 1
-                if norm.dedupe_key in existing_by_key:
-                    slot_records.append(("existing", existing_by_key[norm.dedupe_key]))
-                continue
-            if norm.dedupe_key in seen_survivor_by_key:
-                skipped_duplicates += 1
-                slot_records.append(("alias_survivor", seen_survivor_by_key[norm.dedupe_key]))
-                continue
-
             candidate = DedupeCandidate.build(
                 question_type=norm.question_type,
                 question=norm.question,
                 options=norm.options,
                 correct_answer=norm.correct_answer,
             )
+
+            if norm.dedupe_key in existing_keys:
+                matched_existing_indices = existing_indices_by_key.get(norm.dedupe_key)
+                if not matched_existing_indices:
+                    skipped_duplicates += 1
+                    if norm.dedupe_key in existing_by_key:
+                        slot_records.append(("existing", existing_by_key[norm.dedupe_key]))
+                    continue
+                matched_e_idx = next(
+                    (
+                        e_idx
+                        for e_idx in matched_existing_indices
+                        if is_exact_stem_duplicate_compatible(candidate, existing_similarity_candidates[e_idx])
+                    ),
+                    None,
+                )
+                if matched_e_idx is not None:
+                    skipped_duplicates += 1
+                    slot_records.append(("existing", existing_similarity_ids[matched_e_idx]))
+                    continue
+
+            prior_same_key = seen_survivors_by_key.get(norm.dedupe_key)
+            if prior_same_key:
+                matched_sidx = next(
+                    (
+                        prev_sidx
+                        for prev_sidx in prior_same_key
+                        if is_exact_stem_duplicate_compatible(candidate, survivor_cands[prev_sidx])
+                    ),
+                    None,
+                )
+                if matched_sidx is not None:
+                    skipped_duplicates += 1
+                    slot_records.append(("alias_survivor", matched_sidx))
+                    continue
+
             similar_existing = find_similar_index(candidate, existing_similarity_candidates)
             if similar_existing is not None:
                 skipped_duplicates += 1
@@ -2940,7 +3057,7 @@ async def import_practice_problems(
             s_idx = len(survivors)
             survivors.append(norm)
             survivor_cands.append(candidate)
-            seen_survivor_by_key[norm.dedupe_key] = s_idx
+            seen_survivors_by_key.setdefault(norm.dedupe_key, []).append(s_idx)
             slot_records.append(("survivor", s_idx))
 
         # Step 2：并发灰区预判（基于静态候选池 existing + survivor_cands[:s_idx]）
@@ -3128,13 +3245,13 @@ async def import_practice_problems(
                         if from_fresh
                         else accepted_by_sidx[resolved_pool_index - n_existing]
                     )
-                    survivor_resolution[s_idx] = ("new", accepted[acc_pos].dedupe_key)
+                    survivor_resolution[s_idx] = ("new_idx", accepted[acc_pos].index)
             else:
                 acc_pos = len(accepted)
                 accepted.append(norm)
                 accepted_cands.append(cand)
                 accepted_by_sidx[s_idx] = acc_pos
-                survivor_resolution[s_idx] = ("new", norm.dedupe_key)
+                survivor_resolution[s_idx] = ("new_idx", norm.index)
 
         # Step 4：按原始输入顺序展开 ordered_slots，杜绝批内别名悬空引用
         for kind, ref in slot_records:
@@ -3461,15 +3578,14 @@ async def import_practice_problems(
                 content_node_id=nid,
             )
 
-    created_by_key: dict[str, uuid.UUID] = {
-        _build_safe_dedupe_key(p.question): p.id
-        for p in created_problems
-        if p.question
+    created_by_item_index: dict[int, uuid.UUID] = {
+        item.index: p.id
+        for item, p in zip(final_accepted, created_problems)
     }
     ordered_problem_ids: list[uuid.UUID] = []
     seen_ordered: set[uuid.UUID] = set()
     for kind, ref in ordered_slots:
-        pid = ref if kind == "existing" else created_by_key.get(ref)
+        pid = ref if kind == "existing" else created_by_item_index.get(ref)
         if pid is not None and pid not in seen_ordered:
             seen_ordered.add(pid)
             ordered_problem_ids.append(pid)
