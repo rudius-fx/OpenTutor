@@ -348,10 +348,13 @@ def chapter_similarity(title_a: str, title_b: str) -> float:
         return 0.0
     if key_a == key_b:
         return 1.0
-    if len(key_a) >= 2 and len(key_b) >= 2 and (key_a in key_b or key_b in key_a):
+    if len(key_a) >= 3 and len(key_b) >= 3 and (key_a in key_b or key_b in key_a):
         shorter = min(len(key_a), len(key_b))
         longer = max(len(key_a), len(key_b))
-        return round(0.7 + 0.25 * (shorter / longer), 3)
+        # 子串高分捷径要求短键 >= 3 字且覆盖较长标题至少 45%，
+        # 彻底阻断 2 字高频词（"函数" vs "复合函数"/"隐函数..."）与低覆盖率短词跨章误匹配
+        if (shorter / longer) >= 0.45:
+            return round(0.7 + 0.25 * (shorter / longer), 3)
     tok_a = _chapter_tokens(title_a)
     tok_b = _chapter_tokens(title_b)
     if not tok_a or not tok_b:

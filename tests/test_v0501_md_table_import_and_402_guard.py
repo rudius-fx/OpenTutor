@@ -35,6 +35,7 @@ from services.practice.json_spec_parser import (
     apply_json_spec,
     parse_records_with_schema_spec,
 )
+from services.practice.item_regex_parser import parse_text_with_item_regex
 from services.practice.line_pointer_parser import parse_text_with_line_pointers
 from services.practice.markdown_table_parser import extract_markdown_table_records
 from services.problem_sets.chapters_ai import (
@@ -451,7 +452,20 @@ async def test_llm_reject_non_question_bank_table_falls_back_to_layer3_without_g
                 self.spec_calls += 1
                 return json.dumps({"is_question_bank_table": False}), {}
             self.pointer_calls += 1
-            return json.dumps([{"no": "1", "t": "tf", "q": 8, "a": "True"}]), {}
+            return (
+                json.dumps(
+                    [
+                        {
+                            "no": "1",
+                            "t": "tf",
+                            "lines": [8, 9],
+                            "q_re": r"^1\.\s*(.+)$",
+                            "a_val": "True",
+                        }
+                    ]
+                ),
+                {},
+            )
 
     llm = _RejectThenPointerLLM()
     res = await import_practice_problems(
@@ -498,7 +512,7 @@ async def test_402_fast_fail_across_layer1_layer3_dedupe_solutions_and_chapters(
         )
     assert c1.calls == 1
 
-    # 2) Layer 3 行号指针：遇 402 立即中止且不重试/不半切
+    # 2) Layer 3 旧行号指针与新每题正则解析器：遇 402 均立即中止且不重试/不半切
     c3 = _Always402LLM()
     with pytest.raises(LLMUnavailableError, match="402"):
         await parse_text_with_line_pointers(
@@ -507,6 +521,15 @@ async def test_402_fast_fail_across_layer1_layer3_dedupe_solutions_and_chapters(
             raise_on_llm_unavailable=True,
         )
     assert c3.calls == 1
+
+    c3_regex = _Always402LLM()
+    with pytest.raises(LLMUnavailableError, match="402"):
+        await parse_text_with_item_regex(
+            "1. 测试题干\nA. 一\nB. 二\n答案：A\n",
+            client=c3_regex,
+            raise_on_llm_unavailable=True,
+        )
+    assert c3_regex.calls == 1
 
     # 3) 语义查重：批量 402 绝不拆成逐条风暴重试；同时验证 raise_on_fatal_llm 双语义
     c_ded = _Always402LLM()
