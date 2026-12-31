@@ -816,10 +816,12 @@ def match_questions_with_answers(
         )
         if not had_ans:
             prob["correct_answer"] = ans.answer
+            prob.pop("is_code_answer", None)
             if not had_exp and ans.explanation:
                 prob["explanation"] = ans.explanation
         elif can_overwrite:
             prob["correct_answer"] = ans.answer
+            prob.pop("is_code_answer", None)
             overwritten_llm_answers += 1
             if ans.explanation:
                 prob["explanation"] = ans.explanation
@@ -1219,10 +1221,12 @@ async def match_remaining_with_llm(
                 )
                 if not had_ans:
                     prob["correct_answer"] = ans.answer
+                    prob.pop("is_code_answer", None)
                     if not had_exp and ans.explanation:
                         prob["explanation"] = ans.explanation
                 elif can_overwrite:
                     prob["correct_answer"] = ans.answer
+                    prob.pop("is_code_answer", None)
                     overwritten += 1
                     if ans.explanation:
                         prob["explanation"] = ans.explanation

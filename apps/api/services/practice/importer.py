@@ -204,6 +204,7 @@ class NormalizedImportItem:
     question_no: str | None = None
     section_id: uuid.UUID | None = None
     chapter_hint: str | None = None
+    is_code_answer: bool | None = None
 
 
 @dataclass
@@ -1161,7 +1162,7 @@ def _build_safe_dedupe_key(question: str) -> str:
     return re.sub(r"\s+", " ", question.strip().lower())
 
 
-_FENCED_BLOCK_START_RE = re.compile(r"^\s*```")
+_FENCED_BLOCK_START_RE = re.compile(r"^\s*```", flags=re.MULTILINE)
 _CHINESE_BLANK_FILL_RE = re.compile(r"第\s*\d+\s*空")
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 _STRONG_CODE_STRUCTURE_RE = re.compile(
@@ -1197,12 +1198,16 @@ def _looks_like_chinese_prose_answer(text: str) -> bool:
     return cjk_cnt >= 6 or ("；" in text) or ("。" in text)
 
 
-def ensure_fenced_code_answer(answer: str) -> str:
-    """把编码题的裸代码参考答案统一包进 Markdown 代码围栏（幂等）；中文分空/设计要点保持普通段落。"""
+def ensure_fenced_code_answer(answer: str, *, force: bool = False) -> str:
+    """把编码题的裸代码参考答案统一包进 Markdown 代码围栏（幂等）；默认对中文分空/设计要点保持普通段落。
+
+    当 `force=True`（由解析器显式判定为可执行源码）时跳过中文散文启发式，直接按语言探测包裹代码围栏；
+    若文本自身已包含任何独立三反引号围栏行，均原样返回以防嵌套破坏 Markdown 渲染。
+    """
     text = (answer or "").strip()
-    if not text or _FENCED_BLOCK_START_RE.match(text):
+    if not text or _FENCED_BLOCK_START_RE.search(text):
         return text
-    if _looks_like_chinese_prose_answer(text):
+    if not force and _looks_like_chinese_prose_answer(text):
         return text
     if re.search(r"\b(?:import\s+java\.|public\s+class\b|System\.out\b|implements\s+\w+)", text):
         language = "java"
@@ -1742,8 +1747,16 @@ def _normalize_single_item(
         if answer is None and not allow_missing_answer:
             return None, ImportParseFailure(index=index, reason=f"{qtype} question requires correct_answer.", snippet=snippet)
     # short_answer（解答题）/ coding 允许 correct_answer 为空，入库后支持自评或后续补录
+    raw_is_code = raw.get("is_code_answer")
+    explicit_is_code: bool | None = raw_is_code if isinstance(raw_is_code, bool) else None
     if qtype == "coding" and answer:
-        answer = ensure_fenced_code_answer(answer)
+        if explicit_is_code is False:
+            # 显式标注为非可执行源码（中文设计要点/分空说明），跳过正则围栏包裹
+            pass
+        elif explicit_is_code is True:
+            answer = ensure_fenced_code_answer(answer, force=True)
+        else:
+            answer = ensure_fenced_code_answer(answer)
 
     item_node_id = default_node_id
     explicit_node = default_node_id is not None
@@ -1798,6 +1811,7 @@ def _normalize_single_item(
             question_no=cleaned_qno,
             section_id=item_section_id,
             chapter_hint=cleaned_chapter,
+            is_code_answer=explicit_is_code,
         ),
         None,
     )
@@ -1818,6 +1832,7 @@ def _build_preview_items(items: list[NormalizedImportItem]) -> list[dict[str, An
             "knowledge_points": item.knowledge_points,
             "difficulty_layer": item.difficulty_layer,
             "chapter_hint": item.chapter_hint,
+            "is_code_answer": item.is_code_answer,
         }
         for item in items
     ]
@@ -2010,6 +2025,11 @@ def _merge_complementary_problem_fields(
             can_copy_answer = bool(normalize_select_all_answer(dup_ans, target_opts, min_labels=1))
         if can_copy_answer:
             target["correct_answer"] = dup_ans
+            dup_is_code = duplicate.get("is_code_answer")
+            if isinstance(dup_is_code, bool):
+                target["is_code_answer"] = dup_is_code
+            else:
+                target.pop("is_code_answer", None)
             if not target.get("_qa_match_strategy") and duplicate.get("_qa_match_strategy"):
                 target["_qa_match_strategy"] = duplicate["_qa_match_strategy"]
 
@@ -2509,7 +2529,7 @@ async def import_practice_problems(
         if provided_client is not None:
             return provided_client
         try:
-            return get_llm_client(tier)
+            return get_llm_client() if tier == "default" else get_llm_client(tier)
         except Exception as exc:
             fatal, fatal_msg = is_fatal_llm_error(exc)
             raise LLMUnavailableError(fatal_msg if fatal else f"LLM client unavailable: {exc}") from exc
@@ -2591,8 +2611,8 @@ async def import_practice_problems(
         detected_format = _detect_format(raw_text, input_format)
         if detected_format == "json":
             if use_llm_parser:
+                from services.practice.item_regex_parser import parse_text_with_item_regex
                 from services.practice.json_spec_parser import parse_json_with_schema_spec
-                from services.practice.line_pointer_parser import parse_text_with_line_pointers
 
                 try:
                     resolved_client = _resolve_import_llm_client(llm_client)
@@ -2608,8 +2628,8 @@ async def import_practice_problems(
                     if spec_items is not None:
                         raw_items = spec_items
                     else:
-                        # 非标准 JSON 记录数组，平滑转交 Layer 3 行号指针拆题
-                        raw_items = await parse_text_with_line_pointers(
+                        # 非标准 JSON 记录数组，平滑转交 Layer 3 每题建议正则解析器
+                        raw_items = await parse_text_with_item_regex(
                             raw_text,
                             warnings=warnings,
                             on_progress=on_progress,
@@ -2658,8 +2678,8 @@ async def import_practice_problems(
                 parser_used = "csv"
         else:
             if use_llm_parser:
+                from services.practice.item_regex_parser import parse_text_with_item_regex
                 from services.practice.json_spec_parser import parse_records_with_schema_spec
-                from services.practice.line_pointer_parser import parse_text_with_line_pointers
                 from services.practice.markdown_table_parser import extract_markdown_table_records
 
                 try:
@@ -2693,7 +2713,7 @@ async def import_practice_problems(
 
                         if accepted_group_count == 0:
                             # 全部表格组都被 LLM 显式拒绝：放弃拆表，将完整原 raw_text 交回 Layer 3，绝不挖空题干
-                            raw_items = await parse_text_with_line_pointers(
+                            raw_items = await parse_text_with_item_regex(
                                 raw_text,
                                 warnings=warnings,
                                 on_progress=on_progress,
@@ -2720,7 +2740,7 @@ async def import_practice_problems(
                             combined_residual = "\n\n".join(extra_residual_parts).strip()
 
                             if combined_residual and (md_split.has_substantive_residual_text or len(combined_residual) >= 80):
-                                residual_items = await parse_text_with_line_pointers(
+                                residual_items = await parse_text_with_item_regex(
                                     combined_residual,
                                     warnings=warnings,
                                     on_progress=on_progress,
@@ -2734,7 +2754,7 @@ async def import_practice_problems(
                             else:
                                 raw_items = table_items
                     else:
-                        raw_items = await parse_text_with_line_pointers(
+                        raw_items = await parse_text_with_item_regex(
                             raw_text,
                             warnings=warnings,
                             on_progress=on_progress,
