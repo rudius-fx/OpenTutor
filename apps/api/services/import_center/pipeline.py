@@ -3171,6 +3171,7 @@ async def apply_unified_import_job(
                                     "content_node_id": mapped_nid or fallback_node_id,
                                     "section_id": str(target_section_id) if target_section_id else None,
                                     "source_priority": eff_priority,
+                                    "is_code_answer": p.get("is_code_answer"),
                                 }
                             )
                         imp_res = await import_practice_problems(
@@ -3307,6 +3308,7 @@ async def apply_unified_import_job(
                                 "content_node_id": mapped_nid or fallback_node_id,
                                 "section_id": str(mapped_sec_id) if mapped_sec_id else None,
                                 "source_priority": eff_priority,
+                                "is_code_answer": p.get("is_code_answer"),
                             }
                         )
 
