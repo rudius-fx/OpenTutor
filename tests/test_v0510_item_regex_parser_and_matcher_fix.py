@@ -711,3 +711,95 @@ def test_chapter_similarity_blocks_short_and_low_coverage_substring_mismatches()
     assert chapter_similarity("第二节 定积分", "第三节 定积分的应用") >= 0.80
     assert chapter_similarity("第三章 网络层", "第三章 网络层协议") >= 0.80
     assert chapter_similarity("第一节 极限与连续", "第一章 函数极限与连续") >= 0.85
+
+
+# ── 9. 分片内 rules 复用、单题局部覆写 / null 清空与展开后单题自愈 ─────────────
+
+
+@pytest.mark.asyncio
+async def test_chunk_local_rules_reuse_override_null_clear_and_expanded_heal():
+    src = (
+        "### 单选 1\n"
+        "- 题干：HTTP 默认端口是（ ）。\n"
+        "  - A. 21\n"
+        "  - B. 80\n"
+        "- 答案：B\n"
+        "- 解析：HTTP 默认使用 80 端口。\n\n"
+        "### 单选 2\n"
+        "- 题干：HTTPS 默认端口是（ ）。\n"
+        "  - A. 80\n"
+        "  - B. 443\n"
+        "- 答案：B\n"
+        "- 详解：HTTPS 默认使用 443 端口。\n\n"
+        "### 单选 3\n"
+        "- 题干：FTP 控制端口是（ ）。\n"
+        "  - A. 21\n"
+        "  - B. 22\n"
+        "- 答案：A\n\n"
+        "### 判断 4\n"
+        "- 题干：UDP 是无连接协议。\n"
+        "- 答案：正确\n"
+    )
+
+    def _handler(_sys: str, user_msg: str, n: int) -> str:
+        if n == 1:
+            # 故意在 JSON 外包裹简短前缀并测试 rules 内非法元字段 t 被自动清洗
+            payload = {
+                "rules": {
+                    "r1": {
+                        "t": "coding",  # 非法元字段应被 _sanitize_chunk_rules 剥离，不得污染单题 t
+                        "q_re": r"^- 题干：(.+)$",
+                        "o_re": r"^\s*-\s*([A-Z])\.\s*(.+)$",
+                        "a_re": r"^- 答案：(.+)$",
+                        "e_re": r"^- 解析：(.+)$",
+                    }
+                },
+                "items": [
+                    # 题 1：完全复用 r1
+                    {"no": "1", "t": "mc", "lines": [1, 6], "r": "r1"},
+                    # 题 2：复用 r1 但故意不覆写 e_re，触发展开后的单题 field_heal（验证自愈收到展开的 q_re/e_re 而非 r）
+                    {"no": "2", "t": "mc", "lines": [7, 12], "r": "r1"},
+                    # 题 3：复用 r1 并显式 e_re=null 清空继承的解析正则 -> 绝不触发误自愈
+                    {"no": "3", "t": "mc", "lines": [13, 17], "r": "r1", "e_re": None},
+                    # 题 4：特例题不引用 r，独立书写局部正则
+                    {"no": "4", "t": "tf", "lines": [18, 20], "q_re": r"^- 题干：(.+)$", "a_val": "True"},
+                ],
+            }
+            return "Here is the extracted JSON:\n" + json.dumps(payload, ensure_ascii=False)
+
+        # 仅题 2 应进入单题自愈，且 prev_spec 必须已展开 q_re/o_re/a_re/e_re（不含未展开的 "r"）
+        assert "HTTPS 默认端口" in user_msg
+        assert '"q_re"' in user_msg and '"r"' not in user_msg
+        return json.dumps({"e_re": r"^- 详解：(.+)$"}, ensure_ascii=False)
+
+    llm = _ScriptedLLM(_handler)
+    items = await parse_text_with_item_regex(src, client=llm, raise_on_llm_unavailable=True)
+    assert len(llm.calls) == 2  # 1 主调用 + 1 单题自愈（题 3 因 e_re=None 零误触发）
+    assert len(items) == 4
+
+    assert items[0]["question_type"] == "mc"
+    assert items[0]["question"] == "HTTP 默认端口是（ ）。"
+    assert items[0]["options"] == {"A": "21", "B": "80"}
+    assert items[0]["correct_answer"] == "B"
+    assert items[0]["explanation"] == "HTTP 默认使用 80 端口。"
+
+    assert items[1]["question"] == "HTTPS 默认端口是（ ）。"
+    assert items[1]["options"] == {"A": "80", "B": "443"}
+    assert items[1]["explanation"] == "HTTPS 默认使用 443 端口。"
+
+    assert items[2]["question"] == "FTP 控制端口是（ ）。"
+    assert items[2]["correct_answer"] == "A"
+    assert items[2]["explanation"] is None
+
+    assert items[3]["question_type"] == "tf"
+    assert items[3]["question"] == "UDP 是无连接协议。"
+    assert items[3]["correct_answer"] == "True"
+
+
+@pytest.mark.asyncio
+async def test_chunk_local_rules_empty_object_payload_returns_empty_list():
+    src = "目录\n第一章 绪论\n第二章 物理层\n"
+    llm = _ScriptedLLM(lambda *_a: '{"rules": {}, "items": []}')
+    items = await parse_text_with_item_regex(src, client=llm, raise_on_llm_unavailable=True)
+    assert items == []
+    assert len(llm.calls) == 1
