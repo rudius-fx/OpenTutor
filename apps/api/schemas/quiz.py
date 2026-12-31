@@ -321,6 +321,7 @@ class ImportProblemItem(BaseModel):
     difficulty_layer: int | None = Field(default=None, ge=1, le=3)
     content_node_id: uuid.UUID | None = None
     source_priority: SourcePriority | None = None
+    is_code_answer: bool | None = None
 
 
 class ImportProblemsRequest(BaseModel):
@@ -357,6 +358,7 @@ class ImportPreviewItem(BaseModel):
     knowledge_points: list[str] = Field(default_factory=list)
     difficulty_layer: int = 2
     chapter_hint: str | None = None
+    is_code_answer: bool | None = None
 
 
 class ImportProblemsResponse(BaseModel):
