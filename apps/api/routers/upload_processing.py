@@ -146,6 +146,10 @@ async def _fetch_canvas_with_auth(
         )
         scrape_source = src_result.scalar_one_or_none()
         if scrape_source and scrape_source.session_name:
+            from services.browser.session_manager import SessionManager
+
+            if not SessionManager.belongs_to_user(scrape_source.session_name, user_id):
+                return None
             try:
                 from services.browser.automation import cascade_fetch
                 html = await cascade_fetch(

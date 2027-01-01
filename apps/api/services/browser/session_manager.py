@@ -13,36 +13,31 @@ Reference: Playwright docs — https://playwright.dev/python/docs/auth
 
 import json
 import logging
-import os
 import re
+import uuid
 from pathlib import Path
+
+from libs.exceptions import ValidationError
 
 logger = logging.getLogger(__name__)
 
 SESSION_DIR = Path("./sessions")
 SESSION_DIR.mkdir(exist_ok=True)
 
-# Pattern for environment variable placeholders: {ENV:VAR_NAME}
+# 禁止在用户可控登录动作中使用 {ENV:VAR_NAME} 占位符读取服务端环境变量
 _ENV_PATTERN = re.compile(r"\{ENV:([A-Za-z_][A-Za-z0-9_]*)\}")
 _SESSION_NAME_SANITIZER = re.compile(r"[^A-Za-z0-9_-]+")
 
 
 def _resolve_env_placeholders(value: str) -> str:
-    """Replace {ENV:VAR_NAME} placeholders with actual environment variable values."""
-
-    def _replace(match):
-        var_name = match.group(1)
-        env_val = os.environ.get(var_name)
-        if env_val is None:
-            logger.warning("Environment variable %s not set for session action", var_name)
-            return match.group(0)  # leave placeholder unchanged
-        return env_val
-
-    return _ENV_PATTERN.sub(_replace, value)
+    """拒绝任何 {ENV:VAR_NAME} 占位符以杜绝服务端环境变量（如密钥）外带。"""
+    if _ENV_PATTERN.search(value):
+        raise ValidationError("Environment variable placeholders are not allowed in session actions")
+    return value
 
 
-def _resolve_actions(actions: list[dict]) -> list[dict]:
-    """Deep-resolve {ENV:VAR_NAME} placeholders in action values."""
+def validate_session_actions(actions: list[dict]) -> list[dict]:
+    """校验并复制登录动作，禁止任何环境变量展开。"""
     resolved = []
     for action in actions:
         new_action = {}
@@ -53,6 +48,9 @@ def _resolve_actions(actions: list[dict]) -> list[dict]:
                 new_action[key] = val
         resolved.append(new_action)
     return resolved
+
+
+_resolve_actions = validate_session_actions
 
 
 def _get_fernet():
@@ -95,6 +93,14 @@ class SessionManager:
         """Normalize session names to filesystem-safe tokens."""
         normalized = _SESSION_NAME_SANITIZER.sub("_", session_name).strip("_")
         return normalized or "default"
+
+    @staticmethod
+    def belongs_to_user(session_name: str | None, user_id: uuid.UUID) -> bool:
+        """校验会话名是否归属指定用户命名空间（{user_id.hex}_ 前缀）。"""
+        if not session_name:
+            return False
+        normalized = SessionManager.normalize_session_name(session_name)
+        return normalized.startswith(f"{user_id.hex}_")
 
     @staticmethod
     def state_file(session_name: str) -> Path:
@@ -178,9 +184,15 @@ class SessionManager:
         if not state_path.exists():
             return False
 
+        from services.browser.automation import guard_browser_request, validate_public_url
+
+        await validate_public_url(check_url)
+
+        context = None
         try:
             context = await SessionManager.create_context_with_state(browser, session_name)
             page = await context.new_page()
+            await page.route("**/*", guard_browser_request)
             response = await page.goto(check_url, wait_until="domcontentloaded", timeout=15000)
 
             is_valid = True
@@ -210,11 +222,16 @@ class SessionManager:
                 except (TimeoutError, OSError, RuntimeError):
                     pass  # failure indicator NOT found = good
 
-            await context.close()
             return is_valid
-        except (OSError, RuntimeError, ConnectionError, TimeoutError) as e:
+        except (OSError, RuntimeError, ConnectionError, TimeoutError):
             logger.exception("Session validation failed for %s", session_name)
             return False
+        finally:
+            if context is not None:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
 
     @staticmethod
     async def re_authenticate(
@@ -223,17 +240,17 @@ class SessionManager:
         login_url: str,
         actions: list[dict],
     ) -> bool:
-        """Re-authenticate using stored login actions.
+        """Re-authenticate using stored login actions (with SSRF guard, no ENV expansion)."""
+        from services.browser.automation import guard_browser_request, validate_public_url
 
-        Resolves {ENV:VAR_NAME} placeholders in action values from os.environ.
-        Reuses the action format from automation.py (click, fill, wait, submit).
-        Saves storageState on success.
-        """
+        await validate_public_url(login_url)
         resolved = _resolve_actions(actions)
 
+        context = None
         try:
             context = await browser.new_context()
             page = await context.new_page()
+            await page.route("**/*", guard_browser_request)
             await page.goto(login_url, wait_until="networkidle", timeout=30000)
 
             for action in resolved:
@@ -250,12 +267,17 @@ class SessionManager:
 
             # Save updated state
             await SessionManager.save_state(context, session_name)
-            await context.close()
             logger.info("Re-authentication succeeded for %s", session_name)
             return True
-        except (OSError, RuntimeError, ConnectionError, TimeoutError) as e:
+        except (OSError, RuntimeError, ConnectionError, TimeoutError):
             logger.exception("Re-authentication failed for %s", session_name)
             return False
+        finally:
+            if context is not None:
+                try:
+                    await context.close()
+                except Exception:
+                    pass
 
     @staticmethod
     async def fetch_with_session(
@@ -264,16 +286,27 @@ class SessionManager:
         url: str,
     ) -> str | None:
         """Fetch a URL using a saved session. Returns page HTML content."""
+        from services.browser.automation import guard_browser_request, validate_public_url
+
+        await validate_public_url(url)
+
+        context = None
         try:
             context = await SessionManager.create_context_with_state(browser, session_name)
             page = await context.new_page()
+            await page.route("**/*", guard_browser_request)
             await page.goto(url, wait_until="networkidle", timeout=30000)
             content = await page.content()
 
             # Update saved state (cookies may have been refreshed by the server)
             await SessionManager.save_state(context, session_name)
-            await context.close()
             return content
-        except (OSError, RuntimeError, ConnectionError, TimeoutError) as e:
+        except (OSError, RuntimeError, ConnectionError, TimeoutError):
             logger.exception("Session fetch failed for %s", url)
             return None
+        finally:
+            if context is not None:
+                try:
+                    await context.close()
+                except Exception:
+                    pass

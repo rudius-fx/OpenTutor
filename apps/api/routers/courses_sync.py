@@ -58,8 +58,20 @@ async def sync_course(
 
     if scrape_source:
         source_url = scrape_source.url
-        session_name = scrape_source.session_name
         is_canvas = scrape_source.source_type == "canvas"
+        if scrape_source.session_name:
+            from services.browser.session_manager import SessionManager
+
+            if SessionManager.belongs_to_user(scrape_source.session_name, user.id):
+                norm_sn = SessionManager.normalize_session_name(scrape_source.session_name)
+                auth_res = await db.execute(
+                    select(models_scrape.AuthSession.id).where(
+                        models_scrape.AuthSession.user_id == user.id,
+                        models_scrape.AuthSession.session_name == norm_sn,
+                    )
+                )
+                if auth_res.scalar_one_or_none() is not None:
+                    session_name = norm_sn
     else:
         # Fall back to the most recent URL-based ingestion job
         job_result = await db.execute(
