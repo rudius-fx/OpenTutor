@@ -2,6 +2,7 @@
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { buildMermaidFallbackText, stabilizeMermaidCode } from "@/lib/markdown/mermaid";
@@ -12,7 +13,7 @@ type DomPurifyInstance = typeof import("dompurify")["default"];
 type MermaidBundle = { mermaid: MermaidInstance; domPurify: DomPurifyInstance };
 
 // 模块级插件常量，避免每次渲染重建 unified 管线；strict: false 降低非严格符号告警噪音
-const REMARK_PLUGINS = [remarkMath];
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
 const REHYPE_PLUGINS: Parameters<typeof ReactMarkdown>[0]["rehypePlugins"] = [
   [rehypeKatex, { strict: false }],
 ];

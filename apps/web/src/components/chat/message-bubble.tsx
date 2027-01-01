@@ -6,7 +6,16 @@ import { memo, useState } from "react";
 import { cn } from "@/lib/utils";
 import type { ChatMessage } from "@/store/chat";
 import { ActionCard } from "@/components/chat/action-card";
+import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { Badge } from "@/components/ui/badge";
+
+const VERIFIER_STATUS_KEYS: Record<string, string> = {
+  pass: "chat.verifierStatusPass",
+  passed: "chat.verifierStatusPass",
+  repaired: "chat.verifierStatusRepaired",
+  failed: "chat.verifierStatusFailed",
+  warn: "chat.verifierStatusWarn",
+};
 
 interface MessageBubbleProps {
   message: ChatMessage;
@@ -85,7 +94,11 @@ export const MessageBubble = memo(function MessageBubble({ message }: MessageBub
 
           {/* Message content */}
           {message.content && message.content !== "(image)" ? (
-            <div className="whitespace-pre-wrap break-words">{message.content}</div>
+            isUser ? (
+              <div className="whitespace-pre-wrap break-words">{message.content}</div>
+            ) : (
+              <MarkdownRenderer content={message.content} compact className="break-words text-sm leading-relaxed" />
+            )
           ) : !images?.length ? (
             <span className="text-xs italic opacity-60">...</span>
           ) : null}
@@ -115,7 +128,9 @@ export const MessageBubble = memo(function MessageBubble({ message }: MessageBub
                 <span>{t("chat.whyThisAnswer")}</span>
                 {verifier ? (
                   <Badge variant="outline" className="text-[10px]">
-                    {verifier.status}
+                    {VERIFIER_STATUS_KEYS[verifier.status]
+                      ? t(VERIFIER_STATUS_KEYS[verifier.status])
+                      : verifier.status}
                   </Badge>
                 ) : null}
                 {requestCoverage ? (

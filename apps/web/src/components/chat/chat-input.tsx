@@ -183,8 +183,8 @@ export function ChatInput({ courseId, disabled }: ChatInputProps) {
             isDisabled
               ? t("chat.disabledNeedLlm")
               : pendingImages.length > 0
-                ? "Add a message about these images..."
-                : "Ask anything..."
+                ? t("chat.imagePlaceholder")
+                : t("chat.placeholder")
           }
           rows={1}
           disabled={isDisabled}
