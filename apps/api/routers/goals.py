@@ -228,3 +228,19 @@ async def update_goal(
     count_result = await db.execute(select(func.count(AgentTask.id)).where(AgentTask.goal_id == goal.id))
     linked_task_count = int(count_result.scalar() or 0)
     return StudyGoalResponse(**serialize_model(goal, extra={"linked_task_count": linked_task_count}))
+
+
+@router.delete("/{goal_id}", status_code=204)
+async def delete_goal(
+    goal_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(StudyGoal).where(StudyGoal.id == goal_id, StudyGoal.user_id == user.id)
+    )
+    goal = result.scalar_one_or_none()
+    if not goal:
+        raise NotFoundError("Goal", goal_id)
+    await db.delete(goal)
+    await db.commit()

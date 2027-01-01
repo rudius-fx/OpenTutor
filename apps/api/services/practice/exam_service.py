@@ -320,7 +320,7 @@ def _select_problems_for_exam(
             lvl = int(lvl_str)
             picked = [
                 p for p in ordered
-                if (p.difficulty_layer or 1) == lvl and p.id not in selected_ids
+                if (p.difficulty_layer or 2) == lvl and p.id not in selected_ids
             ][:quota]
             for p in picked:
                 selected.append(p)
@@ -595,7 +595,7 @@ async def _serialize_exam_report(
 
         prio = problem_source_priority(prob.source, prob.problem_metadata)
         kps = extract_problem_concept_names(prob.knowledge_points)
-        diff_key = str(prob.difficulty_layer or 1)
+        diff_key = str(prob.difficulty_layer or 2)
 
         canon_qtype = normalize_question_type(prob.question_type)
         by_type[canon_qtype][0] += 1
@@ -715,7 +715,7 @@ async def preview_exam_pool(
     for prob in candidates:
         prio = problem_source_priority(prob.source, prob.problem_metadata)
         by_prio[prio] = by_prio.get(prio, 0) + 1
-        dkey = str(prob.difficulty_layer or 1)
+        dkey = str(prob.difficulty_layer or 2)
         by_diff[dkey] = by_diff.get(dkey, 0) + 1
         canon_qtype = normalize_question_type(prob.question_type)
         by_type[canon_qtype] = by_type.get(canon_qtype, 0) + 1
@@ -1652,7 +1652,7 @@ async def grade_guest_exam_from_paper(
 
         prio = problem_source_priority(prob.source, prob.problem_metadata)
         kps = extract_problem_concept_names(prob.knowledge_points)
-        diff_key = str(prob.difficulty_layer or 1)
+        diff_key = str(prob.difficulty_layer or 2)
 
         canon_qtype = normalize_question_type(prob.question_type)
         by_type[canon_qtype][0] += 1

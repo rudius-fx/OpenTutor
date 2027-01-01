@@ -757,7 +757,7 @@ async def grade_guest_set_paper_exam(
 
         prio = problem_source_priority(prob.source, prob.problem_metadata)
         kps = extract_problem_concept_names(prob.knowledge_points)
-        diff_key = str(prob.difficulty_layer or 1)
+        diff_key = str(prob.difficulty_layer or 2)
         canon_qtype = normalize_question_type(prob.question_type)
         by_type[canon_qtype][0] += 1
         by_diff[diff_key][0] += 1
