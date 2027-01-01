@@ -2,7 +2,8 @@
 
 import { useT } from "@/lib/i18n-context";
 import { getQuestionTypeLabel } from "@/lib/question-types";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { RotateCcw, CheckCircle2, AlertTriangle } from "lucide-react";
 import { listWrongAnswers, retryWrongAnswer, getWrongAnswerStats, type WrongAnswer } from "@/lib/api";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
@@ -55,7 +56,9 @@ function isChoiceQuestion(item: WrongAnswer): boolean {
   return !!item.options && Object.keys(item.options).length > 0;
 }
 
-function WrongAnswerRow({
+const VIRTUALIZE_THRESHOLD = 20;
+
+const WrongAnswerRow = memo(function WrongAnswerRow({
   item,
   retryState,
   onRetryInputChange,
@@ -206,7 +209,7 @@ function WrongAnswerRow({
       ) : null}
     </article>
   );
-}
+});
 
 export function WrongAnswersView({
   courseId,
@@ -214,6 +217,9 @@ export function WrongAnswersView({
   includeDescendants = true,
 }: WrongAnswersViewProps) {
   const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [items, setItems] = useState<WrongAnswer[]>([]);
   const [stats, setStats] = useState<{
     total: number;
@@ -285,10 +291,10 @@ export function WrongAnswersView({
       }));
 
       if (result.is_correct) {
-        toast.success(t("wrongAnswers.clearedToast"));
+        toast.success(tRef.current("wrongAnswers.clearedToast"));
         await loadWrongAnswers();
       } else {
-        toast.error(t("wrongAnswers.stillIncorrectToast"));
+        toast.error(tRef.current("wrongAnswers.stillIncorrectToast"));
       }
     } catch (error) {
       setRetryStateById((prev) => ({
@@ -299,9 +305,18 @@ export function WrongAnswersView({
           feedback: prev[item.id]?.feedback ?? null,
         },
       }));
-      toast.error((error as Error).message || t("wrongAnswers.retryFailed"));
+      toast.error((error as Error).message || tRef.current("wrongAnswers.retryFailed"));
     }
-  }, [loadWrongAnswers, t]);
+  }, [loadWrongAnswers]);
+
+  const shouldVirtualize = items.length > VIRTUALIZE_THRESHOLD;
+  const rowVirtualizer = useVirtualizer({
+    count: shouldVirtualize ? items.length : 0,
+    getScrollElement: () => scrollContainerRef.current,
+    estimateSize: () => 220,
+    overscan: 5,
+    initialRect: { width: 720, height: 600 },
+  });
 
   if (loading) {
     return (
@@ -345,7 +360,7 @@ export function WrongAnswersView({
         </p>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-4 space-y-4">
         {stats ? (
           <div className="grid gap-2 sm:grid-cols-3">
             <div className="rounded-2xl card-shadow bg-card p-3">
@@ -363,17 +378,54 @@ export function WrongAnswersView({
           </div>
         ) : null}
 
-        <div className="space-y-3">
-          {items.map((item) => (
-            <WrongAnswerRow
-              key={item.id}
-              item={item}
-              retryState={retryStateById[item.id]}
-              onRetryInputChange={onRetryInputChange}
-              onRetrySubmit={onRetrySubmit}
-            />
-          ))}
-        </div>
+        {shouldVirtualize ? (
+          <div
+            style={{
+              height: `${rowVirtualizer.getTotalSize()}px`,
+              width: "100%",
+              position: "relative",
+            }}
+          >
+            {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+              const item = items[virtualRow.index];
+              if (!item) return null;
+              return (
+                <div
+                  key={item.id}
+                  data-index={virtualRow.index}
+                  ref={rowVirtualizer.measureElement}
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    width: "100%",
+                    transform: `translateY(${virtualRow.start}px)`,
+                  }}
+                  className="pb-3"
+                >
+                  <WrongAnswerRow
+                    item={item}
+                    retryState={retryStateById[item.id]}
+                    onRetryInputChange={onRetryInputChange}
+                    onRetrySubmit={onRetrySubmit}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {items.map((item) => (
+              <WrongAnswerRow
+                key={item.id}
+                item={item}
+                retryState={retryStateById[item.id]}
+                onRetryInputChange={onRetryInputChange}
+                onRetrySubmit={onRetrySubmit}
+              />
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { memo, useState, useEffect, useRef, useCallback } from "react";
 import { AlertTriangle, Clock, Flag, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useT, useTF } from "@/lib/i18n-context";
@@ -42,6 +42,64 @@ function formatTimer(seconds: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+/** 独立倒计时子组件：每秒刷新仅重渲染计时器，避免整份考卷与 KaTeX 公式每秒重渲染。 */
+const ExamCountdownTimer = memo(function ExamCountdownTimer({
+  initialRemainingSeconds,
+  timeLimitMinutes,
+  expiresAt,
+  unlimitedLabel,
+  onExpire,
+}: {
+  initialRemainingSeconds: number | null;
+  timeLimitMinutes: number | null;
+  expiresAt: string | null;
+  unlimitedLabel: string;
+  onExpire: () => void;
+}) {
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(
+    initialRemainingSeconds,
+  );
+  const onExpireRef = useRef(onExpire);
+  onExpireRef.current = onExpire;
+
+  useEffect(() => {
+    setRemainingSeconds(initialRemainingSeconds);
+  }, [initialRemainingSeconds, expiresAt]);
+
+  useEffect(() => {
+    if (timeLimitMinutes === null || !expiresAt) return;
+    const expiresMs = new Date(expiresAt).getTime();
+    const timer = window.setInterval(() => {
+      const left = Math.max(0, Math.floor((expiresMs - Date.now()) / 1000));
+      setRemainingSeconds(left);
+      if (left <= 0) {
+        window.clearInterval(timer);
+        onExpireRef.current();
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [expiresAt, timeLimitMinutes]);
+
+  if (remainingSeconds !== null) {
+    return (
+      <span
+        className={`inline-flex items-center gap-1.5 font-mono font-semibold ${
+          remainingSeconds <= 300 ? "text-destructive" : "text-foreground"
+        }`}
+      >
+        <Clock className="size-4" />
+        {formatTimer(remainingSeconds)}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+      <Clock className="size-4" />
+      {unlimitedLabel}
+    </span>
+  );
+});
+
 export function ExamSession({
   exam,
   isGuest = false,
@@ -54,6 +112,8 @@ export function ExamSession({
 }: ExamSessionProps) {
   const t = useT();
   const tf = useTF();
+  const tRef = useRef(t);
+  tRef.current = t;
   const storageKey = `opentutor:exam-draft:${exam.id}`;
   const effectiveGuestScope = guestScopeKey ?? exam.course_id ?? "";
 
@@ -67,7 +127,6 @@ export function ExamSession({
     }
   });
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(exam.remaining_seconds);
   const [submitting, setSubmitting] = useState(false);
   const [abandoning, setAbandoning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,7 +160,7 @@ export function ExamSession({
       if (isGuest) {
         const targetPaperId = exam.paper_id ?? exam.section_id;
         if (!targetPaperId) {
-          throw new Error(t("exam.guestMissingPaperId"));
+          throw new Error(tRef.current("exam.guestMissingPaperId"));
         }
         report = await gradeGuestFn(targetPaperId, {
           round_id: exam.id,
@@ -125,7 +184,7 @@ export function ExamSession({
     } catch (err) {
       submittingRef.current = false;
       setSubmitting(false);
-      setError(err instanceof Error ? err.message : t("exam.submitFailed"));
+      setError(err instanceof Error ? err.message : tRef.current("exam.submitFailed"));
     }
   }, [
     effectiveGuestScope,
@@ -140,23 +199,7 @@ export function ExamSession({
     onSubmitted,
     storageKey,
     submitExamFn,
-    t,
   ]);
-
-  // 限时倒计时与归零自动交卷
-  useEffect(() => {
-    if (exam.time_limit_minutes === null || !exam.expires_at) return;
-    const expiresMs = new Date(exam.expires_at).getTime();
-    const timer = window.setInterval(() => {
-      const left = Math.max(0, Math.floor((expiresMs - Date.now()) / 1000));
-      setRemainingSeconds(left);
-      if (left <= 0) {
-        window.clearInterval(timer);
-        void handleSubmit();
-      }
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [exam.expires_at, exam.time_limit_minutes, handleSubmit]);
 
   const handleAbandon = async () => {
     if (abandoning || submittingRef.current) return;
@@ -207,21 +250,13 @@ export function ExamSession({
       {/* 顶部计时与操作栏 */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/70 px-4 py-3">
         <div className="flex items-center gap-4 text-sm">
-          {remainingSeconds !== null ? (
-            <span
-              className={`inline-flex items-center gap-1.5 font-mono font-semibold ${
-                remainingSeconds <= 300 ? "text-destructive" : "text-foreground"
-              }`}
-            >
-              <Clock className="size-4" />
-              {formatTimer(remainingSeconds)}
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Clock className="size-4" />
-              {t("exam.durationUnlimited")}
-            </span>
-          )}
+          <ExamCountdownTimer
+            initialRemainingSeconds={exam.remaining_seconds}
+            timeLimitMinutes={exam.time_limit_minutes}
+            expiresAt={exam.expires_at}
+            unlimitedLabel={t("exam.durationUnlimited")}
+            onExpire={() => void handleSubmit()}
+          />
           <span className="text-xs text-muted-foreground">
             {tf("exam.progressCount", { answered: answeredCount, total: exam.total_count })}
           </span>

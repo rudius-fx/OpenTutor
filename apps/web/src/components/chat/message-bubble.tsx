@@ -2,7 +2,7 @@
 
 import { useT } from "@/lib/i18n-context";
 import Image from "next/image";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { cn } from "@/lib/utils";
 import type { ChatMessage } from "@/store/chat";
 import { ActionCard } from "@/components/chat/action-card";
@@ -22,7 +22,7 @@ interface MessageBubbleProps {
  * - Displays attached images for user messages.
  * - Shows audio playback controls for voice responses.
  */
-export function MessageBubble({ message }: MessageBubbleProps) {
+export const MessageBubble = memo(function MessageBubble({ message }: MessageBubbleProps) {
   const t = useT();
   const isUser = message.role === "user";
   const actions = message.metadata?.actions;
@@ -218,5 +218,5 @@ export function MessageBubble({ message }: MessageBubbleProps) {
       )}
     </>
   );
-}
+});
 
