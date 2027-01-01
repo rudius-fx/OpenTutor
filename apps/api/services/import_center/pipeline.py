@@ -167,13 +167,7 @@ def _dedupe_warnings(warnings: list[str]) -> list[str]:
     return [f"{m} (x{counts[m]})" if counts[m] > 1 else m for m in order]
 
 
-def _parse_optional_uuid(raw: Any) -> uuid.UUID | None:
-    if not raw:
-        return None
-    try:
-        return uuid.UUID(str(raw))
-    except (ValueError, TypeError):
-        return None
+from libs.uuid_utils import parse_optional_uuid as _parse_optional_uuid
 
 
 def _is_answer_filename(filename: str) -> bool:

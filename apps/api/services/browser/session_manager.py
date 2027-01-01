@@ -53,21 +53,11 @@ def validate_session_actions(actions: list[dict]) -> list[dict]:
 _resolve_actions = validate_session_actions
 
 
-def _get_fernet():
-    """Get Fernet cipher from encryption_key config. Returns None if unavailable."""
-    try:
-        from config import settings
-        if settings.encryption_key:
-            from cryptography.fernet import Fernet
-            return Fernet(settings.encryption_key.encode() if isinstance(settings.encryption_key, str) else settings.encryption_key)
-    except (ImportError, ValueError, TypeError) as e:
-        logger.debug("Fernet encryption unavailable: %s", e)
-    return None
-
-
 def _encrypt_data(data: str) -> str:
     """Encrypt JSON string if encryption key is configured."""
-    fernet = _get_fernet()
+    from libs.encryption import get_fernet
+
+    fernet = get_fernet()
     if fernet:
         return fernet.encrypt(data.encode()).decode()
     return data
@@ -75,7 +65,9 @@ def _encrypt_data(data: str) -> str:
 
 def _decrypt_data(data: str) -> str:
     """Decrypt data if encrypted, otherwise return as-is (backward compat)."""
-    fernet = _get_fernet()
+    from libs.encryption import get_fernet
+
+    fernet = get_fernet()
     if fernet:
         try:
             return fernet.decrypt(data.encode()).decode()

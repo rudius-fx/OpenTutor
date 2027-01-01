@@ -44,15 +44,7 @@ def _get_pull_lock(set_id: uuid.UUID) -> asyncio.Lock:
     return lock
 
 
-def _parse_uuid(raw: Any) -> uuid.UUID | None:
-    if isinstance(raw, uuid.UUID):
-        return raw
-    if isinstance(raw, str) and raw.strip():
-        try:
-            return uuid.UUID(raw.strip())
-        except ValueError:
-            return None
-    return None
+from libs.uuid_utils import parse_optional_uuid as _parse_uuid
 
 
 def _paper_problem_id_sequence(paper_config: Any) -> list[str]:

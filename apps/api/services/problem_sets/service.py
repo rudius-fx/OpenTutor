@@ -1666,52 +1666,22 @@ async def _load_user_problem_stats(
     if not problem_ids or user is None or is_guest_user(user):
         return {}, set(), set()
 
-    graded_expr = case(
-        (or_(PracticeResult.judge_mode.is_(None), PracticeResult.judge_mode != "manual"), 1),
-        else_=0,
+    from services.practice.problem_stats import (
+        load_suspended_problem_ids,
+        load_user_problem_stats,
     )
-    correct_graded_expr = case(
-        (
-            PracticeResult.is_correct.is_(True)
-            & or_(PracticeResult.judge_mode.is_(None), PracticeResult.judge_mode != "manual"),
-            1,
-        ),
-        else_=0,
+
+    stats = await load_user_problem_stats(
+        db,
+        user_id=user.id,
+        problem_ids=problem_ids,
+        exclude_manual_from_correct=True,
     )
-    stats: dict[uuid.UUID, tuple[int, int, int]] = {}
-    suspended_pids: set[uuid.UUID] = set()
+    suspended_pids = await load_suspended_problem_ids(
+        db, user_id=user.id, problem_ids=problem_ids
+    )
     unmastered_wrong_pids: set[uuid.UUID] = set()
-
     for pid_chunk in chunked_values(problem_ids):
-        rows = (
-            await db.execute(
-                select(
-                    PracticeResult.problem_id,
-                    func.count(PracticeResult.id),
-                    func.sum(correct_graded_expr),
-                    func.sum(graded_expr),
-                )
-                .where(
-                    PracticeResult.user_id == user.id,
-                    PracticeResult.problem_id.in_(pid_chunk),
-                )
-                .group_by(PracticeResult.problem_id)
-            )
-        ).all()
-        for pid, total, correct, graded in rows:
-            stats[pid] = (int(total or 0), int(correct or 0), int(graded or 0))
-
-        suspended_pids.update(
-            (
-                await db.execute(
-                    select(ProblemSRS.problem_id).where(
-                        ProblemSRS.user_id == user.id,
-                        ProblemSRS.problem_id.in_(pid_chunk),
-                        ProblemSRS.review_suspended.is_(True),
-                    )
-                )
-            ).scalars().all()
-        )
         unmastered_wrong_pids.update(
             (
                 await db.execute(
@@ -2474,24 +2444,7 @@ async def update_user_set_preference(
     }
 
 
-async def _get_paper_section_or_404(
-    db: AsyncSession,
-    *,
-    problem_set_id: uuid.UUID,
-    section_id: uuid.UUID,
-) -> ProblemSetSection:
-    sec = (
-        await db.execute(
-            select(ProblemSetSection).where(
-                ProblemSetSection.id == section_id,
-                ProblemSetSection.problem_set_id == problem_set_id,
-                ProblemSetSection.section_type == "paper",
-            )
-        )
-    ).scalar_one_or_none()
-    if sec is None:
-        raise NotFoundError("ProblemSetSection", section_id)
-    return sec
+from services.problem_sets.access import get_paper_section_or_404 as _get_paper_section_or_404
 
 
 async def get_problem_set_paper_detail(

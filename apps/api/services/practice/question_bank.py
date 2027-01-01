@@ -56,44 +56,10 @@ from services.practice.source_policy import (
 DEFAULT_TYPE_ORDER: tuple[str, ...] = get_default_type_order()
 
 
-async def _load_user_problem_stats(
-    db: AsyncSession,
-    *,
-    user_id: uuid.UUID,
-    problem_ids: list[uuid.UUID],
-) -> dict[uuid.UUID, tuple[int, int, int]]:
-    """单条 GROUP BY SQL 聚合当前用户在目标题目集合上的 (total_attempts, correct_attempts, graded_attempts)。
-
-    - total_attempts：全部作答（含 manual 自评），决定「已答/未做过」；
-    - correct_attempts：判对次数；
-    - graded_attempts：已自动判分的作答（排除 manual），作为正确率与「曾答错」的分母。
-    """
-    if not problem_ids:
-        return {}
-    graded_expr = case(
-        (or_(PracticeResult.judge_mode.is_(None), PracticeResult.judge_mode != "manual"), 1),
-        else_=0,
-    )
-    out: dict[uuid.UUID, tuple[int, int, int]] = {}
-    for pid_chunk in chunked_values(problem_ids):
-        rows = (
-            await db.execute(
-                select(
-                    PracticeResult.problem_id,
-                    func.count(PracticeResult.id),
-                    func.sum(case((PracticeResult.is_correct.is_(True), 1), else_=0)),
-                    func.sum(graded_expr),
-                )
-                .where(
-                    PracticeResult.user_id == user_id,
-                    PracticeResult.problem_id.in_(pid_chunk),
-                )
-                .group_by(PracticeResult.problem_id)
-            )
-        ).all()
-        for pid, total, correct, graded in rows:
-            out[pid] = (int(total or 0), int(correct or 0), int(graded or 0))
-    return out
+from services.practice.problem_stats import (
+    load_suspended_problem_ids as _load_user_suspended_problem_ids,
+    load_user_problem_stats as _load_user_problem_stats,
+)
 
 
 async def _load_course_concept_canonicals(
@@ -130,30 +96,6 @@ def _is_missing_solution_imported(problem: PracticeProblem) -> bool:
     has_answer = bool((problem.correct_answer or "").strip())
     has_exp = bool((problem.explanation or "").strip())
     return (not has_answer) or (not has_exp)
-
-
-async def _load_user_suspended_problem_ids(
-    db: AsyncSession,
-    *,
-    user_id: uuid.UUID,
-    problem_ids: list[uuid.UUID],
-) -> set[uuid.UUID]:
-    """按用户批量查询在 ProblemSRS 中标记为暂停复习的题目 ID 集合。"""
-    if not problem_ids:
-        return set()
-    out: set[uuid.UUID] = set()
-    for pid_chunk in chunked_values(problem_ids):
-        rows = (
-            await db.execute(
-                select(ProblemSRS.problem_id).where(
-                    ProblemSRS.user_id == user_id,
-                    ProblemSRS.problem_id.in_(pid_chunk),
-                    ProblemSRS.review_suspended.is_(True),
-                )
-            )
-        ).scalars().all()
-        out.update(rows)
-    return out
 
 
 def _serialize_bank_item(

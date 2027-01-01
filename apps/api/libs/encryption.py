@@ -17,26 +17,26 @@ from config import settings
 logger = logging.getLogger(__name__)
 
 _fernet = None
-_init_done = False
+_cached_key: object = object()
 
 
-def _get_fernet():
+def get_fernet():
     """Lazy-init Fernet cipher from settings.encryption_key.
 
-    Only attempts initialization once; caches the result (including None
-    for missing key / invalid key / missing cryptography package).
+    Caches per configured key value so runtime/test overrides take effect cleanly.
     """
-    global _fernet, _init_done
-    if _init_done:
+    global _fernet, _cached_key
+    key = settings.encryption_key
+    if key == _cached_key:
         return _fernet
 
-    key = settings.encryption_key
+    _fernet = None
+    _cached_key = key
     if not key:
         logger.info(
             "ENCRYPTION_KEY not set — OAuth tokens stored in plaintext. "
             "Set ENCRYPTION_KEY in production for at-rest encryption."
         )
-        _init_done = True
         return None
 
     try:
@@ -48,8 +48,10 @@ def _get_fernet():
     except (ValueError, TypeError) as exc:
         logger.error("Invalid ENCRYPTION_KEY: %s", exc)
 
-    _init_done = True
     return _fernet
+
+
+_get_fernet = get_fernet
 
 
 def encrypt_value(plaintext: str) -> str:

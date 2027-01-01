@@ -70,16 +70,7 @@ def _marker_pdf_to_markdown(file_path: str) -> str:
         )
 
 
-def _count_tokens(text: str) -> int:
-    """Count tokens using tiktoken (cl100k_base). Falls back to word-count estimate."""
-    try:
-        import tiktoken
-
-        enc = tiktoken.get_encoding("cl100k_base")
-        return len(enc.encode(text))
-    except ImportError:
-        # ~0.75 tokens per word estimate
-        return max(1, int(len(text.split()) * 0.75))
+from services.ingestion.content_trimmer import count_tokens as _count_tokens
 
 
 def _has_headings_code_aware(markdown: str) -> bool:

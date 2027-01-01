@@ -107,24 +107,9 @@ async def batch_archive_problems(
     }
 
 
-async def _load_suspended_problem_ids(
-    db: AsyncSession,
-    *,
-    user_id: uuid.UUID,
-    problem_ids: list[uuid.UUID],
-) -> set[uuid.UUID]:
-    if not problem_ids:
-        return set()
-    rows = (
-        await db.execute(
-            select(ProblemSRS.problem_id).where(
-                ProblemSRS.user_id == user_id,
-                ProblemSRS.problem_id.in_(problem_ids),
-                ProblemSRS.review_suspended.is_(True),
-            )
-        )
-    ).scalars().all()
-    return set(rows)
+from services.practice.problem_stats import (
+    load_suspended_problem_ids as _load_suspended_problem_ids,
+)
 
 
 async def _resolve_effective_course_id(

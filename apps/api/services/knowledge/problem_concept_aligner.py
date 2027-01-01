@@ -125,23 +125,12 @@ def format_known_concepts_prompt_hint(concept_names: list[str]) -> str:
 
 
 def _parse_json_array(raw: str) -> list[dict[str, Any]]:
-    text = (raw or "").strip()
-    if not text:
+    if not raw:
         return []
-    fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
-    if fenced:
-        text = fenced.group(1).strip()
-    start = text.find("[")
-    end = text.rfind("]")
-    if start >= 0 and end > start:
-        text = text[start : end + 1]
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        return []
-    if not isinstance(parsed, list):
-        return []
-    return [item for item in parsed if isinstance(item, dict)]
+    from libs.text_utils import parse_llm_json
+
+    parsed = parse_llm_json(raw, default=[])
+    return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
 
 
 async def align_course_problems_to_concepts(

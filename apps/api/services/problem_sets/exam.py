@@ -54,27 +54,10 @@ from services.practice.source_policy import (
     problem_source_label,
     problem_source_priority,
 )
-from services.problem_sets.access import get_problem_set_for_read_or_404
-
-
-async def _get_paper_section_or_404(
-    db: AsyncSession,
-    *,
-    problem_set_id: uuid.UUID,
-    section_id: uuid.UUID,
-) -> ProblemSetSection:
-    sec = (
-        await db.execute(
-            select(ProblemSetSection).where(
-                ProblemSetSection.id == section_id,
-                ProblemSetSection.problem_set_id == problem_set_id,
-                ProblemSetSection.section_type == "paper",
-            )
-        )
-    ).scalar_one_or_none()
-    if sec is None:
-        raise NotFoundError("ProblemSetSection", section_id)
-    return sec
+from services.problem_sets.access import (
+    get_paper_section_or_404 as _get_paper_section_or_404,
+    get_problem_set_for_read_or_404,
+)
 
 
 async def _build_set_paper_snapshot(
