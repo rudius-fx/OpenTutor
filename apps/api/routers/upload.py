@@ -7,6 +7,7 @@ import mimetypes
 import os
 import re
 import uuid
+import weakref
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, UploadFile, File, Form, Request
@@ -44,8 +45,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-_reconcile_course_locks: dict[uuid.UUID, asyncio.Lock] = {}
-_markdown_sync_locks: dict[uuid.UUID, asyncio.Lock] = {}
+_reconcile_course_locks: weakref.WeakValueDictionary[uuid.UUID, asyncio.Lock] = weakref.WeakValueDictionary()
+_markdown_sync_locks: weakref.WeakValueDictionary[uuid.UUID, asyncio.Lock] = weakref.WeakValueDictionary()
 
 
 def _get_reconcile_lock(course_id: uuid.UUID) -> asyncio.Lock:

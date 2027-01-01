@@ -28,6 +28,8 @@ async def hybrid_search(
     course_id: uuid.UUID,
     query: str,
     limit: int = 5,
+    *,
+    precomputed_vector_results: list[dict] | None = None,
 ) -> list[dict]:
     """RRF fusion of keyword + tree + vector search results.
 
@@ -36,7 +38,11 @@ async def hybrid_search(
     # Run all three searches
     kw_results = await keyword_search(db, course_id, query, limit=limit * 2)
     tree_results = await tree_search(db, course_id, query, limit=limit)
-    vec_results = await vector_search(db, course_id, query, limit=limit)
+    vec_results = (
+        precomputed_vector_results
+        if precomputed_vector_results is not None
+        else await vector_search(db, course_id, query, limit=limit)
+    )
     terms = _tokenize_query(query)
     facets = decompose_search_query(query)
 

@@ -16,6 +16,7 @@ import copy
 from datetime import datetime, timezone
 from typing import Any
 import uuid
+import weakref
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +32,7 @@ from services.problem_sets.access import (
 from services.problem_sets.mounting import compute_fork_content_hash
 from services.problem_sets.service import validate_and_normalize_paper_config
 
-_UPSTREAM_PULL_LOCKS: dict[str, asyncio.Lock] = {}
+_UPSTREAM_PULL_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 
 def _get_pull_lock(set_id: uuid.UUID) -> asyncio.Lock:

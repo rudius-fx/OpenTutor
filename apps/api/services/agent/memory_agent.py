@@ -16,7 +16,7 @@ Runs as a background task (OpenClaw Queue Lane: cron lane) for:
 import json
 import logging
 import uuid
-from collections import Counter
+from collections import Counter, OrderedDict
 from datetime import datetime, timezone
 
 from sqlalchemy import select, func, case, literal_column
@@ -158,20 +158,20 @@ async def run_full_consolidation(
 
     Intended to run as a cron job (OpenClaw cron lane).
     """
-    # Step 1: Consolidate (dedup + decay)
+    # Step 1: Consolidate (dedup + decay) 并先提交释放写锁，再调用外部 LLM 分类
     consolidation_result = await consolidate_memories(db, user_id, course_id)
+    await db.commit()
 
-    # Step 2: Categorize uncategorized
+    # Step 2: Categorize uncategorized（无前置写锁等待外部 LLM）
     categorization_result = await categorize_uncategorized(db, user_id)
+    await db.commit()
 
-    # Step 4: Collect stats
+    # Step 3: Collect stats
     count_result = await db.execute(
         select(func.count(ConversationMemory.id))
         .where(ConversationMemory.user_id == user_id)
     )
     total_memories = count_result.scalar() or 0
-
-    await db.commit()
 
     return {
         **consolidation_result,
@@ -352,8 +352,9 @@ async def get_memory_stats(
 
 # ── Auto-consolidation Trigger ──
 
-# Track message counts per user to trigger consolidation
-_message_counters: dict[str, int] = {}
+# Track message counts per user to trigger consolidation (bounded LRU)
+_MAX_MESSAGE_COUNTER_USERS = 5_000
+_message_counters: OrderedDict[str, int] = OrderedDict()
 AUTO_CONSOLIDATE_EVERY = 20  # Run consolidation every N messages
 
 
@@ -368,9 +369,13 @@ async def maybe_auto_consolidate(
     None otherwise.
     """
     key = str(user_id)
-    _message_counters[key] = _message_counters.get(key, 0) + 1
+    count = _message_counters.get(key, 0) + 1
+    _message_counters[key] = count
+    _message_counters.move_to_end(key)
+    while len(_message_counters) > _MAX_MESSAGE_COUNTER_USERS:
+        _message_counters.popitem(last=False)
 
-    if _message_counters[key] >= AUTO_CONSOLIDATE_EVERY:
+    if count >= AUTO_CONSOLIDATE_EVERY:
         _message_counters[key] = 0
         logger.info("Auto-consolidation triggered for user %s (every %d messages)", user_id, AUTO_CONSOLIDATE_EVERY)
         result = await run_full_consolidation(db, user_id, course_id)

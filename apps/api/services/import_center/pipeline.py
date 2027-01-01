@@ -19,6 +19,7 @@ import re
 import time
 from typing import Any, Literal
 import uuid
+import weakref
 
 from sqlalchemy import delete as sa_delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -102,8 +103,8 @@ TERMINAL_UNIFIED_STATUSES = frozenset({"applied", "failed", "cancelled"})
 
 _ACTIVE_UNIFIED_TASKS: dict[uuid.UUID, asyncio.Task[None]] = {}
 _CANCELLED_UNIFIED_IDS: set[uuid.UUID] = set()
-_APPLY_LOCKS: dict[uuid.UUID, asyncio.Lock] = {}
-_RESUME_LOCKS: dict[uuid.UUID, asyncio.Lock] = {}
+_APPLY_LOCKS: weakref.WeakValueDictionary[uuid.UUID, asyncio.Lock] = weakref.WeakValueDictionary()
+_RESUME_LOCKS: weakref.WeakValueDictionary[uuid.UUID, asyncio.Lock] = weakref.WeakValueDictionary()
 
 _ANSWER_SECTION_RE = re.compile(
     r"(?:^|\n)\s*(?:#{1,3}\s*)?(?:参考答案|答案与解析|习题答案|答案解析|Answer\s*Key|Answers)\s*(?:\n|$)",
@@ -946,15 +947,16 @@ async def _run_unified_import_job_impl(
                             max_pages=src["max_pages"],
                         )
                 elif ext == ".apkg":
+                    from services.practice.input_parsers import apkg_cards_to_problem_items
+
                     format_hint = "apkg"
                     data = await asyncio.to_thread(file_path.read_bytes)
-                    cards, apkg_warns = parse_apkg_bytes(data)
+                    cards, apkg_warns = await asyncio.to_thread(parse_apkg_bytes, data)
                     warnings.extend(apkg_warns)
                     if extract_flashcards and course_id is not None:
                         apkg_flashcards = apkg_cards_to_flashcards(cards, course_id=course_id)
                     if extract_problems:
-                        extracted = await extract_upload_payload(filename, data)
-                        direct_items = extracted.items
+                        direct_items = apkg_cards_to_problem_items(cards)
                 else:
                     data = await asyncio.to_thread(file_path.read_bytes)
                     extracted = await extract_upload_payload(filename, data)

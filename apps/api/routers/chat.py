@@ -217,7 +217,6 @@ async def chat_stream(
                                         payload = {}
                                     if payload.get("content"):
                                         assistant_chunks.append(payload["content"])
-                                        assistant_content = "".join(assistant_chunks)
                                 elif event.get("event") == "done":
                                     try:
                                         payload = json.loads(event["data"])
@@ -239,8 +238,10 @@ async def chat_stream(
                                         payload = json.loads(event["data"])
                                     except (KeyError, json.JSONDecodeError, TypeError):
                                         payload = {}
-                                    assistant_content = payload.get("content", assistant_content)
+                                    if "content" in payload:
+                                        assistant_chunks = [str(payload["content"])]
                                 yield event
+                        assistant_content = "".join(assistant_chunks)
                         # Use a fresh DB session for persistence to avoid stale state after SSE streaming
                         try:
                             async with session_factory() as persist_db:
