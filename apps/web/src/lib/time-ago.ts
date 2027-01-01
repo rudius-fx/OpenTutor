@@ -1,10 +1,5 @@
 /** 相对时间格式化助手（支持中英文 i18n）。 */
-
-type TranslateFn = (key: string) => string;
-type TranslateFormatFn = (
-  key: string,
-  params: Record<string, string | number>,
-) => string;
+import type { TranslateFn, TranslateFormatFn } from "./i18n-context";
 
 function interpolate(
   template: string,

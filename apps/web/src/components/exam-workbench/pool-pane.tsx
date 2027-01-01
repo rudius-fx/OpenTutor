@@ -6,7 +6,10 @@ import { Button } from "@/components/ui/button";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { useT, useTF } from "@/lib/i18n-context";
 import { createRequestSequencer } from "@/lib/latest-request";
-import { getQuestionTypeLabel } from "@/lib/question-types";
+import {
+  getQuestionTypeLabel,
+  PRACTICE_QUESTION_TYPE_ORDER,
+} from "@/lib/question-types";
 import {
   listProblemSetProblems,
   listQuestionBank,
@@ -27,15 +30,6 @@ import {
 type UnifiedAttemptStatus = "all" | "unanswered" | "wrong_ever" | "attempted";
 
 const PAGE_SIZE = 40;
-
-const QUESTION_TYPE_OPTIONS = [
-  "mc",
-  "select_all",
-  "tf",
-  "fill_blank",
-  "short_answer",
-  "coding",
-] as const;
 
 const PRIORITY_OPTIONS: SourcePriority[] = [
   "past_exam",
@@ -407,7 +401,7 @@ export function PoolPane({
             className="h-8 rounded-lg border border-border bg-background px-2 text-xs text-foreground"
           >
             <option value="all">{t("exam.workbench.allQuestionTypes")}</option>
-            {QUESTION_TYPE_OPTIONS.map((qt) => (
+            {PRACTICE_QUESTION_TYPE_ORDER.map((qt) => (
               <option key={qt} value={qt}>
                 {getQuestionTypeLabel(qt, t)}
               </option>

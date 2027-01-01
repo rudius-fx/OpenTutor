@@ -47,34 +47,14 @@ import {
 import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { useT, useTF } from "@/lib/i18n-context";
-import { getQuestionTypeLabel, normalizeQuestionType } from "@/lib/question-types";
+import { flattenChapters } from "@/lib/content-tree";
+import {
+  getQuestionTypeLabel,
+  normalizeQuestionType,
+  PRACTICE_QUESTION_TYPE_ORDER,
+} from "@/lib/question-types";
 import { useUiOverlayStore } from "@/store/ui-overlay";
 import { QuickCollectPopover } from "./quick-collect-popover";
-
-interface FlatChapterOption {
-  id: string;
-  label: string;
-}
-
-function flattenChapters(nodes: ContentNode[], depth = 0): FlatChapterOption[] {
-  const out: FlatChapterOption[] = [];
-  for (const n of nodes) {
-    out.push({ id: n.id, label: `${"— ".repeat(depth)}${n.title}` });
-    if (n.children && n.children.length > 0) {
-      out.push(...flattenChapters(n.children, depth + 1));
-    }
-  }
-  return out;
-}
-
-const QUESTION_TYPES = [
-  "mc",
-  "select_all",
-  "tf",
-  "fill_blank",
-  "short_answer",
-  "coding",
-] as const;
 
 const PRIORITY_OPTIONS: SourcePriority[] = [
   "past_exam",
@@ -653,7 +633,7 @@ export function ProblemDetailDrawer({
                         onChange={(e) => setQuestionType(e.target.value)}
                         className="mt-1 w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground disabled:opacity-70"
                       >
-                        {QUESTION_TYPES.map((qt) => (
+                        {PRACTICE_QUESTION_TYPE_ORDER.map((qt) => (
                           <option key={qt} value={qt}>
                             {getQuestionTypeLabel(qt, t)}
                           </option>

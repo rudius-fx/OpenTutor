@@ -46,6 +46,7 @@ import {
   type OpenImportJobEventDetail,
 } from "@/components/shell/task-center-drawer";
 import { EMPTY_CONTENT_TREE, useCourseStore } from "@/store/course";
+import { flattenChapters } from "@/lib/content-tree";
 import { useT } from "@/lib/i18n-context";
 import {
   getGuestShieldQueryParams,
@@ -87,20 +88,6 @@ function ImportJobParamSync({ onDetectJobId }: { onDetectJobId: (jobId: string) 
     }
   }, [jobParam, onDetectJobId]);
   return null;
-}
-
-function flattenChapters(
-  nodes: ContentNode[],
-  depth = 0,
-): Array<{ id: string; label: string }> {
-  const out: Array<{ id: string; label: string }> = [];
-  for (const node of nodes) {
-    out.push({ id: node.id, label: `${"— ".repeat(depth)}${node.title}` });
-    if (node.children?.length) {
-      out.push(...flattenChapters(node.children, depth + 1));
-    }
-  }
-  return out;
 }
 
 function QuestionBankWorkspace({

@@ -3,11 +3,17 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { type Locale, setLocale as setI18nLocale, initLocale, getLocale, t as rawT, tf as rawTF } from "./i18n";
 
+export type TranslateFn = (key: string) => string;
+export type TranslateFormatFn = (
+  key: string,
+  vars?: Record<string, string | number | null | undefined>,
+) => string;
+
 interface I18nContextValue {
   locale: Locale;
   setLocale: (locale: Locale) => void;
-  t: (key: string) => string;
-  tf: (key: string, vars?: Record<string, string | number | null | undefined>) => string;
+  t: TranslateFn;
+  tf: TranslateFormatFn;
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);

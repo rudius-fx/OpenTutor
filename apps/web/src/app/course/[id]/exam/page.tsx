@@ -25,6 +25,7 @@ import {
 } from "@/components/exam-workbench/types";
 import { Button } from "@/components/ui/button";
 import { useAuthRole } from "@/hooks/use-auth-role";
+import { flattenContentTreeWithDepth } from "@/lib/content-tree";
 import { useT, useTF } from "@/lib/i18n-context";
 import {
   exportProblemSetPaperMarkdown,
@@ -73,17 +74,6 @@ const ExamReportView = dynamic(
 );
 
 type ExamTab = "papers" | "templates" | "free" | "history";
-
-function flattenContentTree(nodes: ContentNode[], depth = 0): WorkbenchChapterOption[] {
-  const out: WorkbenchChapterOption[] = [];
-  for (const node of nodes) {
-    out.push({ id: node.id, title: node.title, depth });
-    if (node.children?.length) {
-      out.push(...flattenContentTree(node.children, depth + 1));
-    }
-  }
-  return out;
-}
 
 export default function CourseExamPage() {
   const params = useParams<{ id: string }>();
@@ -211,7 +201,7 @@ export default function CourseExamPage() {
       setConcepts(cRes.concepts ?? []);
       setSourceLabels(lRes.labels ?? []);
       setMountedSets(mountedRes ?? []);
-      setChapters(flattenContentTree(treeRes ?? []));
+      setChapters(flattenContentTreeWithDepth(treeRes ?? []));
       setError(null);
     } catch (err) {
       if (isActive && !isActive()) return;
