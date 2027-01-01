@@ -13,7 +13,6 @@ import { ContinueLearningCta } from "@/components/course/continue-learning-cta";
 import { BlockGrid } from "@/components/blocks/block-grid";
 import { ChatFab } from "@/components/chat/chat-fab";
 import { ChatDrawer } from "@/components/chat/chat-drawer";
-import { SearchDialog } from "@/components/shared/search-dialog";
 import { NotesDrawer } from "@/components/blocks/notes-drawer";
 import { ErrorBoundary } from "@/components/shared/error-boundary";
 import { useT } from "@/lib/i18n-context";
@@ -97,7 +96,6 @@ function OwnerCourseView({
 }) {
   const t = useT();
   const [chatOpen, setChatOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
   const notesDrawerOpen = useWorkspaceStore((s) => s.notesDrawerOpen);
   const setNotesDrawerOpen = useWorkspaceStore((s) => s.setNotesDrawerOpen);
 
@@ -128,17 +126,6 @@ function OwnerCourseView({
   useModeEvaluator(courseId, course, aiActionsEnabled, queueModeSuggestion);
   useInitPrompt(courseId, setChatOpen);
   useGreeting(courseId, course, handleAction);
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
-        e.preventDefault();
-        setSearchOpen((v) => !v);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
 
   const hasBlocks = blocks.length > 0;
 
@@ -180,6 +167,7 @@ function OwnerCourseView({
         <ChatDrawer
           courseId={courseId}
           open={chatOpen}
+          onOpenChange={setChatOpen}
           aiActionsEnabled={aiActionsEnabled}
         />
       </ErrorBoundary>
@@ -192,7 +180,6 @@ function OwnerCourseView({
           canEditCourse
         />
       </ErrorBoundary>
-      <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} courseId={courseId} />
     </div>
   );
 }
