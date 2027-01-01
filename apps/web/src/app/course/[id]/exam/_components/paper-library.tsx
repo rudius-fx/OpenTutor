@@ -240,7 +240,7 @@ export function PaperLibrary({
                       questions: paper.total_questions,
                       points: paper.total_points,
                       duration: paper.duration_minutes
-                        ? `${paper.duration_minutes} min`
+                        ? tf("exam.minutesShort", { count: paper.duration_minutes })
                         : t("exam.durationUnlimited"),
                     })}
                   </div>
@@ -317,6 +317,8 @@ export function PaperLibrary({
                       variant="ghost"
                       onClick={() => void handleDelete(paper.id)}
                       disabled={busy}
+                      aria-label={t("common.delete")}
+                      title={t("common.delete")}
                       className="text-destructive"
                     >
                       <Trash2 className="size-3.5" />

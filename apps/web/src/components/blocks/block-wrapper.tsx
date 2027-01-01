@@ -183,15 +183,26 @@ export function BlockWrapper({ block, courseId, aiActionsEnabled }: BlockWrapper
           </span>
         )}
 
-        {needsApproval && (
+        {needsApproval && (() => {
+          const suggestedBt =
+            block.type === "agent_insight" &&
+            block.config?.insightType === "feature_unlock" &&
+            typeof block.config?.suggestedBlockType === "string"
+              ? (block.config.suggestedBlockType as BlockType)
+              : undefined;
+          const suggestedEntry = suggestedBt ? BLOCK_REGISTRY[suggestedBt] : undefined;
+          const effectiveApprovalCta = suggestedEntry
+            ? `${t("course.unlock.add")} ${blockLabel(suggestedEntry, locale)}`
+            : block.agentMeta?.approvalCta || t("block.approve");
+          return (
           <>
             <button
               onClick={handleApprove}
               className="inline-flex items-center gap-1 text-[11px] font-medium text-success bg-success-muted px-2.5 py-1 rounded-md hover:bg-success/20 transition-colors"
-              aria-label={block.agentMeta?.approvalCta || t("block.approve")}
+              aria-label={effectiveApprovalCta}
             >
               <Check className="size-3" />
-              {block.agentMeta?.approvalCta || t("block.approve")}
+              {effectiveApprovalCta}
             </button>
             <button
               onClick={handleDismiss}
@@ -201,7 +212,8 @@ export function BlockWrapper({ block, courseId, aiActionsEnabled }: BlockWrapper
               <X className="size-3" />
             </button>
           </>
-        )}
+          );
+        })()}
 
         {!needsApproval && isAgent && block.agentMeta?.dismissible && (
           <button

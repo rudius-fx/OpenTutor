@@ -426,7 +426,7 @@ export function StructurePane({
                           />
                           <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
                             <span>{getQuestionTypeLabel(prob.question_type, t)}</span>
-                            <span>· {sec.points_per_question} pts</span>
+                            <span>· {tf("exam.pointsShort", { count: sec.points_per_question })}</span>
                             {prob.source_label && <span>· {prob.source_label}</span>}
                           </div>
                         </div>

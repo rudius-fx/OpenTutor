@@ -4,11 +4,18 @@ import { useEffect, useRef } from "react";
 import { Sparkles, ArrowRight, GraduationCap, Compass, Clock, Shield, AlertTriangle, Flame, LayoutGrid, Brain, BookOpen, HandMetal } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useWorkspaceStore } from "@/store/workspace";
-import type { BlockComponentProps } from "@/lib/block-system/registry";
+import { BLOCK_REGISTRY, blockLabel as getLocalizedBlockLabel, type BlockComponentProps } from "@/lib/block-system/registry";
 import type { BlockType, LearningMode } from "@/lib/block-system/types";
 import { updateUnlockContext } from "@/lib/block-system/feature-unlock";
 import { logAgentDecision } from "@/lib/api";
-import { useT } from "@/lib/i18n-context";
+import { useLocale, useT } from "@/lib/i18n-context";
+
+const UNLOCK_DESC_KEYS: Record<string, string> = {
+  knowledge_graph: "course.unlock.knowledgeGraph",
+  wrong_answers: "course.unlock.wrongAnswers",
+  forecast: "course.unlock.forecast",
+  plan: "course.unlock.plan",
+};
 
 const MODE_ICONS: Record<string, typeof GraduationCap> = {
   course_following: GraduationCap,
@@ -78,6 +85,7 @@ const INSIGHT_CONFIG: Record<string, {
 export default function AgentInsightBlock({ courseId, blockId, config }: BlockComponentProps) {
   const router = useRouter();
   const t = useT();
+  const { locale } = useLocale();
   const setLearningMode = useWorkspaceStore((s) => s.setLearningMode);
   const dismissAgentBlock = useWorkspaceStore((s) => s.dismissAgentBlock);
   const addBlock = useWorkspaceStore((s) => s.addBlock);
@@ -160,6 +168,12 @@ export default function AgentInsightBlock({ courseId, blockId, config }: BlockCo
 
   // Determine text
   const insightCfg = insightType ? INSIGHT_CONFIG[insightType] : undefined;
+  const suggestedBlockType = config.suggestedBlockType as BlockType | undefined;
+  const unlockDescKey =
+    insightType === "feature_unlock" && suggestedBlockType
+      ? UNLOCK_DESC_KEYS[suggestedBlockType]
+      : undefined;
+  const unlockBlockEntry = suggestedBlockType ? BLOCK_REGISTRY[suggestedBlockType] : undefined;
   const title = insightType === "mode_suggestion" && suggestedMode
     ? `${t("mode.switch")}: ${t(`mode.${suggestedMode}`)}`
     : insightCfg?.titleKey
@@ -167,16 +181,20 @@ export default function AgentInsightBlock({ courseId, blockId, config }: BlockCo
       : t("insight.defaultTitle");
   const desc = insightType === "mode_suggestion"
     ? reason || (suggestedMode ? t(`mode.${suggestedMode}.desc`) : "")
-    : reason || (insightType === "weak_topic" && topicName
-        ? t("insight.weakTopic.topicDesc").replace("{topic}", topicName)
-        : insightCfg?.descKey
-          ? t(insightCfg.descKey)
-          : "");
+    : unlockDescKey
+      ? t(unlockDescKey)
+      : reason || (insightType === "weak_topic" && topicName
+          ? t("insight.weakTopic.topicDesc").replace("{topic}", topicName)
+          : insightCfg?.descKey
+            ? t(insightCfg.descKey)
+            : "");
   const ctaLabel = insightType === "mode_suggestion"
     ? t("mode.switch")
-    : insightCfg?.ctaKey
-      ? t(insightCfg.ctaKey)
-      : undefined;
+    : insightType === "feature_unlock" && unlockBlockEntry
+      ? `${t("course.unlock.add")} ${getLocalizedBlockLabel(unlockBlockEntry, locale)}`
+      : insightCfg?.ctaKey
+        ? t(insightCfg.ctaKey)
+        : undefined;
 
   return (
     <div role="alert" aria-label={title} className="flex items-center gap-4 p-4 bg-brand-muted/20 rounded-2xl">
