@@ -28,6 +28,7 @@ from services.practice.annotation import (
     validate_question_payload,
 )
 from services.practice.explanation_service import SolutionTarget, batch_complete_solutions
+from services.practice.question_types import normalize_question_type
 
 logger = logging.getLogger(__name__)
 
@@ -836,6 +837,7 @@ async def generate_concept_questions(
         context_excerpt=(context_excerpt or concept_name)[:3000],
     )
     cleaned_qtype = (target_question_type or "").strip() or None
+    expected_canonical_qtype = normalize_question_type(cleaned_qtype) if cleaned_qtype else None
     if cleaned_qtype:
         _QTYPE_FORMAT_HINTS = {
             "fill_blank": (
@@ -908,9 +910,9 @@ async def generate_concept_questions(
         if not val.is_valid or not val.question:
             continue
         q_dict = dict(val.question)
-        if cleaned_qtype and q_dict.get("question_type") != cleaned_qtype:
+        if expected_canonical_qtype and q_dict.get("question_type") != expected_canonical_qtype:
             continue
-        if cleaned_qtype == "fill_blank":
+        if expected_canonical_qtype == "fill_blank":
             q_text = str(q_dict.get("question") or "")
             if not re.search(r"_{2,}|（\s*）|\(\s*\)|\[\s*\]|【\s*】", q_text):
                 continue
