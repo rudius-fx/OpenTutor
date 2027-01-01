@@ -36,8 +36,9 @@ REVISION_HISTORY = (
     "sqlite_20261222_02",
     "sqlite_20261222_03",
     "sqlite_20261222_04",
+    "sqlite_20261222_05",
 )
-REVISION = "sqlite_20261222_05"
+REVISION = "sqlite_20270101_01"
 KNOWN_REVISIONS = (*REVISION_HISTORY, REVISION)
 VERSION_TABLE = "opentutor_schema_version"
 
@@ -126,7 +127,11 @@ def schema_changes(connection):
 
 
 def current_revision(connection):
-    if VERSION_TABLE not in sa.inspect(connection).get_table_names():
+    exists_row = connection.exec_driver_sql(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (VERSION_TABLE,),
+    ).first()
+    if exists_row is None:
         return None
     return connection.exec_driver_sql(f"SELECT revision FROM {VERSION_TABLE}").scalar()
 

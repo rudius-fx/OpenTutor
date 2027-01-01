@@ -43,7 +43,7 @@ if _is_sqlite:
         cursor = dbapi_conn.cursor()
         cursor.execute("PRAGMA journal_mode=WAL")
         cursor.execute("PRAGMA synchronous=NORMAL")
-        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA busy_timeout=15000")
         cursor.execute("PRAGMA cache_size=-64000")  # 64MB
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
@@ -82,18 +82,32 @@ class Base(DeclarativeBase):
     pass
 
 
+from datetime import datetime as _dt, timezone as _tz
+
+_DATETIME_COLS: dict[type, tuple[str, ...]] = {}
+
+
+def _datetime_cols_for_model(model_cls: type) -> tuple[str, ...]:
+    cols = _DATETIME_COLS.get(model_cls)
+    if cols is None:
+        cols = tuple(
+            attr.key
+            for attr in model_cls.__table__.columns
+            if str(attr.type) in ("DATETIME", "TIMESTAMP")
+        )
+        _DATETIME_COLS[model_cls] = cols
+    return cols
+
+
 # Ensure naive datetimes from SQLite are treated as UTC when loaded.
 # This prevents ISO 8601 date-time schema violations in API responses.
 @event.listens_for(Base, "load", propagate=True)
 def _attach_utc_to_naive_datetimes(target, context):
     """Attach UTC timezone to any naive datetime attributes after ORM load."""
-    from datetime import datetime as _dt, timezone as _tz
-
-    for attr in type(target).__table__.columns:
-        if str(attr.type) in ("DATETIME", "TIMESTAMP"):
-            val = getattr(target, attr.key, None)
-            if isinstance(val, _dt) and val.tzinfo is None:
-                object.__setattr__(target, attr.key, val.replace(tzinfo=_tz.utc))
+    for key in _datetime_cols_for_model(type(target)):
+        val = getattr(target, key, None)
+        if isinstance(val, _dt) and val.tzinfo is None:
+            object.__setattr__(target, key, val.replace(tzinfo=_tz.utc))
 
 
 from contextlib import asynccontextmanager
