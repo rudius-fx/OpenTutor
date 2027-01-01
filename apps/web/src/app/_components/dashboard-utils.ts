@@ -1,4 +1,5 @@
 import type { Course, AppNotification, AgentTask } from "@/lib/api";
+export { notificationMatchesTask } from "@/lib/api/notifications";
 import type { LearningMode, SpaceLayout } from "@/lib/block-system/types";
 import { getStoredSpaceLayoutMode } from "@/lib/block-system/layout-storage";
 import type { ModeSuggestionDecision } from "./mode-recommendations";
@@ -37,15 +38,6 @@ export function resolveNotificationPath(notification: AppNotification): string |
     return candidate.trim();
   }
   return null;
-}
-
-export function notificationMatchesTask(notification: AppNotification, taskId: string): boolean {
-  const data = notification.data;
-  if (!data || typeof data !== "object") return false;
-  const record = data as Record<string, unknown>;
-  return record.task_id === taskId ||
-    record.queued_task_id === taskId ||
-    record.agent_task_id === taskId;
 }
 
 export function getCourseMode(course: Course): LearningMode | undefined {

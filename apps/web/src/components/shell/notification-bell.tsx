@@ -11,7 +11,8 @@ import {
   type AppNotification,
   type ChatAction,
 } from "@/lib/api";
-import { useT } from "@/lib/i18n-context";
+import { useT, useTF } from "@/lib/i18n-context";
+import { formatTimeAgo } from "@/lib/time-ago";
 import { useAuthRole } from "@/hooks/use-auth-role";
 import { useChatStore } from "@/store/chat";
 
@@ -41,21 +42,10 @@ function parseNotificationAction(
   };
 }
 
-function timeAgo(iso: string | null): string {
-  if (!iso) return "";
-  const diff = Date.now() - new Date(iso).getTime();
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  return `${days}d ago`;
-}
-
 export function NotificationBell() {
   const router = useRouter();
   const t = useT();
+  const tf = useTF();
   const { isGuest, roleReady } = useAuthRole();
   const [open, setOpen] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
@@ -101,17 +91,25 @@ export function NotificationBell() {
   }, [open]);
 
   const handleMarkRead = async (id: string) => {
-    await markNotificationRead(id);
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, read: true } : n)),
-    );
-    setUnreadCount((c) => Math.max(0, c - 1));
+    try {
+      await markNotificationRead(id);
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, read: true } : n)),
+      );
+      setUnreadCount((c) => Math.max(0, c - 1));
+    } catch {
+      // Non-critical UI state update
+    }
   };
 
   const handleMarkAllRead = async () => {
-    await markAllNotificationsRead();
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-    setUnreadCount(0);
+    try {
+      await markAllNotificationsRead();
+      setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+      setUnreadCount(0);
+    } catch {
+      // Non-critical UI state update
+    }
   };
 
   return (
@@ -135,7 +133,7 @@ export function NotificationBell() {
       </Button>
 
       {open && (
-        <div role="region" aria-label="Notifications" className="absolute right-0 top-full mt-1 z-50 w-80 rounded-2xl bg-popover card-shadow animate-fade-in">
+        <div role="region" aria-label={t("notification.title")} className="absolute right-0 top-full mt-1 z-50 w-80 rounded-2xl bg-popover card-shadow animate-fade-in">
           <div className="flex items-center justify-between px-3 py-2 border-b border-border/60">
             <span className="text-xs font-medium">{t("notification.title")}</span>
             {unreadCount > 0 && (
@@ -157,14 +155,22 @@ export function NotificationBell() {
               </div>
             ) : (
               notifications.map((n) => (
-                <button
-                  type="button"
+                <div
                   key={n.id}
-                  className={`w-full text-left px-3 py-2.5 border-b border-border/60 last:border-0 hover:bg-muted/50 transition-colors ${
+                  role="button"
+                  tabIndex={0}
+                  className={`w-full text-left px-3 py-2.5 border-b border-border/60 last:border-0 hover:bg-muted/50 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     !n.read ? "bg-primary/5" : ""
                   }`}
                   onClick={() => {
                     if (!n.read) void handleMarkRead(n.id);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      if (!n.read) void handleMarkRead(n.id);
+                    }
                   }}
                 >
                   <div className="flex items-start gap-2">
@@ -177,7 +183,7 @@ export function NotificationBell() {
                         {n.body}
                       </p>
                       <span className="text-[10px] text-muted-foreground/60 mt-0.5 block">
-                        {timeAgo(n.created_at)}
+                        {formatTimeAgo(n.created_at, t, tf)}
                       </span>
                       {n.category === "insight" && !!n.data?.action && (
                         <button
@@ -215,7 +221,7 @@ export function NotificationBell() {
                       )}
                     </div>
                   </div>
-                </button>
+                </div>
               ))
             )}
           </div>

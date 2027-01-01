@@ -12,6 +12,7 @@ from services import lector
 @pytest.mark.asyncio
 async def test_disabled_review_keeps_404_contract(monkeypatch):
     monkeypatch.setattr(progress_knowledge.settings, "enable_experimental_lector", False)
+    monkeypatch.setattr(progress_knowledge, "get_course_for_read_or_404", AsyncMock())
     review = AsyncMock()
     monkeypatch.setattr(lector, "get_smart_review_session", review)
     with pytest.raises(HTTPException) as exc:
@@ -25,6 +26,7 @@ async def test_disabled_review_keeps_404_contract(monkeypatch):
 @pytest.mark.asyncio
 async def test_enabled_empty_review_is_a_success(monkeypatch):
     monkeypatch.setattr(progress_knowledge.settings, "enable_experimental_lector", True)
+    monkeypatch.setattr(progress_knowledge, "get_course_for_read_or_404", AsyncMock())
     review = AsyncMock(return_value=[])
     monkeypatch.setattr(lector, "get_smart_review_session", review)
     course_id, user_id, db = uuid.uuid4(), uuid.uuid4(), AsyncMock()

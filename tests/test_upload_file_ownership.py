@@ -28,7 +28,7 @@ async def test_failed_upload_preserves_existing_source(tmp_path, monkeypatch, fa
     db = AsyncMock()
     if failure == "commit":
         db.commit.side_effect = RuntimeError("commit failed")
-    file = SimpleNamespace(filename="notes.txt", read=AsyncMock(return_value=payload))
+    file = SimpleNamespace(filename="notes.txt", read=AsyncMock(side_effect=[payload, b""]))
     with pytest.raises((upload.AppError, RuntimeError)):
         await upload.upload_file(
             None, file, str(uuid.uuid4()), SimpleNamespace(id=uuid.uuid4()), db
@@ -52,7 +52,7 @@ async def test_duplicate_upload_discards_only_its_unused_copy(tmp_path, monkeypa
         dispatched_to={},
     )
     monkeypatch.setattr(upload, "run_ingestion_pipeline", AsyncMock(return_value=job))
-    file = SimpleNamespace(filename="notes.txt", read=AsyncMock(return_value=b"notes"))
+    file = SimpleNamespace(filename="notes.txt", read=AsyncMock(side_effect=[b"notes", b""]))
     await upload.upload_file(
         None, file, str(uuid.uuid4()), SimpleNamespace(id=uuid.uuid4()), AsyncMock()
     )

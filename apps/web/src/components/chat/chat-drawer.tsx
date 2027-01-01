@@ -6,27 +6,13 @@ import { ChatView } from "./chat-view";
 import { cn } from "@/lib/utils";
 import { BottomSheet } from "@/components/ui/bottom-sheet";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
+import { useIsMobile } from "@/hooks/use-is-mobile";
 
 interface ChatDrawerProps {
   courseId: string;
   open: boolean;
-  onOpenChange?: (open: boolean) => void;
+  onOpenChange: (open: boolean) => void;
   aiActionsEnabled?: boolean;
-}
-
-/** True when viewport is below the md breakpoint (768px). */
-function useIsMobile() {
-  const [mobile, setMobile] = useState(() => {
-    if (typeof window === "undefined") return false;
-    return window.matchMedia("(max-width: 767px)").matches;
-  });
-  useEffect(() => {
-    const mql = window.matchMedia("(max-width: 767px)");
-    const handler = (e: MediaQueryListEvent) => setMobile(e.matches);
-    mql.addEventListener("change", handler);
-    return () => mql.removeEventListener("change", handler);
-  }, []);
-  return mobile;
 }
 
 /**
@@ -67,7 +53,7 @@ export function ChatDrawer({
     dragState.current = null;
     setDragOffset(0);
     if (dy > 120) {
-      onOpenChange?.(false);
+      onOpenChange(false);
     }
   }, [onOpenChange]);
 
@@ -78,7 +64,7 @@ export function ChatDrawer({
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onOpenChange?.(false);
+      if (e.key === "Escape") onOpenChange(false);
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
@@ -88,7 +74,7 @@ export function ChatDrawer({
     <>
       {/* Mobile: bottom sheet — only mount when actually mobile to avoid Radix portal leak */}
       {isMobile && (
-        <BottomSheet open={open} onOpenChange={(v) => onOpenChange?.(v)} title={t("course.chat")}>
+        <BottomSheet open={open} onOpenChange={onOpenChange} title={t("course.chat")}>
           <div className="h-[75dvh]">
             {open && <ChatView courseId={courseId} aiActionsEnabled={aiActionsEnabled}  />}
           </div>

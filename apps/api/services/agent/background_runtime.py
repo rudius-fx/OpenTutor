@@ -57,41 +57,6 @@ async def _persist_pp_failures(ctx: AgentContext, db_factory, failures: list[dic
     logger.warning("Post-processing failures: %s", [f.get("name") for f in failures])
 
 
-async def record_llm_usage(ctx: AgentContext, db_factory) -> None:
-    """Record LLM usage event for cost tracking (fire-and-forget)."""
-    try:
-        async with db_factory() as db:
-            from services.llm.usage import record_usage
-            from services.llm.router import get_registry
-
-            registry = get_registry()
-            provider_name = registry.primary_name or "unknown"
-
-            model_name = "unknown"
-            try:
-                if registry.primary_name:
-                    primary_client = registry.get(registry.primary_name)
-                    model_name = getattr(primary_client, "model", "unknown")
-            except (KeyError, AttributeError, RuntimeError):
-                logger.debug("Could not resolve model name from LLM registry")
-
-            await record_usage(
-                db,
-                user_id=ctx.user_id,
-                course_id=ctx.course_id,
-                agent_name=ctx.delegated_agent or ctx.metadata.get("routed_agent", "unknown"),
-                scene=ctx.scene,
-                model_provider=provider_name,
-                model_name=model_name,
-                input_tokens=ctx.input_tokens,
-                output_tokens=ctx.output_tokens,
-                tool_calls=len(ctx.tool_calls),
-                metadata={"intent": ctx.intent.value if ctx.intent else None},
-            )
-    except (SQLAlchemyError, ConnectionError, TimeoutError, ValueError, RuntimeError, ImportError, OSError) as exc:
-        logger.debug("Usage recording failed (non-critical): %s", exc)
-
-
 async def run_post_process_bundle(ctx: AgentContext, db_factory) -> None:
     """Execute post-processing for a completed agent turn.
 
@@ -210,12 +175,14 @@ async def post_process(ctx: AgentContext, db_factory) -> None:
         pp_results.append({"success": False, "name": "parallel_phase", "error": str(exc)})
 
     try:
-        async with db_factory() as db:
-            async def auto_consolidate():
+        async def auto_consolidate():
+            async with db_factory() as db:
                 from services.agent.memory_agent import maybe_auto_consolidate
                 await maybe_auto_consolidate(db, ctx.user_id, ctx.course_id)
+                await db.commit()
 
-            async def behavior_signals():
+        async def behavior_signals():
+            async with db_factory() as db:
                 from services.preference.extractor import collect_behavior_signals
                 from services.preference.confidence import process_signal_to_preference
                 from models.preference import PreferenceSignal
@@ -237,14 +204,13 @@ async def post_process(ctx: AgentContext, db_factory) -> None:
                     )
                 if signals:
                     logger.info("Behavior signals inferred: %d signals", len(signals))
+                await db.commit()
 
-            for coro_fn, name, retries in [
-                (auto_consolidate, "auto_consolidation", 1),
-                (behavior_signals, "behavior_inference", 1),
-            ]:
-                pp_results.append(await _retry_async(coro_fn, name, max_retries=retries))
-
-            await db.commit()
+        for coro_fn, name, retries in [
+            (auto_consolidate, "auto_consolidation", 1),
+            (behavior_signals, "behavior_inference", 1),
+        ]:
+            pp_results.append(await _retry_async(coro_fn, name, max_retries=retries))
     except (SQLAlchemyError, ConnectionError, TimeoutError, ValueError, RuntimeError, OSError) as exc:
         logger.warning("Phase 2 post-processing failed: %s", exc, exc_info=True)
         pp_results.append({"success": False, "name": "sequential_phase", "error": str(exc)})

@@ -67,3 +67,44 @@ export function buildFocusTerms(node: ContentNode): string[] {
 
   return tokens.slice(0, 12);
 }
+
+export interface FlatChapterOption {
+  id: string;
+  label: string;
+}
+
+export interface FlatChapterDepthItem {
+  id: string;
+  title: string;
+  depth: number;
+}
+
+/** 扁平化课程目录树为带缩进前缀的下拉选项列表。 */
+export function flattenChapters(
+  nodes: ContentNode[],
+  depth = 0,
+): FlatChapterOption[] {
+  const out: FlatChapterOption[] = [];
+  for (const node of nodes) {
+    out.push({ id: node.id, label: `${"— ".repeat(depth)}${node.title}` });
+    if (node.children?.length) {
+      out.push(...flattenChapters(node.children, depth + 1));
+    }
+  }
+  return out;
+}
+
+/** 扁平化课程目录树并保留原始标题与嵌套深度（供组卷工作台等复用）。 */
+export function flattenContentTreeWithDepth(
+  nodes: ContentNode[],
+  depth = 0,
+): FlatChapterDepthItem[] {
+  const out: FlatChapterDepthItem[] = [];
+  for (const node of nodes) {
+    out.push({ id: node.id, title: node.title, depth });
+    if (node.children?.length) {
+      out.push(...flattenContentTreeWithDepth(node.children, depth + 1));
+    }
+  }
+  return out;
+}

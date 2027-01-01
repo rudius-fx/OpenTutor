@@ -34,22 +34,52 @@ vi.mock("@/lib/api", () => ({
   getLlmRuntimeConfig: vi.fn(),
 }));
 
-vi.mock("./sections", () => ({
+vi.mock("./sections/RuntimeStatusSection", () => ({
   RuntimeStatusSection: () => <div data-testid="mock-runtime-status" />,
+}));
+vi.mock("./sections/ProviderConnectionsSection", () => ({
   ProviderConnectionsSection: () => <div data-testid="mock-providers" />,
+}));
+vi.mock("./sections/MinerUSection", () => ({
   MinerUSection: () => <div data-testid="mock-mineru" />,
+}));
+vi.mock("./sections/OllamaSection", () => ({
   OllamaSection: () => <div data-testid="mock-ollama" />,
+}));
+vi.mock("./sections/AppearanceSection", () => ({
   AppearanceSection: () => <div data-testid="mock-appearance" />,
+}));
+vi.mock("./sections/NotificationsSection", () => ({
   NotificationsSection: () => <div data-testid="mock-notifications" />,
+}));
+vi.mock("./sections/UsageSection", () => ({
   UsageSection: () => <div data-testid="mock-usage" />,
+}));
+vi.mock("./sections/DataExportSection", () => ({
   DataExportSection: () => <div data-testid="mock-export" />,
+}));
+vi.mock("./sections/TemplatesSection", () => ({
   TemplatesSection: () => <div data-testid="mock-templates" />,
+}));
+vi.mock("./sections/AccountSection", () => ({
   AccountSection: () => <div data-testid="mock-account" />,
+}));
+vi.mock("./sections/DeviceTokensSection", () => ({
   DeviceTokensSection: () => <div data-testid="mock-devices" />,
+}));
+vi.mock("./sections/SchedulingSettingsSection", () => ({
   SchedulingSettingsSection: () => <div data-testid="mock-scheduling" />,
+}));
+vi.mock("./sections/RegistrationAdminSection", () => ({
   RegistrationAdminSection: () => <div data-testid="mock-admin-registration" />,
+}));
+vi.mock("./sections/UserManagementSection", () => ({
   UserManagementSection: () => <div data-testid="mock-admin-users" />,
+}));
+vi.mock("./sections/PersonalAiSection", () => ({
   PersonalAiSection: () => <div data-testid="mock-personal-ai" />,
+}));
+vi.mock("./sections/AdminUsageSection", () => ({
   AdminUsageSection: () => <div data-testid="mock-admin-usage" />,
 }));
 
@@ -122,7 +152,7 @@ describe("SettingsPage role split (v0.42.0)", () => {
     render(<SettingsPage />);
 
     await waitFor(() => expect(getLlmRuntimeConfig).toHaveBeenCalledTimes(1));
-    expect(screen.getByTestId("mock-providers")).toBeInTheDocument();
+    expect(await screen.findByTestId("mock-providers")).toBeInTheDocument();
     expect(screen.getByTestId("mock-admin-registration")).toBeInTheDocument();
     expect(screen.getByTestId("mock-admin-users")).toBeInTheDocument();
     expect(screen.getByTestId("mock-admin-usage")).toBeInTheDocument();

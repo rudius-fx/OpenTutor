@@ -70,8 +70,12 @@ export function CourseSubpageShell({
   );
   const fallbackFetchedRef = useRef<string | null>(null);
 
-  const { activeCourse, courses, loading, fetchCourses, setActiveCourse, upsertCourse } =
-    useCourseStore();
+  const activeCourse = useCourseStore((s) => s.activeCourse);
+  const courses = useCourseStore((s) => s.courses);
+  const loading = useCourseStore((s) => s.loading);
+  const fetchCourses = useCourseStore((s) => s.fetchCourses);
+  const setActiveCourse = useCourseStore((s) => s.setActiveCourse);
+  const upsertCourse = useCourseStore((s) => s.upsertCourse);
   const drawerOpenCount = useUiOverlayStore((s) => s.drawerOpenCount);
   const batchDockVisible = useUiOverlayStore((s) => s.batchDockVisible);
 
@@ -117,7 +121,7 @@ export function CourseSubpageShell({
     return () => {
       cancelled = true;
     };
-  }, [course, courseId, loading, setActiveCourse, upsertCourse]);
+  }, [course, courseId, isGuest, loading, roleReady, setActiveCourse, upsertCourse]);
 
   useEffect(() => {
     let cancelled = false;
@@ -174,7 +178,12 @@ export function CourseSubpageShell({
               className={batchDockVisible ? "bottom-24" : undefined}
             />
           )}
-          <ChatDrawer courseId={courseId} open={chatOpen} aiActionsEnabled={aiActionsEnabled} />
+          <ChatDrawer
+            courseId={courseId}
+            open={chatOpen}
+            onOpenChange={setChatOpen}
+            aiActionsEnabled={aiActionsEnabled}
+          />
         </>
       )}
     </div>

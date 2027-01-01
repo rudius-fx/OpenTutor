@@ -537,12 +537,15 @@ async def canvas_session_keepalive_job():
                         skipped += 1
                         continue
 
+                    from services.browser.public_http import PublicHTTPTransport
+
                     # Do not follow redirects: a domainless jar plus
                     # follow_redirects would send every cookie to the next host.
                     async with httpx.AsyncClient(
                         cookies=cookie_jar,
                         follow_redirects=False,
                         timeout=10.0,
+                        transport=PublicHTTPTransport(allow_private=False),
                         trust_env=False,
                     ) as client:
                         resp = await client.get(ping_url)

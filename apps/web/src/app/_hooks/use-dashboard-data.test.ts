@@ -1,5 +1,6 @@
 import { renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ttlCache } from "@/lib/cache";
 import { useDashboardData } from "./use-dashboard-data";
 
 const mocks = vi.hoisted(() => ({
@@ -10,7 +11,11 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: mocks.replace }) }));
 vi.mock("@/store/course", () => ({
-  useCourseStore: Object.assign(() => mocks.state, { getState: () => ({ fetchCourses: mocks.fetch }) }),
+  useCourseStore: Object.assign(
+    (selector?: (s: typeof mocks.state) => unknown) =>
+      selector ? selector(mocks.state) : mocks.state,
+    { getState: () => ({ fetchCourses: mocks.fetch }) },
+  ),
 }));
 vi.mock("@/lib/i18n-context", () => {
   const t = (key: string) => key;
@@ -34,6 +39,7 @@ vi.mock("@/lib/api", () => ({
 describe("dashboard navigation and review capability", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    ttlCache.invalidateAll();
     localStorage.clear();
     mocks.state = { courses: [], loading: false, error: null };
     mocks.fetch.mockResolvedValue(undefined);
@@ -74,16 +80,22 @@ describe("dashboard navigation and review capability", () => {
     renderHook(() => useDashboardData());
     await waitFor(() => expect(mocks.review).toHaveBeenCalledWith("one", 50));
   });
-  it("fetches knowledge graph for cross-course density (LOOM promoted) and batches tasks/goals to O(1) calls", async () => {
+  it("lazy-loads cross-course knowledge graph only when showAnalytics is expanded and batches tasks/goals to O(1)", async () => {
     mocks.state.courses = [
       { id: "c1", name: "Course 1" },
       { id: "c2", name: "Course 2" },
       { id: "c3", name: "Course 3" },
     ];
     mocks.flags.mockResolvedValue({ lector: false, loom: true });
-    renderHook(() => useDashboardData());
+    const { rerender } = renderHook(
+      ({ showAnalytics }: { showAnalytics: boolean }) => useDashboardData({ showAnalytics }),
+      { initialProps: { showAnalytics: false } },
+    );
     await waitFor(() => expect(mocks.listGoals).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(mocks.listTasks).toHaveBeenCalledTimes(1));
+    expect(mocks.knowledgeGraph).not.toHaveBeenCalled();
+
+    rerender({ showAnalytics: true });
     await waitFor(() => expect(mocks.knowledgeGraph).toHaveBeenCalledTimes(3));
   });
 });

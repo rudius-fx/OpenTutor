@@ -96,13 +96,7 @@ def serialize_import_result(res: ImportResult) -> ImportProblemsResponse:
     )
 
 
-def _parse_optional_uuid(raw: Any) -> uuid.UUID | None:
-    if not raw:
-        return None
-    try:
-        return uuid.UUID(str(raw))
-    except (ValueError, TypeError):
-        return None
+from libs.uuid_utils import parse_optional_uuid as _parse_optional_uuid
 
 
 def _asset_to_job_response(asset: GeneratedAsset) -> ImportJobStatusResponse:

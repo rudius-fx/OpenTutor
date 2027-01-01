@@ -19,6 +19,7 @@ from datetime import datetime, timezone, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from libs.exceptions import ValidationError
 from models.scrape import ScrapeSource, AuthSession
 from services.agent.background_runtime import track_background_task
 
@@ -68,7 +69,7 @@ async def run_scrape_refresh(db: AsyncSession) -> dict:
                 scraped += 1
             else:
                 skipped += 1
-        except (ConnectionError, TimeoutError, OSError, RuntimeError, ValueError) as e:
+        except (ConnectionError, TimeoutError, OSError, RuntimeError, ValueError, ValidationError) as e:
             logger.exception("Scrape failed for %s", source.url)
             source.consecutive_failures = (source.consecutive_failures or 0) + 1
             source.last_status = "failed"
@@ -170,11 +171,16 @@ async def _authenticated_fetch(db: AsyncSession, source: ScrapeSource) -> str | 
     from services.browser.session_manager import SessionManager
 
     session_name = source.session_name
-    if not session_name:
-        logger.error("No session_name for auth source %s", source.url)
+    if not session_name or not SessionManager.belongs_to_user(session_name, source.user_id):
+        logger.warning("Rejected invalid or cross-user session_name for source %s", source.url)
+        _mark_auth_expired(source)
         return None
 
     auth_session = await _get_auth_session(db, source.user_id, session_name)
+    if auth_session is None:
+        logger.warning("No owned AuthSession record for %s (source %s)", session_name, source.url)
+        _mark_auth_expired(source)
+        return None
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)

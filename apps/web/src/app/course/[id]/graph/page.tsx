@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   Calendar,
@@ -52,6 +52,8 @@ function CourseConceptWorkspace({
   canEditCourse?: boolean;
 }) {
   const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   const courses = useCourseStore((s) => s.courses);
   const fetchCourses = useCourseStore((s) => s.fetchCourses);
   const course: Course | undefined = useMemo(
@@ -85,11 +87,11 @@ function CourseConceptWorkspace({
       setConcepts(res.concepts);
       setMetrics(res.metrics);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("concepts.loadFailed"));
+      toast.error(err instanceof Error ? err.message : tRef.current("concepts.loadFailed"));
     } finally {
       setLoading(false);
     }
-  }, [courseId, t]);
+  }, [courseId]);
 
   useEffect(() => {
     void loadConcepts();
@@ -781,6 +783,8 @@ function CourseConceptWorkspace({
 
 export default function GraphPage() {
   const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   return (
     <CourseSubpageShell fallbackTitle={t("course.knowledgeGraph")} logTag="Graph">
       {({ courseId, isGuest, canEditCourse }) => (

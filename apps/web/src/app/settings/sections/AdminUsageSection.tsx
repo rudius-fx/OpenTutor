@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +15,8 @@ const SOURCE_OPTIONS: AdminUsageCredentialFilter[] = ["all", "shared", "personal
 
 export function AdminUsageSection() {
   const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [days, setDays] = useState<number>(30);
   const [source, setSource] = useState<AdminUsageCredentialFilter>("all");
   const [data, setData] = useState<AdminUsageUsersResponse | null>(null);
@@ -25,11 +27,11 @@ export function AdminUsageSection() {
     try {
       setData(await getAdminUsageByUsers(days, source));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("admin.loadFailed"));
+      toast.error(err instanceof Error ? err.message : tRef.current("admin.loadFailed"));
     } finally {
       setLoading(false);
     }
-  }, [days, source, t]);
+  }, [days, source]);
 
   useEffect(() => {
     void loadUsage();

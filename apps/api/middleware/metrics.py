@@ -100,34 +100,43 @@ def record_llm_call(
     _store.llm_latency.record(duration_ms)
 
 
+def get_uptime_seconds() -> float:
+    """Return process uptime in seconds with zero allocations."""
+    return round(time.monotonic() - _start_time, 1)
+
+
+def _percentile_sorted(sorted_values: list[float], p: float) -> float:
+    if not sorted_values:
+        return 0.0
+    idx = int(len(sorted_values) * p / 100)
+    return sorted_values[min(idx, len(sorted_values) - 1)]
+
+
 def get_metrics() -> dict[str, Any]:
     """Return current metrics snapshot for the health endpoint."""
     uptime_seconds = time.monotonic() - _start_time
 
-    # Aggregate latency across all endpoints
-    all_latencies = _Histogram()
-    total_requests = 0
-    total_errors = 0
-    for key, hist in _store.latency.items():
-        for v in hist.values:
-            all_latencies.record(v)
-    for count in _store.request_count.values():
-        total_requests += count
-    for count in _store.error_count.values():
-        total_errors += count
+    # 单次 O(K log K) 归并排序替代逐条 bisect.insort 的 O(K^2) 开销
+    merged_latencies: list[float] = []
+    for hist in _store.latency.values():
+        merged_latencies.extend(hist.values)
+    merged_latencies.sort()
+
+    total_requests = sum(_store.request_count.values())
+    total_errors = sum(_store.error_count.values())
 
     # Per-endpoint breakdown (top 20 by request count)
     endpoint_stats = []
     for key, count in sorted(_store.request_count.items(), key=lambda x: -x[1])[:20]:
-        hist = _store.latency.get(key, _Histogram())
+        hist = _store.latency.get(key)
         errors = _store.error_count.get(key, 0)
         endpoint_stats.append({
             "endpoint": key,
             "requests": count,
             "errors": errors,
-            "p50_ms": round(hist.percentile(50), 1),
-            "p95_ms": round(hist.percentile(95), 1),
-            "p99_ms": round(hist.percentile(99), 1),
+            "p50_ms": round(hist.percentile(50), 1) if hist else 0.0,
+            "p95_ms": round(hist.percentile(95), 1) if hist else 0.0,
+            "p99_ms": round(hist.percentile(99), 1) if hist else 0.0,
         })
 
     return {
@@ -136,10 +145,10 @@ def get_metrics() -> dict[str, Any]:
         "total_errors": total_errors,
         "error_rate": round(total_errors / max(total_requests, 1), 4),
         "latency": {
-            "p50_ms": round(all_latencies.percentile(50), 1),
-            "p90_ms": round(all_latencies.percentile(90), 1),
-            "p95_ms": round(all_latencies.percentile(95), 1),
-            "p99_ms": round(all_latencies.percentile(99), 1),
+            "p50_ms": round(_percentile_sorted(merged_latencies, 50), 1),
+            "p90_ms": round(_percentile_sorted(merged_latencies, 90), 1),
+            "p95_ms": round(_percentile_sorted(merged_latencies, 95), 1),
+            "p99_ms": round(_percentile_sorted(merged_latencies, 99), 1),
         },
         "llm": {
             "calls": _store.llm_call_count,
@@ -155,6 +164,9 @@ def get_metrics() -> dict[str, Any]:
 
 # ── Middleware ──
 
+_MAX_ENDPOINT_BUCKETS = 500
+
+
 class MetricsMiddleware(BaseHTTPMiddleware):
     """Collect per-request metrics (count, latency, errors)."""
 
@@ -165,12 +177,17 @@ class MetricsMiddleware(BaseHTTPMiddleware):
         if path in self._SKIP_PATHS:
             return await call_next(request)
 
-        normalized = _normalize_path(path)
-        key = f"{request.method} {normalized}"
-
         start = time.monotonic()
         response = await call_next(request)
         duration_ms = (time.monotonic() - start) * 1000
+
+        # 优先取路由模板路径，将未匹配 404 折叠到固定桶，并对桶总数设置上限防止扫描器撑爆内存
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", None)
+        bucket_path = route_path if isinstance(route_path, str) and route_path else "<unmatched>"
+        key = f"{request.method} {bucket_path}"
+        if key not in _store.request_count and len(_store.request_count) >= _MAX_ENDPOINT_BUCKETS:
+            key = f"{request.method} <overflow>"
 
         _store.request_count[key] += 1
         _store.latency[key].record(duration_ms)

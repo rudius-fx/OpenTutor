@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -39,6 +39,8 @@ export function UpstreamSyncDialog({
 }: UpstreamSyncDialogProps) {
   const t = useT();
   const tf = useTF();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [loading, setLoading] = useState(false);
   const [pulling, setPulling] = useState(false);
   const [diff, setDiff] = useState<UpstreamDiffResponse | null>(null);
@@ -55,11 +57,11 @@ export function UpstreamSyncDialog({
       const res = await getProblemSetUpstreamDiff(problemSetId);
       setDiff(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("workshop.upstream.loadFailed"));
+      setError(err instanceof Error ? err.message : tRef.current("workshop.upstream.loadFailed"));
     } finally {
       setLoading(false);
     }
-  }, [problemSetId, t]);
+  }, [problemSetId]);
 
   useEffect(() => {
     if (open) {

@@ -76,6 +76,7 @@ class KnowledgeEdge(Base):
     __tablename__ = "knowledge_edges"
     __table_args__ = (
         UniqueConstraint("source_id", "target_id", "relation_type", name="uq_knowledge_edge"),
+        Index("ix_knowledge_edges_target_relation", "target_id", "relation_type"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)
@@ -97,6 +98,7 @@ class ConceptMastery(Base):
     __tablename__ = "concept_mastery"
     __table_args__ = (
         UniqueConstraint("user_id", "knowledge_node_id", name="uq_concept_mastery_user_node"),
+        Index("ix_concept_mastery_user_next_review", "user_id", "next_review_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)

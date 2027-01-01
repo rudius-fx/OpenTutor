@@ -2,7 +2,7 @@
 
 import { useT } from "@/lib/i18n-context";
 import Image from "next/image";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { cn } from "@/lib/utils";
 import type { ChatMessage } from "@/store/chat";
 import { ActionCard } from "@/components/chat/action-card";
@@ -22,7 +22,7 @@ interface MessageBubbleProps {
  * - Displays attached images for user messages.
  * - Shows audio playback controls for voice responses.
  */
-export function MessageBubble({ message }: MessageBubbleProps) {
+export const MessageBubble = memo(function MessageBubble({ message }: MessageBubbleProps) {
   const t = useT();
   const isUser = message.role === "user";
   const actions = message.metadata?.actions;
@@ -118,11 +118,19 @@ export function MessageBubble({ message }: MessageBubbleProps) {
                     {verifier.status}
                   </Badge>
                 ) : null}
-                {requestCoverage ? <Badge variant="outline" className="text-[10px]">Request {requestCoverage}</Badge> : null}
-                {evidenceCoverage ? <Badge variant="outline" className="text-[10px]">Evidence {evidenceCoverage}</Badge> : null}
+                {requestCoverage ? (
+                  <Badge variant="outline" className="text-[10px]">
+                    {t("chat.verifierRequestCoverage").replace("{value}", requestCoverage)}
+                  </Badge>
+                ) : null}
+                {evidenceCoverage ? (
+                  <Badge variant="outline" className="text-[10px]">
+                    {t("chat.verifierEvidenceCoverage").replace("{value}", evidenceCoverage)}
+                  </Badge>
+                ) : null}
                 {evidenceGroups.length > 0 ? (
                   <Badge variant="outline" className="text-[10px]">
-                    {evidenceGroups.length} evidence group{evidenceGroups.length > 1 ? "s" : ""}
+                    {t("chat.verifierEvidenceGroups").replace("{count}", String(evidenceGroups.length))}
                   </Badge>
                 ) : null}
               </summary>
@@ -136,12 +144,18 @@ export function MessageBubble({ message }: MessageBubbleProps) {
                     <p className="text-[11px] opacity-75">{verifier.message}</p>
                     {diagnostics?.request_overlap_terms?.length ? (
                       <p className="text-[10px] opacity-70">
-                        Covered request terms: {diagnostics.request_overlap_terms.slice(0, 5).join(", ")}
+                        {t("chat.verifierCoveredTerms").replace(
+                          "{terms}",
+                          diagnostics.request_overlap_terms.slice(0, 5).join(", "),
+                        )}
                       </p>
                     ) : null}
                     {diagnostics?.evidence_overlap_terms?.length ? (
                       <p className="text-[10px] opacity-70">
-                        Used evidence: {diagnostics.evidence_overlap_terms.slice(0, 5).join(", ")}
+                        {t("chat.verifierUsedEvidence").replace(
+                          "{terms}",
+                          diagnostics.evidence_overlap_terms.slice(0, 5).join(", "),
+                        )}
                       </p>
                     ) : null}
                   </div>
@@ -156,13 +170,16 @@ export function MessageBubble({ message }: MessageBubbleProps) {
                         {group.summary ? <p className="mt-0.5 opacity-80">{group.summary}</p> : null}
                         {group.titles?.length ? (
                           <p className="mt-1 text-[10px] opacity-70">
-                            Sections: {group.titles.slice(0, 3).join(" · ")}
+                            {t("chat.verifierSections").replace(
+                              "{titles}",
+                              group.titles.slice(0, 3).join(" · "),
+                            )}
                           </p>
                         ) : null}
                         <div className="mt-1 flex flex-wrap gap-1">
                           {typeof group.section_count === "number" && group.section_count > 0 ? (
                             <Badge variant="outline" className="text-[10px]">
-                              {group.section_count} linked hits
+                              {t("chat.verifierLinkedHits").replace("{count}", String(group.section_count))}
                             </Badge>
                           ) : null}
                           {group.matched_facets?.slice(0, 2).map((facet) => (
@@ -218,5 +235,5 @@ export function MessageBubble({ message }: MessageBubbleProps) {
       )}
     </>
   );
-}
+});
 

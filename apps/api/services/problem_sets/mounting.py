@@ -189,7 +189,15 @@ async def list_course_mounted_problem_sets(
     course_id: uuid.UUID,
     user: User,
 ) -> list[dict[str, Any]]:
-    """列出课程下全部已挂载的题目集（默认题集排首位，其余按 sort_order 升序）。"""
+    """列出课程下全部已挂载的题目集（默认题集排首位，其余按 sort_order 升序）。
+
+    收敛为 3~4 条批量轻列 SQL（零题目正文加载，彻底消除按题集数量的 N+1 放大）。
+    """
+    from services.auth.guest import is_guest_user
+    from services.practice.exam_shield import compute_paper_shield_states
+    from services.practice.problem_repo import left_join_course_binding
+    from services.problem_sets.service import compute_section_rollup_counts
+
     course = await get_course_or_404(db, course_id, user_id=user.id)
     rows = (
         await db.execute(
@@ -204,17 +212,135 @@ async def list_course_mounted_problem_sets(
             )
         )
     ).all()
+    if not rows:
+        return []
+
+    readable_by_psid: dict[uuid.UUID, bool] = {
+        ps.id: can_read_problem_set(ps, user) for _, ps, _ in rows
+    }
+    readable_set_ids = [ps_id for ps_id, ok in readable_by_psid.items() if ok]
+
+    active_counts: dict[uuid.UUID, int] = {}
+    hidden_counts: dict[uuid.UUID, int] = {}
+    mapped_counts: dict[uuid.UUID, int] = {}
+    sec_problem_counts: dict[uuid.UUID, dict[uuid.UUID, int]] = {}
+    sec_chapter_votes: dict[uuid.UUID, dict[uuid.UUID, dict[uuid.UUID, int]]] = {}
+    sections_by_psid: dict[uuid.UUID, list[ProblemSetSection]] = {}
+    shield_states: dict[uuid.UUID, dict[str, Any]] = {}
+
+    if readable_set_ids:
+        # 批量轻列投影：一次性统计全部可读题集的题数、隐藏数、映射数与分节归章票数（零题干/解析加载）
+        prob_rows = (
+            await db.execute(
+                left_join_course_binding(
+                    select(
+                        PracticeProblem.problem_set_id,
+                        PracticeProblem.course_id,
+                        PracticeProblem.section_id,
+                        PracticeProblem.content_node_id,
+                        CourseProblemBinding.is_hidden,
+                        CourseProblemBinding.content_node_id.label("binding_node_id"),
+                    ),
+                    course.id,
+                ).where(
+                    PracticeProblem.problem_set_id.in_(readable_set_ids),
+                    PracticeProblem.is_archived.is_(False),
+                    PracticeProblem.is_diagnostic.is_(False),
+                )
+            )
+        ).all()
+
+        for psid, prob_cid, sec_id, prob_nid, b_hidden, b_nid in prob_rows:
+            if psid is None:
+                continue
+            active_counts[psid] = active_counts.get(psid, 0) + 1
+            if b_hidden:
+                hidden_counts[psid] = hidden_counts.get(psid, 0) + 1
+            eff_node = b_nid if b_nid is not None else (prob_nid if prob_cid == course.id else None)
+            if eff_node is not None:
+                mapped_counts[psid] = mapped_counts.get(psid, 0) + 1
+            if sec_id is not None:
+                ps_sec_cnts = sec_problem_counts.setdefault(psid, {})
+                ps_sec_cnts[sec_id] = ps_sec_cnts.get(sec_id, 0) + 1
+                if eff_node is not None:
+                    ps_votes = sec_chapter_votes.setdefault(psid, {}).setdefault(sec_id, {})
+                    ps_votes[eff_node] = ps_votes.get(eff_node, 0) + 1
+
+        # 一次性批量加载全部可读题集的分组
+        all_sec_rows = (
+            await db.execute(
+                select(ProblemSetSection)
+                .where(ProblemSetSection.problem_set_id.in_(readable_set_ids))
+                .order_by(ProblemSetSection.order_index.asc(), ProblemSetSection.created_at.asc())
+            )
+        ).scalars().all()
+        paper_set_ids: set[uuid.UUID] = set()
+        for sec in all_sec_rows:
+            sections_by_psid.setdefault(sec.problem_set_id, []).append(sec)
+            if sec.section_type == "paper":
+                paper_set_ids.add(sec.problem_set_id)
+
+        if paper_set_ids:
+            shield_states = await compute_paper_shield_states(
+                db,
+                user_id=user.id,
+                is_guest=is_guest_user(user),
+                problem_set_ids=list(paper_set_ids),
+            )
+
     items: list[dict[str, Any]] = []
     for link, ps, owner_name in rows:
-        items.append(
-            await _serialize_mounted_set_item(
-                db,
-                course=course,
-                link=link,
-                ps=ps,
-                owner_name=owner_name,
-                user=user,
+        is_unavailable = not readable_by_psid.get(ps.id, False)
+        sections_out: list[dict[str, Any]] = []
+        if not is_unavailable:
+            sec_rows = sections_by_psid.get(ps.id, [])
+            rollup_counts = compute_section_rollup_counts(
+                sec_rows, sec_problem_counts.get(ps.id, {})
             )
+            ps_votes_map = sec_chapter_votes.get(ps.id, {})
+            for sec in sec_rows:
+                votes = ps_votes_map.get(sec.id, {})
+                primary_node_id = (
+                    max(votes.items(), key=lambda kv: kv[1])[0] if votes else None
+                )
+                sections_out.append(
+                    {
+                        "id": str(sec.id),
+                        "parent_id": str(sec.parent_id) if sec.parent_id else None,
+                        "section_type": sec.section_type,
+                        "title": sec.title,
+                        "description": sec.description,
+                        "order_index": int(sec.order_index or 0),
+                        "problem_count": rollup_counts.get(sec.id, 0),
+                        "paper_config": sec.paper_config,
+                        "paper_shield": shield_states.get(sec.id),
+                        "mapped_content_node_id": str(primary_node_id) if primary_node_id else None,
+                    }
+                )
+
+        items.append(
+            {
+                "mount_id": str(link.id),
+                "problem_set_id": str(ps.id),
+                "title": ps.title,
+                "description": ps.description,
+                "organization_mode": ps.organization_mode,
+                "visibility": ps.visibility,
+                "is_default": bool(link.is_default),
+                "sort_order": int(link.sort_order or 0),
+                "is_owner": ps.owner_id == user.id,
+                "can_edit": can_edit_problem_set(ps, user),
+                "owner_name": owner_name,
+                "is_unavailable": is_unavailable,
+                "active_problem_count": 0 if is_unavailable else active_counts.get(ps.id, 0),
+                "hidden_problem_count": 0 if is_unavailable else hidden_counts.get(ps.id, 0),
+                "mapped_problem_count": 0 if is_unavailable else mapped_counts.get(ps.id, 0),
+                "section_count": len(sections_out),
+                "chapter_section_count": sum(1 for s in sections_out if s["section_type"] == "chapter"),
+                "paper_section_count": sum(1 for s in sections_out if s["section_type"] == "paper"),
+                "sections": sections_out,
+                "mounted_at": link.created_at.isoformat() if link.created_at else None,
+            }
         )
     return items
 

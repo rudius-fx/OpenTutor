@@ -710,6 +710,62 @@ def _build_registry() -> ProviderRegistry:
     return registry
 
 
+def default_model_for_provider(provider: str, configured_model: str | None = None) -> str:
+    """为指定 provider 推导默认模型（兼容未显式传入 model 的连通性测试）。"""
+    p = (provider or "").strip().lower()
+    user_model = (configured_model or "").strip()
+    for name, _key_attr, _base_url, default_model, prefixes in _OPENAI_COMPAT_PROVIDERS:
+        if name == p:
+            return _resolve_model(user_model, default_model, prefixes) if user_model else default_model
+    if p == "anthropic":
+        if user_model.lower().startswith("claude-"):
+            return user_model
+        return "claude-sonnet-4-20250514"
+    if p == "ollama":
+        return user_model or "llama3.2:3b"
+    return user_model or "gpt-4o-mini"
+
+
+# 兼容别名
+_default_model_for_provider = default_model_for_provider
+
+
+def reset_global_registry() -> None:
+    """热重载站点全局注册表：安全停止旧健康探测协程并异步关闭旧 HTTP 连接池。"""
+    global _registry
+    with _registry_lock:
+        old = _registry
+        _registry = None
+    if old is None:
+        return
+    probe_task = getattr(old, "_probe_task", None)
+    if probe_task is not None and isinstance(probe_task, asyncio.Task) and not probe_task.done():
+        try:
+            probe_task.cancel()
+        except Exception:
+            pass
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if not loop.is_closed():
+        async def _cleanup_old_registry() -> None:
+            try:
+                await old.stop_health_monitor()
+            except Exception:
+                pass
+            try:
+                await old.aclose()
+            except Exception:
+                pass
+
+        try:
+            task = loop.create_task(_cleanup_old_registry())
+            task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+        except RuntimeError:
+            pass
+
+
 def get_global_registry() -> ProviderRegistry:
     """获取站点全局 ProviderRegistry 单例（忽略请求级 contextvars）。"""
     global _registry

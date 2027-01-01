@@ -197,7 +197,8 @@ def _build_personal_registry(
     return registry
 
 
-def _schedule_registry_close(registry: Any | None) -> None:
+def _schedule_registry_close(registry: Any | None, *, delay_seconds: float = 30.0) -> None:
+    """延迟关闭被淘汰/失效的个人 ProviderRegistry，避免提前切断在途 SSE 流或后台导入请求。"""
     if registry is None or not hasattr(registry, "aclose"):
         return
     try:
@@ -206,8 +207,14 @@ def _schedule_registry_close(registry: Any | None) -> None:
         return
     if loop.is_closed():
         return
+
+    async def _delayed_close() -> None:
+        if delay_seconds > 0:
+            await asyncio.sleep(delay_seconds)
+        await registry.aclose()
+
     try:
-        task = loop.create_task(registry.aclose())
+        task = loop.create_task(_delayed_close())
         task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
     except RuntimeError:
         pass

@@ -27,7 +27,11 @@ import {
 
 export function useUnitData(courseId: string, nodeId: string) {
   const { isGuest, roleReady = true, aiAvailable } = useAuthRole();
-  const { courses, fetchCourses, activeCourse, setActiveCourse, fetchContentTree } = useCourseStore();
+  const courses = useCourseStore((s) => s.courses);
+  const fetchCourses = useCourseStore((s) => s.fetchCourses);
+  const activeCourse = useCourseStore((s) => s.activeCourse);
+  const setActiveCourse = useCourseStore((s) => s.setActiveCourse);
+  const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
   const contentTree = useCourseStore((s) => s.contentTrees[courseId] ?? EMPTY_CONTENT_TREE);
   const contentTreeLoaded = useCourseStore((s) => Object.prototype.hasOwnProperty.call(s.contentTrees, courseId));
   const setSelectedNodeId = useWorkspaceStore((s) => s.setSelectedNodeId);
@@ -67,12 +71,19 @@ export function useUnitData(courseId: string, nodeId: string) {
   }, [nodeId, setSelectedNodeId]);
 
   useEffect(() => {
+    let cancelled = false;
     getHealthStatus()
       .then((data) => {
+        if (cancelled) return;
         ttlCache.set("course:health", data, 30_000);
         setHealth(data);
       })
-      .catch((e) => console.error("[Unit] health check failed:", e));
+      .catch((e) => {
+        if (!cancelled) console.error("[Unit] health check failed:", e);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const course =
@@ -105,10 +116,12 @@ export function useUnitData(courseId: string, nodeId: string) {
 
   useEffect(() => {
     if (!roleReady || isGuest || !node) return;
+    let cancelled = false;
 
     // v0.14.0: 严格按选中章节（含子章节）过滤本章错题，不再回退到全课程错题
     listWrongAnswers(courseId, { contentNodeId: nodeId, includeDescendants: true })
       .then((items) => {
+        if (cancelled) return;
         if (!items || items.length === 0) {
           setTrendBaseAnswers([]);
           setWrongAnswers([]);
@@ -121,6 +134,7 @@ export function useUnitData(courseId: string, nodeId: string) {
         setWrongAnswers(sorted.slice(0, 12));
       })
       .catch((e) => {
+        if (cancelled) return;
         console.error("[Unit] wrong answers fetch failed:", e);
         setWrongAnswers([]);
         setTrendBaseAnswers([]);
@@ -128,6 +142,7 @@ export function useUnitData(courseId: string, nodeId: string) {
 
     getFeatureFlags()
       .then((flags) => {
+        if (cancelled) return null;
         setLectorEnabled(Boolean(flags?.lector));
         if (!flags?.lector) {
           setReviewItems([]);
@@ -136,16 +151,23 @@ export function useUnitData(courseId: string, nodeId: string) {
         return getReviewSession(courseId, 30);
       })
       .then((session) => {
-        if (!session) return;
+        if (cancelled || !session) return;
         const allItems = session?.items ?? [];
         const filtered = allItems.filter((item) => matchesFocus(item.concept_label, focusTerms));
         setReviewItems((filtered.length > 0 ? filtered : allItems).slice(0, 12));
       })
       .catch((e) => {
+        if (cancelled) return;
         console.error("[Unit] review session fetch failed:", e);
         setReviewItems([]);
       })
-      .finally(() => setLoadedSignalsKey(signalsKey));
+      .finally(() => {
+        if (!cancelled) setLoadedSignalsKey(signalsKey);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [courseId, focusTerms, isGuest, node, nodeId, roleReady, signalsKey]);
 
   const loadingSignals = Boolean(node) && loadedSignalsKey !== signalsKey;

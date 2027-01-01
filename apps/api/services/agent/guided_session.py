@@ -42,16 +42,20 @@ async def select_session_topic(
     2. Lowest mastery — weakest LearningProgress entry
     3. Curriculum order — next unvisited ContentNode
     """
+    from libs.datetime_utils import as_utc
+    from models.course import Course
     from models.ingestion import Assignment
     from models.progress import LearningProgress
     from models.content import CourseContentTree
 
     now = datetime.now(timezone.utc)
 
-    # --- Priority 1: Upcoming deadline ---
+    # --- Priority 1: Upcoming deadline (strictly scoped to user's own courses) ---
     deadline_q = (
         select(Assignment)
+        .join(Course, Course.id == Assignment.course_id)
         .where(
+            Course.user_id == user_id,
             Assignment.status == "active",
             Assignment.due_date.isnot(None),
             Assignment.due_date <= now + timedelta(days=7),
@@ -65,7 +69,8 @@ async def select_session_topic(
     deadline_assignment = result.scalar_one_or_none()
 
     if deadline_assignment:
-        days_left = max(int((deadline_assignment.due_date - now).total_seconds() // 86400), 0)
+        due_utc = as_utc(deadline_assignment.due_date)
+        days_left = max(int((due_utc - now).total_seconds() // 86400), 0)
         return {
             "source": "deadline",
             "title": deadline_assignment.title,
@@ -102,11 +107,13 @@ async def select_session_topic(
     if course_id:
         node_q = (
             select(CourseContentTree)
+            .join(Course, Course.id == CourseContentTree.course_id)
             .where(
+                Course.user_id == user_id,
                 CourseContentTree.course_id == course_id,
                 CourseContentTree.retired_at.is_(None),
             )
-            .order_by(CourseContentTree.sort_order.asc())
+            .order_by(CourseContentTree.order_index.asc())
             .limit(1)
         )
         result = await db.execute(node_q)

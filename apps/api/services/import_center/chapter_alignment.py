@@ -1669,13 +1669,7 @@ async def align_chapters_with_llm_fallback(
     )
 
 
-def _parse_uuid_or_none(raw: Any) -> uuid.UUID | None:
-    if not raw:
-        return None
-    try:
-        return uuid.UUID(str(raw))
-    except (ValueError, TypeError):
-        return None
+from libs.uuid_utils import parse_optional_uuid as _parse_uuid_or_none
 
 
 async def apply_chapter_alignment_plan(

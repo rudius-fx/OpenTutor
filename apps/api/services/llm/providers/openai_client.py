@@ -183,6 +183,8 @@ class OpenAIClient(LLMClient):
             self.mark_healthy()
             usage = self._extract_openai_usage(response.usage)
             self._record_task_usage(usage)
+            if not response.choices:
+                raise RuntimeError(f"Provider {self.provider_name} returned empty choices")
             return response.choices[0].message.content or "", usage
         except (openai.APIConnectionError, openai.APITimeoutError, openai.RateLimitError, openai.APIError) as e:
             self.mark_unhealthy(e)
@@ -214,6 +216,8 @@ class OpenAIClient(LLMClient):
                 tool_choice="auto",
             )
             self.mark_healthy()
+            if not response.choices:
+                raise RuntimeError(f"Provider {self.provider_name} returned empty choices")
             msg = response.choices[0].message
             text = msg.content or ""
             tool_calls: list[dict[str, Any]] = []

@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
-from libs.exceptions import NotFoundError
+from libs.exceptions import NotFoundError, ValidationError
+from libs.url_validation import validate_url
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -58,6 +59,7 @@ async def create_scrape_source(
 ):
     """Add a URL to the auto-scrape watch list."""
     url_str = str(body.url)
+    validate_url(url_str)
     parsed = urlparse(url_str)
     source_type = body.source_type
     requires_auth = body.requires_auth
@@ -77,6 +79,8 @@ async def create_scrape_source(
     if not requires_auth:
         auth_domain = None
         session_name = None
+    elif session_name and not SessionManager.belongs_to_user(session_name, user.id):
+        raise ValidationError("session_name must belong to the current user namespace")
 
     await get_course_or_404(db, body.course_id, user_id=user.id)
 
@@ -119,18 +123,25 @@ async def update_scrape_source(
 
     from services.browser.session_manager import SessionManager
 
-    # If auth is turned off, clear auth config fields.
-    if updates.get("requires_auth") is False:
+    # 按最终生效态统一处理鉴权字段与会话命名空间隔离，防止省略 requires_auth 绕过校验
+    effective_requires_auth = updates.get("requires_auth", source.requires_auth)
+    if not effective_requires_auth:
         updates["auth_domain"] = None
         updates["session_name"] = None
-
-    # If auth is enabled and auth_domain is missing, derive from the source URL.
-    if updates.get("requires_auth") is True and not updates.get("auth_domain"):
-        updates["auth_domain"] = urlparse(source.url).netloc
-
-    # Normalize user-provided session names.
-    if "session_name" in updates and updates["session_name"]:
-        updates["session_name"] = SessionManager.normalize_session_name(updates["session_name"])
+    else:
+        effective_auth_domain = updates.get("auth_domain") or source.auth_domain or urlparse(source.url).netloc
+        if updates.get("requires_auth") is True and not updates.get("auth_domain") and not source.auth_domain:
+            updates["auth_domain"] = effective_auth_domain
+        if "session_name" in updates:
+            if updates["session_name"]:
+                norm_sn = SessionManager.normalize_session_name(updates["session_name"])
+                if not SessionManager.belongs_to_user(norm_sn, user.id):
+                    raise ValidationError("session_name must belong to the current user namespace")
+                updates["session_name"] = norm_sn
+            else:
+                updates["session_name"] = _default_session_name(user.id, effective_auth_domain or "default")
+        elif not source.session_name:
+            updates["session_name"] = _default_session_name(user.id, effective_auth_domain or "default")
 
     for field, value in updates.items():
         setattr(source, field, value)
@@ -213,7 +224,13 @@ async def auth_login(
     db: AsyncSession = Depends(get_db),
 ):
     """Login to an auth domain and save the session via Playwright."""
-    from services.browser.session_manager import SessionManager
+    from services.browser.session_manager import SessionManager, validate_session_actions
+
+    validate_url(str(body.login_url))
+    if body.check_url:
+        validate_url(str(body.check_url))
+    validate_session_actions(body.actions)
+
     try:
         from playwright.async_api import async_playwright
     except ImportError as exc:
@@ -228,6 +245,8 @@ async def auth_login(
                 browser, session_name, str(body.login_url), body.actions,
             )
             await browser.close()
+    except ValidationError:
+        raise
     except (OSError, RuntimeError, ConnectionError, TimeoutError) as exc:
         raise HTTPException(status_code=502, detail=f"Browser automation failed: {exc}") from exc
     except Exception as exc:

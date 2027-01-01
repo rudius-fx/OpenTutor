@@ -245,16 +245,6 @@ export async function unmountProblemSetFromCourse(
   });
 }
 
-export async function reorderCourseProblemSets(
-  courseId: string,
-  problemSetIds: string[],
-): Promise<MountedProblemSetItem[]> {
-  return request(`/courses/${courseId}/problem-sets/reorder`, {
-    method: "PATCH",
-    body: JSON.stringify({ problem_set_ids: problemSetIds }),
-  });
-}
-
 export async function forkCourseProblemSet(
   courseId: string,
   problemSetId: string,

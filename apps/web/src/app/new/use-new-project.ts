@@ -27,7 +27,8 @@ export function useNewProject() {
   const t = useT();
   const tRef = useRef(t);
   tRef.current = t;
-  const { addCourse, fetchContentTree } = useCourseStore();
+  const addCourse = useCourseStore((s) => s.addCourse);
+  const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
 
   /* ---------- State ---------- */
   const [step, setStep] = useState<Step>("mode");

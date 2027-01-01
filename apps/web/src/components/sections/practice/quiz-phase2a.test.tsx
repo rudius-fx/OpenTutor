@@ -13,11 +13,6 @@ function renderQuiz(props: Parameters<typeof QuizView>[0]) {
 
 const mockListProblems = vi.fn();
 const mockSubmitAnswer = vi.fn();
-const mockImportQuizProblems = vi.fn();
-const mockStartQuizImportJob = vi.fn();
-const mockStartQuizFileImportJob = vi.fn();
-const mockGetQuizImportJob = vi.fn();
-const mockCancelQuizImportJob = vi.fn();
 const mockUpdateProblemCoverage = vi.fn();
 const mockGetProblemDetail = vi.fn();
 const mockGenerateProblemExplanation = vi.fn();
@@ -42,11 +37,6 @@ vi.mock("@/lib/api", () => ({
   updateProblem: vi.fn(),
   archiveProblem: vi.fn(),
   batchArchiveProblems: vi.fn(),
-  importQuizProblems: (...args: unknown[]) => mockImportQuizProblems(...args),
-  importQuizFile: vi.fn(),
-  startQuizImportJob: (...args: unknown[]) => mockStartQuizImportJob(...args),
-  startQuizFileImportJob: (...args: unknown[]) => mockStartQuizFileImportJob(...args),
-  startQuizSourceImportJob: vi.fn(),
   listUploadedSources: vi.fn().mockResolvedValue([]),
   listProblemSets: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   getImportCenterConfig: vi.fn().mockResolvedValue({
@@ -60,8 +50,6 @@ vi.mock("@/lib/api", () => ({
   cancelUnifiedImportJob: vi.fn(),
   isSuspiciousChapterExplosion: () => false,
   uploadFileChunked: vi.fn(),
-  getQuizImportJob: (...args: unknown[]) => mockGetQuizImportJob(...args),
-  cancelQuizImportJob: (...args: unknown[]) => mockCancelQuizImportJob(...args),
   generateProblemExplanation: (...args: unknown[]) => mockGenerateProblemExplanation(...args),
   updateProblemCoverage: (...args: unknown[]) => mockUpdateProblemCoverage(...args),
   checkCourseNoteCoverage: (...args: unknown[]) => mockCheckCourseNoteCoverage(...args),

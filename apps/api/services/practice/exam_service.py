@@ -926,6 +926,17 @@ async def submit_exam_round(
     if round_obj.status != "in_progress":
         raise ConflictError(f"Exam round is already {round_obj.status}.")
 
+    # 超过宽限期（expires_at + EXAM_GRACE_SECONDS）禁止延迟交卷，先落库 abandoned 再抛 409
+    now_check = datetime.now(timezone.utc)
+    if (
+        round_obj.expires_at is not None
+        and now_check > as_utc(round_obj.expires_at) + timedelta(seconds=EXAM_GRACE_SECONDS)
+    ):
+        round_obj.status = "abandoned"
+        round_obj.completed_at = now_check
+        await db.commit()
+        raise ConflictError("Exam round has expired beyond the grace period and was abandoned.")
+
     # 规范化输入：重复 problem_id 以最后一条为准
     answer_map: dict[uuid.UUID, str] = {}
     for entry in answers:
@@ -1577,7 +1588,7 @@ async def grade_guest_exam_from_paper(
     )
     if duration_minutes is not None and started_at is not None:
         expires_at: datetime | None = start_utc + timedelta(minutes=int(duration_minutes))
-        timed_out = now_utc > expires_at + timedelta(seconds=EXAM_GRACE_SECONDS)
+        timed_out = now_utc > expires_at
     else:
         expires_at = None
         timed_out = False

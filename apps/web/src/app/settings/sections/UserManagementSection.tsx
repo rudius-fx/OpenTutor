@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +15,8 @@ import { useT, useTF } from "@/lib/i18n-context";
 export function UserManagementSection() {
   const t = useT();
   const tf = useTF();
+  const tRef = useRef(t);
+  tRef.current = t;
   const { userId } = useAuthRole();
   const [users, setUsers] = useState<AdminUserItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -27,11 +29,11 @@ export function UserManagementSection() {
     try {
       setUsers(await listAdminUsers());
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("admin.loadFailed"));
+      toast.error(err instanceof Error ? err.message : tRef.current("admin.loadFailed"));
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     void loadUsers();

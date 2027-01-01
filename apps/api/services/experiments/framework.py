@@ -10,6 +10,7 @@ Assignment is deterministic (hash-based) for consistency across sessions.
 import hashlib
 import logging
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -60,8 +61,9 @@ class Experiment:
 
 # ── Global experiment registry ──
 
+_MAX_ASSIGNMENT_CACHE = 5_000
 _experiments: dict[str, Experiment] = {}
-_assignments: dict[str, dict[str, str]] = {}  # user_id -> {experiment_id -> variant_name}
+_assignments: OrderedDict[str, dict[str, str]] = OrderedDict()  # user_id -> {experiment_id -> variant_name}
 
 
 def register_experiment(experiment: Experiment) -> None:
@@ -92,6 +94,7 @@ def get_user_variant(
     # Check cached assignment
     user_key = str(user_id)
     if user_key in _assignments and experiment_id in _assignments[user_key]:
+        _assignments.move_to_end(user_key)
         variant_name = _assignments[user_key][experiment_id]
         for v in experiment.variants:
             if v.name == variant_name:
@@ -100,8 +103,16 @@ def get_user_variant(
     # Assign variant
     variant = experiment.get_variant_for_user(user_id)
 
-    # Cache assignment
-    _assignments.setdefault(user_key, {})[experiment_id] = variant.name
+    # Cache assignment with LRU bound
+    bucket = _assignments.get(user_key)
+    if bucket is None:
+        bucket = {}
+        _assignments[user_key] = bucket
+    else:
+        _assignments.move_to_end(user_key)
+    bucket[experiment_id] = variant.name
+    while len(_assignments) > _MAX_ASSIGNMENT_CACHE:
+        _assignments.popitem(last=False)
 
     return variant
 

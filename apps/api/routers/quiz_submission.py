@@ -107,24 +107,9 @@ async def batch_archive_problems(
     }
 
 
-async def _load_suspended_problem_ids(
-    db: AsyncSession,
-    *,
-    user_id: uuid.UUID,
-    problem_ids: list[uuid.UUID],
-) -> set[uuid.UUID]:
-    if not problem_ids:
-        return set()
-    rows = (
-        await db.execute(
-            select(ProblemSRS.problem_id).where(
-                ProblemSRS.user_id == user_id,
-                ProblemSRS.problem_id.in_(problem_ids),
-                ProblemSRS.review_suspended.is_(True),
-            )
-        )
-    ).scalars().all()
-    return set(rows)
+from services.practice.problem_stats import (
+    load_suspended_problem_ids as _load_suspended_problem_ids,
+)
 
 
 async def _resolve_effective_course_id(
@@ -181,6 +166,45 @@ def _resolve_authoritative_problem_set_id(
     return explicit_problem_set_id
 
 
+async def _assert_not_in_active_exam_d23(
+    db: AsyncSession,
+    *,
+    user: User,
+    problem_id: uuid.UUID,
+) -> None:
+    """D23 考中防泄题：非访客用户当前存在包含该题且未超宽限期的进行中模拟考时，禁止读取答案/解析。"""
+    if is_guest_user(user):
+        return
+    from datetime import datetime, timedelta, timezone
+    from libs.datetime_utils import as_utc
+    from libs.exceptions import ConflictError
+    from models.quiz_round import QuizRound, QuizRoundItem
+    from services.practice.exam_service import EXAM_GRACE_SECONDS
+
+    rounds = (
+        await db.execute(
+            select(QuizRound)
+            .join(QuizRoundItem, QuizRoundItem.round_id == QuizRound.id)
+            .where(
+                QuizRound.user_id == user.id,
+                QuizRound.kind == "exam",
+                QuizRound.status == "in_progress",
+                QuizRoundItem.problem_id == problem_id,
+            )
+        )
+    ).scalars().all()
+    if not rounds:
+        return
+    now_utc = datetime.now(timezone.utc)
+    for r in rounds:
+        if r.expires_at is None or (
+            as_utc(r.expires_at) + timedelta(seconds=EXAM_GRACE_SECONDS) > now_utc
+        ):
+            raise ConflictError(
+                "Cannot access problem answer or explanation while an exam containing this problem is in progress."
+            )
+
+
 @router.get(
     "/problems/{problem_id}",
     response_model=ProblemDetailResponse,
@@ -195,6 +219,7 @@ async def get_problem_detail(
     problem, _course, _ps = await get_problem_with_scope_for_read_or_404(
         db, problem_id, user=user, include_archived=False
     )
+    await _assert_not_in_active_exam_d23(db, user=user, problem_id=problem.id)
     resp = ProblemDetailResponse.model_validate(problem)
     if not is_guest_user(user):
         suspended = await _load_suspended_problem_ids(db, user_id=user.id, problem_ids=[problem.id])
@@ -272,6 +297,7 @@ async def generate_problem_explanation(
     problem, course, problem_set = await get_problem_with_scope_for_read_or_404(
         db, problem_id, user=user, include_archived=False
     )
+    await _assert_not_in_active_exam_d23(db, user=user, problem_id=problem.id)
     is_owner = (
         (problem_set is not None and problem_set.owner_id == user.id)
         or (course is not None and course.user_id == user.id)
@@ -379,6 +405,7 @@ async def get_or_create_problem_code(
     problem, course, problem_set = await get_problem_with_scope_for_read_or_404(
         db, problem_id, user=user, include_archived=False
     )
+    await _assert_not_in_active_exam_d23(db, user=user, problem_id=problem.id)
     is_owner = (
         (problem_set is not None and problem_set.owner_id == user.id)
         or (course is not None and course.user_id == user.id)
@@ -754,9 +781,13 @@ async def submit_answer(
             OSError,
             ValueError,
         ):
+            if isinstance(db, AsyncSession):
+                await db.rollback()
             logger.warning("Auto explanation generation failed (best-effort) for problem %s", problem.id)
             warnings.append("explanation_generation_failed")
         except Exception:
+            if isinstance(db, AsyncSession):
+                await db.rollback()
             logger.exception("Unexpected error during auto explanation generation for problem %s", problem.id)
             warnings.append("explanation_generation_failed")
 

@@ -1,6 +1,4 @@
-import { apiFetch } from "./fetch";
 import { request } from "./client";
-import type { AuthTokens } from "@/lib/auth-session";
 
 export type UserRole = "admin" | "user" | "guest";
 export type RegistrationMode = "closed" | "invite_only" | "open";
@@ -47,20 +45,6 @@ export async function changePassword(
       new_password: newPassword,
     }),
   });
-}
-
-export async function guestLogin(): Promise<AuthTokens> {
-  const res = await apiFetch("/auth/guest", {
-    method: "POST",
-    recoverAuth: false,
-  });
-  const payload = (await res.json().catch(() => null)) as
-    | (Partial<AuthTokens> & { detail?: string; message?: string })
-    | null;
-  if (!res.ok || !payload?.access_token) {
-    throw new Error(payload?.detail || payload?.message || "Guest login failed");
-  }
-  return payload as AuthTokens;
 }
 
 export async function getGuestSettings(): Promise<GuestSettings> {

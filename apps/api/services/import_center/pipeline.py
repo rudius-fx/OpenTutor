@@ -19,6 +19,7 @@ import re
 import time
 from typing import Any, Literal
 import uuid
+import weakref
 
 from sqlalchemy import delete as sa_delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -102,8 +103,8 @@ TERMINAL_UNIFIED_STATUSES = frozenset({"applied", "failed", "cancelled"})
 
 _ACTIVE_UNIFIED_TASKS: dict[uuid.UUID, asyncio.Task[None]] = {}
 _CANCELLED_UNIFIED_IDS: set[uuid.UUID] = set()
-_APPLY_LOCKS: dict[uuid.UUID, asyncio.Lock] = {}
-_RESUME_LOCKS: dict[uuid.UUID, asyncio.Lock] = {}
+_APPLY_LOCKS: weakref.WeakValueDictionary[uuid.UUID, asyncio.Lock] = weakref.WeakValueDictionary()
+_RESUME_LOCKS: weakref.WeakValueDictionary[uuid.UUID, asyncio.Lock] = weakref.WeakValueDictionary()
 
 _ANSWER_SECTION_RE = re.compile(
     r"(?:^|\n)\s*(?:#{1,3}\s*)?(?:参考答案|答案与解析|习题答案|答案解析|Answer\s*Key|Answers)\s*(?:\n|$)",
@@ -166,13 +167,7 @@ def _dedupe_warnings(warnings: list[str]) -> list[str]:
     return [f"{m} (x{counts[m]})" if counts[m] > 1 else m for m in order]
 
 
-def _parse_optional_uuid(raw: Any) -> uuid.UUID | None:
-    if not raw:
-        return None
-    try:
-        return uuid.UUID(str(raw))
-    except (ValueError, TypeError):
-        return None
+from libs.uuid_utils import parse_optional_uuid as _parse_optional_uuid
 
 
 def _is_answer_filename(filename: str) -> bool:
@@ -946,15 +941,16 @@ async def _run_unified_import_job_impl(
                             max_pages=src["max_pages"],
                         )
                 elif ext == ".apkg":
+                    from services.practice.input_parsers import apkg_cards_to_problem_items
+
                     format_hint = "apkg"
                     data = await asyncio.to_thread(file_path.read_bytes)
-                    cards, apkg_warns = parse_apkg_bytes(data)
+                    cards, apkg_warns = await asyncio.to_thread(parse_apkg_bytes, data)
                     warnings.extend(apkg_warns)
                     if extract_flashcards and course_id is not None:
                         apkg_flashcards = apkg_cards_to_flashcards(cards, course_id=course_id)
                     if extract_problems:
-                        extracted = await extract_upload_payload(filename, data)
-                        direct_items = extracted.items
+                        direct_items = apkg_cards_to_problem_items(cards)
                 else:
                     data = await asyncio.to_thread(file_path.read_bytes)
                     extracted = await extract_upload_payload(filename, data)
@@ -2892,10 +2888,16 @@ async def apply_unified_import_job(
     user: Any | None = None,
 ) -> dict[str, Any]:
     """分段短事务确认应用统一导入方案（支持课程默认题集、新建独立题集与追加到已有可编辑题集）。"""
-    from models.problem_set import ProblemSetSection
+    from libs.exceptions import PermissionDeniedError
+    from models.problem_set import ProblemSet, ProblemSetSection
     from models.user import User as UserModel
+    from services.auth.guest import is_guest_user
     from services.practice.importer import empty_dedupe_snapshot
-    from services.problem_sets.access import get_problem_set_for_edit_or_404
+    from services.problem_sets.access import (
+        VALID_ORGANIZATION_MODES,
+        get_problem_set_for_edit_or_404,
+        validate_visibility_change,
+    )
     from services.problem_sets.mounting import mount_problem_set_to_course
     from services.problem_sets.service import create_problem_set
 
@@ -2968,6 +2970,41 @@ async def apply_unified_import_job(
                 ).scalar_one_or_none()
                 if sec_ok is None:
                     raise ValidationError("target_section_id does not belong to the target problem set.")
+        elif target_mode == "new_set":
+            # 在首次 commit 落盘前完成新题集权限与参数预校验，杜绝写章节后才抛 403/422 留下半落库状态
+            if is_guest_user(user_obj):
+                raise PermissionDeniedError("Guest users cannot create problem sets.")
+            if new_set_organization_mode not in VALID_ORGANIZATION_MODES:
+                raise ValidationError(f"Unsupported organization_mode: {new_set_organization_mode}")
+            temp_ps = ProblemSet(owner_id=user_obj.id, visibility="private", is_featured=False)
+            validate_visibility_change(
+                temp_ps,
+                user_obj,
+                new_visibility=new_set_visibility,
+                new_featured=False,
+            )
+
+        # 读取已有 apply_checkpoint（用于失败重试幂等续跑），校验不与先前已落库的目标模式冲突
+        apply_checkpoint: dict[str, Any] = (
+            dict(content.get("apply_checkpoint"))
+            if isinstance(content.get("apply_checkpoint"), dict)
+            else {}
+        )
+        prev_target_mode = apply_checkpoint.get("target_mode")
+        if prev_target_mode and prev_target_mode != target_mode:
+            raise ConflictError(
+                f"Cannot change target_mode from '{prev_target_mode}' to '{target_mode}' after partial apply."
+            )
+        prev_existing_ps_id = apply_checkpoint.get("existing_target_ps_id")
+        if (
+            target_mode == "existing_set"
+            and prev_existing_ps_id
+            and existing_target_ps is not None
+            and str(existing_target_ps.id) != str(prev_existing_ps_id)
+        ):
+            raise ConflictError(
+                "Cannot change target_problem_set_id after partial apply."
+            )
 
         orig_opts = content.get("options") if isinstance(content.get("options"), dict) else {}
         eff_reorder = (
@@ -2998,37 +3035,72 @@ async def apply_unified_import_job(
         row.updated_at = datetime.now(timezone.utc)
         await db.commit()
 
+        async def _persist_apply_checkpoint(updates: dict[str, Any]) -> None:
+            apply_checkpoint.update(updates)
+            row_cp = (
+                await db.execute(
+                    select(GeneratedAsset).where(
+                        GeneratedAsset.id == job_id,
+                        GeneratedAsset.user_id == user_id,
+                        GeneratedAsset.asset_type == UNIFIED_IMPORT_ASSET_TYPE,
+                    )
+                )
+            ).scalar_one_or_none()
+            if row_cp is not None:
+                row_cp.content = {
+                    **(row_cp.content or {}),
+                    "apply_checkpoint": dict(apply_checkpoint),
+                }
+                row_cp.updated_at = datetime.now(timezone.utc)
+
         try:
             # ── 短事务 1：章节对齐/新建（仅在有课程且用户显式勾选 apply_chapters 时写入 CourseContentTree）──
-            chapter_outcome = {
-                "title_to_node_id": {},
-                "created_count": 0,
-                "matched_count": 0,
-                "reordered": False,
-            }
-            if (
-                course_id is not None
-                and apply_chapters
-                and isinstance(chapter_plan, dict)
-                and chapter_plan.get("items")
+            if apply_checkpoint.get("chapters_applied") and isinstance(
+                apply_checkpoint.get("chapter_outcome"), dict
             ):
-                chapter_outcome = await apply_chapter_alignment_plan(
-                    db,
-                    course_id=course_id,
-                    plan=chapter_plan,
-                    reorder_by_file=eff_reorder,
-                    create_new_chapters=create_new_chapters,
-                )
-                await db.commit()
+                chapter_outcome = dict(apply_checkpoint["chapter_outcome"])
+            else:
+                chapter_outcome = {
+                    "title_to_node_id": {},
+                    "created_count": 0,
+                    "matched_count": 0,
+                    "reordered": False,
+                }
+                if (
+                    course_id is not None
+                    and apply_chapters
+                    and isinstance(chapter_plan, dict)
+                    and chapter_plan.get("items")
+                ):
+                    chapter_outcome = await apply_chapter_alignment_plan(
+                        db,
+                        course_id=course_id,
+                        plan=chapter_plan,
+                        reorder_by_file=eff_reorder,
+                        create_new_chapters=create_new_chapters,
+                    )
+                    await _persist_apply_checkpoint(
+                        {
+                            "chapters_applied": True,
+                            "chapter_outcome": chapter_outcome,
+                        }
+                    )
+                    await db.commit()
 
-            title_to_node_id: dict[str, str] = chapter_outcome["title_to_node_id"]
+            title_to_node_id: dict[str, str] = dict(chapter_outcome.get("title_to_node_id") or {})
 
             # ── 短事务 1.5：解析或新建目标题目集、可选创建 ProblemSetSection 并挂载到课程 ──
             resolved_ps_id: uuid.UUID | None = None
             resolved_ps_title: str | None = None
-            sections_created = 0
+            sections_created = int(apply_checkpoint.get("sections_created") or 0)
             section_id_by_chapter_title: dict[str, uuid.UUID] = {}
-            mounted_to_course = False
+            raw_sec_map = apply_checkpoint.get("section_id_by_chapter_title")
+            if isinstance(raw_sec_map, dict):
+                for k, v in raw_sec_map.items():
+                    parsed_sid = _parse_optional_uuid(v)
+                    if parsed_sid is not None:
+                        section_id_by_chapter_title[str(k)] = parsed_sid
+            mounted_to_course = bool(apply_checkpoint.get("mounted_to_course", False))
 
             eff_import_mode = str(import_mode or orig_opts.get("import_mode") or "bank")
             if target_mode != "course_default" and eff_import_mode == "bank":
@@ -3040,45 +3112,110 @@ async def apply_unified_import_job(
                 eff_section_strategy = "none"
 
             if target_mode == "new_set":
-                fallback_name = "导入题目集"
-                if resolved_sources and isinstance(resolved_sources[0], dict):
-                    raw_fn = str(resolved_sources[0].get("filename") or "").strip()
-                    if raw_fn:
-                        fallback_name = Path(raw_fn).stem or raw_fn
-                final_title = (new_set_title or "").strip() or fallback_name
-                created_ps_detail = await create_problem_set(
-                    db,
-                    user=user_obj,
-                    title=final_title[:200],
-                    description=new_set_description,
-                    organization_mode=new_set_organization_mode,
-                    visibility=new_set_visibility,
-                    tags=[],
-                )
-                resolved_ps_id = uuid.UUID(str(created_ps_detail["id"]))
-                resolved_ps_title = str(created_ps_detail["title"])
-                if eff_section_strategy == "from_files":
-                    section_id_by_chapter_title, sections_created = (
-                        await _ensure_sections_from_chapter_plan(
-                            db,
-                            problem_set_id=resolved_ps_id,
-                            organization_mode=new_set_organization_mode,
-                            chapter_plan=chapter_plan,
+                existing_cp_ps_id = _parse_optional_uuid(apply_checkpoint.get("created_problem_set_id"))
+                reused_ps = None
+                if existing_cp_ps_id is not None:
+                    reused_ps = (
+                        await db.execute(
+                            select(ProblemSet).where(
+                                ProblemSet.id == existing_cp_ps_id,
+                                ProblemSet.owner_id == user_obj.id,
+                                ProblemSet.is_archived.is_(False),
+                            )
                         )
-                    )
-                if course_id is not None and mount_to_course:
-                    await mount_problem_set_to_course(
+                    ).scalar_one_or_none()
+                if reused_ps is not None:
+                    resolved_ps_id = reused_ps.id
+                    resolved_ps_title = reused_ps.title
+                    ps_mutated = False
+                    if eff_section_strategy == "from_files" and not apply_checkpoint.get("sections_applied"):
+                        section_id_by_chapter_title, sections_created = (
+                            await _ensure_sections_from_chapter_plan(
+                                db,
+                                problem_set_id=resolved_ps_id,
+                                organization_mode=reused_ps.organization_mode,
+                                chapter_plan=chapter_plan,
+                            )
+                        )
+                        ps_mutated = True
+                    if course_id is not None and mount_to_course and not mounted_to_course:
+                        await mount_problem_set_to_course(
+                            db,
+                            course_id=course_id,
+                            problem_set_id=resolved_ps_id,
+                            user=user_obj,
+                        )
+                        mounted_to_course = True
+                        ps_mutated = True
+                    if ps_mutated:
+                        await _persist_apply_checkpoint(
+                            {
+                                "target_mode": target_mode,
+                                "created_problem_set_id": str(resolved_ps_id),
+                                "created_problem_set_title": resolved_ps_title,
+                                "sections_applied": eff_section_strategy == "from_files" or bool(apply_checkpoint.get("sections_applied")),
+                                "sections_created": sections_created,
+                                "section_id_by_chapter_title": {
+                                    k: str(v) for k, v in section_id_by_chapter_title.items()
+                                },
+                                "mounted_to_course": mounted_to_course,
+                            }
+                        )
+                        await db.commit()
+                else:
+                    fallback_name = "导入题目集"
+                    if resolved_sources and isinstance(resolved_sources[0], dict):
+                        raw_fn = str(resolved_sources[0].get("filename") or "").strip()
+                        if raw_fn:
+                            fallback_name = Path(raw_fn).stem or raw_fn
+                    final_title = (new_set_title or "").strip() or fallback_name
+                    created_ps_detail = await create_problem_set(
                         db,
-                        course_id=course_id,
-                        problem_set_id=resolved_ps_id,
                         user=user_obj,
+                        title=final_title[:200],
+                        description=new_set_description,
+                        organization_mode=new_set_organization_mode,
+                        visibility=new_set_visibility,
+                        tags=[],
                     )
-                    mounted_to_course = True
-                await db.commit()
+                    resolved_ps_id = uuid.UUID(str(created_ps_detail["id"]))
+                    resolved_ps_title = str(created_ps_detail["title"])
+                    if eff_section_strategy == "from_files":
+                        section_id_by_chapter_title, sections_created = (
+                            await _ensure_sections_from_chapter_plan(
+                                db,
+                                problem_set_id=resolved_ps_id,
+                                organization_mode=new_set_organization_mode,
+                                chapter_plan=chapter_plan,
+                            )
+                        )
+                    if course_id is not None and mount_to_course:
+                        await mount_problem_set_to_course(
+                            db,
+                            course_id=course_id,
+                            problem_set_id=resolved_ps_id,
+                            user=user_obj,
+                        )
+                        mounted_to_course = True
+                    await _persist_apply_checkpoint(
+                        {
+                            "target_mode": target_mode,
+                            "created_problem_set_id": str(resolved_ps_id),
+                            "created_problem_set_title": resolved_ps_title,
+                            "sections_applied": eff_section_strategy == "from_files",
+                            "sections_created": sections_created,
+                            "section_id_by_chapter_title": {
+                                k: str(v) for k, v in section_id_by_chapter_title.items()
+                            },
+                            "mounted_to_course": mounted_to_course,
+                        }
+                    )
+                    await db.commit()
             elif target_mode == "existing_set" and existing_target_ps is not None:
                 resolved_ps_id = existing_target_ps.id
                 resolved_ps_title = existing_target_ps.title
-                if eff_section_strategy == "from_files":
+                ps_mutated = False
+                if eff_section_strategy == "from_files" and not apply_checkpoint.get("sections_applied"):
                     section_id_by_chapter_title, sections_created = (
                         await _ensure_sections_from_chapter_plan(
                             db,
@@ -3087,7 +3224,8 @@ async def apply_unified_import_job(
                             chapter_plan=chapter_plan,
                         )
                     )
-                if course_id is not None and mount_to_course:
+                    ps_mutated = True
+                if course_id is not None and mount_to_course and not mounted_to_course:
                     await mount_problem_set_to_course(
                         db,
                         course_id=course_id,
@@ -3095,16 +3233,37 @@ async def apply_unified_import_job(
                         user=user_obj,
                     )
                     mounted_to_course = True
-                if sections_created or mounted_to_course:
+                    ps_mutated = True
+                if ps_mutated:
+                    await _persist_apply_checkpoint(
+                        {
+                            "target_mode": target_mode,
+                            "existing_target_ps_id": str(resolved_ps_id),
+                            "sections_applied": eff_section_strategy == "from_files" or bool(apply_checkpoint.get("sections_applied")),
+                            "sections_created": sections_created,
+                            "section_id_by_chapter_title": {
+                                k: str(v) for k, v in section_id_by_chapter_title.items()
+                            },
+                            "mounted_to_course": mounted_to_course,
+                        }
+                    )
                     await db.commit()
 
             # ── 阶段 2：无外层写锁执行题库入库（importer 内部自带无锁 LLM + 短写事务）──
-            problems_created = 0
-            problems_skipped = 0
-            created_paper_sections: list[dict[str, Any]] = []
-            created_course_papers: list[dict[str, Any]] = []
-            ai_chapter_reconcile: dict[str, Any] | None = None
-            apply_warnings: list[str] = []
+            problems_created = int(apply_checkpoint.get("problems_created") or 0)
+            problems_skipped = int(apply_checkpoint.get("problems_skipped") or 0)
+            created_paper_sections: list[dict[str, Any]] = list(
+                apply_checkpoint.get("created_paper_sections") or []
+            )
+            created_course_papers: list[dict[str, Any]] = list(
+                apply_checkpoint.get("created_course_papers") or []
+            )
+            ai_chapter_reconcile: dict[str, Any] | None = (
+                dict(apply_checkpoint["ai_chapter_reconcile"])
+                if isinstance(apply_checkpoint.get("ai_chapter_reconcile"), dict)
+                else None
+            )
+            apply_warnings: list[str] = list(apply_checkpoint.get("apply_warnings") or [])
             eff_paper_groups = (
                 paper_groups
                 if paper_groups is not None
@@ -3116,7 +3275,7 @@ async def apply_unified_import_job(
             )
             fallback_node_id = str(target_content_node_id) if target_content_node_id else None
 
-            if apply_problems and candidate_problems:
+            if apply_problems and candidate_problems and not apply_checkpoint.get("problems_applied"):
                 is_course_default_mode = target_mode == "course_default"
                 if eff_import_mode in ("single_paper", "multi_paper"):
                     from models.problem_set import ProblemSet
@@ -3239,6 +3398,17 @@ async def apply_unified_import_job(
                     if eff_label and course_id is not None and is_course_default_mode:
                         course_fresh = await get_course_or_404(db, course_id, user_id=user_id)
                         register_course_source_label(course_fresh, eff_label)
+                    await _persist_apply_checkpoint(
+                        {
+                            "target_mode": target_mode,
+                            "problems_applied": True,
+                            "papers_applied": bool(created_paper_sections or created_course_papers),
+                            "problems_created": problems_created,
+                            "problems_skipped": problems_skipped,
+                            "created_paper_sections": created_paper_sections,
+                            "created_course_papers": created_course_papers,
+                        }
+                    )
                     await db.commit()
 
                     # ── 阶段 2.5：若用户选择 ai_reorganize，跳过文件自带雏形，基于已入库题目统一 AI 建章与归章 ──
@@ -3372,6 +3542,17 @@ async def apply_unified_import_job(
                     if eff_label and course_id is not None and is_course_default_mode:
                         course_fresh = await get_course_or_404(db, course_id, user_id=user_id)
                         register_course_source_label(course_fresh, eff_label)
+                    await _persist_apply_checkpoint(
+                        {
+                            "target_mode": target_mode,
+                            "problems_applied": True,
+                            "papers_applied": bool(created_paper_sections or created_course_papers),
+                            "problems_created": problems_created,
+                            "problems_skipped": problems_skipped,
+                            "created_paper_sections": created_paper_sections,
+                            "created_course_papers": created_course_papers,
+                        }
+                    )
                     await db.commit()
 
                     # ── 阶段 2.5：若用户选择 ai_reorganize，跳过文件自带雏形，基于已入库题目统一 AI 建章与归章 ──
@@ -3496,6 +3677,7 @@ async def apply_unified_import_job(
                 "status": "applied",
                 "phase": "已应用入库",
                 "apply_result": apply_result,
+                "apply_checkpoint": None,
                 "warnings": merged_warnings,
                 "error": None,
             }

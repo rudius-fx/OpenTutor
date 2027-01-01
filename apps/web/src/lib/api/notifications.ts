@@ -40,7 +40,7 @@ export async function markAllNotificationsRead(): Promise<void> {
   await request<{ ok: boolean }>("/notifications/read-all", { method: "POST" });
 }
 
-function notificationMatchesTask(notification: AppNotification, taskId: string): boolean {
+export function notificationMatchesTask(notification: AppNotification, taskId: string): boolean {
   const data = notification.data;
   if (!data || typeof data !== "object") return false;
   const record = data as Record<string, unknown>;

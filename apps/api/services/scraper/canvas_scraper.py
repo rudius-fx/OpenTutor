@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from libs.exceptions import ValidationError
 from models.scrape import ScrapeSource, AuthSession
 from services.agent.background_runtime import track_background_task
 
@@ -38,11 +39,23 @@ async def scrape_canvas(
     Uses session cookies for authenticated API access. On 401, marks session
     invalid and triggers re-authentication if login_actions are available.
     """
+    from services.browser.session_manager import SessionManager
     from services.ingestion.document_loader import (
         _try_canvas_api_deep, CanvasAuthExpiredError,
     )
     from services.ingestion.pipeline import run_ingestion_pipeline
     from services.scraper.runner import _maybe_disable_source, _mark_auth_expired, _fire_background_embed
+
+    if not SessionManager.belongs_to_user(source.session_name, source.user_id) or (
+        await _get_auth_session(db, source.user_id, source.session_name) is None
+    ):
+        logger.warning("Rejected unauthorized Canvas session_name for %s", source.url)
+        _mark_auth_expired(source)
+        source.consecutive_failures = (source.consecutive_failures or 0) + 1
+        source.last_scraped_at = now
+        source.last_error = "Unauthorized or missing Canvas auth session"
+        _maybe_disable_source(source)
+        return False
 
     try:
         deep_result = await _try_canvas_api_deep(source.url, session_name=source.session_name)
@@ -166,7 +179,7 @@ async def _try_canvas_reauth(db: AsyncSession, source: ScrapeSource) -> bool:
                 auth_session.is_valid = False
                 auth_session.last_validated_at = datetime.now(timezone.utc)
                 return False
-    except (OSError, RuntimeError, ConnectionError, TimeoutError) as e:
+    except (OSError, RuntimeError, ConnectionError, TimeoutError, ValidationError) as e:
         logger.exception("Canvas re-authentication failed")
         return False
 
