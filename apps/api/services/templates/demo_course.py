@@ -282,7 +282,7 @@ async def seed_demo_course(
     # Seed flashcards as a GeneratedAsset batch
     flashcard_batch_id = uuid.uuid4()
     flashcard_asset = GeneratedAsset(
-        user_id=user.id,
+        user_id=target_uid,
         course_id=course.id,
         # Must be "flashcards" (plural): every reader — routers/flashcards.py,
         # the anki exporter, the flashcard agent tool — filters on that exact
