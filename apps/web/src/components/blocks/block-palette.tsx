@@ -84,7 +84,16 @@ export function BlockPalette() {
                   <div className="flex flex-col min-w-0 flex-1">
                     <span className="text-sm font-medium text-foreground">{blockLabel(entry, locale)}</span>
                     <span className="text-xs text-muted-foreground truncate">
-                      {unlocked ? blockDescription(entry, locale) : unlockHint}
+                      {unlocked
+                        ? blockDescription(entry, locale)
+                        : locale === "zh"
+                          ? (unlockHint ?? "")
+                              .replace(/(\d+\/\d+)\s+attempts/i, "$1 次作答解锁")
+                              .replace(/(\d+\/\d+)\s+documents/i, "$1 份资料解锁")
+                              .replace(/(\d+\/\d+)\s+sessions/i, "$1 次会话解锁")
+                              .replace(/^Set a deadline to unlock$/i, "设置截止日期后解锁")
+                              .replace(/^Answer a question incorrectly to unlock$/i, "产生错题后解锁")
+                          : unlockHint}
                     </span>
                   </div>
                   {!unlocked && <Lock className="size-3.5 text-muted-foreground shrink-0" />}

@@ -95,6 +95,34 @@ const TAG_ZH_FALLBACK: Record<string, string> = {
   exam_prep: "考前冲刺",
   quick_review: "快速回顾",
   knowledge_graph: "知识图谱",
+  pronunciation: "发音训练",
+  translation: "翻译练习",
+  exam: "考试冲刺",
+  review: "复习巩固",
+  flashcard: "闪卡",
+  flashcards: "闪卡",
+  chemistry: "化学",
+  biology: "生物",
+  flowchart: "流程图",
+  flowcharts: "流程图",
+  memorization: "记忆强化",
+  practice: "练习刷题",
+  summary: "摘要速览",
+  fast: "高效速览",
+  concepts: "概念梳理",
+  writing: "写作",
+  reading: "阅读",
+  speaking: "口语",
+  listening: "听力",
+  quick: "快速回顾",
+  cram: "考前突击",
+  finals: "期末备考",
+  midterm: "期中备考",
+  derivation: "公式推导",
+  proof: "证明推导",
+  algorithm: "算法",
+  infographic: "信息图",
+  spatial: "空间思维",
 };
 
 export function TemplatesSection() {
@@ -168,7 +196,7 @@ export function TemplatesSection() {
               </p>
               <div className="flex flex-wrap gap-1">
                 {template.tags?.map((tag: string) => (
-                  <Badge key={tag} variant="outline" className="text-xs">
+                  <Badge key={tag} variant="outline" className="text-xs text-muted-foreground">
                     {formatTag(tag)}
                   </Badge>
                 ))}
