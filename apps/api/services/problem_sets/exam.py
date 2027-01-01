@@ -17,7 +17,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete as sa_delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -536,6 +536,36 @@ async def get_active_set_exam(
     ).scalar_one_or_none()
     if round_obj is None:
         return None
+
+    # 防御性清理已被软归档的未答项，若卷内已无剩余题则自动置为 abandoned
+    archived_item_ids = (
+        await db.execute(
+            select(QuizRoundItem.id)
+            .join(PracticeProblem, QuizRoundItem.problem_id == PracticeProblem.id)
+            .where(
+                QuizRoundItem.round_id == round_obj.id,
+                QuizRoundItem.answered_at.is_(None),
+                PracticeProblem.is_archived.is_(True),
+            )
+        )
+    ).scalars().all()
+    if archived_item_ids:
+        await db.execute(
+            sa_delete(QuizRoundItem).where(QuizRoundItem.id.in_(archived_item_ids))
+        )
+        await db.flush()
+
+    remaining = (
+        await db.execute(
+            select(QuizRoundItem.id).where(QuizRoundItem.round_id == round_obj.id).limit(1)
+        )
+    ).scalar_one_or_none()
+    if remaining is None:
+        round_obj.status = "abandoned"
+        round_obj.completed_at = datetime.now(timezone.utc)
+        await db.flush()
+        return None
+
     return await _serialize_active_exam(db, round_obj)
 
 
@@ -681,7 +711,7 @@ async def grade_guest_set_paper_exam(
     )
     if duration_minutes is not None and started_at is not None:
         expires_at: datetime | None = start_utc + timedelta(minutes=int(duration_minutes))
-        timed_out = now_utc > expires_at + timedelta(seconds=EXAM_GRACE_SECONDS)
+        timed_out = now_utc > expires_at
     else:
         expires_at = None
         timed_out = False

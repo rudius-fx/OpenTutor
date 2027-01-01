@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import shutil
 import uuid
+import weakref
 from typing import Any
 
 from fastapi import UploadFile
@@ -56,6 +57,18 @@ ALLOWED_CHUNKED_EXTENSIONS = {
 
 ASSET_TYPE_UPLOAD_SESSION = "upload_session"
 ASSET_TYPE_UPLOADED_SOURCE = "uploaded_source"
+
+_UPLOAD_SESSION_LOCKS: weakref.WeakValueDictionary[uuid.UUID, asyncio.Lock] = (
+    weakref.WeakValueDictionary()
+)
+
+
+def _get_session_lock(session_id: uuid.UUID) -> asyncio.Lock:
+    lock = _UPLOAD_SESSION_LOCKS.get(session_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _UPLOAD_SESSION_LOCKS[session_id] = lock
+    return lock
 
 
 def _upload_root() -> Path:
@@ -300,63 +313,105 @@ async def complete_upload_session(
     session_id: uuid.UUID,
     expected_sha256: str | None = None,
 ) -> dict[str, Any]:
-    session_row = await _get_owned_session_or_404(db, session_id, user_id)
-    meta = dict(session_row.content or {})
-    if meta.get("status") != "uploading":
-        raise ValidationError("Upload session has already been completed or cancelled.")
+    lock = _get_session_lock(session_id)
+    async with lock:
+        session_row = await _get_owned_session_or_404(db, session_id, user_id)
+        meta = dict(session_row.content or {})
+        if meta.get("status") != "uploading":
+            raise ValidationError("Upload session has already been completed or cancelled.")
 
-    total_chunks = int(meta.get("total_chunks") or 0)
-    expected_size = int(meta.get("total_size") or 0)
-    safe_name = str(meta.get("safe_name") or "upload.bin")
-    filename = str(meta.get("filename") or safe_name)
-    ext = str(meta.get("ext") or Path(safe_name).suffix.lower())
-    course_id = session_row.course_id
+        total_chunks = int(meta.get("total_chunks") or 0)
+        expected_size = int(meta.get("total_size") or 0)
+        safe_name = str(meta.get("safe_name") or "upload.bin")
+        filename = str(meta.get("filename") or safe_name)
+        ext = str(meta.get("ext") or Path(safe_name).suffix.lower())
+        course_id = session_row.course_id
 
-    source_id = uuid.uuid4()
-    cdir = _chunk_dir(session_id)
-    dest_path = _source_path(course_id, source_id, safe_name, user_id=user_id)
+        # 先落库抢占 completing 状态，杜绝并发完成/取消引发的 TOCTOU
+        claiming_meta = dict(meta)
+        claiming_meta["status"] = "completing"
+        session_row.content = claiming_meta
+        await db.commit()
 
-    size_bytes, sha256_hex = await asyncio.to_thread(
-        _merge_chunks_streaming,
-        cdir,
-        total_chunks,
-        dest_path,
-        expected_size=expected_size,
-        max_bytes=MAX_CHUNKED_FILE_BYTES,
-        expected_sha256=expected_sha256,
-    )
+        source_id = uuid.uuid4()
+        cdir = _chunk_dir(session_id)
+        dest_path = _source_path(course_id, source_id, safe_name, user_id=user_id)
 
-    pdf_info: dict[str, Any] | None = None
-    if ext == ".pdf":
-        pdf_info = await asyncio.to_thread(inspect_pdf_file, dest_path)
+        try:
+            size_bytes, sha256_hex = await asyncio.to_thread(
+                _merge_chunks_streaming,
+                cdir,
+                total_chunks,
+                dest_path,
+                expected_size=expected_size,
+                max_bytes=MAX_CHUNKED_FILE_BYTES,
+                expected_sha256=expected_sha256,
+            )
 
-    # 合并成功后立即清理临时分片并标记会话已消费
-    await asyncio.to_thread(shutil.rmtree, cdir, True)
-    meta["status"] = "completed"
-    meta["source_id"] = str(source_id)
-    session_row.content = meta
+            pdf_info: dict[str, Any] | None = None
+            if ext == ".pdf":
+                pdf_info = await asyncio.to_thread(inspect_pdf_file, dest_path)
 
-    source_asset = GeneratedAsset(
-        id=source_id,
-        user_id=user_id,
-        course_id=course_id,
-        asset_type=ASSET_TYPE_UPLOADED_SOURCE,
-        title=filename[:200],
-        content={
-            "filename": filename[:200],
-            "safe_name": safe_name,
-            "ext": ext,
-            "size_bytes": size_bytes,
-            "sha256": sha256_hex,
-            "disk_path": str(dest_path),
-            "pdf_info": pdf_info,
-        },
-    )
-    db.add(source_asset)
-    await db.commit()
-    await db.refresh(source_asset)
+            completed_meta = dict(claiming_meta)
+            completed_meta["status"] = "completed"
+            completed_meta["source_id"] = str(source_id)
+            session_row.content = completed_meta
 
-    return _serialize_uploaded_source(source_asset)
+            source_asset = GeneratedAsset(
+                id=source_id,
+                user_id=user_id,
+                course_id=course_id,
+                asset_type=ASSET_TYPE_UPLOADED_SOURCE,
+                title=filename[:200],
+                content={
+                    "filename": filename[:200],
+                    "safe_name": safe_name,
+                    "ext": ext,
+                    "size_bytes": size_bytes,
+                    "sha256": sha256_hex,
+                    "disk_path": str(dest_path),
+                    "pdf_info": pdf_info,
+                },
+            )
+            db.add(source_asset)
+            await db.commit()
+            await db.refresh(source_asset)
+        except Exception:
+            # 异常时先清理已落盘的孤儿目标文件，再回滚并恢复会话状态为 uploading，保留分片供重试
+            if dest_path.exists():
+                try:
+                    await asyncio.to_thread(dest_path.unlink)
+                except OSError:
+                    logger.warning("Failed to remove orphan merged upload %s", dest_path, exc_info=True)
+            await db.rollback()
+            try:
+                fresh_row = (
+                    await db.execute(
+                        select(GeneratedAsset).where(
+                            GeneratedAsset.id == session_id,
+                            GeneratedAsset.user_id == user_id,
+                            GeneratedAsset.asset_type == ASSET_TYPE_UPLOAD_SESSION,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if fresh_row is not None and isinstance(fresh_row.content, dict):
+                    if fresh_row.content.get("status") == "completing":
+                        restored_meta = dict(fresh_row.content)
+                        restored_meta["status"] = "uploading"
+                        fresh_row.content = restored_meta
+                        await db.commit()
+            except Exception:
+                logger.warning("Failed to restore upload session %s to uploading", session_id, exc_info=True)
+                await db.rollback()
+            raise
+
+        # 仅在 DB commit 成功后清理临时分片目录，避免 DB 提交失败导致分片永久丢失
+        try:
+            await asyncio.to_thread(shutil.rmtree, cdir, True)
+        except Exception:
+            logger.warning("Post-commit cleanup failed for chunk dir %s", cdir, exc_info=True)
+
+        return _serialize_uploaded_source(source_asset)
 
 
 async def abort_upload_session(
@@ -365,13 +420,15 @@ async def abort_upload_session(
     user_id: uuid.UUID,
     session_id: uuid.UUID,
 ) -> dict[str, Any]:
-    session_row = await _get_owned_session_or_404(db, session_id, user_id)
-    cdir = _chunk_dir(session_id)
-    if cdir.exists():
-        await asyncio.to_thread(shutil.rmtree, cdir, True)
-    await db.delete(session_row)
-    await db.commit()
-    return {"session_id": str(session_id), "aborted": True}
+    lock = _get_session_lock(session_id)
+    async with lock:
+        session_row = await _get_owned_session_or_404(db, session_id, user_id)
+        cdir = _chunk_dir(session_id)
+        if cdir.exists():
+            await asyncio.to_thread(shutil.rmtree, cdir, True)
+        await db.delete(session_row)
+        await db.commit()
+        return {"session_id": str(session_id), "aborted": True}
 
 
 def _serialize_uploaded_source(asset: GeneratedAsset) -> dict[str, Any]:
