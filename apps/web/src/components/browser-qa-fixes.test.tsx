@@ -9,7 +9,7 @@ import type { ChatMessage } from "@/store/chat";
 import type { StudyGoal } from "@/lib/api";
 
 const stableT = (key: string) => key;
-const stableTF = (key: string, params?: Record<string, string | number>) =>
+const stableTF = (key: string, params?: Record<string, string | number | null | undefined>) =>
   `${key}:${JSON.stringify(params ?? {})}`;
 
 vi.mock("@/lib/i18n-context", () => ({
