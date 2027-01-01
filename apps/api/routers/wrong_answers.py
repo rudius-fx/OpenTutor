@@ -530,49 +530,36 @@ async def wrong_answer_stats(
     if allowed_node_ids is not None:
         base_filters.append(effective_content_node_expr(course_id).in_(list(allowed_node_ids)))
 
-    total_result = await db.execute(
-        left_join_course_binding(
-            select(func.count(WrongAnswer.id)).join(
-                PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id
-            ),
-            course_id,
-        ).where(*base_filters)
-    )
-    total = total_result.scalar() or 0
-
-    mastered_result = await db.execute(
-        left_join_course_binding(
-            select(func.count(WrongAnswer.id)).join(
-                PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id
-            ),
-            course_id,
-        ).where(*base_filters, WrongAnswer.mastered == True)
-    )
-    mastered = mastered_result.scalar() or 0
-
-    category_result = await db.execute(
-        left_join_course_binding(
-            select(WrongAnswer.error_category, func.count(WrongAnswer.id)).join(
-                PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id
-            ),
-            course_id,
+    # 单条 GROUP BY 聚合替代 4 次重复 JOIN 查询
+    agg_rows = (
+        await db.execute(
+            left_join_course_binding(
+                select(
+                    WrongAnswer.error_category,
+                    WrongAnswer.diagnosis,
+                    WrongAnswer.mastered,
+                    func.count(WrongAnswer.id),
+                ).join(PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id),
+                course_id,
+            )
+            .where(*base_filters)
+            .group_by(WrongAnswer.error_category, WrongAnswer.diagnosis, WrongAnswer.mastered)
         )
-        .where(*base_filters)
-        .group_by(WrongAnswer.error_category)
-    )
-    by_category = {cat or "uncategorized": count for cat, count in category_result.all()}
+    ).all()
 
-    diagnosis_result = await db.execute(
-        left_join_course_binding(
-            select(WrongAnswer.diagnosis, func.count(WrongAnswer.id)).join(
-                PracticeProblem, WrongAnswer.problem_id == PracticeProblem.id
-            ),
-            course_id,
-        )
-        .where(*base_filters, WrongAnswer.diagnosis.isnot(None))
-        .group_by(WrongAnswer.diagnosis)
-    )
-    by_diagnosis = {diagnosis: count for diagnosis, count in diagnosis_result.all() if diagnosis}
+    total = 0
+    mastered = 0
+    by_category: dict[str, int] = {}
+    by_diagnosis: dict[str, int] = {}
+    for err_cat, diag, is_mastered, cnt in agg_rows:
+        c = int(cnt or 0)
+        total += c
+        if is_mastered:
+            mastered += c
+        cat_key = err_cat or "uncategorized"
+        by_category[cat_key] = by_category.get(cat_key, 0) + c
+        if diag:
+            by_diagnosis[diag] = by_diagnosis.get(diag, 0) + c
 
     return {
         "total": total,

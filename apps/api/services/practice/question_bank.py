@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import random
+from types import SimpleNamespace
 import uuid
 from typing import Any
 
@@ -16,6 +17,7 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from libs.exceptions import ConflictError, NotFoundError, ValidationError
+from libs.sql_utils import chunked_values
 from models.content import CourseContentTree
 from models.course import Course
 from models.knowledge_graph import ConceptAnchor, KnowledgeNode
@@ -72,25 +74,26 @@ async def _load_user_problem_stats(
         (or_(PracticeResult.judge_mode.is_(None), PracticeResult.judge_mode != "manual"), 1),
         else_=0,
     )
-    rows = (
-        await db.execute(
-            select(
-                PracticeResult.problem_id,
-                func.count(PracticeResult.id),
-                func.sum(case((PracticeResult.is_correct.is_(True), 1), else_=0)),
-                func.sum(graded_expr),
+    out: dict[uuid.UUID, tuple[int, int, int]] = {}
+    for pid_chunk in chunked_values(problem_ids):
+        rows = (
+            await db.execute(
+                select(
+                    PracticeResult.problem_id,
+                    func.count(PracticeResult.id),
+                    func.sum(case((PracticeResult.is_correct.is_(True), 1), else_=0)),
+                    func.sum(graded_expr),
+                )
+                .where(
+                    PracticeResult.user_id == user_id,
+                    PracticeResult.problem_id.in_(pid_chunk),
+                )
+                .group_by(PracticeResult.problem_id)
             )
-            .where(
-                PracticeResult.user_id == user_id,
-                PracticeResult.problem_id.in_(problem_ids),
-            )
-            .group_by(PracticeResult.problem_id)
-        )
-    ).all()
-    return {
-        pid: (int(total or 0), int(correct or 0), int(graded or 0))
-        for pid, total, correct, graded in rows
-    }
+        ).all()
+        for pid, total, correct, graded in rows:
+            out[pid] = (int(total or 0), int(correct or 0), int(graded or 0))
+    return out
 
 
 async def _load_course_concept_canonicals(
@@ -138,16 +141,19 @@ async def _load_user_suspended_problem_ids(
     """按用户批量查询在 ProblemSRS 中标记为暂停复习的题目 ID 集合。"""
     if not problem_ids:
         return set()
-    rows = (
-        await db.execute(
-            select(ProblemSRS.problem_id).where(
-                ProblemSRS.user_id == user_id,
-                ProblemSRS.problem_id.in_(problem_ids),
-                ProblemSRS.review_suspended.is_(True),
+    out: set[uuid.UUID] = set()
+    for pid_chunk in chunked_values(problem_ids):
+        rows = (
+            await db.execute(
+                select(ProblemSRS.problem_id).where(
+                    ProblemSRS.user_id == user_id,
+                    ProblemSRS.problem_id.in_(pid_chunk),
+                    ProblemSRS.review_suspended.is_(True),
+                )
             )
-        )
-    ).scalars().all()
-    return set(rows)
+        ).scalars().all()
+        out.update(rows)
+    return out
 
 
 def _serialize_bank_item(
@@ -325,7 +331,39 @@ async def list_question_bank(
         resolve_section_subtree_ids,
     )
 
-    stmt = left_join_course_binding(select(PracticeProblem), course_id).where(
+    has_answer_expr = case(
+        (func.length(func.trim(func.coalesce(PracticeProblem.correct_answer, ""))) > 0, 1),
+        else_=0,
+    )
+    has_exp_expr = case(
+        (func.length(func.trim(func.coalesce(PracticeProblem.explanation, ""))) > 0, 1),
+        else_=0,
+    )
+    q_norm = (q or "").strip().lower()
+    select_cols: list[Any] = [
+        PracticeProblem.id,
+        PracticeProblem.course_id,
+        PracticeProblem.problem_set_id,
+        PracticeProblem.section_id,
+        PracticeProblem.content_node_id,
+        PracticeProblem.question_type,
+        PracticeProblem.difficulty_layer,
+        PracticeProblem.source,
+        PracticeProblem.problem_metadata,
+        PracticeProblem.knowledge_points,
+        PracticeProblem.created_at,
+        has_answer_expr.label("has_answer"),
+        has_exp_expr.label("has_explanation"),
+        CourseProblemBinding.is_hidden.label("binding_hidden"),
+        CourseProblemBinding.content_node_id.label("binding_node_id"),
+    ]
+    if q_norm:
+        select_cols.append(PracticeProblem.question)
+    if exam_eligible_only:
+        select_cols.append(PracticeProblem.options)
+        select_cols.append(PracticeProblem.correct_answer)
+
+    stmt = left_join_course_binding(select(*select_cols), course_id).where(
         course_visible_problem_filter(course_id, include_hidden=(include_hidden or hidden_only)),
         PracticeProblem.is_archived.is_(False),
         PracticeProblem.is_diagnostic.is_(False),
@@ -411,42 +449,28 @@ async def list_question_bank(
         if allowed_node_ids is not None:
             stmt = stmt.where(eff_node.in_(list(allowed_node_ids)))
 
-    problems = list((await db.execute(stmt)).scalars().all())
-    problem_ids = [p.id for p in problems]
+    # 阶段 1：轻列投影完成筛选、屏蔽与排序分页，严禁提前水化 2000+ 道题的大文本正文/解析
+    light_rows = (await db.execute(stmt)).mappings().all()
+    problem_ids = [r["id"] for r in light_rows]
 
-    bindings_by_pid = await load_course_problem_bindings(db, course_id, problem_ids)
-    default_ps_id, ps_by_id, sec_titles = await _load_course_problem_set_context(
-        db,
-        course_id,
-        {p.problem_set_id for p in problems if p.problem_set_id is not None},
-        {p.section_id for p in problems if p.section_id is not None},
+    needs_all_stats = (not is_guest) and (
+        attempt_status != "all"
+        or sort_by == "accuracy"
+        or any(r["source"] == "ai_generated" for r in light_rows)
     )
-
-    stats_by_pid = (
-        {}
-        if is_guest
-        else await _load_user_problem_stats(db, user_id=user_id, problem_ids=problem_ids)
+    stats_by_pid: dict[uuid.UUID, tuple[int, int, int]] = (
+        await _load_user_problem_stats(db, user_id=user_id, problem_ids=problem_ids)
+        if needs_all_stats
+        else {}
     )
-    suspended_pids = (
-        set()
-        if is_guest
-        else await _load_user_suspended_problem_ids(db, user_id=user_id, problem_ids=problem_ids)
+    known_canonicals = (
+        await _load_course_concept_canonicals(db, course_id)
+        if (unclassified_only or light_rows)
+        else set()
     )
-    known_canonicals = await _load_course_concept_canonicals(db, course_id)
-
-    chapter_rows = (
-        await db.execute(
-            select(CourseContentTree.id, CourseContentTree.title).where(
-                CourseContentTree.course_id == course_id,
-                CourseContentTree.retired_at.is_(None),
-            )
-        )
-    ).all()
-    chapter_titles = {cid: title for cid, title in chapter_rows}
 
     concept_canon = canonicalize_concept_name(concept) if concept else ""
     label_filter = normalize_source_label(source_label) if source_label else None
-    q_norm = (q or "").strip().lower()
 
     from services.practice.exam_shield import compute_exam_shield_context
 
@@ -458,18 +482,33 @@ async def list_question_bank(
         course_ids=[course_id],
         unlocked_paper_ids=unlocked_paper_ids or (),
         locked_paper_ids=locked_paper_ids or (),
-        preloaded_attempted_pids=None if is_guest else {pid for pid, st in stats_by_pid.items() if st[0] > 0},
+        preloaded_attempted_pids=(
+            {pid for pid, st in stats_by_pid.items() if st[0] > 0}
+            if needs_all_stats
+            else None
+        ),
     )
 
-    items: list[dict[str, Any]] = []
+    priority_rank = {p: idx for idx, p in enumerate(SOURCE_PRIORITY_ORDER)}
+    matched_meta: list[dict[str, Any]] = []
     matched_pids_before_shield: list[uuid.UUID] = []
     exam_protected_hidden_count = 0
-    for p in problems:
-        total, correct, graded = stats_by_pid.get(p.id, (0, 0, 0))
-        meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
-        b_status = problem_bank_status(p.source, meta, total_attempts=total)
+
+    for row in light_rows:
+        pid: uuid.UUID = row["id"]
+        total, correct, graded = stats_by_pid.get(pid, (0, 0, 0))
+        meta = row["problem_metadata"] if isinstance(row["problem_metadata"], dict) else {}
+        src = row["source"]
+        b_status = problem_bank_status(src, meta, total_attempts=total)
         if exam_eligible_only:
-            if not is_exam_paper_eligible_problem(p) or b_status != "in_bank":
+            stub = SimpleNamespace(
+                is_archived=False,
+                is_diagnostic=False,
+                question_type=row["question_type"],
+                options=row["options"],
+                correct_answer=row["correct_answer"],
+            )
+            if not is_exam_paper_eligible_problem(stub) or b_status != "in_bank":
                 continue
         elif not include_staging and b_status != "in_bank":
             continue
@@ -482,7 +521,7 @@ async def list_question_bank(
             if attempt_status == "wrong_ever" and not (graded > 0 and correct < graded):
                 continue
 
-        prio = problem_source_priority(p.source, meta)
+        prio = problem_source_priority(src, meta)
         if source_priority and source_priority != "all" and prio != source_priority:
             continue
 
@@ -491,30 +530,137 @@ async def list_question_bank(
             if not p_label or p_label.lower() != label_filter.lower():
                 continue
 
+        kps: list[str] | None = None
         if concept_canon:
-            kps = extract_problem_concept_names(p.knowledge_points)
+            kps = extract_problem_concept_names(row["knowledge_points"])
             if not any(canonicalize_concept_name(kp) == concept_canon for kp in kps):
                 continue
 
-        if unclassified_only and not _is_unclassified_problem(p, known_canonicals):
-            continue
+        if unclassified_only:
+            if kps is None:
+                kps = extract_problem_concept_names(row["knowledge_points"])
+            if kps and (not known_canonicals or any(canonicalize_concept_name(kp) in known_canonicals for kp in kps)):
+                continue
 
-        if missing_solution_only and not _is_missing_solution_imported(p):
-            continue
+        if missing_solution_only:
+            if not (is_imported_problem(src) and (not row["has_answer"] or not row["has_explanation"])):
+                continue
 
         if q_norm:
-            haystack = (p.question or "").lower()
-            kp_text = " ".join(extract_problem_concept_names(p.knowledge_points)).lower()
+            haystack = (row["question"] or "").lower()
+            if kps is None:
+                kps = extract_problem_concept_names(row["knowledge_points"])
+            kp_text = " ".join(kps).lower()
             if q_norm not in haystack and q_norm not in kp_text:
                 continue
 
-        matched_pids_before_shield.append(p.id)
-        if not (include_exam_protected or exam_eligible_only) and shield_ctx.is_shielded(p.id):
+        matched_pids_before_shield.append(pid)
+        if not (include_exam_protected or exam_eligible_only) and shield_ctx.is_shielded(pid):
             exam_protected_hidden_count += 1
             continue
 
-        binding = bindings_by_pid.get(p.id)
-        eff_nid = effective_problem_content_node_id(course_id, p, binding)
+        acc = round(correct / graded, 4) if graded > 0 else None
+        matched_meta.append(
+            {
+                "id": pid,
+                "id_str": str(pid),
+                "question_type": normalize_question_type(row["question_type"]),
+                "source_priority": prio,
+                "difficulty_layer": row["difficulty_layer"] or 2,
+                "accuracy": acc,
+                "created_at": row["created_at"].isoformat() if row["created_at"] else "",
+                "binding_hidden": bool(row["binding_hidden"]),
+                "binding_node_id": row["binding_node_id"],
+            }
+        )
+
+    # 排序（默认按题型排序，符合 D16）
+    if sort_by == "priority":
+        matched_meta.sort(key=lambda x: (priority_rank.get(x["source_priority"], 99), x["difficulty_layer"], x["id_str"]))
+    elif sort_by == "difficulty":
+        matched_meta.sort(key=lambda x: (x["difficulty_layer"], _type_sort_rank(x["question_type"]), x["id_str"]))
+    elif sort_by == "accuracy":
+        matched_meta.sort(key=lambda x: (x["accuracy"] is None, x["accuracy"] if x["accuracy"] is not None else 2.0, x["id_str"]))
+    elif sort_by == "created_at":
+        matched_meta.sort(key=lambda x: x["created_at"], reverse=True)
+    else:
+        matched_meta.sort(
+            key=lambda x: (
+                _type_sort_rank(x["question_type"]),
+                priority_rank.get(x["source_priority"], 99),
+                x["difficulty_layer"],
+                x["id_str"],
+            )
+        )
+
+    total_count = len(matched_meta)
+    page_meta = matched_meta[offset : offset + limit]
+    if not page_meta:
+        return {
+            "course_id": str(course_id),
+            "total": total_count,
+            "limit": limit,
+            "offset": offset,
+            "exam_protected_hidden_count": exam_protected_hidden_count,
+            "shielded_papers": shield_ctx.shielded_papers_summary(matched_pids_before_shield),
+            "items": [],
+        }
+
+    # 阶段 2：仅对当页命中的 <=limit 道题回表加载完整题干、统计与关联标题
+    page_pids = [m["id"] for m in page_meta]
+    page_problems_map: dict[uuid.UUID, PracticeProblem] = {}
+    for pid_chunk in chunked_values(page_pids):
+        p_rows = (
+            await db.execute(select(PracticeProblem).where(PracticeProblem.id.in_(pid_chunk)))
+        ).scalars().all()
+        for p in p_rows:
+            page_problems_map[p.id] = p
+
+    if not is_guest and not needs_all_stats:
+        stats_by_pid = await _load_user_problem_stats(db, user_id=user_id, problem_ids=page_pids)
+
+    suspended_pids = (
+        set()
+        if is_guest
+        else await _load_user_suspended_problem_ids(db, user_id=user_id, problem_ids=page_pids)
+    )
+    page_problems = [page_problems_map[pid] for pid in page_pids if pid in page_problems_map]
+    default_ps_id, ps_by_id, sec_titles = await _load_course_problem_set_context(
+        db,
+        course_id,
+        {p.problem_set_id for p in page_problems if p.problem_set_id is not None},
+        {p.section_id for p in page_problems if p.section_id is not None},
+    )
+
+    page_node_ids: set[uuid.UUID] = set()
+    meta_by_pid = {m["id"]: m for m in page_meta}
+    for p in page_problems:
+        bm = meta_by_pid[p.id]
+        eff_nid = bm["binding_node_id"] if bm["binding_node_id"] is not None else (
+            p.content_node_id if p.course_id == course_id else None
+        )
+        if eff_nid is not None:
+            page_node_ids.add(eff_nid)
+
+    chapter_titles: dict[uuid.UUID, str] = {}
+    if page_node_ids:
+        chapter_rows = (
+            await db.execute(
+                select(CourseContentTree.id, CourseContentTree.title).where(
+                    CourseContentTree.course_id == course_id,
+                    CourseContentTree.id.in_(list(page_node_ids)),
+                    CourseContentTree.retired_at.is_(None),
+                )
+            )
+        ).all()
+        chapter_titles = {cid: title for cid, title in chapter_rows}
+
+    page: list[dict[str, Any]] = []
+    for p in page_problems:
+        bm = meta_by_pid[p.id]
+        eff_nid = bm["binding_node_id"] if bm["binding_node_id"] is not None else (
+            p.content_node_id if p.course_id == course_id else None
+        )
         ps = ps_by_id.get(p.problem_set_id) if p.problem_set_id else None
         is_ext = bool(p.problem_set_id and default_ps_id and p.problem_set_id != default_ps_id)
         can_edit_prob = (
@@ -526,7 +672,7 @@ async def list_question_bank(
                 else (not is_guest)
             )
         )
-        items.append(
+        page.append(
             _serialize_bank_item(
                 p,
                 chapter_titles=chapter_titles,
@@ -538,26 +684,11 @@ async def list_question_bank(
                 section_title=sec_titles.get(p.section_id) if p.section_id else None,
                 is_external=is_ext,
                 can_edit=can_edit_prob,
-                is_hidden=bool(binding.is_hidden) if binding is not None else False,
+                is_hidden=bm["binding_hidden"],
                 shield_payload=shield_ctx.problem_payload(p.id),
             )
         )
 
-    # 排序（默认按题型排序，符合 D16）
-    priority_rank = {p: idx for idx, p in enumerate(SOURCE_PRIORITY_ORDER)}
-    if sort_by == "priority":
-        items.sort(key=lambda x: (priority_rank.get(x["source_priority"], 99), x["difficulty_layer"], x["id"]))
-    elif sort_by == "difficulty":
-        items.sort(key=lambda x: (x["difficulty_layer"], _type_sort_rank(x["question_type"]), x["id"]))
-    elif sort_by == "accuracy":
-        items.sort(key=lambda x: (x["accuracy"] is None, x["accuracy"] if x["accuracy"] is not None else 2.0, x["id"]))
-    elif sort_by == "created_at":
-        items.sort(key=lambda x: (x["created_at"] or ""), reverse=True)
-    else:
-        items.sort(key=lambda x: (_type_sort_rank(x["question_type"]), priority_rank.get(x["source_priority"], 99), x["difficulty_layer"], x["id"]))
-
-    total_count = len(items)
-    page = items[offset : offset + limit]
     return {
         "course_id": str(course_id),
         "total": total_count,
@@ -576,46 +707,70 @@ async def get_question_bank_summary(
     course: Course,
     is_guest: bool = False,
 ) -> dict[str, Any]:
-    """返回课程题库概览统计与当前课程 D16 难度结构配置。"""
+    """返回课程题库概览统计与当前课程 D16 难度结构配置（单次轻列投影，零大文本加载）。"""
+    from models.problem_set import CourseProblemBinding
     from services.practice.problem_repo import (
         course_visible_problem_filter,
-        load_course_problem_bindings,
+        left_join_course_binding,
     )
 
-    all_course_problems = list(
-        (
-            await db.execute(
-                select(PracticeProblem).where(
-                    course_visible_problem_filter(course.id, include_hidden=True),
-                    PracticeProblem.is_archived.is_(False),
-                    PracticeProblem.is_diagnostic.is_(False),
-                )
+    has_answer_expr = case(
+        (func.length(func.trim(func.coalesce(PracticeProblem.correct_answer, ""))) > 0, 1),
+        else_=0,
+    )
+    has_exp_expr = case(
+        (func.length(func.trim(func.coalesce(PracticeProblem.explanation, ""))) > 0, 1),
+        else_=0,
+    )
+    all_rows = (
+        await db.execute(
+            left_join_course_binding(
+                select(
+                    PracticeProblem.id,
+                    PracticeProblem.problem_set_id,
+                    PracticeProblem.question_type,
+                    PracticeProblem.difficulty_layer,
+                    PracticeProblem.source,
+                    PracticeProblem.problem_metadata,
+                    PracticeProblem.knowledge_points,
+                    has_answer_expr.label("has_answer"),
+                    has_exp_expr.label("has_explanation"),
+                    CourseProblemBinding.is_hidden.label("binding_hidden"),
+                ),
+                course.id,
+            ).where(
+                course_visible_problem_filter(course.id, include_hidden=True),
+                PracticeProblem.is_archived.is_(False),
+                PracticeProblem.is_diagnostic.is_(False),
             )
-        ).scalars().all()
-    )
-    bindings_by_pid = await load_course_problem_bindings(
-        db, course.id, [p.id for p in all_course_problems]
-    )
+        )
+    ).mappings().all()
+
     hidden_count = 0
-    problems: list[PracticeProblem] = []
-    for p in all_course_problems:
-        b = bindings_by_pid.get(p.id)
-        if b is not None and b.is_hidden:
+    visible_rows: list[Any] = []
+    ai_generated_pids: list[uuid.UUID] = []
+    ps_ids: set[uuid.UUID] = set()
+    for row in all_rows:
+        if row["binding_hidden"]:
             hidden_count += 1
-        else:
-            problems.append(p)
+            continue
+        visible_rows.append(row)
+        if row["problem_set_id"] is not None:
+            ps_ids.add(row["problem_set_id"])
+        if row["source"] == "ai_generated":
+            ai_generated_pids.append(row["id"])
 
     default_ps_id, ps_by_id, _sec_titles = await _load_course_problem_set_context(
         db,
         course.id,
-        {p.problem_set_id for p in problems if p.problem_set_id is not None},
+        ps_ids,
         set(),
     )
     stats_by_pid = (
         {}
-        if is_guest
+        if (is_guest or not ai_generated_pids)
         else await _load_user_problem_stats(
-            db, user_id=user_id, problem_ids=[p.id for p in problems]
+            db, user_id=user_id, problem_ids=ai_generated_pids
         )
     )
     known_canonicals = await _load_course_concept_canonicals(db, course.id)
@@ -629,26 +784,32 @@ async def get_question_bank_summary(
     by_priority: dict[str, int] = {p: 0 for p in SOURCE_PRIORITY_ORDER}
     by_set_counts: dict[uuid.UUID, int] = {}
 
-    for p in problems:
-        total, _, _ = stats_by_pid.get(p.id, (0, 0, 0))
-        meta = p.problem_metadata if isinstance(p.problem_metadata, dict) else {}
-        b_status = problem_bank_status(p.source, meta, total_attempts=total)
+    for row in visible_rows:
+        pid = row["id"]
+        src = row["source"]
+        total, _, _ = stats_by_pid.get(pid, (0, 0, 0))
+        meta = row["problem_metadata"] if isinstance(row["problem_metadata"], dict) else {}
+        b_status = problem_bank_status(src, meta, total_attempts=total)
         if b_status == "staging":
             staging_count += 1
             continue
 
         in_bank_count += 1
-        if p.problem_set_id is not None:
-            by_set_counts[p.problem_set_id] = by_set_counts.get(p.problem_set_id, 0) + 1
-        canon_qtype = normalize_question_type(p.question_type)
+        psid = row["problem_set_id"]
+        if psid is not None:
+            by_set_counts[psid] = by_set_counts.get(psid, 0) + 1
+        canon_qtype = normalize_question_type(row["question_type"])
         by_type[canon_qtype] = by_type.get(canon_qtype, 0) + 1
-        lvl_key = str(p.difficulty_layer if p.difficulty_layer in (1, 2, 3) else 2)
+        lvl = row["difficulty_layer"]
+        lvl_key = str(lvl if lvl in (1, 2, 3) else 2)
         by_difficulty[lvl_key] = by_difficulty.get(lvl_key, 0) + 1
-        prio = problem_source_priority(p.source, meta)
+        prio = problem_source_priority(src, meta)
         by_priority[prio] = by_priority.get(prio, 0) + 1
-        if _is_unclassified_problem(p, known_canonicals):
+
+        kps = extract_problem_concept_names(row["knowledge_points"])
+        if not kps or (known_canonicals and not any(canonicalize_concept_name(kp) in known_canonicals for kp in kps)):
             unclassified_count += 1
-        if _is_missing_solution_imported(p):
+        if is_imported_problem(src) and (not row["has_answer"] or not row["has_explanation"]):
             missing_solution_count += 1
 
     by_problem_set = [

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections import deque
+from collections import defaultdict, deque
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Literal
 
@@ -264,27 +264,43 @@ async def classify_problem_evidence_mode(
     if target_course_id is None:
         return "repeat"
 
-    course_problems = (
+    # 轻列投影先筛选命中当前主概念的候选题目，避免水化整课大文本题干与全课 SRS/shield
+    course_problem_rows = (
         await db.execute(
-            select(PracticeProblem).where(
+            select(
+                PracticeProblem.id,
+                PracticeProblem.knowledge_points,
+                PracticeProblem.problem_metadata,
+            ).where(
                 course_visible_problem_filter(target_course_id),
                 PracticeProblem.is_archived.is_(False),
             )
         )
-    ).scalars().all()
+    ).all()
 
-    all_course_pids = [p.id for p in course_problems]
+    matched_candidate_pids: list[uuid.UUID] = []
+    for cand_id, cand_raw_kps, cand_raw_meta in course_problem_rows:
+        meta = cand_raw_meta if isinstance(cand_raw_meta, dict) else {}
+        coverage = extract_note_coverage(meta)
+        if coverage is not None and coverage.get("status") == "out_of_scope":
+            continue
+        cand_kps = extract_problem_concept_names(cand_raw_kps)
+        if any(canonicalize_concept_name(k) == primary_canon for k in cand_kps):
+            matched_candidate_pids.append(cand_id)
+
+    if not matched_candidate_pids:
+        return "degraded"
+
     srs_by_pid: dict[uuid.UUID, ProblemSRS] = {}
-    if all_course_pids:
-        all_srs_rows = (
-            await db.execute(
-                select(ProblemSRS).where(
-                    ProblemSRS.user_id == user_id,
-                    ProblemSRS.problem_id.in_(all_course_pids),
-                )
+    all_srs_rows = (
+        await db.execute(
+            select(ProblemSRS).where(
+                ProblemSRS.user_id == user_id,
+                ProblemSRS.problem_id.in_(matched_candidate_pids),
             )
-        ).scalars().all()
-        srs_by_pid = {row.problem_id: row for row in all_srs_rows}
+        )
+    ).scalars().all()
+    srs_by_pid = {row.problem_id: row for row in all_srs_rows}
 
     from services.practice.exam_shield import compute_exam_shield_context
 
@@ -292,22 +308,18 @@ async def classify_problem_evidence_mode(
         db,
         user_id=user_id,
         is_guest=False,
-        problem_ids=all_course_pids,
+        problem_ids=matched_candidate_pids,
         course_ids=[target_course_id],
     )
 
     concept_problem_ids: list[uuid.UUID] = []
-    for candidate in course_problems:
-        cand_srs = srs_by_pid.get(candidate.id)
-        if not _is_problem_eligible_for_concept(
-            candidate,
-            is_suspended=bool(cand_srs is not None and cand_srs.review_suspended),
-            shielded_problem_ids=shield_ctx.shielded_problem_ids,
-        ):
+    for cand_id in matched_candidate_pids:
+        cand_srs = srs_by_pid.get(cand_id)
+        if cand_srs is not None and cand_srs.review_suspended:
             continue
-        cand_kps = extract_problem_concept_names(candidate.knowledge_points)
-        if any(canonicalize_concept_name(k) == primary_canon for k in cand_kps):
-            concept_problem_ids.append(candidate.id)
+        if cand_id in shield_ctx.shielded_problem_ids:
+            continue
+        concept_problem_ids.append(cand_id)
 
     if not concept_problem_ids:
         return "degraded"
@@ -1191,52 +1203,68 @@ async def _fire_propagate(
     correct: bool,
     max_depth: int = 3,
 ) -> None:
-    """Bidirectional FIRe: propagate credit or doubt to prerequisite concepts."""
-    edges_result = await db.execute(
-        select(KnowledgeEdge).where(
-            KnowledgeEdge.source_id == practiced_node_id,
-            KnowledgeEdge.relation_type == "prerequisite",
+    """Bidirectional FIRe: 一次性加载本课先修边图并在内存 BFS，批量更新祖先概念掌握度（零 N+1）。"""
+    edge_rows = (
+        await db.execute(
+            select(KnowledgeEdge.source_id, KnowledgeEdge.target_id)
+            .join(KnowledgeNode, KnowledgeNode.id == KnowledgeEdge.source_id)
+            .where(
+                KnowledgeNode.course_id == course_id,
+                KnowledgeEdge.relation_type == "prerequisite",
+            )
         )
-    )
-    prereq_edges = edges_result.scalars().all()
-    if not prereq_edges:
+    ).all()
+    if not edge_rows:
+        return
+
+    adj: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
+    for src_id, tgt_id in edge_rows:
+        adj[src_id].append(tgt_id)
+
+    initial_targets = adj.get(practiced_node_id)
+    if not initial_targets:
         return
 
     visited: set[uuid.UUID] = {practiced_node_id}
-    queue: deque[tuple[uuid.UUID, int]] = deque((e.target_id, 1) for e in prereq_edges)
+    queue: deque[tuple[uuid.UUID, int]] = deque((t, 1) for t in initial_targets)
+    reached_depths: list[tuple[uuid.UUID, int]] = []
 
     while queue:
         prereq_id, depth = queue.popleft()
         if prereq_id in visited or depth > max_depth:
             continue
         visited.add(prereq_id)
+        reached_depths.append((prereq_id, depth))
+        if depth < max_depth:
+            for deeper_target in adj.get(prereq_id, ()):
+                if deeper_target not in visited:
+                    queue.append((deeper_target, depth + 1))
 
-        fraction = 1.0 / (depth + 1)
+    if not reached_depths:
+        return
 
-        mastery_result = await db.execute(
+    target_ids = [pid for pid, _ in reached_depths]
+    mastery_rows = (
+        await db.execute(
             select(ConceptMastery).where(
                 ConceptMastery.user_id == user_id,
-                ConceptMastery.knowledge_node_id == prereq_id,
+                ConceptMastery.knowledge_node_id.in_(target_ids),
             )
         )
-        prereq_mastery = mastery_result.scalars().first()
-        if prereq_mastery:
-            if correct:
-                boost = fraction * FIRE_BOOST_PER_DEPTH
-                prereq_mastery.mastery_score = min(1.0, prereq_mastery.mastery_score + boost)
-            else:
-                doubt = fraction * FIRE_DOUBT_PER_DEPTH
-                prereq_mastery.mastery_score = max(0.0, prereq_mastery.mastery_score - doubt)
+    ).scalars().all()
+    mastery_by_nid = {m.knowledge_node_id: m for m in mastery_rows}
 
-        deeper_edges = await db.execute(
-            select(KnowledgeEdge).where(
-                KnowledgeEdge.source_id == prereq_id,
-                KnowledgeEdge.relation_type == "prerequisite",
-            )
-        )
-        for edge in deeper_edges.scalars().all():
-            if edge.target_id not in visited:
-                queue.append((edge.target_id, depth + 1))
+    for prereq_id, depth in reached_depths:
+        prereq_mastery = mastery_by_nid.get(prereq_id)
+        if not prereq_mastery:
+            continue
+        fraction = 1.0 / (depth + 1)
+        if correct:
+            boost = fraction * FIRE_BOOST_PER_DEPTH
+            prereq_mastery.mastery_score = min(1.0, prereq_mastery.mastery_score + boost)
+        else:
+            doubt = fraction * FIRE_DOUBT_PER_DEPTH
+            prereq_mastery.mastery_score = max(0.0, prereq_mastery.mastery_score - doubt)
 
 
 # ── LOOM Concept Consolidation ──
@@ -1247,48 +1275,52 @@ async def _consolidate_mastered_concepts(
     course_id: uuid.UUID,
     updated_node_id: uuid.UUID,
 ) -> None:
-    """Consolidate mastered prerequisite groups (LOOM paper, arXiv 2511.21037)."""
+    """Consolidate mastered prerequisite groups (LOOM paper, arXiv 2511.21037) — 批量 SQL 零 N+1。"""
     parent_edges = await db.execute(
-        select(KnowledgeEdge).where(
+        select(KnowledgeEdge.source_id).where(
             KnowledgeEdge.target_id == updated_node_id,
             KnowledgeEdge.relation_type == "prerequisite",
         )
     )
-    parent_ids = [e.source_id for e in parent_edges.scalars().all()]
+    parent_ids = list(dict.fromkeys(parent_edges.scalars().all()))
+    if not parent_ids:
+        return
 
-    for parent_id in parent_ids:
-        prereq_edges = await db.execute(
-            select(KnowledgeEdge).where(
-                KnowledgeEdge.source_id == parent_id,
+    all_prereq_rows = (
+        await db.execute(
+            select(KnowledgeEdge.source_id, KnowledgeEdge.target_id).where(
+                KnowledgeEdge.source_id.in_(parent_ids),
                 KnowledgeEdge.relation_type == "prerequisite",
             )
         )
-        prereq_ids = [e.target_id for e in prereq_edges.scalars().all()]
+    ).all()
+    prereqs_by_parent: dict[uuid.UUID, list[uuid.UUID]] = defaultdict(list)
+    all_node_ids: set[uuid.UUID] = set(parent_ids)
+    for src_id, tgt_id in all_prereq_rows:
+        prereqs_by_parent[src_id].append(tgt_id)
+        all_node_ids.add(tgt_id)
+
+    mastery_rows = (
+        await db.execute(
+            select(ConceptMastery).where(
+                ConceptMastery.user_id == user_id,
+                ConceptMastery.knowledge_node_id.in_(list(all_node_ids)),
+            )
+        )
+    ).scalars().all()
+    mastery_by_nid = {m.knowledge_node_id: m for m in mastery_rows}
+
+    for parent_id in parent_ids:
+        prereq_ids = prereqs_by_parent.get(parent_id)
         if not prereq_ids:
             continue
-
-        masteries = await db.execute(
-            select(ConceptMastery).where(
-                ConceptMastery.user_id == user_id,
-                ConceptMastery.knowledge_node_id.in_(prereq_ids),
-            )
-        )
-        mastery_list = masteries.scalars().all()
-
+        mastery_list = [mastery_by_nid[pid] for pid in prereq_ids if pid in mastery_by_nid]
         if len(mastery_list) < len(prereq_ids):
             continue
-
-        all_mastered = all(m.mastery_score >= CONSOLIDATION_THRESHOLD for m in mastery_list)
-        if not all_mastered:
+        if not all(m.mastery_score >= CONSOLIDATION_THRESHOLD for m in mastery_list):
             continue
 
-        parent_mastery_result = await db.execute(
-            select(ConceptMastery).where(
-                ConceptMastery.user_id == user_id,
-                ConceptMastery.knowledge_node_id == parent_id,
-            )
-        )
-        pm = parent_mastery_result.scalars().first()
+        pm = mastery_by_nid.get(parent_id)
         if pm:
             pm.mastery_score = min(1.0, pm.mastery_score + CONSOLIDATION_PARENT_BOOST)
             logger.info(
