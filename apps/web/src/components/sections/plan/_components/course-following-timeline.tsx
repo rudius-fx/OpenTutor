@@ -13,7 +13,7 @@ export function CourseFollowingTimeline({
   tf: TranslateFormatFn;
 }) {
   const timeline = goals
-    .filter((g) => g.target_date)
+    .filter((g) => g.status === "active" && g.target_date)
     .sort((a, b) => new Date(a.target_date!).getTime() - new Date(b.target_date!).getTime());
 
   if (timeline.length === 0) {

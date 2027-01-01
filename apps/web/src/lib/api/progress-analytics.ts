@@ -281,6 +281,12 @@ export async function updateStudyGoal(goalId: string, body: UpdateGoalRequest): 
   });
 }
 
+export async function deleteStudyGoal(goalId: string): Promise<void> {
+  await request(`/goals/${goalId}`, {
+    method: "DELETE",
+  });
+}
+
 // ── Agenda Runs ──
 
 export interface AgendaRun {

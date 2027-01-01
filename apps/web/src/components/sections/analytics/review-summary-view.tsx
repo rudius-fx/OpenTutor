@@ -2,7 +2,7 @@
 
 import { useT } from "@/lib/i18n-context";
 import { useEffect, useState } from "react";
-import { getReviewSession, type ReviewItem } from "@/lib/api";
+import { getFeatureFlags, getReviewSession, type ReviewItem } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 
 interface ReviewSummaryViewProps {
@@ -48,9 +48,18 @@ export function ReviewSummaryView({ courseId }: ReviewSummaryViewProps) {
   useEffect(() => {
     if (sessionsByCourse[courseId] !== undefined || failedByCourse[courseId]) return;
     let cancelled = false;
-    getReviewSession(courseId, 10)
+    getFeatureFlags()
+      .then((flags) => {
+        if (cancelled) return null;
+        if (!flags?.lector) {
+          setSessionsByCourse((prev) => ({ ...prev, [courseId]: [] }));
+          setEmptyByCourse((prev) => ({ ...prev, [courseId]: true }));
+          return null;
+        }
+        return getReviewSession(courseId, 10);
+      })
       .then((data) => {
-        if (cancelled) return;
+        if (cancelled || !data) return;
         setSessionsByCourse((prev) => ({ ...prev, [courseId]: data.items }));
         setEmptyByCourse((prev) => ({ ...prev, [courseId]: data.count === 0 }));
       })

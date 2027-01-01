@@ -249,6 +249,7 @@ export {
   listStudyGoals,
   createStudyGoal,
   updateStudyGoal,
+  deleteStudyGoal,
   getNextAction,
   listTemplates,
   applyTemplate,

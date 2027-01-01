@@ -315,6 +315,7 @@ export {
   listStudyGoals,
   createStudyGoal,
   updateStudyGoal,
+  deleteStudyGoal,
   getNextAction,
   listAgendaRuns,
   logAgentDecision,

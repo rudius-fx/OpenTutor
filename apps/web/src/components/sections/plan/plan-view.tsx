@@ -6,11 +6,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   getExamPrepPlan,
+  getFeatureFlags,
   getReviewSession,
   getStudyPlans,
   listStudyGoals,
   createStudyGoal,
   updateStudyGoal,
+  deleteStudyGoal,
   listStudyPlanBatches,
   saveStudyPlan,
   submitAgentTask,
@@ -159,13 +161,27 @@ export function PlanView({
     }
   };
 
+  const handleDeleteGoal = async (goalId: string) => {
+    try {
+      await deleteStudyGoal(goalId);
+      setGoals((prev) => prev.filter((g) => g.id !== goalId));
+      toast.success(t("plan.goals.deleted"));
+    } catch (error) {
+      toast.error((error as Error).message || t("common.actionFailed"));
+    }
+  };
+
   useEffect(() => {
     let cancelled = false;
     setLoadingContext(true);
 
+    const loadReviewItems = getFeatureFlags()
+      .then((flags) => (flags?.lector ? getReviewSession(courseId, 30).then((r) => r.items) : [] as ReviewItem[]))
+      .catch(() => [] as ReviewItem[]);
+
     Promise.all([
       listStudyGoals(courseId).catch(() => [] as StudyGoal[]),
-      getReviewSession(courseId, 30).then((r) => r.items).catch(() => [] as ReviewItem[]),
+      loadReviewItems,
       getStudyPlans(courseId).catch(() => [] as StudyPlanResponse[]),
     ])
       .then(([nextGoals, nextReviewItems, nextPlans]) => {
@@ -403,6 +419,14 @@ export function PlanView({
                 </Button>
                 <Button size="sm" variant="ghost" className="h-6 px-1.5 text-xs" onClick={() => void handleCompleteGoal(goal.id)}>
                   {t("plan.goals.done")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-1.5 text-xs text-destructive hover:text-destructive"
+                  onClick={() => void handleDeleteGoal(goal.id)}
+                >
+                  {t("common.delete")}
                 </Button>
               </div>
             ))}
