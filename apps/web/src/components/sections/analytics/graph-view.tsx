@@ -323,7 +323,7 @@ export function GraphView({
   return (
     <div
       role="region"
-      aria-label="Knowledge graph"
+      aria-label={t("a11y.knowledgeGraph")}
       className="relative flex-1 flex flex-col overflow-hidden select-none"
       data-testid="graph-panel"
     >
@@ -474,8 +474,10 @@ export function GraphView({
         <div className="absolute bottom-14 left-4 bg-card rounded-2xl card-shadow p-3.5 max-w-xs border border-border">
           <h4 className="text-sm font-semibold mb-1">{selected.label}</h4>
           <p className="text-xs text-muted-foreground">
-            Mastery: {Math.round(selected.mastery * 100)}% · Level: {selected.level} ·
-            Status: {selected.status}
+            {t("graph.nodeSummary")
+              .replace("{mastery}", String(Math.round(selected.mastery * 100)))
+              .replace("{level}", String(selected.level))
+              .replace("{status}", String(selected.status))}
           </p>
         </div>
       ) : null}

@@ -163,7 +163,10 @@ export function ProblemTransferDialog({
             <ul className="space-y-1 pl-6 list-disc text-foreground">
               {affectedPapers.map((ap) => (
                 <li key={ap.section_id}>
-                  {ap.title}（{ap.affected_count} 题）
+                  {tf("problemBank.transfer.affectedPaperItem", {
+                    title: ap.title,
+                    count: ap.affected_count,
+                  })}
                 </li>
               ))}
             </ul>

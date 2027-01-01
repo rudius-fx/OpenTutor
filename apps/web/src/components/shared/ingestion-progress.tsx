@@ -1,6 +1,6 @@
 "use client";
 
-import { useT } from "@/lib/i18n-context";
+import { useT, useTF } from "@/lib/i18n-context";
 import { useEffect, useRef, useCallback, useState } from "react";
 import { Loader2, AlertCircle, AlertTriangle, X, ExternalLink } from "lucide-react";
 import { EMPTY_INGESTION_JOBS, useCourseStore } from "@/store/course";
@@ -12,9 +12,9 @@ interface IngestionProgressProps {
 }
 
 /** Phase label to user-friendly description mapping. */
-function describePhase(job: IngestionJobSummary): string {
-  if (job.status === "completed") return "Ready";
-  if (job.status === "failed") return job.error_message || "Failed";
+function describePhase(job: IngestionJobSummary, t: (key: string) => string): string {
+  if (job.status === "completed") return t("ingestion.ready");
+  if (job.status === "failed") return job.error_message || t("ingestion.failed");
   return job.phase_label || job.status;
 }
 
@@ -35,6 +35,7 @@ function extractCanvasDomain(errorMessage: string): string | null {
 
 export function IngestionProgress({ courseId, onIngestionComplete }: IngestionProgressProps) {
   const t = useT();
+  const tf = useTF();
   const ingestionJobs = useCourseStore((s) => s.ingestionJobsByCourse[courseId] ?? EMPTY_INGESTION_JOBS);
   const fetchIngestionJobs = useCourseStore((s) => s.fetchIngestionJobs);
   const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
@@ -124,7 +125,7 @@ export function IngestionProgress({ courseId, onIngestionComplete }: IngestionPr
             <div className="min-w-0 flex-1">
               <p className="text-sm font-semibold">{t("chat.canvasSessionExpired")}</p>
               <p className="text-sm text-amber-900/85">
-                Your Canvas login session has expired. Please re-login to continue syncing course content.
+                {t("ingestion.canvasSessionExpiredBody")}
               </p>
               {canvasLoginUrl && (
                 <a
@@ -134,7 +135,7 @@ export function IngestionProgress({ courseId, onIngestionComplete }: IngestionPr
                   className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm transition-colors hover:bg-amber-700"
                 >
                   <ExternalLink className="size-3" />
-                  Re-login to Canvas
+                  {t("ingestion.canvasReloginBtn")}
                 </a>
               )}
             </div>
@@ -157,7 +158,7 @@ export function IngestionProgress({ courseId, onIngestionComplete }: IngestionPr
             <div className="flex items-center gap-2">
               <Loader2 className="size-3.5 shrink-0 animate-spin text-blue-600" />
               <span className="text-blue-900">
-                Processing {activeJobs.length} file{activeJobs.length !== 1 ? "s" : ""}...
+                {tf("ingestion.processingFiles", { count: activeJobs.length })}
                 {avgProgress > 0 && ` (${avgProgress}%)`}
               </span>
             </div>
@@ -169,7 +170,10 @@ export function IngestionProgress({ courseId, onIngestionComplete }: IngestionPr
                 <div key={job.id} className="flex items-center gap-2 text-xs text-blue-800/80">
                   <div
                     role="progressbar"
-                    aria-label={`${job.filename} progress: ${job.progress_percent ?? 0} percent`}
+                    aria-label={tf("ingestion.fileProgressAria", {
+                      filename: job.filename ?? "",
+                      percent: job.progress_percent ?? 0,
+                    })}
                     className="h-2.5 w-16 overflow-hidden rounded-full bg-blue-200"
                   >
                     <div
@@ -178,7 +182,7 @@ export function IngestionProgress({ courseId, onIngestionComplete }: IngestionPr
                     />
                   </div>
                   <span className="truncate">
-                    {job.filename}: {describePhase(job)}
+                    {job.filename}: {describePhase(job, t)}
                   </span>
                 </div>
               ))}
@@ -191,7 +195,7 @@ export function IngestionProgress({ courseId, onIngestionComplete }: IngestionPr
                 <div key={job.id} className="flex items-center gap-2 text-red-800">
                   <AlertCircle className="size-3.5 shrink-0" />
                   <span className="truncate">
-                    {job.filename}: {job.error_message || "Processing failed"}
+                    {job.filename}: {job.error_message || t("ingestion.processingFailed")}
                   </span>
                 </div>
               ))}

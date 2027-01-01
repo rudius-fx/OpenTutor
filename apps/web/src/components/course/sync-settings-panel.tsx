@@ -1,6 +1,7 @@
 "use client";
 
-import { useT } from "@/lib/i18n-context";
+import { useT, useTF } from "@/lib/i18n-context";
+import { formatTimeAgo } from "@/lib/time-ago";
 import { useCallback, useEffect, useState } from "react";
 import {
   RefreshCw,
@@ -26,17 +27,6 @@ import { toast } from "sonner";
 
 interface SyncSettingsPanelProps {
   courseId: string;
-}
-
-function timeAgo(dateStr: string): string {
-  const diff = Date.now() - new Date(dateStr).getTime();
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  return `${days}d ago`;
 }
 
 function StatusBadge({ status }: { status: string | null }) {
@@ -83,6 +73,7 @@ const INTERVAL_OPTIONS = [
 
 export function SyncSettingsPanel({ courseId }: SyncSettingsPanelProps) {
   const t = useT();
+  const tf = useTF();
   const [sources, setSources] = useState<ScrapeSource[]>([]);
   const [loading, setLoading] = useState(true);
   const [scrapingId, setScrapingId] = useState<string | null>(null);
@@ -212,7 +203,7 @@ export function SyncSettingsPanel({ courseId }: SyncSettingsPanelProps) {
             {/* Info row */}
             <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
               {source.last_scraped_at && (
-                <span>Last synced: {timeAgo(source.last_scraped_at)}</span>
+                <span>Last synced: {formatTimeAgo(source.last_scraped_at, t, tf)}</span>
               )}
               {source.consecutive_failures > 0 && (
                 <span className="text-red-500">
