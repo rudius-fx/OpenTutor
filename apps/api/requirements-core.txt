@@ -43,10 +43,6 @@ pypdfium2>=4.30.0,<6.0.0
 # Content Classification
 thefuzz==0.22.1
 
-# Workflow Engine
-langgraph>=0.2.0
-langgraph-checkpoint-sqlite>=2.0.0
-
 # Authentication
 bcrypt>=4.0.0
 PyJWT[crypto]==2.15.1
@@ -58,7 +54,6 @@ pyyaml>=6.0
 structlog>=24.4.0
 
 # Utilities
-tenacity==9.0.0
 httpx==0.28.1
 python-dotenv==1.2.4
 sse-starlette==2.2.1

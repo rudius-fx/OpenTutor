@@ -42,12 +42,6 @@ export async function listUploadedSources(
   return request(`/uploads/sources?${params.toString()}`);
 }
 
-export async function deleteUploadSession(
-  sessionId: string,
-): Promise<{ session_id: string; aborted: boolean }> {
-  return request(`/uploads/sessions/${sessionId}`, { method: "DELETE" });
-}
-
 /**
  * 4MB 分片上传大文件：规避反代 413 限制，支持单片重试与实时进度回调。
  */

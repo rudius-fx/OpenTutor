@@ -85,56 +85,6 @@ def _clean_tags(tags: list[str] | None) -> list[str]:
     return out[:20]
 
 
-def _normalize_paper_config(raw: dict[str, Any] | None) -> dict[str, Any] | None:
-    if raw is None:
-        return None
-    sections_in = raw.get("sections") if isinstance(raw.get("sections"), list) else []
-    cleaned_sections: list[dict[str, Any]] = []
-    computed_total = 0.0
-    for idx, sec in enumerate(sections_in, start=1):
-        if not isinstance(sec, dict):
-            continue
-        pids: list[str] = []
-        seen_pids: set[str] = set()
-        for raw_pid in sec.get("problem_ids") or []:
-            try:
-                pid_str = str(uuid.UUID(str(raw_pid)))
-            except ValueError:
-                continue
-            if pid_str not in seen_pids:
-                seen_pids.add(pid_str)
-                pids.append(pid_str)
-        pts = round(float(sec.get("points_per_question", 1.0) or 1.0), 2)
-        computed_total += len(pids) * pts
-        target_cnt = sec.get("target_count")
-        cleaned_target = int(target_cnt) if isinstance(target_cnt, int) and 1 <= target_cnt <= 200 else None
-        cleaned_sections.append(
-            {
-                "id": str(sec.get("id") or f"sec-{idx}"),
-                "title": str(sec.get("title") or f"Section {idx}")[:200],
-                "question_type": normalize_question_type(str(sec.get("question_type") or "mc")),
-                "points_per_question": pts,
-                "target_count": cleaned_target,
-                "problem_ids": pids,
-            }
-        )
-    if cleaned_sections:
-        total_pts = round(computed_total, 2)
-    else:
-        raw_total = raw.get("total_points")
-        total_pts = round(float(raw_total), 2) if raw_total is not None else 0.0
-    return {
-        "duration_minutes": raw.get("duration_minutes"),
-        "total_points": total_pts,
-        "year": raw.get("year"),
-        "source_label": raw.get("source_label"),
-        "origin": raw.get("origin") or "manual",
-        "legacy_asset_id": raw.get("legacy_asset_id"),
-        **clean_paper_kind_and_shield(raw),
-        "sections": cleaned_sections,
-    }
-
-
 async def validate_and_normalize_paper_config(
     db: AsyncSession,
     *,

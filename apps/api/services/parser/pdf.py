@@ -368,21 +368,3 @@ def _thin_tree(nodes: list[CourseContentTree]) -> list[CourseContentTree]:
     # Remove merged nodes
     result = [n for i, n in enumerate(nodes) if i not in indices_to_remove]
     return result
-
-
-async def parse_pdf_to_tree(
-    file_path: str,
-    course_id: uuid.UUID,
-    source_file: str,
-) -> list[CourseContentTree]:
-    """Full pipeline: PDF → Marker → Markdown → content tree nodes."""
-    loop = asyncio.get_event_loop()
-
-    # Run Marker in a thread (it's CPU-intensive)
-    markdown = await loop.run_in_executor(
-        None, partial(_marker_pdf_to_markdown, file_path)
-    )
-
-    # Build content tree
-    nodes = _markdown_to_tree(markdown, course_id, source_file)
-    return nodes

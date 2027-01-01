@@ -21,11 +21,6 @@ export interface PreferenceSignal {
   dismissal_reason?: string | null;
 }
 
-export async function listPreferenceSignals(courseId?: string): Promise<PreferenceSignal[]> {
-  const query = courseId ? `?course_id=${courseId}` : "";
-  return request(`/preferences/signals${query}`);
-}
-
 // ── Learning Profile ──
 
 interface LearningProfileSummary {

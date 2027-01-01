@@ -304,20 +304,3 @@ async def grade_coding(
         quality_score=score,
         judge_mode="coding_llm",
     )
-
-
-async def grade_ungradable(
-    problem: PracticeProblem,
-    user_answer: str,
-    *,
-    reference_answer: str,
-    allow_llm: bool,
-) -> GradeOutcome:
-    """主观解答题兜底（默认由人工/自评分，不走自动判分）。"""
-    _ = (problem, user_answer, reference_answer, allow_llm)
-    return GradeOutcome(
-        is_correct=False,
-        result_score=0.0,
-        quality_score=0.0,
-        judge_mode="manual",
-    )

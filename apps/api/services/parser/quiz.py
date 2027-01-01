@@ -346,33 +346,6 @@ async def _call_chat_zero_temp(client: Any, system_prompt: str, user_message: st
     return await client.extract(system_prompt, user_message)
 
 
-async def _repair_question(
-    *,
-    client: Any,
-    question: dict[str, Any],
-    title: str,
-    content: str,
-    errors: list[str],
-) -> dict[str, Any] | None:
-    source_excerpt = content[:3000]
-    user_msg = (
-        f"Title: {title}\n\n"
-        f"Validation errors:\n- " + "\n- ".join(errors[:6]) + "\n\n"
-        f"Source excerpt:\n{source_excerpt}\n\n"
-        f"Invalid question JSON:\n{question}"
-    )
-    try:
-        repaired_raw, _ = await _call_chat_zero_temp(client, _REPAIR_PROMPT, user_msg)
-    except (ConnectionError, TimeoutError, ValueError, RuntimeError) as exc:
-        logger.warning("Quiz repair call failed for %s: %s", title, exc)
-        return None
-
-    repaired_questions = parse_question_array(repaired_raw)
-    if repaired_questions:
-        return repaired_questions[0]
-    return None
-
-
 _BATCH_REPAIR_PROMPT = """You are batch-repairing invalid practice questions so they can be safely saved in ONE pass.
 
 Input: A JSON object containing `title`, `source_excerpt`, and `invalid_questions` (each entry has `id`, `errors`, and `question`).
@@ -802,26 +775,6 @@ async def extract_questions(
         discarded_count=prepared.discarded_count,
         warnings=prepared.warnings,
     )
-
-
-async def extract_all_questions(
-    nodes: list[dict],
-    course_id: uuid.UUID,
-    problem_set_id: uuid.UUID | None = None,
-) -> list[PracticeProblem]:
-    """Extract questions from all content tree nodes that have content."""
-    all_problems = []
-    for node in nodes:
-        if node.get("content") and len(node["content"]) > 100:
-            outcome = await extract_questions(
-                node["content"],
-                node["title"],
-                course_id,
-                content_node_id=node.get("id"),
-                problem_set_id=problem_set_id,
-            )
-            all_problems.extend(outcome.problems)
-    return all_problems
 
 
 _CONCEPT_GAP_PROMPT = """你是一位严谨的课程出题专家。请严格围绕以下单个核心概念，按指定的难度层级与题量生成高质量测验题。

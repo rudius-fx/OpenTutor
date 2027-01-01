@@ -30,30 +30,6 @@ from services.llm.router import get_llm_client
 logger = logging.getLogger(__name__)
 
 
-# ── Memory Flush (OpenClaw pattern) ──
-
-async def flush_session_memories(
-    db: AsyncSession,
-    user_id: uuid.UUID,
-    course_id: uuid.UUID | None,
-    conversation_summary: str,
-) -> dict:
-    """Flush important memories from a long session to persistent storage.
-
-    Triggered when context window approaches limit (OpenClaw compaction pattern).
-    Extracts key learnings from the conversation summary and stores as MemCells.
-    """
-    from services.memory.pipeline import encode_memory
-
-    result = await encode_memory(
-        db, user_id, course_id,
-        user_message=f"[Session Summary] {conversation_summary[:500]}",
-        assistant_response="[Auto-flush] Consolidating session learnings.",
-    )
-    await db.commit()
-    return {"flushed": len(result)}
-
-
 # ── Categorization (memU pattern) ──
 
 CATEGORIZE_PROMPT = """Given these uncategorized memory entries for a student, assign each a category.
@@ -178,83 +154,6 @@ async def run_full_consolidation(
         **categorization_result,
         "total_memories": total_memories,
     }
-
-
-# ── Session Episodic Summary ──
-
-SESSION_SUMMARY_PROMPT = """Summarize this learning session into a single episodic memory.
-
-Focus on:
-- What topics were covered
-- Key breakthroughs or struggles
-- Overall session quality and student engagement
-
-Session messages (last {count} exchanges):
-{messages}
-
-Output a single paragraph (50-100 words) capturing the essence of this session.
-If the session is too trivial (e.g., just greetings), return NONE."""
-
-
-async def create_session_episodic_memory(
-    db: AsyncSession,
-    user_id: uuid.UUID,
-    course_id: uuid.UUID | None,
-    session_messages: list[dict],
-) -> ConversationMemory | None:
-    """Create a session-level episodic memory summarizing an entire learning session.
-
-    Called when a chat session ends or when the user starts a new session.
-    This creates a high-level "episode" memory that captures the full session context,
-    complementing the atomic MemCells extracted per turn.
-    """
-    if len(session_messages) < 4:  # Need at least 2 exchanges
-        return None
-
-    # Build message text
-    msg_text = "\n".join(
-        f"{'Student' if m.get('role') == 'user' else 'Tutor'}: {m.get('content', '')[:200]}"
-        for m in session_messages[-20:]  # Last 20 messages max
-    )
-
-    client = get_llm_client("fast")
-    try:
-        result, _ = await client.extract(
-            "You are a learning session summarizer. Output a brief summary or NONE.",
-            SESSION_SUMMARY_PROMPT.format(count=len(session_messages), messages=msg_text),
-        )
-        result = result.strip()
-        if not result or result.upper().startswith("NONE"):
-            return None
-
-        embedding = await generate_embedding(result)
-        memory = ConversationMemory(
-            user_id=user_id,
-            course_id=course_id,
-            summary=result,
-            memory_type="knowledge",
-            embedding=embedding,
-            importance=0.7,  # Episodes are high-value
-            source_message=f"[Session: {len(session_messages)} messages]",
-            metadata_json={
-                "source": "session_episodic",
-                "message_count": len(session_messages),
-                "created_at": datetime.now(timezone.utc).isoformat(),
-            },
-        )
-        db.add(memory)
-        await db.flush()
-
-        # Update BM25 search vector
-        from services.search.compat import update_search_vector
-        await update_search_vector(db, "conversation_memories", str(memory.id), memory.summary)
-        await db.flush()
-        logger.info("Session episodic memory created for user %s", user_id)
-        return memory
-
-    except (SQLAlchemyError, ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
-        logger.exception("Session episodic summary failed: %s", e)
-        return None
 
 
 # ── Memory Statistics ──

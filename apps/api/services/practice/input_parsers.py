@@ -696,69 +696,6 @@ async def extract_problems_from_image(
     return [item for item in parsed if isinstance(item, dict)]
 
 
-async def extract_answers_from_image(
-    image_payload: dict[str, str],
-    *,
-    filename: str | None = None,
-    timeout_seconds: float = 120.0,
-    is_cancelled: Callable[[], bool] | None = None,
-) -> list[dict[str, Any]]:
-    """通过多模态 VLM 从扫描件答案页中提取结构化 (chapter_hint, question_no, answer, explanation) 列表。"""
-    try:
-        client = get_llm_client()
-    except Exception as exc:
-        raise LLMUnavailableError("Image answer extraction requires a configured vision LLM provider.") from exc
-    if getattr(client, "provider_name", None) == "mock":
-        raise LLMUnavailableError("Image answer extraction requires a real vision LLM provider.")
-
-    if is_cancelled is not None and is_cancelled():
-        from services.practice.importer import ImportJobCancelledError
-
-        raise ImportJobCancelledError("Import parsing job was cancelled.")
-
-    user_msg = (
-        f"Extract all numbered answers and solutions from the attached answer-key image"
-        f"{f' ({filename})' if filename else ''} into the required JSON array."
-    )
-
-    try:
-        raw, _ = await asyncio.wait_for(
-            client.chat(
-                _VLM_ANSWER_EXTRACT_PROMPT,
-                user_msg,
-                images=[image_payload],
-                temperature=0.0,
-            ),
-            timeout=timeout_seconds,
-        )
-    except asyncio.TimeoutError as exc:
-        raise LLMUnavailableError("Vision LLM answer extraction timed out.") from exc
-    except LLMUnavailableError:
-        raise
-    except Exception as exc:
-        if _is_vision_unsupported_error(exc):
-            if hasattr(client, "mark_healthy"):
-                client.mark_healthy()
-            raise ValidationError(
-                "Current LLM provider/model does not support image vision input. "
-                "Please switch to a vision-capable model (e.g. Gemini, GPT-4o, Claude, Qwen-VL) in Settings."
-            ) from exc
-        logger.warning("VLM image answer extraction failed (%s)", type(exc).__name__)
-        raise LLMUnavailableError("Vision LLM answer extraction is temporarily unavailable.") from exc
-
-    from libs.text_utils import parse_llm_json
-
-    parsed = parse_llm_json(raw) if isinstance(raw, str) else None
-    if isinstance(parsed, dict):
-        for key in ("items", "answers", "solutions"):
-            if isinstance(parsed.get(key), list):
-                parsed = parsed[key]
-                break
-    if not isinstance(parsed, list):
-        return []
-    return [item for item in parsed if isinstance(item, dict)]
-
-
 async def extract_markdown_from_image(
     image_payload: dict[str, str],
     *,
