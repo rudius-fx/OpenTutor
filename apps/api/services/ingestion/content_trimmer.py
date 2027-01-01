@@ -9,6 +9,7 @@ References:
 - GPT-Researcher: ContextCompressor (context/compression.py L84-158)
 """
 
+from functools import lru_cache
 import logging
 
 logger = logging.getLogger(__name__)
@@ -21,15 +22,22 @@ CHARS_PER_TOKEN = 3    # Rough chars-per-token estimate for overflow calculation
 SEPARATORS = ["\n\n", "\n", ". ", ", ", " "]
 
 
-def _count_tokens(text: str) -> int:
-    """Count tokens using tiktoken. Falls back to word-count estimate."""
-    try:
-        import tiktoken
+@lru_cache(maxsize=1)
+def _get_cl100k_encoding():
+    import tiktoken
 
-        enc = tiktoken.get_encoding("cl100k_base")
-        return len(enc.encode(text))
+    return tiktoken.get_encoding("cl100k_base")
+
+
+def count_tokens(text: str) -> int:
+    """Count tokens using cached tiktoken (cl100k_base). Falls back to word-count estimate."""
+    try:
+        return len(_get_cl100k_encoding().encode(text))
     except ImportError:
         return max(1, int(len(text.split()) * 0.75))
+
+
+_count_tokens = count_tokens
 
 
 def _recursive_split(text: str, max_chars: int, separators: list[str] | None = None) -> list[str]:

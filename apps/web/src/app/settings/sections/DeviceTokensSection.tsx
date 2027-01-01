@@ -6,7 +6,7 @@
  * 仅在 `authEnabled === true` 时渲染与拉取列表，避免鉴权关闭时产生无意义的 503 请求。
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,6 +31,8 @@ function formatDateTime(value: string | null): string {
 
 export function DeviceTokensSection({ authEnabled }: DeviceTokensSectionProps) {
   const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [tokens, setTokens] = useState<DeviceTokenItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -44,11 +46,11 @@ export function DeviceTokensSection({ authEnabled }: DeviceTokensSectionProps) {
       const data = await listDeviceTokens();
       setTokens(Array.isArray(data) ? data : []);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("settings.devices.loadFailed"));
+      toast.error(error instanceof Error ? error.message : tRef.current("settings.devices.loadFailed"));
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     if (!authEnabled) return;

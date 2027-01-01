@@ -6,14 +6,16 @@ import math
 import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 
-from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy import case, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from libs.datetime_utils import as_utc
 from libs.exceptions import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
+from libs.sql_utils import chunked_values
 from models.ingestion import WrongAnswer
 from models.practice import PracticeProblem, PracticeResult
 from models.problem_set import (
@@ -81,56 +83,6 @@ def _clean_tags(tags: list[str] | None) -> list[str]:
             seen.add(s.lower())
             out.append(s)
     return out[:20]
-
-
-def _normalize_paper_config(raw: dict[str, Any] | None) -> dict[str, Any] | None:
-    if raw is None:
-        return None
-    sections_in = raw.get("sections") if isinstance(raw.get("sections"), list) else []
-    cleaned_sections: list[dict[str, Any]] = []
-    computed_total = 0.0
-    for idx, sec in enumerate(sections_in, start=1):
-        if not isinstance(sec, dict):
-            continue
-        pids: list[str] = []
-        seen_pids: set[str] = set()
-        for raw_pid in sec.get("problem_ids") or []:
-            try:
-                pid_str = str(uuid.UUID(str(raw_pid)))
-            except ValueError:
-                continue
-            if pid_str not in seen_pids:
-                seen_pids.add(pid_str)
-                pids.append(pid_str)
-        pts = round(float(sec.get("points_per_question", 1.0) or 1.0), 2)
-        computed_total += len(pids) * pts
-        target_cnt = sec.get("target_count")
-        cleaned_target = int(target_cnt) if isinstance(target_cnt, int) and 1 <= target_cnt <= 200 else None
-        cleaned_sections.append(
-            {
-                "id": str(sec.get("id") or f"sec-{idx}"),
-                "title": str(sec.get("title") or f"Section {idx}")[:200],
-                "question_type": normalize_question_type(str(sec.get("question_type") or "mc")),
-                "points_per_question": pts,
-                "target_count": cleaned_target,
-                "problem_ids": pids,
-            }
-        )
-    if cleaned_sections:
-        total_pts = round(computed_total, 2)
-    else:
-        raw_total = raw.get("total_points")
-        total_pts = round(float(raw_total), 2) if raw_total is not None else 0.0
-    return {
-        "duration_minutes": raw.get("duration_minutes"),
-        "total_points": total_pts,
-        "year": raw.get("year"),
-        "source_label": raw.get("source_label"),
-        "origin": raw.get("origin") or "manual",
-        "legacy_asset_id": raw.get("legacy_asset_id"),
-        **clean_paper_kind_and_shield(raw),
-        "sections": cleaned_sections,
-    }
 
 
 async def validate_and_normalize_paper_config(
@@ -1714,51 +1666,33 @@ async def _load_user_problem_stats(
     if not problem_ids or user is None or is_guest_user(user):
         return {}, set(), set()
 
-    rows = (
-        await db.execute(
-            select(
-                PracticeResult.problem_id,
-                PracticeResult.is_correct,
-                PracticeResult.judge_mode,
-            ).where(
-                PracticeResult.user_id == user.id,
-                PracticeResult.problem_id.in_(problem_ids),
-            )
+    from services.practice.problem_stats import (
+        load_suspended_problem_ids,
+        load_user_problem_stats,
+    )
+
+    stats = await load_user_problem_stats(
+        db,
+        user_id=user.id,
+        problem_ids=problem_ids,
+        exclude_manual_from_correct=True,
+    )
+    suspended_pids = await load_suspended_problem_ids(
+        db, user_id=user.id, problem_ids=problem_ids
+    )
+    unmastered_wrong_pids: set[uuid.UUID] = set()
+    for pid_chunk in chunked_values(problem_ids):
+        unmastered_wrong_pids.update(
+            (
+                await db.execute(
+                    select(WrongAnswer.problem_id).where(
+                        WrongAnswer.user_id == user.id,
+                        WrongAnswer.problem_id.in_(pid_chunk),
+                        WrongAnswer.mastered.is_(False),
+                    )
+                )
+            ).scalars().all()
         )
-    ).all()
-    counts: dict[uuid.UUID, list[int]] = {}
-    for pid, is_ok, jmode in rows:
-        bucket = counts.setdefault(pid, [0, 0, 0])
-        bucket[0] += 1
-        if jmode != "manual":
-            bucket[2] += 1
-            if is_ok:
-                bucket[1] += 1
-    stats = {pid: (v[0], v[1], v[2]) for pid, v in counts.items()}
-
-    suspended_pids = set(
-        (
-            await db.execute(
-                select(ProblemSRS.problem_id).where(
-                    ProblemSRS.user_id == user.id,
-                    ProblemSRS.problem_id.in_(problem_ids),
-                    ProblemSRS.review_suspended.is_(True),
-                )
-            )
-        ).scalars().all()
-    )
-
-    unmastered_wrong_pids = set(
-        (
-            await db.execute(
-                select(WrongAnswer.problem_id).where(
-                    WrongAnswer.user_id == user.id,
-                    WrongAnswer.problem_id.in_(problem_ids),
-                    WrongAnswer.mastered.is_(False),
-                )
-            )
-        ).scalars().all()
-    )
     return stats, suspended_pids, unmastered_wrong_pids
 
 
@@ -1873,7 +1807,32 @@ async def list_set_problems(
     from services.practice.exam_papers import is_exam_paper_eligible_problem
 
     ps = await get_problem_set_for_read_or_404(db, problem_set_id, user)
-    stmt = select(PracticeProblem).where(
+    has_answer_expr = case(
+        (func.length(func.trim(func.coalesce(PracticeProblem.correct_answer, ""))) > 0, 1),
+        else_=0,
+    )
+    has_exp_expr = case(
+        (func.length(func.trim(func.coalesce(PracticeProblem.explanation, ""))) > 0, 1),
+        else_=0,
+    )
+    select_cols: list[Any] = [
+        PracticeProblem.id,
+        PracticeProblem.question_type,
+        PracticeProblem.difficulty_layer,
+        PracticeProblem.source,
+        PracticeProblem.problem_metadata,
+        PracticeProblem.knowledge_points,
+        PracticeProblem.order_index,
+        PracticeProblem.created_at,
+        PracticeProblem.section_id,
+        has_answer_expr.label("has_answer"),
+        has_exp_expr.label("has_explanation"),
+    ]
+    if exam_eligible_only:
+        select_cols.append(PracticeProblem.options)
+        select_cols.append(PracticeProblem.correct_answer)
+
+    stmt = select(*select_cols).where(
         PracticeProblem.problem_set_id == ps.id,
         PracticeProblem.is_archived.is_(False),
         PracticeProblem.is_diagnostic.is_(False),
@@ -1924,71 +1883,81 @@ async def list_set_problems(
                 )
             )
 
+    # 阶段 1：轻列投影筛选、屏蔽与排序分页，绝不水化整集大文本正文与解析
     all_rows = list(
         (
             await db.execute(
                 stmt.order_by(PracticeProblem.order_index.asc(), PracticeProblem.created_at.asc())
             )
-        ).scalars().all()
+        ).mappings().all()
     )
 
     if knowledge_point and knowledge_point.strip():
         target_kp = knowledge_point.strip().lower()
         all_rows = [
-            p
-            for p in all_rows
-            if any(kp.lower() == target_kp for kp in extract_problem_concept_names(p.knowledge_points))
+            r
+            for r in all_rows
+            if any(kp.lower() == target_kp for kp in extract_problem_concept_names(r["knowledge_points"]))
         ]
 
     if source_priority and source_priority != "all":
         all_rows = [
-            p
-            for p in all_rows
-            if problem_source_priority(p.source, p.problem_metadata) == source_priority
+            r
+            for r in all_rows
+            if problem_source_priority(r["source"], r["problem_metadata"]) == source_priority
         ]
 
     label_filter = normalize_source_label(source_label) if source_label else None
     if label_filter:
         all_rows = [
-            p
-            for p in all_rows
-            if (problem_source_label(p.problem_metadata) or "").lower() == label_filter.lower()
+            r
+            for r in all_rows
+            if (problem_source_label(r["problem_metadata"]) or "").lower() == label_filter.lower()
         ]
 
     if missing_solution_only:
-        all_rows = [
-            p
-            for p in all_rows
-            if not (p.correct_answer or "").strip() or not (p.explanation or "").strip()
-        ]
+        all_rows = [r for r in all_rows if (not r["has_answer"]) or (not r["has_explanation"])]
 
     if exam_eligible_only:
         all_rows = [
-            p
-            for p in all_rows
-            if is_exam_paper_eligible_problem(p)
-            and problem_bank_status(p.source, p.problem_metadata) == "in_bank"
+            r
+            for r in all_rows
+            if is_exam_paper_eligible_problem(
+                SimpleNamespace(
+                    is_archived=False,
+                    is_diagnostic=False,
+                    question_type=r["question_type"],
+                    options=r["options"],
+                    correct_answer=r["correct_answer"],
+                )
+            )
+            and problem_bank_status(r["source"], r["problem_metadata"]) == "in_bank"
         ]
-
-    pids = [p.id for p in all_rows]
-    stats_by_pid, suspended_pids, unmastered_wrong_pids = await _load_user_problem_stats(
-        db, user=user, problem_ids=pids
-    )
 
     # 访客忽略服务端状态筛选，避免与本地进度混淆
     guest = is_guest_user(user) or user is None
+    needs_full_stats = (not guest) and ((status is not None and status != "all") or sort_by == "accuracy")
+    pids = [r["id"] for r in all_rows]
+    if needs_full_stats:
+        stats_by_pid, suspended_pids, unmastered_wrong_pids = await _load_user_problem_stats(
+            db, user=user, problem_ids=pids
+        )
+    else:
+        stats_by_pid, suspended_pids, unmastered_wrong_pids = {}, set(), set()
+
     if not guest and status and status != "all":
-        filtered_rows: list[PracticeProblem] = []
-        for p in all_rows:
-            total, correct, graded = stats_by_pid.get(p.id, (0, 0, 0))
+        filtered_rows = []
+        for r in all_rows:
+            pid = r["id"]
+            total, correct, graded = stats_by_pid.get(pid, (0, 0, 0))
             if match_set_attempt_status(
                 status,
                 total=total,
                 correct=correct,
                 graded=graded,
-                unmastered_wrong=p.id in unmastered_wrong_pids,
+                unmastered_wrong=pid in unmastered_wrong_pids,
             ):
-                filtered_rows.append(p)
+                filtered_rows.append(r)
         all_rows = filtered_rows
 
     # R5 模考保护：组卷池（exam_eligible_only）与显式包含时不隐藏，仅标注
@@ -1996,43 +1965,73 @@ async def list_set_problems(
         db,
         user_id=user.id if user is not None else None,
         is_guest=guest,
-        problem_ids=[p.id for p in all_rows],
+        problem_ids=[r["id"] for r in all_rows],
         problem_set_ids=[ps.id],
         unlocked_paper_ids=unlocked_paper_ids or (),
         locked_paper_ids=locked_paper_ids or (),
-        preloaded_attempted_pids=None if guest else {pid for pid, st in stats_by_pid.items() if st[0] > 0},
+        preloaded_attempted_pids=(
+            {pid for pid, st in stats_by_pid.items() if st[0] > 0}
+            if needs_full_stats
+            else None
+        ),
     )
-    shielded_papers = shield_ctx.shielded_papers_summary(p.id for p in all_rows)
+    shielded_papers = shield_ctx.shielded_papers_summary(r["id"] for r in all_rows)
     hidden_count = 0
     if not (include_exam_protected or exam_eligible_only):
-        kept_rows = [p for p in all_rows if not shield_ctx.is_shielded(p.id)]
+        kept_rows = [r for r in all_rows if not shield_ctx.is_shielded(r["id"])]
         hidden_count = len(all_rows) - len(kept_rows)
         all_rows = kept_rows
 
     priority_rank = {p: idx for idx, p in enumerate(SOURCE_PRIORITY_ORDER)}
     if sort_by == "question_type":
-        all_rows.sort(key=lambda p: (normalize_question_type(p.question_type), p.order_index or 0))
+        all_rows.sort(key=lambda r: (normalize_question_type(r["question_type"]), r["order_index"] or 0))
     elif sort_by == "priority":
         all_rows.sort(
-            key=lambda p: (
-                priority_rank.get(problem_source_priority(p.source, p.problem_metadata), 99),
-                p.order_index or 0,
+            key=lambda r: (
+                priority_rank.get(problem_source_priority(r["source"], r["problem_metadata"]), 99),
+                r["order_index"] or 0,
             )
         )
     elif sort_by == "difficulty":
-        all_rows.sort(key=lambda p: (p.difficulty_layer or 2, p.order_index or 0))
+        all_rows.sort(key=lambda r: (r["difficulty_layer"] or 2, r["order_index"] or 0))
     elif sort_by == "accuracy":
 
-        def _acc_key(p: PracticeProblem) -> tuple[bool, float, int]:
-            _t, c, g = stats_by_pid.get(p.id, (0, 0, 0))
-            return (g == 0, (c / g) if g else 2.0, p.order_index or 0)
+        def _acc_key(r: Any) -> tuple[bool, float, int]:
+            _t, c, g = stats_by_pid.get(r["id"], (0, 0, 0))
+            return (g == 0, (c / g) if g else 2.0, r["order_index"] or 0)
 
         all_rows.sort(key=_acc_key)
     elif sort_by == "created_at":
-        all_rows.sort(key=lambda p: p.created_at.isoformat() if p.created_at else "", reverse=True)
+        all_rows.sort(key=lambda r: r["created_at"].isoformat() if r["created_at"] else "", reverse=True)
 
     total_count = len(all_rows)
-    page_rows = all_rows[offset : offset + limit]
+    page_meta = all_rows[offset : offset + limit]
+    if not page_meta:
+        return {
+            "problem_set_id": str(ps.id),
+            "total": total_count,
+            "limit": limit,
+            "offset": offset,
+            "exam_protected_hidden_count": hidden_count,
+            "shielded_papers": shielded_papers,
+            "items": [],
+        }
+
+    # 阶段 2：仅回表加载当页命中的 <=limit 道完整 PracticeProblem 与统计
+    page_pids = [r["id"] for r in page_meta]
+    page_prob_map: dict[uuid.UUID, PracticeProblem] = {}
+    for pid_chunk in chunked_values(page_pids):
+        p_rows = (
+            await db.execute(select(PracticeProblem).where(PracticeProblem.id.in_(pid_chunk)))
+        ).scalars().all()
+        for p in p_rows:
+            page_prob_map[p.id] = p
+    page_rows = [page_prob_map[pid] for pid in page_pids if pid in page_prob_map]
+
+    if not guest and not needs_full_stats:
+        stats_by_pid, suspended_pids, _ = await _load_user_problem_stats(
+            db, user=user, problem_ids=page_pids
+        )
 
     sec_rows = (
         await db.execute(
@@ -2445,24 +2444,7 @@ async def update_user_set_preference(
     }
 
 
-async def _get_paper_section_or_404(
-    db: AsyncSession,
-    *,
-    problem_set_id: uuid.UUID,
-    section_id: uuid.UUID,
-) -> ProblemSetSection:
-    sec = (
-        await db.execute(
-            select(ProblemSetSection).where(
-                ProblemSetSection.id == section_id,
-                ProblemSetSection.problem_set_id == problem_set_id,
-                ProblemSetSection.section_type == "paper",
-            )
-        )
-    ).scalar_one_or_none()
-    if sec is None:
-        raise NotFoundError("ProblemSetSection", section_id)
-    return sec
+from services.problem_sets.access import get_paper_section_or_404 as _get_paper_section_or_404
 
 
 async def get_problem_set_paper_detail(

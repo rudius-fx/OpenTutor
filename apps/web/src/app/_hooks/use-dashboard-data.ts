@@ -11,7 +11,6 @@ import {
   getKnowledgeGraph,
   getReviewSession,
   getFeatureFlags,
-  listAgentTasks,
   approveAgentTask,
   rejectAgentTask,
   logAgentDecision,
@@ -28,6 +27,7 @@ import {
   type StudyGoal,
   type ProblemSetSummary,
 } from "@/lib/api";
+import { fetchRecentAgentTasks } from "@/lib/agent-tasks-dedup";
 import { ttlCache } from "@/lib/cache";
 import { syncCourseSpaceLayout } from "@/lib/block-system/layout-sync";
 import { useT, useTF } from "@/lib/i18n-context";
@@ -49,7 +49,13 @@ import {
   evaluateModeSuggestion,
 } from "../_components/mode-recommendations";
 
-export function useDashboardData() {
+export interface UseDashboardDataOptions {
+  /** 是否展开首页折叠的次级洞察面板（跨课知识密度/周报/掌握度概览按需懒加载）。 */
+  showAnalytics?: boolean;
+}
+
+export function useDashboardData(options: UseDashboardDataOptions = {}) {
+  const showAnalytics = Boolean(options.showAnalytics);
   const router = useRouter();
   const { isAdmin = false, isGuest, roleReady = true, exitGuestMode } = useAuthRole();
   const t = useT();
@@ -58,7 +64,9 @@ export function useDashboardData() {
   const tfRef = useRef(tf);
   tRef.current = t;
   tfRef.current = tf;
-  const { courses, loading, error } = useCourseStore();
+  const courses = useCourseStore((s) => s.courses);
+  const loading = useCourseStore((s) => s.loading);
+  const error = useCourseStore((s) => s.error);
 
   const [health, setHealth] = useState<HealthStatus | null>(
     () => ttlCache.get<HealthStatus>("dash:health") ?? null,
@@ -200,7 +208,7 @@ export function useDashboardData() {
     const courseNameById = new Map(courses.map((c) => [c.id, c.name]));
     const fetchPendingTasks = async () => {
       try {
-        const tasks = await listAgentTasks();
+        const tasks = await fetchRecentAgentTasks();
         if (cancelled) return;
         const pending: PendingTaskSummary[] = tasks
           .filter((task) => task.status === "pending_approval")
@@ -218,16 +226,19 @@ export function useDashboardData() {
     return () => { cancelled = true; };
   }, [courses, isGuest, roleReady]);
 
-  // Cross-course knowledge density（v0.14.0: LOOM 已合并转正，无需再受实验开关门控）
+  // Cross-course knowledge density（仅在用户展开首页次级分析面板时按需加载，避免首屏 N 次图谱请求）
   useEffect(() => {
-    if (!roleReady || isGuest || courses.length < 2) {
-      setKnowledgeDensity(null);
+    if (!showAnalytics || !roleReady || isGuest || courses.length < 2) {
+      if (!roleReady || isGuest || courses.length < 2) {
+        setKnowledgeDensity(null);
+      }
       return;
     }
     let cancelled = false;
     const fetchDensity = async () => {
       const conceptFreq = new Map<string, { count: number; display: string }>();
-      for (const course of courses) {
+      // 最多抽样最近 8 门课程构建跨课知识关联，避免课程数较多时触发大量串行图谱请求
+      for (const course of courses.slice(0, 8)) {
         if (cancelled) return;
         try {
           const graph = await getKnowledgeGraph(course.id);
@@ -251,7 +262,7 @@ export function useDashboardData() {
     };
     void fetchDensity();
     return () => { cancelled = true; };
-  }, [courses, isGuest, roleReady]);
+  }, [courses, isGuest, roleReady, showAnalytics]);
 
   // Goal-driven dashboard data（O(1) 单次拉取全部 active goals + 低并发拉取进度，且不因语言初始化重跑）
   useEffect(() => {
@@ -334,12 +345,12 @@ export function useDashboardData() {
     return () => { cancelled = true; };
   }, [courses, isGuest, roleReady]);
 
-  // Fetch weekly report and mastery overview
+  // Fetch weekly report and mastery overview（折叠面板展开时按需懒加载）
   useEffect(() => {
-    if (!roleReady || isGuest || courses.length === 0) return;
+    if (!showAnalytics || !roleReady || isGuest || courses.length === 0) return;
     getWeeklyReport().then(setWeeklyReport).catch(() => undefined);
     getLearningOverview().then(setMasteryOverview).catch(() => undefined);
-  }, [courses.length, isGuest, roleReady]);
+  }, [courses.length, isGuest, roleReady, showAnalytics]);
 
   // Action handlers
   const actOnTask = async (taskId: string, action: "approve" | "reject") => {

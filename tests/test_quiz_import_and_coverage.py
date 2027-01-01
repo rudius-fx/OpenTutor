@@ -578,8 +578,10 @@ async def test_semantic_and_offline_coverage_recognizes_string_null_terminator(q
         provider_name = "deepseek"
 
         async def chat(self, _sys: str, user_msg: str, images=None):
-            # 找出《字符串》节点对应的短编号（N2，因为 N1 是第3章微分中值定理）
-            str_ref = "N2" if "[N2] 字符串" in user_msg else "N1"
+            import re
+
+            m = re.search(r"\[(N\d+)\][^\n]*字符串", _sys + "\n" + user_msg)
+            str_ref = m.group(1) if m else "N1"
             return json.dumps(
                 [
                     {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,6 +21,8 @@ const REGISTRATION_MODES: RegistrationMode[] = ["closed", "invite_only", "open"]
 export function RegistrationAdminSection() {
   const t = useT();
   const tf = useTF();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [loading, setLoading] = useState(true);
   const [registrationMode, setRegistrationMode] = useState<RegistrationMode>("invite_only");
   const [savingMode, setSavingMode] = useState(false);
@@ -47,11 +49,11 @@ export function RegistrationAdminSection() {
       setGuestEnabled(Boolean(guestRes.enabled));
       setInviteCodes(codesRes);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("admin.loadFailed"));
+      toast.error(err instanceof Error ? err.message : tRef.current("admin.loadFailed"));
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     void loadAll();

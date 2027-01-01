@@ -201,12 +201,12 @@ export function NotesSection({
           // not an error. Anything else should surface with a retry option.
           const status = (error as { status?: number }).status;
           if (status !== 404) {
-            setAiNoteError((error as Error).message || t("notes.loadFailed"));
+            setAiNoteError((error as Error).message || tRef.current("notes.loadFailed"));
           }
         }
       });
     return () => { cancelled = true; };
-  }, [courseId, selectedNodeForFetch, aiNoteRetryTick, t]);
+  }, [courseId, selectedNodeForFetch, aiNoteRetryTick]);
 
   // 加载本课已有个人笔记的章节集合（仅已登录非访客用户）
   useEffect(() => {

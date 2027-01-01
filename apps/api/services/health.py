@@ -59,11 +59,10 @@ def _local_beta_readiness(
 
 async def get_liveness() -> dict[str, Any]:
     """Lightweight liveness check – no I/O, just confirms the process is up."""
-    from middleware.metrics import get_metrics
-    metrics = get_metrics()
+    from middleware.metrics import get_uptime_seconds
     return {
         "status": "alive",
-        "uptime_seconds": metrics["uptime_seconds"],
+        "uptime_seconds": get_uptime_seconds(),
     }
 
 

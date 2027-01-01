@@ -342,7 +342,9 @@ export function WeeklyStatsSection({ weeklyReport }: { weeklyReport: WeeklyRepor
           {weeklyReport.highlights.map((h, i) => (
             <p key={i} className="text-xs text-muted-foreground flex items-center gap-1.5">
               <span className="size-1 rounded-full bg-brand shrink-0" />
-              {h}
+              {h === "Start studying to see your weekly progress!"
+                ? t("home.weeklyStats.startHint")
+                : h}
             </p>
           ))}
         </div>

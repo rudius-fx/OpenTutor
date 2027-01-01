@@ -36,7 +36,6 @@ from services.practice.json_spec_parser import (
     parse_records_with_schema_spec,
 )
 from services.practice.item_regex_parser import parse_text_with_item_regex
-from services.practice.line_pointer_parser import parse_text_with_line_pointers
 from services.practice.markdown_table_parser import extract_markdown_table_records
 from services.problem_sets.chapters_ai import (
     _get_optional_llm_client,
@@ -512,16 +511,7 @@ async def test_402_fast_fail_across_layer1_layer3_dedupe_solutions_and_chapters(
         )
     assert c1.calls == 1
 
-    # 2) Layer 3 旧行号指针与新每题正则解析器：遇 402 均立即中止且不重试/不半切
-    c3 = _Always402LLM()
-    with pytest.raises(LLMUnavailableError, match="402"):
-        await parse_text_with_line_pointers(
-            "1. 测试题干\nA. 一\nB. 二\n答案：A\n",
-            client=c3,
-            raise_on_llm_unavailable=True,
-        )
-    assert c3.calls == 1
-
+    # 2) Layer 3 每题正则解析器：遇 402 立即中止且不重试/不半切
     c3_regex = _Always402LLM()
     with pytest.raises(LLMUnavailableError, match="402"):
         await parse_text_with_item_regex(

@@ -30,6 +30,19 @@ export function ProfileView({ courseId }: ProfileViewProps) {
   const [loading, setLoading] = useState(true);
   const [showDismissed, setShowDismissed] = useState(false);
 
+  const labelDimension = (dim: string) => {
+    const key = `profile.dim.${dim}`;
+    const translated = t(key);
+    return translated !== key ? translated : dim.replace(/_/g, " ");
+  };
+
+  const labelValue = (val: unknown) => {
+    const raw = String(val ?? "");
+    const key = `profile.val.${raw}`;
+    const translated = t(key);
+    return translated !== key ? translated : raw;
+  };
+
   const fetchProfile = useCallback(async () => {
     try {
       const data = await getLearningProfile(courseId);
@@ -136,7 +149,7 @@ export function ProfileView({ courseId }: ProfileViewProps) {
       <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
         <h3 className="text-sm font-medium mb-1">{t("course.profile")}</h3>
         <p className="text-xs text-muted-foreground max-w-xs">
-          No learner profile signals yet. Keep chatting and studying to build one.
+          {t("profile.emptyHint")}
         </p>
       </div>
     );
@@ -216,7 +229,7 @@ export function ProfileView({ courseId }: ProfileViewProps) {
               className="group max-w-full gap-1 pr-1"
             >
               <span className="truncate">
-                {pref.dimension}: {String(pref.value)}
+                {labelDimension(pref.dimension)}: {labelValue(pref.value)}
               </span>
               <button
                 type="button"
@@ -235,7 +248,7 @@ export function ProfileView({ courseId }: ProfileViewProps) {
       {profile.signals.length > 0 && (
         <div>
           <h4 className="mb-2 text-xs font-medium text-muted-foreground uppercase tracking-wide">
-            Signals
+            {t("profile.signals")}
           </h4>
           <div className="flex flex-wrap gap-2">
             {profile.signals.map((signal) => (
@@ -245,7 +258,7 @@ export function ProfileView({ courseId }: ProfileViewProps) {
                 className="group max-w-full gap-1 pr-1"
               >
                 <span className="truncate">
-                  {signal.dimension}: {String(signal.value)}
+                  {labelDimension(signal.dimension)}: {labelValue(signal.value)}
                 </span>
                 <button
                   type="button"
@@ -265,7 +278,7 @@ export function ProfileView({ courseId }: ProfileViewProps) {
       {profile.memories.length > 0 && (
         <div>
           <h4 className="mb-2 text-xs font-medium text-muted-foreground uppercase tracking-wide">
-            Memories
+            {t("profile.memories")}
           </h4>
           <div className="space-y-1.5">
             {profile.memories.map((mem) => (

@@ -12,7 +12,6 @@ export type { JsonObject, NullableDateTime } from "./client";
 export {
   getCurrentUser,
   changePassword,
-  guestLogin,
   getGuestSettings,
   updateGuestSettings,
 } from "./auth";
@@ -85,7 +84,6 @@ export {
   listCourseProblemSets,
   mountProblemSetToCourse,
   unmountProblemSetFromCourse,
-  reorderCourseProblemSets,
   forkCourseProblemSet,
   initCourseChaptersFromProblemSet,
   mapProblemSetSectionsToCourseChapters,
@@ -139,13 +137,6 @@ export {
   getWrongAnswerStats,
   extractQuiz,
   listProblems,
-  importQuizProblems,
-  importQuizFile,
-  startQuizImportJob,
-  startQuizFileImportJob,
-  startQuizSourceImportJob,
-  getQuizImportJob,
-  cancelQuizImportJob,
   generateProblemExplanation,
   updateProblemCoverage,
   applyProblemSrsAction,
@@ -192,12 +183,6 @@ export type {
   ProblemSourceCategory,
   CoverageFilterStatus,
   UserDecidableCoverageStatus,
-  ImportProblemItemPayload,
-  ImportProblemsPayload,
-  ImportProblemsResult,
-  ImportJobStatus,
-  ImportJobStatusResponse,
-  ImportSourceJobPayload,
   GenerateExplanationResult,
   UpdateCoverageResult,
   CheckCoverageResult,
@@ -264,6 +249,7 @@ export {
   listStudyGoals,
   createStudyGoal,
   updateStudyGoal,
+  deleteStudyGoal,
   getNextAction,
   listTemplates,
   applyTemplate,
@@ -323,7 +309,6 @@ export {
   updatePersonalAiConfig,
   testPersonalAiConnection,
   getOllamaModels,
-  listPreferenceSignals,
   dismissPreference,
   restorePreference,
   dismissSignal,
@@ -372,8 +357,6 @@ export type {
 export {
   getUsageSummary,
   downloadExportSession,
-  getAnkiExportUrl,
-  getCalendarExportUrl,
 } from "./usage";
 
 export type {
@@ -531,8 +514,6 @@ export {
   deleteExamPaper,
   generatePapersFromTemplate,
   fillExamPaperGaps,
-  importExamPaperText,
-  importExamPaperFile,
   startExamFromPaper,
   exportExamPaperMarkdown,
   autofillExamPaperWorkbench,
@@ -544,7 +525,6 @@ export {
 
 export {
   listUploadedSources,
-  deleteUploadSession,
   uploadFileChunked,
 } from "./uploads";
 
@@ -654,8 +634,6 @@ export {
   abandonProblemSetExam,
   getProblemSetPaperDetail,
   exportProblemSetPaperMarkdown,
-  importProblemSetPaperText,
-  importProblemSetPaperFile,
   reconcileProblemSetChapters,
   batchManageProblemSetSections,
   forkProblemSet,

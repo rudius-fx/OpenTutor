@@ -5,14 +5,16 @@ import { STEP_LABELS } from "./types";
 
 interface StepIndicatorProps {
   currentStep: Step;
+  simplified?: boolean;
   t: (key: string) => string;
 }
 
-export function StepIndicator({ currentStep, t }: StepIndicatorProps) {
-  const currentIndex = STEP_LABELS.findIndex((s) => s.key === currentStep);
+export function StepIndicator({ currentStep, simplified = false, t }: StepIndicatorProps) {
+  const steps = simplified ? STEP_LABELS.filter((s) => s.key !== "mode") : STEP_LABELS;
+  const currentIndex = steps.findIndex((s) => s.key === currentStep);
   return (
     <div className="flex items-center gap-2 text-xs">
-      {STEP_LABELS.map((s, i) => {
+      {steps.map((s, i) => {
         let colorClass = "text-muted-foreground";
         if (i < currentIndex) {
           colorClass = "text-brand font-medium";

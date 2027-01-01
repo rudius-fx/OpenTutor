@@ -28,6 +28,7 @@ from services.practice.annotation import (
     validate_question_payload,
 )
 from services.practice.explanation_service import SolutionTarget, batch_complete_solutions
+from services.practice.question_types import normalize_question_type
 
 logger = logging.getLogger(__name__)
 
@@ -344,33 +345,6 @@ async def _call_chat_zero_temp(client: Any, system_prompt: str, user_message: st
             return await chat_fn(system_prompt, user_message, temperature=0.0)
         return await chat_fn(system_prompt, user_message)
     return await client.extract(system_prompt, user_message)
-
-
-async def _repair_question(
-    *,
-    client: Any,
-    question: dict[str, Any],
-    title: str,
-    content: str,
-    errors: list[str],
-) -> dict[str, Any] | None:
-    source_excerpt = content[:3000]
-    user_msg = (
-        f"Title: {title}\n\n"
-        f"Validation errors:\n- " + "\n- ".join(errors[:6]) + "\n\n"
-        f"Source excerpt:\n{source_excerpt}\n\n"
-        f"Invalid question JSON:\n{question}"
-    )
-    try:
-        repaired_raw, _ = await _call_chat_zero_temp(client, _REPAIR_PROMPT, user_msg)
-    except (ConnectionError, TimeoutError, ValueError, RuntimeError) as exc:
-        logger.warning("Quiz repair call failed for %s: %s", title, exc)
-        return None
-
-    repaired_questions = parse_question_array(repaired_raw)
-    if repaired_questions:
-        return repaired_questions[0]
-    return None
 
 
 _BATCH_REPAIR_PROMPT = """You are batch-repairing invalid practice questions so they can be safely saved in ONE pass.
@@ -804,26 +778,6 @@ async def extract_questions(
     )
 
 
-async def extract_all_questions(
-    nodes: list[dict],
-    course_id: uuid.UUID,
-    problem_set_id: uuid.UUID | None = None,
-) -> list[PracticeProblem]:
-    """Extract questions from all content tree nodes that have content."""
-    all_problems = []
-    for node in nodes:
-        if node.get("content") and len(node["content"]) > 100:
-            outcome = await extract_questions(
-                node["content"],
-                node["title"],
-                course_id,
-                content_node_id=node.get("id"),
-                problem_set_id=problem_set_id,
-            )
-            all_problems.extend(outcome.problems)
-    return all_problems
-
-
 _CONCEPT_GAP_PROMPT = """你是一位严谨的课程出题专家。请严格围绕以下单个核心概念，按指定的难度层级与题量生成高质量测验题。
 
 核心概念：{concept_name}
@@ -883,6 +837,7 @@ async def generate_concept_questions(
         context_excerpt=(context_excerpt or concept_name)[:3000],
     )
     cleaned_qtype = (target_question_type or "").strip() or None
+    expected_canonical_qtype = normalize_question_type(cleaned_qtype) if cleaned_qtype else None
     if cleaned_qtype:
         _QTYPE_FORMAT_HINTS = {
             "fill_blank": (
@@ -955,9 +910,9 @@ async def generate_concept_questions(
         if not val.is_valid or not val.question:
             continue
         q_dict = dict(val.question)
-        if cleaned_qtype and q_dict.get("question_type") != cleaned_qtype:
+        if expected_canonical_qtype and q_dict.get("question_type") != expected_canonical_qtype:
             continue
-        if cleaned_qtype == "fill_blank":
+        if expected_canonical_qtype == "fill_blank":
             q_text = str(q_dict.get("question") or "")
             if not re.search(r"_{2,}|（\s*）|\(\s*\)|\[\s*\]|【\s*】", q_text):
                 continue

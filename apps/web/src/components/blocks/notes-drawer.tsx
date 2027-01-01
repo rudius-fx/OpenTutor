@@ -1,11 +1,12 @@
 "use client";
 
 import { useT } from "@/lib/i18n-context";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
 import { NotesSection } from "@/components/sections/notes-section";
 import { BottomSheet } from "@/components/ui/bottom-sheet";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
+import { useIsMobile } from "@/hooks/use-is-mobile";
 import { cn } from "@/lib/utils";
 
 interface NotesDrawerProps {
@@ -15,20 +16,6 @@ interface NotesDrawerProps {
   aiActionsEnabled?: boolean;
   isGuest?: boolean;
   canEditCourse?: boolean;
-}
-
-/** True when viewport is below the md breakpoint (768px). */
-function useIsMobile() {
-  const [mobile, setMobile] = useState(() => (
-    typeof window !== "undefined" ? window.matchMedia("(max-width: 767px)").matches : false
-  ));
-  useEffect(() => {
-    const mql = window.matchMedia("(max-width: 767px)");
-    const handler = (e: MediaQueryListEvent) => setMobile(e.matches);
-    mql.addEventListener("change", handler);
-    return () => mql.removeEventListener("change", handler);
-  }, []);
-  return mobile;
 }
 
 /**

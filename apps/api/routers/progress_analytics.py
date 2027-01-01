@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
@@ -31,24 +31,34 @@ class ApplyTemplateRequest(BaseModel):
 @router.get("/courses/{course_id}/trends", summary="Get course learning trends", description="Return daily mastery, study time, and quiz accuracy trends for charts.")
 async def get_learning_trends(
     course_id: uuid.UUID,
-    days: int = 30,
+    days: int = Query(default=30, ge=1, le=365),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Get daily learning trends for charts: mastery, study time, quiz accuracy."""
     await get_course_for_read_or_404(db, course_id, user=user)
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
 
-    session_result = await db.execute(
-        select(StudySession)
-        .where(
-            StudySession.user_id == user.id,
-            StudySession.course_id == course_id,
-            StudySession.started_at >= cutoff,
+    session_day_expr = func.date(StudySession.started_at)
+    session_rows = (
+        await db.execute(
+            select(
+                session_day_expr.label("day"),
+                func.coalesce(
+                    func.sum(func.coalesce(StudySession.duration_minutes, 0)),
+                    0,
+                ).label("study_minutes"),
+            )
+            .where(
+                StudySession.user_id == user.id,
+                StudySession.course_id == course_id,
+                StudySession.started_at >= cutoff,
+                StudySession.started_at.is_not(None),
+            )
+            .group_by(session_day_expr)
         )
-        .order_by(StudySession.started_at)
-    )
-    sessions = session_result.scalars().all()
+    ).all()
 
     progress_result = await db.execute(
         select(LearningProgress)
@@ -59,35 +69,48 @@ async def get_learning_trends(
     )
     progress_rows = progress_result.scalars().all()
 
-    from models.practice import PracticeResult
-    quiz_result = await db.execute(
-        select(PracticeResult)
-        .where(
-            PracticeResult.user_id == user.id,
-            PracticeResult.answered_at >= cutoff,
+    from models.practice import PracticeProblem, PracticeResult
+    from services.practice.problem_repo import course_visible_problem_filter
+
+    quiz_day_expr = func.date(PracticeResult.answered_at)
+    quiz_rows = (
+        await db.execute(
+            select(
+                quiz_day_expr.label("day"),
+                func.count(PracticeResult.id).label("quiz_total"),
+                func.coalesce(
+                    func.sum(case((PracticeResult.is_correct.is_(True), 1), else_=0)),
+                    0,
+                ).label("quiz_correct"),
+            )
+            .join(PracticeProblem, PracticeResult.problem_id == PracticeProblem.id)
+            .where(
+                PracticeResult.user_id == user.id,
+                PracticeResult.answered_at >= cutoff,
+                PracticeResult.answered_at.is_not(None),
+                course_visible_problem_filter(course_id),
+            )
+            .group_by(quiz_day_expr)
         )
-        .order_by(PracticeResult.answered_at)
-    )
-    quiz_rows = quiz_result.scalars().all()
+    ).all()
 
     daily: dict[str, dict] = {}
     for i in range(days):
-        d = (datetime.now(timezone.utc) - timedelta(days=days - 1 - i)).strftime("%Y-%m-%d")
+        d = (now - timedelta(days=days - 1 - i)).strftime("%Y-%m-%d")
         daily[d] = {"date": d, "study_minutes": 0, "quiz_total": 0, "quiz_correct": 0}
 
-    for s in sessions:
-        if s.started_at:
-            d = s.started_at.strftime("%Y-%m-%d")
+    for day_val, minutes in session_rows:
+        if day_val is not None:
+            d = day_val.isoformat() if hasattr(day_val, "isoformat") else str(day_val)
             if d in daily:
-                daily[d]["study_minutes"] += s.duration_minutes or 0
+                daily[d]["study_minutes"] += int(minutes or 0)
 
-    for q in quiz_rows:
-        if q.answered_at:
-            d = q.answered_at.strftime("%Y-%m-%d")
+    for day_val, q_total, q_correct in quiz_rows:
+        if day_val is not None:
+            d = day_val.isoformat() if hasattr(day_val, "isoformat") else str(day_val)
             if d in daily:
-                daily[d]["quiz_total"] += 1
-                if q.is_correct:
-                    daily[d]["quiz_correct"] += 1
+                daily[d]["quiz_total"] += int(q_total or 0)
+                daily[d]["quiz_correct"] += int(q_correct or 0)
 
     evidenced_progress = [p for p in progress_rows if has_progress_evidence(p)]
     current_mastery: float | None = (
@@ -112,46 +135,72 @@ async def get_learning_trends(
 
 @router.get("/trends", summary="Get global learning trends", description="Return daily learning trends aggregated across all courses.")
 async def get_global_trends(
-    days: int = 30,
+    days: int = Query(default=30, ge=1, le=365),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Get global daily learning trends across all courses."""
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
 
-    session_result = await db.execute(
-        select(StudySession)
-        .where(StudySession.user_id == user.id, StudySession.started_at >= cutoff)
-        .order_by(StudySession.started_at)
-    )
-    sessions = session_result.scalars().all()
+    session_day_expr = func.date(StudySession.started_at)
+    session_rows = (
+        await db.execute(
+            select(
+                session_day_expr.label("day"),
+                func.coalesce(
+                    func.sum(func.coalesce(StudySession.duration_minutes, 0)),
+                    0,
+                ).label("study_minutes"),
+            )
+            .where(
+                StudySession.user_id == user.id,
+                StudySession.started_at >= cutoff,
+                StudySession.started_at.is_not(None),
+            )
+            .group_by(session_day_expr)
+        )
+    ).all()
 
     from models.practice import PracticeResult
-    quiz_result = await db.execute(
-        select(PracticeResult)
-        .where(PracticeResult.user_id == user.id, PracticeResult.answered_at >= cutoff)
-        .order_by(PracticeResult.answered_at)
-    )
-    quiz_rows = quiz_result.scalars().all()
+
+    quiz_day_expr = func.date(PracticeResult.answered_at)
+    quiz_rows = (
+        await db.execute(
+            select(
+                quiz_day_expr.label("day"),
+                func.count(PracticeResult.id).label("quiz_total"),
+                func.coalesce(
+                    func.sum(case((PracticeResult.is_correct.is_(True), 1), else_=0)),
+                    0,
+                ).label("quiz_correct"),
+            )
+            .where(
+                PracticeResult.user_id == user.id,
+                PracticeResult.answered_at >= cutoff,
+                PracticeResult.answered_at.is_not(None),
+            )
+            .group_by(quiz_day_expr)
+        )
+    ).all()
 
     daily: dict[str, dict] = {}
     for i in range(days):
-        d = (datetime.now(timezone.utc) - timedelta(days=days - 1 - i)).strftime("%Y-%m-%d")
+        d = (now - timedelta(days=days - 1 - i)).strftime("%Y-%m-%d")
         daily[d] = {"date": d, "study_minutes": 0, "quiz_total": 0, "quiz_correct": 0}
 
-    for s in sessions:
-        if s.started_at:
-            d = s.started_at.strftime("%Y-%m-%d")
+    for day_val, minutes in session_rows:
+        if day_val is not None:
+            d = day_val.isoformat() if hasattr(day_val, "isoformat") else str(day_val)
             if d in daily:
-                daily[d]["study_minutes"] += s.duration_minutes or 0
+                daily[d]["study_minutes"] += int(minutes or 0)
 
-    for q in quiz_rows:
-        if q.answered_at:
-            d = q.answered_at.strftime("%Y-%m-%d")
+    for day_val, q_total, q_correct in quiz_rows:
+        if day_val is not None:
+            d = day_val.isoformat() if hasattr(day_val, "isoformat") else str(day_val)
             if d in daily:
-                daily[d]["quiz_total"] += 1
-                if q.is_correct:
-                    daily[d]["quiz_correct"] += 1
+                daily[d]["quiz_total"] += int(q_total or 0)
+                daily[d]["quiz_correct"] += int(q_correct or 0)
 
     trend_data = sorted(daily.values(), key=lambda x: x["date"])
     for entry in trend_data:
@@ -204,9 +253,10 @@ async def get_memory_timeline(
     today = study_day_for(now, tz_name=tz_name, cutoff_hour=cutoff_hour)
     start_day = today - timedelta(days=days - 1)
 
-    if not readable_course_ids:
-        all_rows = []
-    else:
+    first_study_day: dict[tuple[uuid.UUID, str], date] = {}
+    parsed_window_rows: list[tuple[date, bool, uuid.UUID, str, list[tuple[str, str]]]] = []
+
+    if readable_course_ids:
         from models.problem_set import CourseProblemSet, ProblemSet
         from sqlalchemy import and_, or_
 
@@ -236,7 +286,6 @@ async def get_memory_timeline(
             mounted_set_ids.add(m_psid)
             courses_by_set.setdefault(m_psid, []).append(m_cid)
 
-        # 第一段：全量历史作答投影（兼容挂载外部题集 + 直连课程题，按 result_id+course_id 去重）
         scope_filters = [
             and_(
                 PracticeProblem.course_id.in_(readable_course_ids),
@@ -245,7 +294,53 @@ async def get_memory_timeline(
         ]
         if mounted_set_ids:
             scope_filters.append(PracticeProblem.problem_set_id.in_(list(mounted_set_ids)))
-        stmt = (
+        scope_expr = or_(*scope_filters)
+
+        # 第一段：SQL GROUP BY problem_id 仅取每题历史首次作答时间，彻底替代全量历史流水拉取
+        first_stmt = (
+            select(
+                PracticeResult.problem_id,
+                func.min(PracticeResult.answered_at).label("first_answered_at"),
+                PracticeProblem.course_id,
+                PracticeProblem.problem_set_id,
+                PracticeProblem.knowledge_points,
+            )
+            .join(PracticeProblem, PracticeResult.problem_id == PracticeProblem.id)
+            .where(
+                PracticeResult.user_id == user.id,
+                PracticeResult.answered_at.is_not(None),
+                scope_expr,
+            )
+            .group_by(
+                PracticeResult.problem_id,
+                PracticeProblem.course_id,
+                PracticeProblem.problem_set_id,
+                PracticeProblem.knowledge_points,
+            )
+        )
+        for _pid, first_at, prob_cid, prob_psid, raw_kps in (await db.execute(first_stmt)).all():
+            if first_at is None:
+                continue
+            target_cids: list[uuid.UUID] = []
+            if prob_psid is not None and prob_psid in courses_by_set:
+                target_cids = courses_by_set[prob_psid]
+            elif prob_cid is not None and prob_cid in course_name_by_id:
+                target_cids = [prob_cid]
+            if not target_cids:
+                continue
+            first_day = study_day_for(as_utc(first_at), tz_name=tz_name, cutoff_hour=cutoff_hour)
+            kp_names = extract_problem_concept_names(raw_kps)
+            canons = [c for kp in kp_names if (c := canonicalize_concept_name(kp))]
+            for cid in target_cids:
+                for canon in canons:
+                    key = (cid, canon)
+                    prev_first = first_study_day.get(key)
+                    if prev_first is None or first_day < prev_first:
+                        first_study_day[key] = first_day
+
+        # 第二段：仅拉取窗口期内（加 2 天时区/日切缓冲）的作答明细用于逐日统计
+        window_cutoff_utc = now - timedelta(days=days + 2)
+        win_stmt = (
             select(
                 PracticeResult.id,
                 PracticeResult.answered_at,
@@ -257,46 +352,39 @@ async def get_memory_timeline(
             .join(PracticeProblem, PracticeResult.problem_id == PracticeProblem.id)
             .where(
                 PracticeResult.user_id == user.id,
-                or_(*scope_filters),
+                PracticeResult.answered_at.is_not(None),
+                PracticeResult.answered_at >= window_cutoff_utc,
+                scope_expr,
             )
         )
-        raw_rows = (await db.execute(stmt)).all()
-        all_rows = []
         seen_result_course: set[tuple[uuid.UUID, uuid.UUID]] = set()
-        for rid, answered_at, is_correct, prob_cid, prob_psid, raw_kps in raw_rows:
-            target_cids: list[uuid.UUID] = []
+        for rid, answered_at, is_correct, prob_cid, prob_psid, raw_kps in (
+            await db.execute(win_stmt)
+        ).all():
+            if answered_at is None:
+                continue
+            day = study_day_for(as_utc(answered_at), tz_name=tz_name, cutoff_hour=cutoff_hour)
+            if not (start_day <= day <= today):
+                continue
+            target_cids = []
             if prob_psid is not None and prob_psid in courses_by_set:
                 target_cids = courses_by_set[prob_psid]
             elif prob_cid is not None and prob_cid in course_name_by_id:
                 target_cids = [prob_cid]
+            kp_names = extract_problem_concept_names(raw_kps)
+            canon_pairs = [
+                (canon, kp)
+                for kp in kp_names
+                if (canon := canonicalize_concept_name(kp))
+            ]
             for cid in target_cids:
                 pair = (rid, cid)
                 if pair in seen_result_course:
                     continue
                 seen_result_course.add(pair)
-                all_rows.append((answered_at, is_correct, cid, course_name_by_id.get(cid, ""), raw_kps))
-
-    first_study_day: dict[tuple[uuid.UUID, str], date] = {}
-    parsed_window_rows: list[tuple[date, bool, uuid.UUID, str, list[tuple[str, str]]]] = []
-
-    for answered_at, is_correct, cid, cname, raw_kps in all_rows:
-        if answered_at is None:
-            continue
-        day = study_day_for(as_utc(answered_at), tz_name=tz_name, cutoff_hour=cutoff_hour)
-        kp_names = extract_problem_concept_names(raw_kps)
-        canon_pairs: list[tuple[str, str]] = []
-        for kp in kp_names:
-            canon = canonicalize_concept_name(kp)
-            if not canon:
-                continue
-            canon_pairs.append((canon, kp))
-            key = (cid, canon)
-            prev_first = first_study_day.get(key)
-            if prev_first is None or day < prev_first:
-                first_study_day[key] = day
-
-        if start_day <= day <= today:
-            parsed_window_rows.append((day, bool(is_correct), cid, cname or "", canon_pairs))
+                parsed_window_rows.append(
+                    (day, bool(is_correct), cid, course_name_by_id.get(cid, ""), canon_pairs)
+                )
 
     # 读取概念节点与掌握度用于丰富当前 stability / due_date / mastery_score
     if not readable_course_ids:

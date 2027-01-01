@@ -51,6 +51,7 @@ async def auth_client(monkeypatch):
     # The token endpoints now refuse to run with auth disabled (503), so the
     # router needs the same patched settings as the token service.
     monkeypatch.setattr(auth_routes, "settings", settings)
+    monkeypatch.setattr("services.llm.context.bind_request_llm_context", AsyncMock())
 
     user = SimpleNamespace(id=uuid.UUID(USER_ID), is_active=True)
     result = MagicMock()

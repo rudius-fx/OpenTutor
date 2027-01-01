@@ -431,7 +431,12 @@ export default function UnitPage() {
       </main>
 
       <ChatFab open={chatOpen} onToggle={() => setChatOpen((v) => !v)} />
-      <ChatDrawer courseId={courseId} open={chatOpen} aiActionsEnabled={aiActionsEnabled} />
+      <ChatDrawer
+        courseId={courseId}
+        open={chatOpen}
+        onOpenChange={setChatOpen}
+        aiActionsEnabled={aiActionsEnabled}
+      />
     </div>
   );
 }

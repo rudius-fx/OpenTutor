@@ -158,8 +158,8 @@ async def test_d11_no_evidence_returns_null_not_zero_across_progress_endpoints(a
 
 @pytest.mark.asyncio
 async def test_m7_extraction_prompt_constraints_and_temperature_zero(monkeypatch):
-    # 1. 验证硬约束与 calculation 已注入 EXTRACTION_PROMPT
-    assert "calculation" in quiz_parser.QUESTION_TYPES
+    # 1. 验证硬约束与 short_answer（合并原 calculation）已注入 EXTRACTION_PROMPT
+    assert "short_answer" in quiz_parser.QUESTION_TYPES
     assert "Strict in-scope constraint" in quiz_parser.EXTRACTION_PROMPT
     assert "Coverage self-check" in quiz_parser.EXTRACTION_PROMPT
     assert "Anti-parroting" in quiz_parser.EXTRACTION_PROMPT
@@ -249,7 +249,7 @@ async def test_m7_extraction_prompt_constraints_and_temperature_zero(monkeypatch
     )
     assert legacy.called is True
     assert len(created) == 1
-    assert created[0].question_type == "calculation"
+    assert created[0].question_type == "short_answer"
 
 
 @pytest.mark.asyncio

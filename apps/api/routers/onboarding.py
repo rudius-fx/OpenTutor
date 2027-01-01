@@ -19,14 +19,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
 from models.course import Course
-from models.preference import UserPreference
 from models.user import User
 from schemas.learner_profile import LearnerProfile
 from services.agent.agents.onboarding import OnboardingAgent
 from services.agent.state import AgentContext, IntentType, TaskPhase
 from services.auth.dependency import get_current_user
+from services.auth.roles import require_non_guest
 from services.block_decision.profile_mapper import profile_to_layout
 from services.memory.pipeline import encode_memory
+from services.preference.engine import save_preference
 from services.templates.demo_course import DEMO_COURSE_NAME, seed_demo_course
 
 logger = logging.getLogger(__name__)
@@ -56,24 +57,30 @@ class LayoutFromProfileRequest(BaseModel):
 
 @router.get("/demo-course", summary="Get or create the demo course")
 async def get_demo_course(
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_non_guest),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Return the demo course ID, seeding it first if needed.
+    """Return the demo course ID for the current user, seeding it first if needed.
 
     Used by the setup flow's "Try with sample content" fast path.
     """
     result = await db.execute(
-        select(Course).where(Course.name == DEMO_COURSE_NAME)
+        select(Course)
+        .where(Course.user_id == user.id, Course.name == DEMO_COURSE_NAME)
+        .order_by(Course.created_at.asc())
+        .limit(1)
     )
-    course = result.scalar_one_or_none()
+    course = result.scalars().first()
     if not course:
-        await seed_demo_course(db)
+        await seed_demo_course(db, user_id=user.id)
         await db.commit()
         result = await db.execute(
-            select(Course).where(Course.name == DEMO_COURSE_NAME)
+            select(Course)
+            .where(Course.user_id == user.id, Course.name == DEMO_COURSE_NAME)
+            .order_by(Course.created_at.asc())
+            .limit(1)
         )
-        course = result.scalar_one_or_none()
+        course = result.scalars().first()
     if not course:
         raise HTTPException(status_code=500, detail="Failed to create demo course")
     return {"id": str(course.id), "name": course.name}
@@ -212,26 +219,14 @@ async def _persist_preferences(
 
     for dim, val in pref_dimensions:
         if val and val != "unknown" and val != "mixed":
-            existing = await db.execute(
-                select(UserPreference).where(
-                    UserPreference.user_id == user.id,
-                    UserPreference.dimension == dim,
-                )
+            await save_preference(
+                db,
+                user.id,
+                dim,
+                val,
+                scope="global",
+                course_id=None,
+                source="onboarding_interview",
+                confidence=profile.confidence,
             )
-            pref = existing.scalar_one_or_none()
-            if pref:
-                pref.value = val
-                pref.source = "onboarding_interview"
-                pref.confidence = profile.confidence
-            else:
-                db.add(
-                    UserPreference(
-                        user_id=user.id,
-                        dimension=dim,
-                        value=val,
-                        scope="global",
-                        source="onboarding_interview",
-                        confidence=profile.confidence,
-                    )
-                )
     await db.flush()

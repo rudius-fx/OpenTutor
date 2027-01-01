@@ -44,7 +44,7 @@ export function useSetup() {
   const t = useT();
   const tRef = useRef(t);
   tRef.current = t;
-  const { addCourse } = useCourseStore();
+  const addCourse = useCourseStore((s) => s.addCourse);
 
   // ── Step (honor ?step=content query param for returning users) ──
   const initialStep = (searchParams.get("step") as SetupStep) || "llm";

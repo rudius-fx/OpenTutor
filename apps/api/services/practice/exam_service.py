@@ -320,7 +320,7 @@ def _select_problems_for_exam(
             lvl = int(lvl_str)
             picked = [
                 p for p in ordered
-                if (p.difficulty_layer or 1) == lvl and p.id not in selected_ids
+                if (p.difficulty_layer or 2) == lvl and p.id not in selected_ids
             ][:quota]
             for p in picked:
                 selected.append(p)
@@ -595,7 +595,7 @@ async def _serialize_exam_report(
 
         prio = problem_source_priority(prob.source, prob.problem_metadata)
         kps = extract_problem_concept_names(prob.knowledge_points)
-        diff_key = str(prob.difficulty_layer or 1)
+        diff_key = str(prob.difficulty_layer or 2)
 
         canon_qtype = normalize_question_type(prob.question_type)
         by_type[canon_qtype][0] += 1
@@ -715,7 +715,7 @@ async def preview_exam_pool(
     for prob in candidates:
         prio = problem_source_priority(prob.source, prob.problem_metadata)
         by_prio[prio] = by_prio.get(prio, 0) + 1
-        dkey = str(prob.difficulty_layer or 1)
+        dkey = str(prob.difficulty_layer or 2)
         by_diff[dkey] = by_diff.get(dkey, 0) + 1
         canon_qtype = normalize_question_type(prob.question_type)
         by_type[canon_qtype] = by_type.get(canon_qtype, 0) + 1
@@ -925,6 +925,17 @@ async def submit_exam_round(
         await _authorize_exam_round_or_404(db, round_obj, user)
     if round_obj.status != "in_progress":
         raise ConflictError(f"Exam round is already {round_obj.status}.")
+
+    # 超过宽限期（expires_at + EXAM_GRACE_SECONDS）禁止延迟交卷，先落库 abandoned 再抛 409
+    now_check = datetime.now(timezone.utc)
+    if (
+        round_obj.expires_at is not None
+        and now_check > as_utc(round_obj.expires_at) + timedelta(seconds=EXAM_GRACE_SECONDS)
+    ):
+        round_obj.status = "abandoned"
+        round_obj.completed_at = now_check
+        await db.commit()
+        raise ConflictError("Exam round has expired beyond the grace period and was abandoned.")
 
     # 规范化输入：重复 problem_id 以最后一条为准
     answer_map: dict[uuid.UUID, str] = {}
@@ -1577,7 +1588,7 @@ async def grade_guest_exam_from_paper(
     )
     if duration_minutes is not None and started_at is not None:
         expires_at: datetime | None = start_utc + timedelta(minutes=int(duration_minutes))
-        timed_out = now_utc > expires_at + timedelta(seconds=EXAM_GRACE_SECONDS)
+        timed_out = now_utc > expires_at
     else:
         expires_at = None
         timed_out = False
@@ -1641,7 +1652,7 @@ async def grade_guest_exam_from_paper(
 
         prio = problem_source_priority(prob.source, prob.problem_metadata)
         kps = extract_problem_concept_names(prob.knowledge_points)
-        diff_key = str(prob.difficulty_layer or 1)
+        diff_key = str(prob.difficulty_layer or 2)
 
         canon_qtype = normalize_question_type(prob.question_type)
         by_type[canon_qtype][0] += 1

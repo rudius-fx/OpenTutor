@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   listNotifications,
@@ -9,22 +9,13 @@ import {
   type AppNotification,
 } from "@/lib/api";
 import { useT, useTF } from "@/lib/i18n-context";
-
-function timeAgo(iso: string | null): string {
-  if (!iso) return "";
-  const deltaMs = Date.now() - new Date(iso).getTime();
-  const mins = Math.floor(deltaMs / 60_000);
-  if (mins < 1) return "now";
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  return `${days}d`;
-}
+import { formatTimeAgo } from "@/lib/time-ago";
 
 export function NotificationsSection() {
   const t = useT();
   const tf = useTF();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
@@ -40,11 +31,11 @@ export function NotificationsSection() {
       const result = await listNotifications({ limit: 20 });
       setNotifications(result.notifications);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("settings.notificationsLoadFailed"));
+      setError(err instanceof Error ? err.message : tRef.current("settings.notificationsLoadFailed"));
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     void loadNotifications();
@@ -121,7 +112,7 @@ export function NotificationsSection() {
                   <p className="mt-1 text-xs text-muted-foreground">{notification.body}</p>
                 </div>
                 <span className="shrink-0 text-[11px] text-muted-foreground">
-                  {timeAgo(notification.created_at)}
+                  {formatTimeAgo(notification.created_at, t, tf)}
                 </span>
               </div>
               {!notification.read ? (

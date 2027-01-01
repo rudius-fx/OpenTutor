@@ -123,7 +123,16 @@ class AnthropicClient(LLMClient):
             self.mark_healthy()
             usage = self._extract_anthropic_usage(response.usage)
             self._record_task_usage(usage)
-            return response.content[0].text, usage
+            blocks = list(response.content or [])
+            text_parts = [
+                str(getattr(b, "text", ""))
+                for b in blocks
+                if getattr(b, "type", None) == "text" or hasattr(b, "text")
+            ]
+            text_out = "".join(p for p in text_parts if p)
+            if not blocks:
+                raise RuntimeError("Provider anthropic returned empty content blocks")
+            return text_out, usage
         except (anthropic.APIConnectionError, anthropic.RateLimitError, anthropic.APIError) as e:
             self.mark_unhealthy(e)
             raise

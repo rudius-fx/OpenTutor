@@ -17,18 +17,7 @@ from models.practice import PracticeProblem
 from services.ingestion.sync_gate import strip_internal_report_fields
 
 
-def _parse_uuid(raw: Any) -> uuid.UUID | None:
-    if raw is None:
-        return None
-    if isinstance(raw, uuid.UUID):
-        return raw
-    text = str(raw).strip()
-    if not text:
-        return None
-    try:
-        return uuid.UUID(text)
-    except (ValueError, TypeError):
-        return None
+from libs.uuid_utils import parse_optional_uuid as _parse_uuid
 
 
 def _extract_pending_payload(report_json: dict | None) -> dict | None:

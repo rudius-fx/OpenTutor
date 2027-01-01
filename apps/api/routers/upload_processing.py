@@ -146,6 +146,10 @@ async def _fetch_canvas_with_auth(
         )
         scrape_source = src_result.scalar_one_or_none()
         if scrape_source and scrape_source.session_name:
+            from services.browser.session_manager import SessionManager
+
+            if not SessionManager.belongs_to_user(scrape_source.session_name, user_id):
+                return None
             try:
                 from services.browser.automation import cascade_fetch
                 html = await cascade_fetch(
@@ -321,7 +325,7 @@ async def _background_embed(course_id: uuid.UUID, job_id: uuid.UUID, user_id: uu
                 action_url=f"/course/{course_id}",
                 action_label="查看课程",
             )
-    except (SQLAlchemyError, AppError, OSError, ValueError) as e:
+    except Exception as e:
         try:
             async with async_session() as db:
                 job = await db.get(IngestionJob, job_id)
@@ -383,8 +387,31 @@ async def _complete_canvas_embedding_jobs(course_id: uuid.UUID, user_id: uuid.UU
                 "Canvas embedding complete for course %s: marked %d jobs done (skipped=%s)",
                 course_id, len(jobs), skipped,
             )
-    except (SQLAlchemyError, OSError) as e:
+    except Exception as e:
         logger.exception("Canvas embedding completion failed for course %s", course_id)
+        try:
+            async with async_session() as db:
+                stuck = (
+                    await db.execute(
+                        select(IngestionJob).where(
+                            IngestionJob.course_id == course_id,
+                            IngestionJob.status == "embedding",
+                        )
+                    )
+                ).scalars().all()
+                for job in stuck:
+                    _set_job_phase(
+                        job,
+                        status="failed",
+                        progress_percent=job.progress_percent or 90,
+                        embedding_status="failed",
+                        nodes_created=job.nodes_created,
+                        error_message=str(e),
+                    )
+                if stuck:
+                    await db.commit()
+        except SQLAlchemyError:
+            logger.exception("Failed to mark stuck Canvas embedding jobs failed for course %s", course_id)
 
 
 def start_background_canvas_pipeline(
@@ -405,23 +432,53 @@ def start_background_canvas_pipeline(
     async def _pipeline():
         from services.llm.context import bind_user_llm_context_by_id
 
-        async with bind_user_llm_context_by_id(
-            async_session,
-            user_id,
-            course_id=course_id,
-            call_source="canvas_pipeline",
-        ):
-            await ingest_canvas_files(
-                db_factory=async_session, user_id=user_id, course_id=course_id,
-                file_urls=canvas_file_urls, session_name=scrape_session_name,
-                canvas_domain=canvas_domain,
-            )
-            await link_pdfs_to_canvas_topics(
-                db_factory=async_session, course_id=course_id, file_urls=canvas_file_urls,
-            )
-            await auto_summarize_titles(db_factory=async_session, course_id=course_id)
-            await auto_prepare(db_factory=async_session, course_id=course_id, user_id=user_id)
-            # Complete all canvas file ingestion jobs that are stuck in "embedding" state
-            await _complete_canvas_embedding_jobs(course_id, user_id)
+        pipeline_error: str | None = None
+        try:
+            async with bind_user_llm_context_by_id(
+                async_session,
+                user_id,
+                course_id=course_id,
+                call_source="canvas_pipeline",
+            ):
+                await ingest_canvas_files(
+                    db_factory=async_session, user_id=user_id, course_id=course_id,
+                    file_urls=canvas_file_urls, session_name=scrape_session_name,
+                    canvas_domain=canvas_domain,
+                )
+                await link_pdfs_to_canvas_topics(
+                    db_factory=async_session, course_id=course_id, file_urls=canvas_file_urls,
+                )
+                await auto_summarize_titles(db_factory=async_session, course_id=course_id)
+                await auto_prepare(db_factory=async_session, course_id=course_id, user_id=user_id)
+        except Exception as exc:
+            pipeline_error = str(exc) or type(exc).__name__
+            logger.exception("Background Canvas pipeline failed for course %s", course_id)
+        finally:
+            if pipeline_error is None:
+                await _complete_canvas_embedding_jobs(course_id, user_id)
+            else:
+                try:
+                    async with async_session() as db:
+                        stuck = (
+                            await db.execute(
+                                select(IngestionJob).where(
+                                    IngestionJob.course_id == course_id,
+                                    IngestionJob.status == "embedding",
+                                )
+                            )
+                        ).scalars().all()
+                        for job in stuck:
+                            _set_job_phase(
+                                job,
+                                status="failed",
+                                progress_percent=job.progress_percent or 90,
+                                embedding_status="failed",
+                                nodes_created=job.nodes_created,
+                                error_message=pipeline_error,
+                            )
+                        if stuck:
+                            await db.commit()
+                except SQLAlchemyError:
+                    logger.exception("Failed to mark Canvas jobs failed for course %s", course_id)
 
     track_background_task(asyncio.create_task(_pipeline()))

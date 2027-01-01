@@ -151,8 +151,9 @@ async def _dispatch_generate_quiz(
 
     content = "\n\n".join(str(item.get("content", ""))[:2000] for item in results)
     title = str(payload.get("title") or payload.get("description") or results[0].get("title") or "Course Content")
-    problems = await extract_questions(content, title, course_id, problem_set_id=default_ps.id)
-    persisted = problems[:count]
+    outcome = await extract_questions(content, title, course_id, problem_set_id=default_ps.id)
+    problems = outcome.problems if hasattr(outcome, "problems") else outcome
+    persisted = list(problems)[:count]
     for problem in persisted:
         db.add(problem)
     await db.commit()
@@ -214,24 +215,37 @@ async def _dispatch_code_execution(payload: JsonObject) -> tuple[JsonObject, str
 async def _dispatch_agent_subtask(
     db: AsyncSession, user_id: uuid.UUID, payload: JsonObject,
 ) -> tuple[JsonObject, str | None]:
-    agent_name = str(payload.get("agent_name", "teaching"))
+    agent_name = str(payload.get("agent_name", "tutor")).strip().lower()
     message = str(payload.get("message", ""))
     if not message.strip():
         raise ValueError("agent_subtask requires a non-empty message")
 
-    from services.agent.registry import get_agent, build_agent_context
-    agent = get_agent(agent_name)
+    from services.agent.registry import AGENT_REGISTRY, build_agent_context
+    from services.agent.state import IntentType
+    from services.course_access import get_course_or_404
+
+    resolved_agent_name = "tutor" if agent_name == "teaching" else agent_name
+    agent = AGENT_REGISTRY.get(resolved_agent_name)
     if not agent:
         raise ValueError(f"Unknown agent: {agent_name}")
 
+    course_id = _normalize_uuid(payload.get("course_id"))
+    if course_id is not None:
+        await get_course_or_404(db, course_id, user_id=user_id)
+
     ctx = build_agent_context(
         user_id=user_id,
-        course_id=_normalize_uuid(payload.get("course_id")),
+        course_id=course_id,
         message=message,
-        intent_type=payload.get("intent_type", "general"),
     )
+    raw_intent = payload.get("intent_type")
+    if isinstance(raw_intent, str) and raw_intent.strip():
+        try:
+            ctx.intent = IntentType(raw_intent.strip().lower())
+        except ValueError:
+            pass
     ctx = await agent.run(ctx, db)
     return {
-        "agent": agent_name,
+        "agent": resolved_agent_name,
         "response": ctx.response or "",
     }, (ctx.response or "Agent subtask completed.")[:300]

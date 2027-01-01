@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import dynamic from "next/dynamic";
 import {
   BookUp2,
   Download,
@@ -13,11 +14,22 @@ import {
   Upload,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  PublishToSetDialog,
-  downloadMarkdownFile,
-} from "@/components/exam-workbench";
-import { UnifiedImportDialog } from "@/components/import-center/unified-import-dialog";
+import { downloadMarkdownFile } from "@/components/exam-workbench/types";
+
+const PublishToSetDialog = dynamic(
+  () =>
+    import("@/components/exam-workbench/publish-to-set-dialog").then(
+      (m) => m.PublishToSetDialog,
+    ),
+  { ssr: false },
+);
+const UnifiedImportDialog = dynamic(
+  () =>
+    import("@/components/import-center/unified-import-dialog").then(
+      (m) => m.UnifiedImportDialog,
+    ),
+  { ssr: false },
+);
 import { useT, useTF } from "@/lib/i18n-context";
 import { getGuestActiveExam, saveGuestActiveExam } from "@/lib/guest-local-store";
 import {
@@ -228,7 +240,7 @@ export function PaperLibrary({
                       questions: paper.total_questions,
                       points: paper.total_points,
                       duration: paper.duration_minutes
-                        ? `${paper.duration_minutes} min`
+                        ? tf("exam.minutesShort", { count: paper.duration_minutes })
                         : t("exam.durationUnlimited"),
                     })}
                   </div>
@@ -305,6 +317,8 @@ export function PaperLibrary({
                       variant="ghost"
                       onClick={() => void handleDelete(paper.id)}
                       disabled={busy}
+                      aria-label={t("common.delete")}
+                      title={t("common.delete")}
                       className="text-destructive"
                     >
                       <Trash2 className="size-3.5" />
@@ -318,22 +332,24 @@ export function PaperLibrary({
       )}
 
       {/* 统一异步导入中心（R7：预设单卷导入，支持单卷/多卷/纯文本粘贴与课程/题目集双目标） */}
-      <UnifiedImportDialog
-        open={importOpen}
-        courseId={courseId}
-        defaultTargetMode="course_default"
-        defaultImportMode="single_paper"
-        onOpenChange={setImportOpen}
-        onApplied={async () => {
-          try {
-            const labelRes = await listSourceLabels(courseId);
-            onSourceLabelsUpdated(labelRes.labels ?? []);
-          } catch {
-            // ignore
-          }
-          onPapersChanged();
-        }}
-      />
+      {importOpen && (
+        <UnifiedImportDialog
+          open={importOpen}
+          courseId={courseId}
+          defaultTargetMode="course_default"
+          defaultImportMode="single_paper"
+          onOpenChange={setImportOpen}
+          onApplied={async () => {
+            try {
+              const labelRes = await listSourceLabels(courseId);
+              onSourceLabelsUpdated(labelRes.labels ?? []);
+            } catch {
+              // ignore
+            }
+            onPapersChanged();
+          }}
+        />
+      )}
 
       {/* 已保存试卷一键发布到真题集弹窗 */}
       {publishPaper && (

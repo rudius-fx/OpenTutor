@@ -69,11 +69,13 @@ async def canvas_login(
         )
     except ImportError as exc:
         raise ExternalServiceError(service="Canvas", message="Playwright is required for Canvas login but is not installed. Install with: pip install playwright && playwright install chromium") from exc
+    from libs.url_validation import validate_url
     from routers.scrape import _default_session_name
     from services.browser.session_manager import SessionManager
 
     canvas_url = str(body.canvas_url).rstrip("/")
     login_url = f"{str(body.canvas_url).rstrip('/')}/login/canvas"
+    validate_url(login_url)
     domain = urlparse(canvas_url).netloc
     session_name = _default_session_name(user.id, domain)
 
@@ -153,9 +155,11 @@ async def canvas_browser_login(
     except ImportError as exc:
         raise ExternalServiceError(service="Canvas", message="Playwright is required for browser login but is not installed. Install with: pip install playwright && playwright install chromium") from exc
     from routers.scrape import _default_session_name
+    from services.browser.automation import guard_browser_request, validate_public_url
     from services.browser.session_manager import SessionManager
 
     canvas_url = str(body.canvas_url).rstrip("/")
+    await validate_public_url(canvas_url)
     domain = urlparse(canvas_url).netloc
     session_name = _default_session_name(user.id, domain)
     timeout = min(body.timeout_seconds, 600)  # cap at 10 minutes
@@ -165,6 +169,7 @@ async def canvas_browser_login(
             browser = await p.chromium.launch(headless=False)
             context = await browser.new_context()
             page = await context.new_page()
+            await page.route("**/*", guard_browser_request)
 
             try:
                 try:

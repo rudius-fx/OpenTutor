@@ -59,19 +59,19 @@ async def collect_signals(
     course_id: uuid.UUID | None = None,
     db: AsyncSession | None = None,
 ) -> list[AgendaSignal]:
-    """Run all signal collectors concurrently and return a flat list of signals."""
+    """Run all signal collectors sequentially on the provided AsyncSession and return a flat list of signals."""
     if db is None:
         raise ValueError("db session is required")
 
-    async def _safe_collect(collector) -> list[AgendaSignal]:
+    collected: list[AgendaSignal] = []
+    for collector in _COLLECTORS:
         try:
-            return await collector(user_id, course_id, db)
+            batch = await collector(user_id, course_id, db)
+            if batch:
+                collected.extend(batch)
         except (SQLAlchemyError, ValueError, RuntimeError, ConnectionError, TimeoutError, OSError) as exc:
             logger.exception("Signal collector %s failed: %s", collector.__name__, exc)
-            return []
-
-    results = await asyncio.gather(*[_safe_collect(c) for c in _COLLECTORS])
-    return [signal for batch in results for signal in batch]
+    return collected
 
 
 __all__ = [

@@ -79,11 +79,10 @@ Content (first 3000 chars):
 
 def _parse_concepts_json(raw: str) -> list[dict]:
     """Parse a JSON array of concepts from LLM output."""
-    json_start = raw.find("[")
-    json_end = raw.rfind("]") + 1
-    if json_start < 0 or json_end <= json_start:
-        return []
-    return json.loads(raw[json_start:json_end])
+    from libs.text_utils import parse_llm_json
+
+    parsed = parse_llm_json(raw or "", default=[])
+    return parsed if isinstance(parsed, list) else []
 
 
 async def _extract_from_chunk(client, title: str, content: str) -> list[dict]:
@@ -109,14 +108,7 @@ async def _extract_from_chunk(client, title: str, content: str) -> list[dict]:
 
 # ── Graphusion Fusion/Dedup ──
 
-def _cosine_similarity(a: list[float], b: list[float]) -> float:
-    """Compute cosine similarity between two embedding vectors."""
-    dot = sum(x * y for x, y in zip(a, b))
-    norm_a = math.sqrt(sum(x * x for x in a))
-    norm_b = math.sqrt(sum(x * x for x in b))
-    if norm_a == 0 or norm_b == 0:
-        return 0.0
-    return dot / (norm_a * norm_b)
+from services.search.compat import cosine_similarity as _cosine_similarity
 
 
 def _find_merge_groups(

@@ -72,6 +72,7 @@ async def list_generated_asset_batches(
             GeneratedAsset.user_id == user_id,
             GeneratedAsset.course_id == course_id,
             GeneratedAsset.asset_type == asset_type,
+            GeneratedAsset.is_archived.is_(False),
         )
         .order_by(GeneratedAsset.batch_id, GeneratedAsset.version.desc(), GeneratedAsset.created_at.desc())
     )

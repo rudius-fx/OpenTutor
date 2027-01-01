@@ -136,33 +136,3 @@ async def restructure_notes(
     client = get_llm_client()
     result, _ = await client.chat(system_prompt, user_message)
     return result
-
-
-async def restructure_content_tree(
-    nodes: list[dict],
-    note_format: str = "bullet_point",
-    visual_preference: str = "auto",
-) -> list[dict]:
-    """Restructure all content tree nodes.
-
-    Args:
-        nodes: List of content tree node dicts with 'title' and 'content'
-        note_format: User's preferred format
-        visual_preference: Visual rendering preference
-
-    Returns:
-        Same nodes with 'ai_content' field added
-    """
-    results = []
-    for node in nodes:
-        if node.get("content"):
-            ai_content = await restructure_notes(
-                node["content"],
-                node["title"],
-                note_format,
-                visual_preference,
-            )
-            results.append({**node, "ai_content": ai_content})
-        else:
-            results.append(node)
-    return results

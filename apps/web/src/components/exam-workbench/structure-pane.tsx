@@ -12,22 +12,16 @@ import { Button } from "@/components/ui/button";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
 import { useT, useTF } from "@/lib/i18n-context";
-import { getQuestionTypeLabel } from "@/lib/question-types";
+import {
+  getQuestionTypeLabel,
+  PRACTICE_QUESTION_TYPE_ORDER,
+} from "@/lib/question-types";
 import type { ExamTemplate, SourceLabelItem } from "@/lib/api";
 import {
   computeWorkbenchTotals,
   type WorkbenchMode,
   type WorkbenchSectionDraft,
 } from "./types";
-
-const QUESTION_TYPE_OPTIONS = [
-  "mc",
-  "select_all",
-  "tf",
-  "fill_blank",
-  "short_answer",
-  "coding",
-] as const;
 
 export interface StructurePaneProps {
   mode: WorkbenchMode;
@@ -329,7 +323,7 @@ export function StructurePane({
                       onChange={(e) => onUpdateSection(sec.id, { question_type: e.target.value })}
                       className="h-7 w-full rounded-md border border-border bg-background px-1.5 text-xs text-foreground"
                     >
-                      {QUESTION_TYPE_OPTIONS.map((qt) => (
+                      {PRACTICE_QUESTION_TYPE_ORDER.map((qt) => (
                         <option key={qt} value={qt}>
                           {getQuestionTypeLabel(qt, t)}
                         </option>
@@ -432,7 +426,7 @@ export function StructurePane({
                           />
                           <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
                             <span>{getQuestionTypeLabel(prob.question_type, t)}</span>
-                            <span>· {sec.points_per_question} pts</span>
+                            <span>· {tf("exam.pointsShort", { count: sec.points_per_question })}</span>
                             {prob.source_label && <span>· {prob.source_label}</span>}
                           </div>
                         </div>

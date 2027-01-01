@@ -190,6 +190,15 @@ async def execute_task(task_id: uuid.UUID) -> bool:
             task_id, error_message=str(exc),
             result_payload=exc.result_payload, summary=exc.summary,
         )
+    except asyncio.CancelledError:
+        logger.info("Agent task asyncio-cancelled: %s", task_id)
+        try:
+            await asyncio.shield(
+                _mark_task_cancelled(task_id, error_message="Task cancelled due to coroutine cancellation")
+            )
+        except Exception:
+            logger.debug("Failed to persist CancelledError for task %s", task_id, exc_info=True)
+        raise
     except Exception as exc:
         logger.exception("Agent task failed: %s (%s)", task_id, exc)
         return await _mark_task_failure(task_id, str(exc))

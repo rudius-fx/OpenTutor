@@ -34,13 +34,24 @@ export function SearchDialog({ open, onClose, courseId }: SearchDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const contentTree = useCourseStore((s) =>
-    courseId ? (s.contentTrees[courseId] ?? EMPTY_CONTENT_TREE) : s.contentTree,
+    courseId ? (s.contentTrees?.[courseId] ?? EMPTY_CONTENT_TREE) : s.contentTree,
   );
+  const contentTreeLoaded = useCourseStore((s) =>
+    courseId ? Object.prototype.hasOwnProperty.call(s.contentTrees ?? {}, courseId) : true,
+  );
+  const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
   const courses = useCourseStore((s) => s.courses);
   const handleClose = useCallback(() => {
     setQuery("");
     onClose();
   }, [onClose]);
+
+  // 课程子页冷启动打开搜索框时，按需触发内容树加载（兼容测试简化 store mock）
+  useEffect(() => {
+    if (open && courseId && !contentTreeLoaded && typeof fetchContentTree === "function") {
+      void fetchContentTree(courseId);
+    }
+  }, [open, courseId, contentTreeLoaded, fetchContentTree]);
 
   // Trap focus within the search dialog
   useFocusTrap(dialogRef, open);

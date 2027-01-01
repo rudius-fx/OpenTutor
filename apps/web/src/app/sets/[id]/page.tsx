@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowDown,
@@ -112,22 +113,66 @@ import {
   OPEN_IMPORT_JOB_EVENT,
   type OpenImportJobEventDetail,
 } from "@/components/shell/task-center-drawer";
-import { UnifiedImportDialog } from "@/components/import-center/unified-import-dialog";
-import {
-  PaperComposerWorkbench,
-  downloadMarkdownFile,
-} from "@/components/exam-workbench";
-import { BankPracticeRunner } from "@/app/course/[id]/bank/_components/bank-practice-runner";
-import { ExamSession } from "@/app/course/[id]/exam/_components/exam-session";
-import { ExamReportView } from "@/app/course/[id]/exam/_components/exam-report";
-import { SetFormModal } from "../_components/set-form-modal";
-import {
-  ProblemBankCore,
-  SectionDeleteDialog,
-  UpstreamSyncDialog,
-  type ProblemBankAdapter,
-  type ProblemBankFilterState,
-} from "@/components/problem-bank";
+import { downloadMarkdownFile } from "@/components/exam-workbench/types";
+import { ProblemBankCore } from "@/components/problem-bank/problem-bank-core";
+import type {
+  ProblemBankAdapter,
+  ProblemBankFilterState,
+} from "@/components/problem-bank/types";
+
+const UnifiedImportDialog = dynamic(
+  () =>
+    import("@/components/import-center/unified-import-dialog").then(
+      (m) => m.UnifiedImportDialog,
+    ),
+  { ssr: false },
+);
+const PaperComposerWorkbench = dynamic(
+  () =>
+    import("@/components/exam-workbench/paper-composer-workbench").then(
+      (m) => m.PaperComposerWorkbench,
+    ),
+  { ssr: false },
+);
+const BankPracticeRunner = dynamic(
+  () =>
+    import("@/app/course/[id]/bank/_components/bank-practice-runner").then(
+      (m) => m.BankPracticeRunner,
+    ),
+  { ssr: false },
+);
+const ExamSession = dynamic(
+  () =>
+    import("@/app/course/[id]/exam/_components/exam-session").then(
+      (m) => m.ExamSession,
+    ),
+  { ssr: false },
+);
+const ExamReportView = dynamic(
+  () =>
+    import("@/app/course/[id]/exam/_components/exam-report").then(
+      (m) => m.ExamReportView,
+    ),
+  { ssr: false },
+);
+const SetFormModal = dynamic(
+  () => import("../_components/set-form-modal").then((m) => m.SetFormModal),
+  { ssr: false },
+);
+const SectionDeleteDialog = dynamic(
+  () =>
+    import("@/components/problem-bank/section-delete-dialog").then(
+      (m) => m.SectionDeleteDialog,
+    ),
+  { ssr: false },
+);
+const UpstreamSyncDialog = dynamic(
+  () =>
+    import("@/components/problem-bank/upstream-sync-dialog").then(
+      (m) => m.UpstreamSyncDialog,
+    ),
+  { ssr: false },
+);
 
 type DetailTab = "problems" | "papers" | "wrong" | "history";
 
@@ -257,6 +302,11 @@ export default function ProblemSetDetailPage() {
   const [newPaperDuration, setNewPaperDuration] = useState("90");
   const [newPaperYear, setNewPaperYear] = useState("");
   const [togglingToday, setTogglingToday] = useState(false);
+  const [deletingSet, setDeletingSet] = useState(false);
+  const [creatingSection, setCreatingSection] = useState(false);
+  const [moderatingSet, setModeratingSet] = useState(false);
+  const [markingWrongId, setMarkingWrongId] = useState<string | null>(null);
+  const [retryingWrong, setRetryingWrong] = useState(false);
 
   // v0.46.0 真题集双栏可视化组卷、整卷导入与套卷导出
   const [composerOpen, setComposerOpen] = useState(false);
@@ -400,36 +450,38 @@ export default function ProblemSetDetailPage() {
     }
   }, [isGuest, notFound, roleReady, setId]);
 
-  const loadExamMeta = useCallback(async () => {
+  const loadActiveExam = useCallback(async () => {
+    if (!setId || !roleReady || isGuest || notFound) return;
+    try {
+      const active = await getActiveProblemSetExam(setId);
+      setActiveExam(active);
+      setActiveExamSectionId(active?.section_id ?? active?.paper_id ?? null);
+    } catch {
+      // ignore
+    }
+  }, [isGuest, notFound, roleReady, setId]);
+
+  const loadExamHistory = useCallback(async () => {
     if (!setId || !roleReady || notFound) return;
     if (isGuest) {
       setExamHistory(listGuestExamHistory(guestScopeKey));
       return;
     }
     try {
-      const [active, hist] = await Promise.all([
-        getActiveProblemSetExam(setId),
-        listProblemSetExamHistory(setId, 20),
-      ]);
-      setActiveExam(active);
-      setActiveExamSectionId(active?.section_id ?? active?.paper_id ?? null);
+      const hist = await listProblemSetExamHistory(setId, 20);
       setExamHistory(hist);
     } catch {
       // ignore
     }
   }, [guestScopeKey, isGuest, notFound, roleReady, setId]);
 
+  const loadExamMeta = useCallback(async () => {
+    await Promise.all([loadActiveExam(), loadExamHistory()]);
+  }, [loadActiveExam, loadExamHistory]);
+
   useEffect(() => {
     void loadDetail();
   }, [loadDetail]);
-
-  useEffect(() => {
-    if (detail) {
-      void loadProblems();
-      void loadWrongAnswers();
-      void loadExamMeta();
-    }
-  }, [detail, loadExamMeta, loadProblems, loadWrongAnswers]);
 
   const chapters = useMemo(
     () => (detail?.sections ?? []).filter((s) => s.section_type !== "paper"),
@@ -439,6 +491,27 @@ export default function ProblemSetDetailPage() {
     () => (detail?.sections ?? []).filter((s) => s.section_type === "paper"),
     [detail?.sections],
   );
+
+  // 登录态仅在存在套卷时探测进行中的模考；错题本/历史记录/访客错题全量列表均按 Tab 懒加载，消除首屏冗余 loadProblems(200)。
+  useEffect(() => {
+    if (!detail) return;
+    if (!isGuest && papers.length > 0) {
+      void loadActiveExam();
+    }
+  }, [detail, isGuest, papers.length, loadActiveExam]);
+
+  useEffect(() => {
+    if (!detail) return;
+    if (activeTab === "wrong") {
+      if (isGuest) {
+        void loadProblems();
+      } else {
+        void loadWrongAnswers();
+      }
+    } else if (activeTab === "history") {
+      void loadExamHistory();
+    }
+  }, [detail, activeTab, isGuest, loadProblems, loadWrongAnswers, loadExamHistory]);
 
   // 切换 Tab 时自动退出章节批量管理态并清空已选
   useEffect(() => {
@@ -660,28 +733,37 @@ export default function ProblemSetDetailPage() {
   };
 
   const handleUpdateSet = async (payload: ProblemSetUpdatePayload) => {
-    if (!detail) return;
-    const updated = await updateProblemSet(detail.id, payload);
-    setDetail(updated);
-    toast.success(t("workshop.savedToast"));
+    if (!detail || moderatingSet) return;
+    setModeratingSet(true);
+    try {
+      const updated = await updateProblemSet(detail.id, payload);
+      setDetail(updated);
+      toast.success(t("workshop.savedToast"));
+    } finally {
+      setModeratingSet(false);
+    }
   };
 
   const handleDeleteSet = async () => {
-    if (!detail) return;
+    if (!detail || deletingSet) return;
     if (typeof window !== "undefined" && !window.confirm(t("workshop.confirmDeleteSet"))) {
       return;
     }
+    setDeletingSet(true);
     try {
       await deleteProblemSet(detail.id);
       toast.success(t("workshop.deletedToast"));
       router.push("/sets");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("workshop.actionFailed"));
+    } finally {
+      setDeletingSet(false);
     }
   };
 
   const handleCreateSection = async (sectionType: "chapter" | "paper") => {
-    if (!detail || !newSectionTitle.trim()) return;
+    if (!detail || !newSectionTitle.trim() || creatingSection) return;
+    setCreatingSection(true);
     try {
       await createProblemSetSection(detail.id, {
         title: newSectionTitle.trim(),
@@ -702,6 +784,8 @@ export default function ProblemSetDetailPage() {
       await loadDetail();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("workshop.actionFailed"));
+    } finally {
+      setCreatingSection(false);
     }
   };
 
@@ -739,17 +823,21 @@ export default function ProblemSetDetailPage() {
   };
 
   const handleMarkWrongMastered = async (waId: string) => {
+    if (markingWrongId) return;
+    setMarkingWrongId(waId);
     try {
       await markWrongAnswerMastered(waId, true);
       toast.success(t("workshop.wrongMasteredToast"));
       await loadWrongAnswers();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("workshop.actionFailed"));
+    } finally {
+      setMarkingWrongId(null);
     }
   };
 
   const handleRetryAllWrong = async () => {
-    if (!detail) return;
+    if (!detail || retryingWrong) return;
     if (isGuest) {
       if (guestWrongProblems.length > 0) {
         setPracticeItems(guestWrongProblems);
@@ -761,6 +849,7 @@ export default function ProblemSetDetailPage() {
       toast.info(t("workshop.practiceEmpty"));
       return;
     }
+    setRetryingWrong(true);
     try {
       const res = await buildProblemSetPracticeSet(detail.id, {
         problem_ids: wrongPids,
@@ -775,6 +864,8 @@ export default function ProblemSetDetailPage() {
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("workshop.actionFailed"));
+    } finally {
+      setRetryingWrong(false);
     }
   };
 
@@ -834,6 +925,7 @@ export default function ProblemSetDetailPage() {
           q: filters.q.trim() || undefined,
           limit: pagination.limit,
           offset: pagination.offset,
+          signal: pagination.signal,
         });
         return {
           total: res.total,
@@ -1007,7 +1099,7 @@ export default function ProblemSetDetailPage() {
             setComposerOpen(false);
             setEditingSetPaper(null);
             void loadDetail();
-            void loadProblems();
+            setCoreReloadSignal((n) => n + 1);
           }}
         />
       </div>
@@ -1029,8 +1121,13 @@ export default function ProblemSetDetailPage() {
               setPracticeItems(null);
               setGuestWrongVersion((v) => v + 1);
               setCoreReloadSignal((n) => n + 1);
-              void loadProblems();
-              void loadWrongAnswers();
+              if (activeTab === "wrong") {
+                if (isGuest) {
+                  void loadProblems();
+                } else {
+                  void loadWrongAnswers();
+                }
+              }
             }}
             onReconfigure={() => {
               setPracticeItems(null);
@@ -1092,7 +1189,7 @@ export default function ProblemSetDetailPage() {
   }
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen max-w-full overflow-x-hidden bg-background">
       <div className="flex min-h-screen flex-col md:flex-row">
         <DashboardSidebar
           health={health}
@@ -1104,9 +1201,9 @@ export default function ProblemSetDetailPage() {
           onNavigate={(path) => router.push(path)}
         />
 
-        <main className="flex-1 overflow-y-auto scrollbar-thin">
+        <main className="flex-1 min-w-0 overflow-y-auto scrollbar-thin">
           <div
-            className={`mx-auto flex flex-col gap-6 px-4 py-6 sm:px-6 md:px-10 md:py-8 ${
+            className={`mx-auto flex flex-col gap-6 px-4 pt-6 pb-20 sm:px-6 md:px-10 md:py-8 ${
               showChapterRail ? "max-w-7xl" : "max-w-5xl"
             }`}
           >
@@ -1297,7 +1394,10 @@ export default function ProblemSetDetailPage() {
                             type="button"
                             size="sm"
                             variant="ghost"
+                            disabled={deletingSet}
                             onClick={() => void handleDeleteSet()}
+                            aria-label={t("common.delete")}
+                            title={t("common.delete")}
                             className="rounded-full text-destructive hover:text-destructive"
                           >
                             <Trash2 className="size-3.5" />
@@ -1312,6 +1412,7 @@ export default function ProblemSetDetailPage() {
                               type="button"
                               size="sm"
                               variant="outline"
+                              disabled={moderatingSet}
                               onClick={() => void handleUpdateSet({ visibility: "guest_public" })}
                             >
                               {t("workshop.moderateGuestPublic")}
@@ -1321,6 +1422,7 @@ export default function ProblemSetDetailPage() {
                             type="button"
                             size="sm"
                             variant="outline"
+                            disabled={moderatingSet}
                             onClick={() => void handleUpdateSet({ is_featured: !detail.is_featured })}
                           >
                             {detail.is_featured
@@ -1331,6 +1433,7 @@ export default function ProblemSetDetailPage() {
                             type="button"
                             size="sm"
                             variant="destructive"
+                            disabled={moderatingSet}
                             onClick={() => void handleUpdateSet({ visibility: "private" })}
                           >
                             {t("workshop.moderateUnpublish")}
@@ -1730,7 +1833,7 @@ export default function ProblemSetDetailPage() {
                                   type="button"
                                   size="sm"
                                   variant="outline"
-                                  disabled={!newSectionTitle.trim()}
+                                  disabled={!newSectionTitle.trim() || creatingSection}
                                   onClick={() => void handleCreateSection("chapter")}
                                   className="h-7 px-2 text-xs shrink-0"
                                 >
@@ -1873,7 +1976,7 @@ export default function ProblemSetDetailPage() {
                             type="button"
                             size="sm"
                             variant="outline"
-                            disabled={!newSectionTitle.trim()}
+                            disabled={!newSectionTitle.trim() || creatingSection}
                             onClick={() => void handleCreateSection("paper")}
                           >
                             <Plus className="size-3.5 mr-1" />
@@ -2092,6 +2195,8 @@ export default function ProblemSetDetailPage() {
                                       size="sm"
                                       variant="ghost"
                                       onClick={() => setDeletingSection(sec)}
+                                      aria-label={t("common.delete")}
+                                      title={t("common.delete")}
                                       className="text-destructive hover:text-destructive"
                                     >
                                       <Trash2 className="size-3.5" />
@@ -2123,6 +2228,7 @@ export default function ProblemSetDetailPage() {
                         <Button
                           type="button"
                           size="sm"
+                          disabled={retryingWrong}
                           onClick={handleRetryAllWrong}
                           className="rounded-full gap-1.5"
                         >
@@ -2172,6 +2278,7 @@ export default function ProblemSetDetailPage() {
                                 type="button"
                                 size="sm"
                                 variant="outline"
+                                disabled={markingWrongId === wa.id}
                                 onClick={() => void handleMarkWrongMastered(wa.id)}
                                 className="shrink-0 gap-1"
                               >
@@ -2262,7 +2369,7 @@ export default function ProblemSetDetailPage() {
         />
       )}
 
-      {detail && (
+      {detail && deletingSection && (
         <SectionDeleteDialog
           setId={detail.id}
           section={deletingSection}
@@ -2281,7 +2388,7 @@ export default function ProblemSetDetailPage() {
         <SetDetailSearchParamsSync onSync={handleSearchParamsSync} />
       </Suspense>
 
-      {detail && detail.can_edit && (
+      {detail && detail.can_edit && (importOpen || paperImportOpen) && (
         <UnifiedImportDialog
           open={importOpen || paperImportOpen}
           courseId={null}
@@ -2306,7 +2413,7 @@ export default function ProblemSetDetailPage() {
         />
       )}
 
-      {detail && detail.can_edit && detail.forked_from_id && (
+      {detail && detail.can_edit && detail.forked_from_id && upstreamSyncOpen && (
         <UpstreamSyncDialog
           open={upstreamSyncOpen}
           problemSetId={detail.id}

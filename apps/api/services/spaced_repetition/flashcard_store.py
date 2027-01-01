@@ -454,18 +454,7 @@ async def batch_archive_cards(
     return archived_items
 
 
-def _parse_optional_uuid(raw: Any) -> uuid.UUID | None:
-    if raw is None:
-        return None
-    if isinstance(raw, uuid.UUID):
-        return raw
-    text = str(raw).strip()
-    if not text:
-        return None
-    try:
-        return uuid.UUID(text)
-    except (ValueError, TypeError):
-        return None
+from libs.uuid_utils import parse_optional_uuid as _parse_optional_uuid
 
 
 def _iter_card_tag_strings(card: dict[str, Any]) -> Iterator[str]:

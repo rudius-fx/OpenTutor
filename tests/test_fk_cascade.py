@@ -101,11 +101,14 @@ async def test_delete_user_cascades_owned_records(session_factory):
         # Core DELETE — bypasses ORM cascade, so the DB ondelete rules do the work
         await session.execute(delete(User).where(User.id == user.id))
         await session.commit()
+        session.expire_all()
 
         assert await _count(session, User) == 0
         assert await _count(session, Course) == 0  # courses.user_id CASCADE
         assert await _count(session, ConversationMemory) == 0
-        assert await _count(session, PracticeProblem) == 0  # via course CASCADE
+        # PracticeProblem.course_id is SET NULL (problems are owned by ProblemSet CASCADE)
+        kept_problem = (await session.execute(select(PracticeProblem))).scalar_one()
+        assert kept_problem.course_id is None
         assert await _count(session, PracticeResult) == 0
         assert await _count(session, ChatSession) == 0
         assert await _count(session, UsageEvent) == 0  # usage_events.user_id CASCADE
@@ -140,8 +143,10 @@ async def test_delete_course_sets_null_on_soft_references(session_factory):
         kept_usage = (await session.execute(select(UsageEvent))).scalar_one()
         assert kept_usage.course_id is None
 
+        kept_problem = (await session.execute(select(PracticeProblem))).scalar_one()
+        assert kept_problem.course_id is None
+
         # Hard children of the course are gone
-        assert await _count(session, PracticeProblem) == 0
         assert await _count(session, ChatSession) == 0
 
 

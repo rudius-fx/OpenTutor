@@ -492,6 +492,57 @@ export const useChatStore = create<ChatState>((set, get) => ({
       _slowAnalyzingTimer: slowAnalyzingTimer,
       _slowDelayedTimer: slowDelayedTimer,
     });
+    let pendingContentBuffer = "";
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    let flushRafId: number | null = null;
+
+    const cancelScheduledFlush = () => {
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      if (flushRafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(flushRafId);
+        flushRafId = null;
+      }
+    };
+
+    const flushPendingContent = () => {
+      cancelScheduledFlush();
+      if (!pendingContentBuffer) return;
+      const chunk = pendingContentBuffer;
+      pendingContentBuffer = "";
+      if (!isCurrent()) return;
+      set((s) => {
+        const nextMBC = {
+          ...s.messagesByCourse,
+          [courseId]: (s.messagesByCourse[courseId] ?? []).map((m) =>
+            m.id === assistantMsg.id ? { ...m, content: m.content + chunk } : m,
+          ),
+        };
+        return {
+          messagesByCourse: nextMBC,
+          ...deriveActive({ ...s, messagesByCourse: nextMBC }),
+        };
+      });
+    };
+
+    const scheduleContentFlush = () => {
+      if (flushTimer !== null || flushRafId !== null) return;
+      // 33ms 窗口 + rAF 合批流式 token，大幅减少高频 SSE 引起的整棵消息树重渲染
+      flushTimer = setTimeout(() => {
+        flushTimer = null;
+        if (typeof requestAnimationFrame === "function") {
+          flushRafId = requestAnimationFrame(() => {
+            flushRafId = null;
+            flushPendingContent();
+          });
+        } else {
+          flushPendingContent();
+        }
+      }, 33);
+    };
+
     try {
       const wsState = useWorkspaceStore.getState();
       let assistantContent = "";
@@ -517,9 +568,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
             return { sessionIds: { ...s.sessionIds, [courseId]: sessionId } };
           });
         }
-        if (!isCurrent()) return;
+        if (!isCurrent()) {
+          cancelScheduledFlush();
+          return;
+        }
         if (event.type === "content") {
           assistantContent += event.content;
+          pendingContentBuffer += event.content;
           if (!receivedFirstToken) {
             receivedFirstToken = true;
             const analyzingTimer = get()._slowAnalyzingTimer;
@@ -527,17 +582,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
             if (analyzingTimer) clearTimeout(analyzingTimer);
             if (delayedTimer) clearTimeout(delayedTimer);
             set({ _slowAnalyzingTimer: null, _slowDelayedTimer: null, slowState: null });
+            flushPendingContent();
+          } else {
+            scheduleContentFlush();
           }
-          set((s) => {
-            const nextMBC = {
-              ...s.messagesByCourse,
-              [courseId]: (s.messagesByCourse[courseId] ?? []).map((m) =>
-                m.id === assistantMsg.id ? { ...m, content: m.content + event.content } : m,
-              ),
-            };
-            return { messagesByCourse: nextMBC, ...deriveActive({ ...s, messagesByCourse: nextMBC }) };
-          });
         } else if (event.type === "action") {
+          flushPendingContent();
           get().dispatchAction(event.action);
         } else if (event.type === "status") {
           set({ streamPhase: event.phase });
@@ -565,10 +615,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
           const pct = event.total > 0 ? ` (${event.step}/${event.total})` : "";
           set({ toolStatus: { tool: event.tool, status: "running", explanation: `${event.message}${pct}` } });
         } else if (event.type === "clarify") {
+          flushPendingContent();
           set({ clarifyOptions: event.clarify });
         } else if (event.type === "block_update") {
+          flushPendingContent();
           await applyBlockDecisions(event, isCurrent);
         } else if (event.type === "replace") {
+          cancelScheduledFlush();
+          pendingContentBuffer = "";
           assistantContent = event.content;
           if (!receivedFirstToken && event.content.trim().length > 0) {
             receivedFirstToken = true;
@@ -593,6 +647,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           emitWarningToast(event.message);
           set({ latestWarning: { type: event.warningType, message: event.message } });
         } else if (event.type === "done") {
+          flushPendingContent();
           // Detect mock LLM usage from done envelope metadata
           const isMock = (event.metadata as Record<string, unknown> | undefined)?.is_mock === true;
           if (isMock) set({ isMockLlm: true });
@@ -645,12 +700,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
           });
         }
       }
+      flushPendingContent();
       if (!isCurrent()) return;
       // Invalidate session cache so loadSessions fetches the fresh list
       // (a new session may have been created during the exchange).
       ttlCache.invalidate(`chat:sessions:${courseId}`);
       await get().loadSessions(courseId);
     } catch (e) {
+      flushPendingContent();
       if (!isCurrent()) return;
       // Suppress abort errors caused by user interrupt — not a real failure.
       if (e instanceof DOMException && e.name === "AbortError") {
@@ -673,6 +730,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         };
       });
     } finally {
+      cancelScheduledFlush();
       clearTimeout(slowAnalyzingTimer);
       clearTimeout(slowDelayedTimer);
       if (get()._abortController === controller) {

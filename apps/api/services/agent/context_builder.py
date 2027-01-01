@@ -188,17 +188,17 @@ async def load_context(
         logger.debug("Teaching state loading skipped: %s", exc)
 
     # Load upcoming assignments/deadlines for planner context
-    try:
-        from sqlalchemy import text as sa_text
-        result = await db.execute(
-            sa_text(
-                "SELECT title, due_date, assignment_type, status "
-                "FROM assignments WHERE course_id = :course_id AND status = 'active' "
-                "ORDER BY due_date ASC LIMIT 20"
-            ),
-            {"course_id": str(ctx.course_id)} if ctx.course_id else {},
-        )
-        if ctx.course_id:
+    if ctx.course_id:
+        try:
+            from sqlalchemy import text as sa_text
+            result = await db.execute(
+                sa_text(
+                    "SELECT title, due_date, assignment_type, status "
+                    "FROM assignments WHERE course_id = :course_id AND status = 'active' "
+                    "ORDER BY due_date ASC LIMIT 20"
+                ),
+                {"course_id": str(ctx.course_id)},
+            )
             rows = result.fetchall()
             if rows:
                 ctx.metadata["assignments"] = [
@@ -210,8 +210,8 @@ async def load_context(
                     }
                     for row in rows
                 ]
-    except (SQLAlchemyError, ConnectionError, TimeoutError, AttributeError) as exc:
-        logger.exception("Assignment/deadline loading failed: %s", exc)
+        except (SQLAlchemyError, ConnectionError, TimeoutError, AttributeError) as exc:
+            logger.exception("Assignment/deadline loading failed: %s", exc)
 
     # Load teaching strategies (auto-extracted, Claudeception pattern)
     try:
@@ -281,10 +281,14 @@ async def load_context(
         except (ImportError, OSError, RuntimeError, ValueError) as exc:
             logger.exception("LaTeX-OCR skipped: %s", exc)
 
+    # 同一请求 AsyncSession 严禁并发共享：顺序复用入参 db，仅与纯 CPU 的 LaTeX OCR 并发
+    async def _run_db_enrichment() -> None:
+        await _load_experiment_config()
+        await _load_error_patterns()
+        await _load_cross_course_patterns()
+
     await asyncio.gather(
-        _load_experiment_config(),
-        _load_error_patterns(),
-        _load_cross_course_patterns(),
+        _run_db_enrichment(),
         _run_latex_ocr(),
     )
 

@@ -148,7 +148,7 @@ def _apply_runtime_setting(field: str, value: Any) -> None:
 
 
 def _refresh_llm_registry() -> None:
-    llm_router._registry = None
+    llm_router.reset_global_registry()
 
 
 def _get_provider_secret(provider: str) -> str:
@@ -346,7 +346,7 @@ async def test_llm_connection(
     if provider in PROVIDER_KEY_FIELDS and not secret:
         raise ValueError(f"No API key configured for {provider}")
 
-    selected_model = (model or "").strip() or llm_router._default_model_for_provider(
+    selected_model = (model or "").strip() or llm_router.default_model_for_provider(
         provider, settings.llm_model
     )
 
@@ -381,10 +381,18 @@ async def test_llm_connection(
             name=provider,
         )
 
-    response, usage = await client.extract(
-        "Return exactly the word OK.",
-        "Connection test. Reply with OK only.",
-    )
+    try:
+        response, usage = await client.extract(
+            "Return exactly the word OK.",
+            "Connection test. Reply with OK only.",
+        )
+    finally:
+        close_fn = getattr(client, "aclose", None)
+        if callable(close_fn):
+            try:
+                await close_fn()
+            except Exception:
+                pass
     return {
         "provider": provider,
         "model": selected_model,

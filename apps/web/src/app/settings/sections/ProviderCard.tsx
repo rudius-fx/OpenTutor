@@ -97,7 +97,7 @@ export function ProviderCard({
               variant="outline"
               size="sm"
               onClick={() => onToggleVisibility(name)}
-              aria-label={`toggle-${name}-visibility`}
+              aria-label={(showing ? t("settings.hideApiKey") : t("settings.showApiKey")).replace("{name}", name)}
             >
               {showing ? t("settings.hide") : t("settings.show")}
             </Button>

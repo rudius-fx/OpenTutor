@@ -94,6 +94,9 @@ class StudySession(Base):
     """Tracks study sessions for learning progress."""
 
     __tablename__ = "study_sessions"
+    __table_args__ = (
+        sa.Index("ix_study_sessions_user_course_started", "user_id", "course_id", "started_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(CompatUUID, ForeignKey("users.id", ondelete="CASCADE"))
@@ -120,6 +123,9 @@ class Assignment(Base):
     """Course assignments extracted from ingestion pipeline."""
 
     __tablename__ = "assignments"
+    __table_args__ = (
+        sa.Index("ix_assignments_course_status_due", "course_id", "status", "due_date"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)
     course_id: Mapped[uuid.UUID] = mapped_column(CompatUUID, ForeignKey("courses.id", ondelete="CASCADE"))
@@ -150,6 +156,8 @@ class WrongAnswer(Base):
         sa.Index("ix_wrong_answers_user_course", "user_id", "course_id"),
         sa.Index("ix_wrong_answers_course_mastered", "course_id", "mastered"),
         sa.Index("ix_wrong_answers_user_set", "user_id", "problem_set_id"),
+        sa.Index("ix_wrong_answers_user_problem", "user_id", "problem_id"),
+        sa.Index("ix_wrong_answers_problem", "problem_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)

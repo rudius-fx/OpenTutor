@@ -55,7 +55,7 @@ function CourseSubpageNotFound() {
 
 export function CourseSubpageShell({
   fallbackTitle,
-  mainClassName = "flex-1 max-w-5xl mx-auto w-full px-4 py-6",
+  mainClassName = "flex-1 max-w-5xl mx-auto w-full min-w-0 px-4 pt-6 pb-24",
   logTag = "CourseSubpage",
   children,
 }: CourseSubpageShellProps) {
@@ -70,8 +70,12 @@ export function CourseSubpageShell({
   );
   const fallbackFetchedRef = useRef<string | null>(null);
 
-  const { activeCourse, courses, loading, fetchCourses, setActiveCourse, upsertCourse } =
-    useCourseStore();
+  const activeCourse = useCourseStore((s) => s.activeCourse);
+  const courses = useCourseStore((s) => s.courses);
+  const loading = useCourseStore((s) => s.loading);
+  const fetchCourses = useCourseStore((s) => s.fetchCourses);
+  const setActiveCourse = useCourseStore((s) => s.setActiveCourse);
+  const upsertCourse = useCourseStore((s) => s.upsertCourse);
   const drawerOpenCount = useUiOverlayStore((s) => s.drawerOpenCount);
   const batchDockVisible = useUiOverlayStore((s) => s.batchDockVisible);
 
@@ -117,7 +121,7 @@ export function CourseSubpageShell({
     return () => {
       cancelled = true;
     };
-  }, [course, courseId, loading, setActiveCourse, upsertCourse]);
+  }, [course, courseId, isGuest, loading, roleReady, setActiveCourse, upsertCourse]);
 
   useEffect(() => {
     let cancelled = false;
@@ -156,12 +160,12 @@ export function CourseSubpageShell({
   }
 
   return (
-    <div className="min-h-screen bg-background flex flex-col">
+    <div className="min-h-screen max-w-full overflow-x-hidden bg-background flex flex-col">
       <WorkspaceHeader courseName={course?.name || fallbackTitle} courseId={courseId} />
       {isNotFound ? (
         <CourseSubpageNotFound />
       ) : (
-        <main className={mainClassName}>
+        <main className={`${mainClassName} pb-24`}>
           {children({ courseId, course, aiActionsEnabled, isGuest, isOwner, canEditCourse, isAdmin })}
         </main>
       )}
@@ -174,7 +178,12 @@ export function CourseSubpageShell({
               className={batchDockVisible ? "bottom-24" : undefined}
             />
           )}
-          <ChatDrawer courseId={courseId} open={chatOpen} aiActionsEnabled={aiActionsEnabled} />
+          <ChatDrawer
+            courseId={courseId}
+            open={chatOpen}
+            onOpenChange={setChatOpen}
+            aiActionsEnabled={aiActionsEnabled}
+          />
         </>
       )}
     </div>

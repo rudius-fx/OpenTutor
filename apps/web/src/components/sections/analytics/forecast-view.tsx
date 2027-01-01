@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { getForgettingForecast, type ForgettingForecast, type ForgettingPrediction } from "@/lib/api";
-import { useT } from "@/lib/i18n-context";
+import { useT, useTF } from "@/lib/i18n-context";
 
 interface ForecastViewProps {
   courseId: string;
@@ -37,13 +37,17 @@ function RetrievabilityBar({ value }: { value: number }) {
 
 function PredictionRow({ prediction }: { prediction: ForgettingPrediction }) {
   const t = useT();
+  const tf = useTF();
   const style = URGENCY_STYLES[prediction.urgency] ?? URGENCY_STYLES.ok;
   const daysText =
     prediction.days_until_threshold <= 0
       ? t("forecast.now")
       : prediction.days_until_threshold < 1
-        ? "< 1d"
-        : `${Math.round(prediction.days_until_threshold)}d`;
+        ? t("forecast.lessThanOneDay")
+        : tf("forecast.daysShort", { count: Math.round(prediction.days_until_threshold) });
+
+  const displayTitle =
+    prediction.title === "Course-level" ? t("forecast.courseLevel") : prediction.title;
 
   const lastReviewed = prediction.last_reviewed
     ? new Date(prediction.last_reviewed).toLocaleDateString(undefined, { month: "short", day: "numeric" })
@@ -53,7 +57,7 @@ function PredictionRow({ prediction }: { prediction: ForgettingPrediction }) {
     <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-muted/30 hover:bg-muted/50 transition-colors">
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-1.5">
-          <p className="text-xs font-medium truncate">{prediction.title}</p>
+          <p className="text-xs font-medium truncate">{displayTitle}</p>
           {prediction.needs_variant && (
             <span className="shrink-0 rounded-full bg-amber-100 dark:bg-amber-900/30 px-1.5 py-0.5 text-[9px] font-medium text-amber-700 dark:text-amber-300">
               {t("forecast.variant")}
@@ -61,7 +65,8 @@ function PredictionRow({ prediction }: { prediction: ForgettingPrediction }) {
           )}
         </div>
         <p className="text-[10px] text-muted-foreground">
-          {t("forecast.lastLabel")}: {lastReviewed} · {t("forecast.stabilityLabel")}: {prediction.stability_days}d
+          {t("forecast.lastLabel")}: {lastReviewed} · {t("forecast.stabilityLabel")}:{" "}
+          {tf("forecast.daysShort", { count: prediction.stability_days })}
           {prediction.due_date ? ` · ${t("forecast.dueLabel")}: ${prediction.due_date}` : ""}
         </p>
       </div>

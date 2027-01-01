@@ -27,7 +27,8 @@ export function useNewProject() {
   const t = useT();
   const tRef = useRef(t);
   tRef.current = t;
-  const { addCourse, fetchContentTree } = useCourseStore();
+  const addCourse = useCourseStore((s) => s.addCourse);
+  const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
 
   /* ---------- State ---------- */
   const [step, setStep] = useState<Step>("mode");
@@ -194,8 +195,15 @@ export function useNewProject() {
   /* ---------- Start parsing (or direct empty-space creation) ---------- */
   const startParsing = useCallback(async () => {
     if (creatingRef.current) return;
-    creatingRef.current = true;
     const hasSources = files.length > 0 || (url.trim().length > 0 && (mode === "url" || mode === "both"));
+
+    // 创建空白空间时必须填写课程名称，避免静默建出「未命名项目」
+    if (!hasSources && !projectName.trim()) {
+      setNameError(t("new.projectNameRequired"));
+      return;
+    }
+
+    creatingRef.current = true;
 
     // Empty space: skip the parsing progress step and enter the workspace directly
     if (!hasSources) {

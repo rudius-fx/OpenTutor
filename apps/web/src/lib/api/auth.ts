@@ -1,6 +1,4 @@
-import { apiFetch } from "./fetch";
 import { request } from "./client";
-import type { AuthTokens } from "@/lib/auth-session";
 
 export type UserRole = "admin" | "user" | "guest";
 export type RegistrationMode = "closed" | "invite_only" | "open";
@@ -29,11 +27,20 @@ export interface GuestSettings {
   enabled: boolean;
 }
 
+const inFlightCurrentUser = new Map<string, Promise<CurrentUserInfo>>();
+
 export async function getCurrentUser(options?: {
   recoverAuth?: boolean;
   silent?: boolean;
 }): Promise<CurrentUserInfo> {
-  return request("/auth/me", options);
+  const key = `${options?.recoverAuth ?? ""}:${options?.silent ?? ""}`;
+  const existing = inFlightCurrentUser.get(key);
+  if (existing) return existing;
+  const promise = request<CurrentUserInfo>("/auth/me", options).finally(() => {
+    inFlightCurrentUser.delete(key);
+  });
+  inFlightCurrentUser.set(key, promise);
+  return promise;
 }
 
 export async function changePassword(
@@ -47,20 +54,6 @@ export async function changePassword(
       new_password: newPassword,
     }),
   });
-}
-
-export async function guestLogin(): Promise<AuthTokens> {
-  const res = await apiFetch("/auth/guest", {
-    method: "POST",
-    recoverAuth: false,
-  });
-  const payload = (await res.json().catch(() => null)) as
-    | (Partial<AuthTokens> & { detail?: string; message?: string })
-    | null;
-  if (!res.ok || !payload?.access_token) {
-    throw new Error(payload?.detail || payload?.message || "Guest login failed");
-  }
-  return payload as AuthTokens;
 }
 
 export async function getGuestSettings(): Promise<GuestSettings> {

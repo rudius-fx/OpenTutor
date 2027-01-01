@@ -1,17 +1,19 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import DOMPurify from "dompurify";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { buildMermaidFallbackText, stabilizeMermaidCode } from "@/lib/markdown/mermaid";
 import "katex/dist/katex.min.css";
 
 type MermaidInstance = typeof import("mermaid")["default"];
+type DomPurifyInstance = typeof import("dompurify")["default"];
+type MermaidBundle = { mermaid: MermaidInstance; domPurify: DomPurifyInstance };
 
 // 模块级插件常量，避免每次渲染重建 unified 管线；strict: false 降低非严格符号告警噪音
-const REMARK_PLUGINS = [remarkMath];
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
 const REHYPE_PLUGINS: Parameters<typeof ReactMarkdown>[0]["rehypePlugins"] = [
   [rehypeKatex, { strict: false }],
 ];
@@ -228,18 +230,20 @@ export function normalizeMathDelimiters(content: string, inline = false): string
   return out;
 }
 
-let mermaidLoader: Promise<MermaidInstance> | null = null;
+let mermaidLoader: Promise<MermaidBundle> | null = null;
 
-function getMermaid() {
+function getMermaid(): Promise<MermaidBundle> {
   if (!mermaidLoader) {
-    mermaidLoader = import("mermaid").then(({ default: mermaid }) => {
-      mermaid.initialize({
-        startOnLoad: false,
-        theme: "default",
-        suppressErrorRendering: true,
-      });
-      return mermaid;
-    });
+    mermaidLoader = Promise.all([import("mermaid"), import("dompurify")]).then(
+      ([{ default: mermaid }, { default: domPurify }]) => {
+        mermaid.initialize({
+          startOnLoad: false,
+          theme: "default",
+          suppressErrorRendering: true,
+        });
+        return { mermaid, domPurify };
+      },
+    );
   }
   return mermaidLoader;
 }
@@ -265,13 +269,13 @@ function MermaidBlock({ code }: { code: string }) {
 
     (async () => {
       try {
-        const mermaid = await getMermaid();
+        const { mermaid, domPurify } = await getMermaid();
         const preparedCode = stabilizeMermaidCode(code);
         const renderId = renderIdRef.current ?? createMermaidRenderId();
         renderIdRef.current = renderId;
         const { svg } = await mermaid.render(renderId, preparedCode);
         if (!cancelled) {
-          setSvgMarkup(DOMPurify.sanitize(svg));
+          setSvgMarkup(domPurify.sanitize(svg));
           setFallbackText("");
         }
       } catch {
@@ -554,14 +558,17 @@ const COMPACT_BLOCK_COMPONENTS = buildBlockComponents({ compact: true, disableLi
 const COMPACT_NOLINK_COMPONENTS = buildBlockComponents({ compact: true, disableLinks: true });
 const DEFAULT_NOLINK_COMPONENTS = buildBlockComponents({ compact: false, disableLinks: true });
 
-export function MarkdownRenderer({
+export const MarkdownRenderer = memo(function MarkdownRenderer({
   content,
   className,
   inline = false,
   compact = false,
   disableLinks = false,
 }: MarkdownRendererProps) {
-  const normalizedContent = normalizeMathDelimiters(content, inline);
+  const normalizedContent = useMemo(
+    () => normalizeMathDelimiters(content, inline),
+    [content, inline],
+  );
 
   if (inline) {
     return (
@@ -610,4 +617,4 @@ export function MarkdownRenderer({
       </ReactMarkdown>
     </div>
   );
-}
+});

@@ -47,34 +47,14 @@ import {
 import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { useT, useTF } from "@/lib/i18n-context";
-import { getQuestionTypeLabel, normalizeQuestionType } from "@/lib/question-types";
+import { flattenChapters } from "@/lib/content-tree";
+import {
+  getQuestionTypeLabel,
+  normalizeQuestionType,
+  PRACTICE_QUESTION_TYPE_ORDER,
+} from "@/lib/question-types";
 import { useUiOverlayStore } from "@/store/ui-overlay";
 import { QuickCollectPopover } from "./quick-collect-popover";
-
-interface FlatChapterOption {
-  id: string;
-  label: string;
-}
-
-function flattenChapters(nodes: ContentNode[], depth = 0): FlatChapterOption[] {
-  const out: FlatChapterOption[] = [];
-  for (const n of nodes) {
-    out.push({ id: n.id, label: `${"— ".repeat(depth)}${n.title}` });
-    if (n.children && n.children.length > 0) {
-      out.push(...flattenChapters(n.children, depth + 1));
-    }
-  }
-  return out;
-}
-
-const QUESTION_TYPES = [
-  "mc",
-  "select_all",
-  "tf",
-  "fill_blank",
-  "short_answer",
-  "coding",
-] as const;
 
 const PRIORITY_OPTIONS: SourcePriority[] = [
   "past_exam",
@@ -141,6 +121,8 @@ export function ProblemDetailDrawer({
 }: ProblemDetailDrawerProps) {
   const t = useT();
   const tf = useTF();
+  const tRef = useRef(t);
+  tRef.current = t;
   const openDrawer = useUiOverlayStore((s) => s.openDrawer);
   const closeDrawer = useUiOverlayStore((s) => s.closeDrawer);
 
@@ -272,7 +254,7 @@ export function ProblemDetailDrawer({
       })
       .catch((err) => {
         if (!cancelled) {
-          toast.error(err instanceof Error ? err.message : t("bank.loadFailed"));
+          toast.error(err instanceof Error ? err.message : tRef.current("bank.loadFailed"));
         }
       })
       .finally(() => {
@@ -281,13 +263,24 @@ export function ProblemDetailDrawer({
     return () => {
       cancelled = true;
     };
-  }, [open, createMode, problemId, refreshNonce, bankItem?.content_node_id, bankItem?.section_id, t]);
+  }, [open, createMode, problemId, refreshNonce, bankItem?.content_node_id, bankItem?.section_id]);
 
   const flatChapters = useMemo(() => flattenChapters(courseChapters), [courseChapters]);
   const chapterOptions = useMemo(
     () => setChapters.filter((s) => s.section_type === "chapter"),
     [setChapters],
   );
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !confirmDeleteOpen && !forkConfirmOpen) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, confirmDeleteOpen, forkConfirmOpen, onClose]);
 
   if (!open) return null;
 
@@ -489,8 +482,17 @@ export function ProblemDetailDrawer({
         onClick={onClose}
       >
         <aside
+          role="dialog"
+          aria-modal="true"
+          aria-label={
+            createMode
+              ? t("problemBank.drawer.createTitle")
+              : isEditing
+                ? t("bank.detail.editTitle")
+                : t("bank.detail.title")
+          }
           data-testid="problem-detail-drawer"
-          className="w-full max-w-xl bg-background border-l border-border h-full flex flex-col shadow-2xl"
+          className="w-full max-w-[min(100vw,36rem)] bg-background border-l border-border h-full flex flex-col shadow-2xl"
           onClick={(e) => e.stopPropagation()}
         >
           {/* 顶栏 */}
@@ -651,7 +653,7 @@ export function ProblemDetailDrawer({
                         onChange={(e) => setQuestionType(e.target.value)}
                         className="mt-1 w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-foreground disabled:opacity-70"
                       >
-                        {QUESTION_TYPES.map((qt) => (
+                        {PRACTICE_QUESTION_TYPE_ORDER.map((qt) => (
                           <option key={qt} value={qt}>
                             {getQuestionTypeLabel(qt, t)}
                           </option>

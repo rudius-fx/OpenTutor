@@ -1,101 +1,66 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { useT } from "@/lib/i18n-context";
 import { useAuthRole } from "@/hooks/use-auth-role";
-import {
-  getHealthStatus,
-  getLlmRuntimeConfig,
-  type HealthStatus,
-  type LlmRuntimeConfig,
-} from "@/lib/api";
-import type { ProviderName } from "./sections/types";
-import {
-  RuntimeStatusSection,
-  ProviderConnectionsSection,
-  MinerUSection,
-  OllamaSection,
-  AppearanceSection,
-  NotificationsSection,
-  UsageSection,
-  DataExportSection,
-  TemplatesSection,
-  AccountSection,
-  DeviceTokensSection,
-  SchedulingSettingsSection,
-  RegistrationAdminSection,
-  UserManagementSection,
-  PersonalAiSection,
-  AdminUsageSection,
-} from "./sections";
-import { RuntimeAlert } from "@/components/shared/runtime-alert";
+import { getHealthStatus, type HealthStatus } from "@/lib/api";
+import { AppearanceSection } from "./sections/AppearanceSection";
+import { NotificationsSection } from "./sections/NotificationsSection";
+import { UsageSection } from "./sections/UsageSection";
+import { DataExportSection } from "./sections/DataExportSection";
+import { TemplatesSection } from "./sections/TemplatesSection";
+import { AccountSection } from "./sections/AccountSection";
+import { DeviceTokensSection } from "./sections/DeviceTokensSection";
+import { SchedulingSettingsSection } from "./sections/SchedulingSettingsSection";
+import { PersonalAiSection } from "./sections/PersonalAiSection";
+
+const AdminSettingsPanel = dynamic(
+  () =>
+    import("./sections/AdminSettingsPanel").then((m) => m.AdminSettingsPanel),
+  { ssr: false },
+);
 
 export default function SettingsPage() {
   const router = useRouter();
   const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   const { isAdmin = false, isGuest, roleReady = true, exitGuestMode } = useAuthRole();
 
-  const [health, setHealth] = useState<HealthStatus | null>(null);
-  const [healthLoading, setHealthLoading] = useState(true);
-  const [runtimeConfig, setRuntimeConfig] = useState<LlmRuntimeConfig | null>(null);
-  const [runtimeLoading, setRuntimeLoading] = useState(false);
-  const [savingRuntime, setSavingRuntime] = useState(false);
-  const [provider, setProvider] = useState<ProviderName>("ollama");
-  const [model, setModel] = useState("llama3.2:3b");
-  const [llmRequired, setLlmRequired] = useState(false);
-  const [showAllProviders, setShowAllProviders] = useState(false);
+  const [initialHealth, setInitialHealth] = useState<HealthStatus | null>(null);
+  const [authEnabled, setAuthEnabled] = useState<boolean | undefined>(undefined);
   const healthErrorShown = useRef(false);
-  const runtimeErrorShown = useRef(false);
 
-  const loadHealth = useCallback(async () => {
-    setHealthLoading(true);
-    try {
-      setHealth(await getHealthStatus());
-      healthErrorShown.current = false;
-    } catch (error) {
-      setHealth(null);
-      if (!healthErrorShown.current) {
-        toast.error(error instanceof Error ? error.message : t("settings.runtimeUnavailable"));
-        healthErrorShown.current = true;
-      }
-    } finally {
-      setHealthLoading(false);
-    }
-  }, [t]);
-
-  const loadRuntimeConfig = useCallback(async () => {
-    setRuntimeLoading(true);
-    try {
-      const config = await getLlmRuntimeConfig();
-      setRuntimeConfig(config);
-      setProvider((config.provider as ProviderName) || "ollama");
-      setModel(config.model || "llama3.2:3b");
-      setLlmRequired(config.llm_required);
-      runtimeErrorShown.current = false;
-    } catch (error) {
-      setRuntimeConfig(null);
-      if (!runtimeErrorShown.current) {
-        toast.error(error instanceof Error ? error.message : t("settings.runtimeUnavailable"));
-        runtimeErrorShown.current = true;
-      }
-    } finally {
-      setRuntimeLoading(false);
-    }
-  }, [t]);
-
+  // 非管理员仅做一次轻量健康探测（判断 auth_enabled），30s 定时轮询已下沉至管理员专用的 AdminHealthBlock。
   useEffect(() => {
     if (!roleReady || isGuest) return;
-    void loadHealth();
-    const id = setInterval(() => void loadHealth(), 30_000);
-    return () => clearInterval(id);
-  }, [isGuest, roleReady, loadHealth]);
-
-  useEffect(() => {
-    if (!roleReady || isGuest || !isAdmin) return;
-    void loadRuntimeConfig();
-  }, [isAdmin, isGuest, roleReady, loadRuntimeConfig]);
+    let cancelled = false;
+    void getHealthStatus()
+      .then((res) => {
+        if (cancelled) return;
+        setInitialHealth(res);
+        setAuthEnabled(Boolean(res.auth_enabled));
+        healthErrorShown.current = false;
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setInitialHealth(null);
+        if (!healthErrorShown.current) {
+          toast.error(
+            error instanceof Error
+              ? error.message
+              : tRef.current("settings.runtimeUnavailable"),
+          );
+          healthErrorShown.current = true;
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isGuest, roleReady]);
 
   if (!roleReady) {
     return (
@@ -135,16 +100,11 @@ export default function SettingsPage() {
     );
   }
 
-  function handleRuntimeSaved(config: LlmRuntimeConfig): void {
-    setRuntimeConfig(config);
-  }
-
-  const showDeviceTokensNav = Boolean(health?.auth_enabled);
-  const showOllamaSection = provider === "ollama" || showAllProviders;
+  const showDeviceTokensNav = Boolean(authEnabled);
 
   return (
     <div className="min-h-screen bg-background">
-      <header className="border-b border-border/60 px-6 py-3 flex flex-wrap items-center gap-3 glass sticky top-0 z-10">
+      <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur-md px-4 sm:px-6 py-3 flex flex-wrap items-center gap-3">
         <button
           type="button"
           onClick={() => router.push("/")}
@@ -206,68 +166,19 @@ export default function SettingsPage() {
       </header>
 
       <div className="max-w-4xl mx-auto p-6 md:p-8 space-y-8">
-        {isAdmin ? <RuntimeAlert health={health} /> : null}
-
         <div id="settings-personal-ai" className="scroll-mt-20">
           <PersonalAiSection />
         </div>
 
         {isAdmin ? (
-          <div id="settings-ai" className="scroll-mt-20 space-y-8">
-            <RuntimeStatusSection
-              health={health}
-              healthLoading={healthLoading}
-              onRefresh={() => void loadHealth()}
-            />
-
-            <ProviderConnectionsSection
-              runtimeConfig={runtimeConfig}
-              runtimeLoading={runtimeLoading}
-              provider={provider}
-              model={model}
-              llmRequired={llmRequired}
-              savingRuntime={savingRuntime}
-              showAllProviders={showAllProviders}
-              onToggleShowAllProviders={() => setShowAllProviders((v) => !v)}
-              onProviderChange={setProvider}
-              onModelChange={setModel}
-              onLlmRequiredToggle={() => setLlmRequired((value) => !value)}
-              onRuntimeSaved={handleRuntimeSaved}
-              onRefreshConfig={() => void loadRuntimeConfig()}
-              onRefreshHealth={() => void loadHealth()}
-              setSavingRuntime={setSavingRuntime}
-            />
-
-            <MinerUSection
-              runtimeConfig={runtimeConfig}
-              onRuntimeSaved={handleRuntimeSaved}
-            />
-
-            {showOllamaSection ? (
-              <OllamaSection
-                provider={provider}
-                model={model}
-                savingRuntime={savingRuntime}
-                onProviderChange={setProvider}
-                onModelChange={setModel}
-                onRuntimeSaved={handleRuntimeSaved}
-                onRefreshHealth={() => void loadHealth()}
-                setSavingRuntime={setSavingRuntime}
-              />
-            ) : null}
-          </div>
-        ) : null}
-
-        {isAdmin ? (
-          <div id="settings-admin" className="scroll-mt-20 space-y-8">
-            <RegistrationAdminSection />
-            <UserManagementSection />
-            <AdminUsageSection />
-          </div>
+          <AdminSettingsPanel
+            initialHealth={initialHealth}
+            onAuthEnabledChange={setAuthEnabled}
+          />
         ) : null}
 
         <div id="settings-devices" className="scroll-mt-20">
-          <DeviceTokensSection authEnabled={health?.auth_enabled} />
+          <DeviceTokensSection authEnabled={authEnabled} />
         </div>
 
         <div id="settings-preferences" className="scroll-mt-20 space-y-8">

@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ArrowLeft, BarChart3, BookOpen, ClipboardCheck, Database, GitBranch, Home, LogOut, RefreshCw, Search, Settings } from "lucide-react";
@@ -14,6 +15,10 @@ import { syncCourse } from "@/lib/api";
 import { useCourseStore } from "@/store/course";
 import { useWorkspaceStore } from "@/store/workspace";
 
+const SearchDialog = dynamic(
+  () => import("@/components/shared/search-dialog").then((m) => m.SearchDialog),
+  { ssr: false },
+);
 
 interface WorkspaceHeaderProps {
   courseName: string;
@@ -35,11 +40,29 @@ export function WorkspaceHeader({
 
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
   const courses = useCourseStore((s) => s.courses);
   const activeCourse = useCourseStore((s) => s.activeCourse);
   const fetchContentTree = useCourseStore((s) => s.fetchContentTree);
   const fetchIngestionJobs = useCourseStore((s) => s.fetchIngestionJobs);
   const cognitiveState = useWorkspaceStore((s) => s.cognitiveState);
+
+  const canSearch = !isGuest && Boolean(courseId);
+
+  useEffect(() => {
+    if (!canSearch) {
+      setSearchOpen(false);
+      return;
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [canSearch]);
 
   const currentCourse =
     (activeCourse?.id === courseId ? activeCourse : null) ??
@@ -79,9 +102,9 @@ export function WorkspaceHeader({
     <header
       role="banner"
       aria-label={t("a11y.workspaceHeader")}
-      className="flex h-12 shrink-0 items-center gap-2 border-b border-border/60 px-4 glass"
+      className="flex h-12 w-full max-w-full shrink-0 items-center gap-1.5 sm:gap-2 border-b border-border/60 px-2.5 sm:px-4 bg-background/95 backdrop-blur-md overflow-x-auto scrollbar-none"
     >
-      <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink">
         <Button
           variant="ghost"
           size="icon-xs"
@@ -129,11 +152,11 @@ export function WorkspaceHeader({
         )}
       </div>
 
-      <div className="ml-auto flex items-center gap-1">
+      <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
         {/* Cognitive state badge */}
         {!isGuest && cognitiveState && (
           <span
-            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+            className={`hidden sm:inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
               cognitiveState.level === "high"
                 ? "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400"
                 : cognitiveState.level === "medium"
@@ -154,14 +177,14 @@ export function WorkspaceHeader({
         {/* Learning mode selector (owner only) */}
         {canEditCourse && <ModeSelector />}
 
-        {!isGuest && (
+        {canSearch && (
           <Button
             variant="ghost"
             size="icon-xs"
             className="text-muted-foreground hover:text-foreground rounded-lg"
             title={t("nav.searchShortcut")}
             aria-label={t("a11y.search")}
-            onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true }))}
+            onClick={() => setSearchOpen(true)}
           >
             <Search className="size-3.5" />
           </Button>
@@ -257,6 +280,13 @@ export function WorkspaceHeader({
           </>
         )}
       </div>
+      {canSearch && searchOpen && (
+        <SearchDialog
+          open={searchOpen}
+          onClose={() => setSearchOpen(false)}
+          courseId={courseId}
+        />
+      )}
     </header>
   );
 }

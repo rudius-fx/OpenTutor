@@ -217,7 +217,6 @@ async def chat_stream(
                                         payload = {}
                                     if payload.get("content"):
                                         assistant_chunks.append(payload["content"])
-                                        assistant_content = "".join(assistant_chunks)
                                 elif event.get("event") == "done":
                                     try:
                                         payload = json.loads(event["data"])
@@ -239,8 +238,10 @@ async def chat_stream(
                                         payload = json.loads(event["data"])
                                     except (KeyError, json.JSONDecodeError, TypeError):
                                         payload = {}
-                                    assistant_content = payload.get("content", assistant_content)
+                                    if "content" in payload:
+                                        assistant_chunks = [str(payload["content"])]
                                 yield event
+                        assistant_content = "".join(assistant_chunks)
                         # Use a fresh DB session for persistence to avoid stale state after SSE streaming
                         try:
                             async with session_factory() as persist_db:
@@ -280,18 +281,27 @@ async def chat_stream(
 @router.get("/greeting/{course_id}", summary="Get personalized greeting", description="Generate a context-aware greeting using mastery graph and review state.")
 async def get_greeting(
     course_id: uuid.UUID,
+    lang: str | None = Query(None),
+    request: Request = None,  # type: ignore[assignment]
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """Generate a personalized AI greeting when entering a course.
 
-    Uses LOOM mastery graph and LECTOR review state to craft a context-aware
-    greeting that tells the student what to focus on.
+    Uses LOOM mastery graph, LECTOR review state, and active wrong answers / SRS
+    due items to craft an accurate, localized greeting.
     """
     course = await get_course_for_read_or_404(db, course_id, user=user)
 
+    raw_lang = (lang or "").strip().lower()
+    if not raw_lang and request is not None:
+        raw_lang = (request.headers.get("accept-language") or "").strip().lower()
+    is_zh = raw_lang.startswith("zh")
+
     # Gather learning state
-    greeting_parts = [f"Welcome back to **{course.name}**!"]
+    greeting_parts = [
+        f"欢迎回到 **{course.name}**！" if is_zh else f"Welcome back to **{course.name}**!"
+    ]
 
     review: dict | None = None
     upcoming = None
@@ -304,14 +314,70 @@ async def get_greeting(
 
         if review.get("needs_review") and review.get("urgent_count", 0) > 0:
             concepts = review.get("concepts_at_risk", [])[:3]
+            urgent_cnt = int(review.get("urgent_count", 0))
             if concepts:
-                concept_list = ", ".join(f"**{c}**" for c in concepts)
+                concept_list = ("、".join(f"**{c}**" for c in concepts)) if is_zh else (", ".join(f"**{c}**" for c in concepts))
                 greeting_parts.append(
-                    f"You have {review.get('urgent_count', 0)} concept(s) that could use a review: {concept_list}."
+                    f"你有 {urgent_cnt} 个知识点建议优先复习：{concept_list}。"
+                    if is_zh
+                    else f"You have {urgent_cnt} concept(s) that could use a review: {concept_list}."
                 )
-            greeting_parts.append("Want me to start a quick review session?")
+            greeting_parts.append(
+                "需要我带你开始一轮快速复习吗？"
+                if is_zh
+                else "Want me to start a quick review session?"
+            )
         else:
-            greeting_parts.append("You're all caught up on reviews!")
+            # LECTOR 无概念复习时，核查未掌握错题与到期 SRS 题目，避免误报「已全部完成」
+            pending_wrong = 0
+            due_srs = 0
+            try:
+                from models.ingestion import WrongAnswer
+                from models.problem_srs import ProblemSRS
+
+                now_utc = datetime.now(timezone.utc)
+                pending_wrong = int(
+                    (
+                        await db.execute(
+                            select(func.count(WrongAnswer.id)).where(
+                                WrongAnswer.user_id == user.id,
+                                WrongAnswer.course_id == course_id,
+                                WrongAnswer.mastered.is_(False),
+                            )
+                        )
+                    ).scalar()
+                    or 0
+                )
+                due_srs = int(
+                    (
+                        await db.execute(
+                            select(func.count(ProblemSRS.id)).where(
+                                ProblemSRS.user_id == user.id,
+                                ProblemSRS.course_id == course_id,
+                                ProblemSRS.review_suspended.is_(False),
+                                ProblemSRS.next_review_at <= now_utc,
+                            )
+                        )
+                    ).scalar()
+                    or 0
+                )
+            except (ImportError, SQLAlchemyError):
+                pending_wrong = 0
+                due_srs = 0
+
+            pending_total = max(pending_wrong, due_srs)
+            if pending_total > 0:
+                greeting_parts.append(
+                    f"本课目前有 {pending_total} 项待复习/错题，建议先巩固薄弱点。"
+                    if is_zh
+                    else f"You have {pending_total} pending review or wrong-answer item(s) in this course."
+                )
+            else:
+                greeting_parts.append(
+                    "目前暂无待复习项目，进度保持得很好！"
+                    if is_zh
+                    else "You're all caught up on reviews!"
+                )
     except (ImportError, SQLAlchemyError, KeyError, ValueError, TypeError) as exc:
         logger.warning("Greeting: review summary unavailable: %s", exc)
         degraded_features.append("review_summary")
@@ -323,14 +389,18 @@ async def get_greeting(
         if graph.get("weak_concepts"):
             weak = graph["weak_concepts"][:2]
             greeting_parts.append(
-                f"Areas to strengthen: {', '.join(weak)}."
+                f"薄弱环节：{'、'.join(weak)}。"
+                if is_zh
+                else f"Areas to strengthen: {', '.join(weak)}."
             )
         elif graph.get("nodes"):
             mastered = sum(1 for n in graph["nodes"] if n.get("mastery", 0) >= 0.8)
             total = len(graph["nodes"])
             if total > 0:
                 greeting_parts.append(
-                    f"You've mastered {mastered}/{total} concepts so far."
+                    f"目前已掌握 {mastered}/{total} 个知识点。"
+                    if is_zh
+                    else f"You've mastered {mastered}/{total} concepts so far."
                 )
     except (ImportError, SQLAlchemyError, KeyError, ValueError, TypeError) as exc:
         logger.warning("Greeting: mastery graph unavailable: %s", exc)
@@ -354,13 +424,15 @@ async def get_greeting(
             days_until = (upcoming.due_date - now).days
             if days_until <= 3:
                 greeting_parts.append(
-                    f"Heads up: **{upcoming.title}** is due in {days_until} day(s)!"
+                    f"提醒：**{upcoming.title}** 还有 {days_until} 天截止！"
+                    if is_zh
+                    else f"Heads up: **{upcoming.title}** is due in {days_until} day(s)!"
                 )
     except (ImportError, SQLAlchemyError, KeyError, ValueError, TypeError) as exc:
         logger.warning("Greeting: deadlines unavailable: %s", exc)
         degraded_features.append("deadlines")
 
-    greeting_parts.append("What would you like to work on?")
+    greeting_parts.append("今天想先学习哪部分内容？" if is_zh else "What would you like to work on?")
 
     # Build suggested actions based on greeting context
     suggested_actions: list[dict[str, str]] = []

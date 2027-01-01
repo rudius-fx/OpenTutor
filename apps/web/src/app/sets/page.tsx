@@ -1,6 +1,7 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowRight,
@@ -38,8 +39,17 @@ import {
   OPEN_IMPORT_JOB_EVENT,
   type OpenImportJobEventDetail,
 } from "@/components/shell/task-center-drawer";
-import { UnifiedImportDialog } from "@/components/import-center/unified-import-dialog";
-import { SetFormModal } from "./_components/set-form-modal";
+const UnifiedImportDialog = dynamic(
+  () =>
+    import("@/components/import-center/unified-import-dialog").then(
+      (m) => m.UnifiedImportDialog,
+    ),
+  { ssr: false },
+);
+const SetFormModal = dynamic(
+  () => import("./_components/set-form-modal").then((m) => m.SetFormModal),
+  { ssr: false },
+);
 
 const MODE_FILTERS = ["all", "flat", "workbook", "past_papers"] as const;
 
@@ -59,6 +69,8 @@ export default function ProblemSetsWorkshopPage() {
   const pathname = usePathname();
   const t = useT();
   const tf = useTF();
+  const tRef = useRef(t);
+  tRef.current = t;
   const { isAdmin, isGuest, roleReady, exitGuestMode } = useAuthRole();
   const courses = useCourseStore((s) => s.courses);
   const fetchCourses = useCourseStore((s) => s.fetchCourses);
@@ -153,11 +165,11 @@ export default function ProblemSetsWorkshopPage() {
       setItems(res.items);
       setTotal(res.total);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("workshop.actionFailed"));
+      setError(err instanceof Error ? err.message : tRef.current("workshop.actionFailed"));
     } finally {
       setLoading(false);
     }
-  }, [debouncedQuery, effectiveScope, featuredOnly, modeFilter, pageIndex, roleReady, sortBy, t]);
+  }, [debouncedQuery, effectiveScope, featuredOnly, modeFilter, pageIndex, roleReady, sortBy]);
 
   useEffect(() => {
     void loadSets();
@@ -217,7 +229,7 @@ export default function ProblemSetsWorkshopPage() {
   };
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen max-w-full overflow-x-hidden bg-background">
       <div className="flex min-h-screen flex-col md:flex-row">
         <DashboardSidebar
           health={health}
@@ -229,7 +241,7 @@ export default function ProblemSetsWorkshopPage() {
           onNavigate={(path) => router.push(path)}
         />
 
-        <main className="flex-1 overflow-y-auto scrollbar-thin">
+        <main className="flex-1 min-w-0 overflow-y-auto scrollbar-thin">
           <div className="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6 md:px-10 md:py-8">
             {isGuest && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
@@ -664,24 +676,26 @@ export default function ProblemSetsWorkshopPage() {
           <Suspense fallback={null}>
             <WorkshopSearchParamsSync onDetectJobId={handleDetectImportJob} />
           </Suspense>
-          <UnifiedImportDialog
-            open={importOpen}
-            courseId={null}
-            defaultTargetMode="new_set"
-            initialJobId={importJobId}
-            aiActionsEnabled={health ? health.llm_available : true}
-            onOpenChange={(next) => {
-              setImportOpen(next);
-              if (!next) {
-                setImportJobId(null);
-                clearImportJobQueryParam();
-              }
-            }}
-            onApplied={async () => {
-              setScope("mine");
-              await loadSets();
-            }}
-          />
+          {importOpen && (
+            <UnifiedImportDialog
+              open={importOpen}
+              courseId={null}
+              defaultTargetMode="new_set"
+              initialJobId={importJobId}
+              aiActionsEnabled={health ? health.llm_available : true}
+              onOpenChange={(next) => {
+                setImportOpen(next);
+                if (!next) {
+                  setImportJobId(null);
+                  clearImportJobQueryParam();
+                }
+              }}
+              onApplied={async () => {
+                setScope("mine");
+                await loadSets();
+              }}
+            />
+          )}
         </>
       )}
     </div>

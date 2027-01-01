@@ -4,7 +4,8 @@ import { useEffect, type MutableRefObject } from "react";
 import { useWorkspaceStore } from "@/store/workspace";
 import type { BlockType, LearningMode } from "@/lib/block-system/types";
 import type { HealthStatus } from "@/lib/api";
-import { BLOCK_REGISTRY } from "@/lib/block-system/registry";
+import { BLOCK_REGISTRY, blockLabel as getLocalizedBlockLabel } from "@/lib/block-system/registry";
+import { getLocale } from "@/lib/i18n";
 import {
   getUnlockContext,
   isBlockUnlocked,
@@ -73,7 +74,10 @@ function checkAndSuggestUnlockedBlocks(
     if (alreadySuggested.includes(suggestion.type)) continue;
     if (currentBlocks.some((b) => b.type === suggestion.type)) continue;
 
-    const blockLabel = BLOCK_REGISTRY[suggestion.type]?.label ?? suggestion.type.replace(/_/g, " ");
+    const entry = BLOCK_REGISTRY[suggestion.type];
+    const resolvedLabel = entry
+      ? getLocalizedBlockLabel(entry, getLocale())
+      : suggestion.type.replace(/_/g, " ");
 
     store.agentAddBlock(
       "agent_insight",
@@ -86,7 +90,7 @@ function checkAndSuggestUnlockedBlocks(
         reason: suggestion.message,
         needsApproval: true,
         dismissible: true,
-        approvalCta: `${t("course.unlock.add")} ${blockLabel}`,
+        approvalCta: `${t("course.unlock.add")} ${resolvedLabel}`,
       },
     );
 

@@ -29,6 +29,22 @@ interface WrongAnswerCardProps {
   onDiagnosticAnswer: (wrongAnswerId: string, answer: string) => void;
 }
 
+const CATEGORY_KEYS: Record<string, string> = {
+  conceptual: "errorCategory.conceptual",
+  procedural: "errorCategory.procedural",
+  computational: "errorCategory.computational",
+  reading: "errorCategory.reading",
+  careless: "errorCategory.careless",
+};
+
+const DIAGNOSIS_KEYS: Record<string, string> = {
+  fundamental_gap: "diagnosis.fundamentalGap",
+  transfer_gap: "diagnosis.transferGap",
+  trap_vulnerability: "diagnosis.trapVulnerability",
+  carelessness: "diagnosis.carelessness",
+  mastered: "diagnosis.mastered",
+};
+
 export function WrongAnswerCard({
   item,
   index,
@@ -58,9 +74,19 @@ export function WrongAnswerCard({
           </div>
           <div className="mt-2 flex flex-wrap gap-2">
             <Badge variant="outline">{getQuestionTypeLabel(item.question_type, t)}</Badge>
-            {item.error_category ? <Badge variant="secondary">{item.error_category}</Badge> : null}
+            {item.error_category ? (
+              <Badge variant="secondary">
+                {CATEGORY_KEYS[item.error_category]
+                  ? t(CATEGORY_KEYS[item.error_category])
+                  : item.error_category}
+              </Badge>
+            ) : null}
             {item.diagnosis ? (
-              <Badge variant="secondary">{item.diagnosis.replaceAll("_", " ")}</Badge>
+              <Badge variant="secondary">
+                {DIAGNOSIS_KEYS[item.diagnosis]
+                  ? t(DIAGNOSIS_KEYS[item.diagnosis])
+                  : item.diagnosis.replaceAll("_", " ")}
+              </Badge>
             ) : null}
           </div>
         </div>

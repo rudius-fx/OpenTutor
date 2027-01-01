@@ -378,12 +378,12 @@ async def _compute_bkt_mastery(
     ).where(
         PracticeResult.user_id == user_id,
         course_visible_problem_filter(course_id, include_hidden=True),
-    ).order_by(PracticeResult.answered_at.asc()).limit(_RECENT_RESULTS_LIMIT)
+    ).order_by(PracticeResult.answered_at.desc()).limit(_RECENT_RESULTS_LIMIT)
     if content_node_id:
         query = query.where(effective_content_node_expr(course_id) == content_node_id)
 
     result = await db.execute(query)
-    rows = result.all()
+    rows = list(reversed(result.all()))
     if not rows:
         return None
 
