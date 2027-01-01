@@ -444,6 +444,7 @@ export async function listProblemSetProblems(
     q?: string;
     limit?: number;
     offset?: number;
+    signal?: AbortSignal;
   },
   options?: { signal?: AbortSignal },
 ): Promise<ProblemSetProblemsResponse> {
@@ -473,9 +474,10 @@ export async function listProblemSetProblems(
   if (params?.limit != null) qs.set("limit", String(params.limit));
   if (params?.offset != null) qs.set("offset", String(params.offset));
   const query = qs.toString();
+  const signal = params?.signal ?? options?.signal;
   return request(
     `/problem-sets/${setId}/problems${query ? `?${query}` : ""}`,
-    options?.signal ? { signal: options.signal } : undefined,
+    signal ? { signal } : undefined,
   );
 }
 

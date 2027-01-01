@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ListChecks, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { cancelAgentTask, listAgentTasks, type AgentTask } from "@/lib/api";
+import { fetchRecentAgentTasks } from "@/lib/agent-tasks-dedup";
 import { useAuthRole } from "@/hooks/use-auth-role";
 import { useT } from "@/lib/i18n-context";
 import {
@@ -38,11 +39,13 @@ export function TaskCenterButton({ variant = "icon" }: TaskCenterButtonProps) {
   const prevStatusRef = useRef<Map<string, string>>(new Map());
   const initializedRef = useRef(false);
 
-  const fetchTasks = useCallback(async () => {
+  const fetchTasks = useCallback(async (force = false) => {
     if (!canPoll || authBlocked) return;
     setLoading(true);
     try {
-      const rows = await listAgentTasks(undefined, 30);
+      const rows = force
+        ? await listAgentTasks(undefined, 30)
+        : await fetchRecentAgentTasks(30);
       if (initializedRef.current) {
         for (const item of rows) {
           const prev = prevStatusRef.current.get(item.id);
@@ -78,7 +81,7 @@ export function TaskCenterButton({ variant = "icon" }: TaskCenterButtonProps) {
     if (!canPoll || authBlocked) return;
     void fetchTasks();
     const onExternalUpdate = () => {
-      void fetchTasks();
+      void fetchTasks(true);
     };
     window.addEventListener(TASK_CENTER_UPDATED_EVENT, onExternalUpdate);
     return () => {
@@ -93,7 +96,7 @@ export function TaskCenterButton({ variant = "icon" }: TaskCenterButtonProps) {
     if (!canPoll || authBlocked) return;
     if (!open && activeCount === 0) return;
     const timer = window.setInterval(() => {
-      void fetchTasks();
+      void fetchTasks(true);
     }, 4000);
     return () => window.clearInterval(timer);
   }, [activeCount, authBlocked, canPoll, fetchTasks, open]);
@@ -104,7 +107,7 @@ export function TaskCenterButton({ variant = "icon" }: TaskCenterButtonProps) {
       try {
         await cancelAgentTask(taskId);
         toast.info(t("taskCenter.cancelRequested"));
-        await fetchTasks();
+        await fetchTasks(true);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : t("taskCenter.cancelFailed"));
       } finally {

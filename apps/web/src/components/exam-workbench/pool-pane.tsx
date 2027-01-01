@@ -171,8 +171,8 @@ export function PoolPane({
               q: debouncedQ || undefined,
               limit: PAGE_SIZE,
               offset: nextOffset,
+              signal: controller.signal,
             },
-            { signal: controller.signal },
           );
           if (controller.signal.aborted || !poolSequencer.isLatest(ticket)) return;
           setTotal(res.total);
@@ -193,8 +193,8 @@ export function PoolPane({
               q: debouncedQ || undefined,
               limit: PAGE_SIZE,
               offset: nextOffset,
+              signal: controller.signal,
             },
-            { signal: controller.signal },
           );
           if (controller.signal.aborted || !poolSequencer.isLatest(ticket)) return;
           setTotal(res.total);

@@ -25,6 +25,7 @@ import { TodayQueueSection } from "@/components/sections/today-queue-section";
 
 export default function DashboardPage() {
   const { locale } = useLocale();
+  const [showAnalytics, setShowAnalytics] = useState(false);
   const {
     router, t, tf, isAdmin, isGuest, roleReady, exitGuestMode, courses, loading, error, health,
     featuredSets, featuredSetsLoading,
@@ -33,9 +34,7 @@ export default function DashboardPage() {
     dailyDigest, knowledgeDensity, weeklyReport, masteryOverview,
     totalActiveGoals, totalPendingApprovals, totalRunningTasks, totalUrgentReviews,
     actOnTask, applyModeRecommendation, dismissModeRecommendation,
-  } = useDashboardData();
-
-  const [showAnalytics, setShowAnalytics] = useState(false);
+  } = useDashboardData({ showAnalytics });
 
   // P9: 访客访问首页直达题库工坊；角色未就绪前首帧短路，避免闪现课程首页外壳
   useEffect(() => {

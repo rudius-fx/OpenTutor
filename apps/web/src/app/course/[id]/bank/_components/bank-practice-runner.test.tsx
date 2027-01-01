@@ -93,6 +93,7 @@ describe("BankPracticeRunner", () => {
     // Q1: answer wrong (B)
     fireEvent.click(screen.getByTestId("quiz-option-B"));
     await waitFor(() => expect(mockSubmitAnswer).toHaveBeenCalledWith("p1", "B", expect.any(Number)));
+    await waitFor(() => expect(screen.getByText("bank.practice.nextQuestion")).not.toBeDisabled());
 
     // Next -> Q2 (select_all)
     fireEvent.click(screen.getByText("bank.practice.nextQuestion"));
@@ -100,6 +101,7 @@ describe("BankPracticeRunner", () => {
     fireEvent.click(screen.getByTestId("quiz-option-A"));
     fireEvent.click(screen.getByText("bank.practice.submitAnswer"));
     await waitFor(() => expect(mockSubmitAnswer).toHaveBeenCalledWith("p2", "A,C", expect.any(Number)));
+    await waitFor(() => expect(screen.getByText("bank.practice.nextQuestion")).not.toBeDisabled());
 
     // Next -> Q3 (fill_blank)
     fireEvent.click(screen.getByText("bank.practice.nextQuestion"));
@@ -107,6 +109,7 @@ describe("BankPracticeRunner", () => {
     fireEvent.change(input, { target: { value: "struct" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(mockSubmitAnswer).toHaveBeenCalledWith("p3", "struct", expect.any(Number)));
+    await waitFor(() => expect(screen.getByText("bank.practice.viewSummary")).not.toBeDisabled());
 
     // Summary -> Retry wrong (1 item: p1)
     fireEvent.click(screen.getByText("bank.practice.viewSummary"));

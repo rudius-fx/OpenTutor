@@ -27,7 +27,10 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/store/course", () => ({
-  useCourseStore: () => ({ addCourse }),
+  useCourseStore: (selector?: (s: { addCourse: typeof addCourse }) => unknown) => {
+    const state = { addCourse };
+    return selector ? selector(state) : state;
+  },
 }));
 
 vi.mock("@/lib/i18n-context", () => ({

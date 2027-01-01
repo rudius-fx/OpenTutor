@@ -187,6 +187,7 @@ export async function listQuestionBank(
     sortBy?: "question_type" | "priority" | "difficulty" | "accuracy" | "created_at";
     limit?: number;
     offset?: number;
+    signal?: AbortSignal;
   },
   options?: { signal?: AbortSignal },
 ): Promise<QuestionBankListResponse> {
@@ -234,9 +235,10 @@ export async function listQuestionBank(
   if (params?.limit != null) search.set("limit", String(params.limit));
   if (params?.offset != null) search.set("offset", String(params.offset));
   const qs = search.toString();
+  const signal = params?.signal ?? options?.signal;
   return request(
     `/question-bank/${courseId}${qs ? `?${qs}` : ""}`,
-    options?.signal ? { signal: options.signal } : undefined,
+    signal ? { signal } : undefined,
   );
 }
 

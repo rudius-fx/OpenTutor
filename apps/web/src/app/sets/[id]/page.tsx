@@ -450,36 +450,38 @@ export default function ProblemSetDetailPage() {
     }
   }, [isGuest, notFound, roleReady, setId]);
 
-  const loadExamMeta = useCallback(async () => {
+  const loadActiveExam = useCallback(async () => {
+    if (!setId || !roleReady || isGuest || notFound) return;
+    try {
+      const active = await getActiveProblemSetExam(setId);
+      setActiveExam(active);
+      setActiveExamSectionId(active?.section_id ?? active?.paper_id ?? null);
+    } catch {
+      // ignore
+    }
+  }, [isGuest, notFound, roleReady, setId]);
+
+  const loadExamHistory = useCallback(async () => {
     if (!setId || !roleReady || notFound) return;
     if (isGuest) {
       setExamHistory(listGuestExamHistory(guestScopeKey));
       return;
     }
     try {
-      const [active, hist] = await Promise.all([
-        getActiveProblemSetExam(setId),
-        listProblemSetExamHistory(setId, 20),
-      ]);
-      setActiveExam(active);
-      setActiveExamSectionId(active?.section_id ?? active?.paper_id ?? null);
+      const hist = await listProblemSetExamHistory(setId, 20);
       setExamHistory(hist);
     } catch {
       // ignore
     }
   }, [guestScopeKey, isGuest, notFound, roleReady, setId]);
 
+  const loadExamMeta = useCallback(async () => {
+    await Promise.all([loadActiveExam(), loadExamHistory()]);
+  }, [loadActiveExam, loadExamHistory]);
+
   useEffect(() => {
     void loadDetail();
   }, [loadDetail]);
-
-  useEffect(() => {
-    if (detail) {
-      void loadProblems();
-      void loadWrongAnswers();
-      void loadExamMeta();
-    }
-  }, [detail, loadExamMeta, loadProblems, loadWrongAnswers]);
 
   const chapters = useMemo(
     () => (detail?.sections ?? []).filter((s) => s.section_type !== "paper"),
@@ -489,6 +491,27 @@ export default function ProblemSetDetailPage() {
     () => (detail?.sections ?? []).filter((s) => s.section_type === "paper"),
     [detail?.sections],
   );
+
+  // 登录态仅在存在套卷时探测进行中的模考；错题本/历史记录/访客错题全量列表均按 Tab 懒加载，消除首屏冗余 loadProblems(200)。
+  useEffect(() => {
+    if (!detail) return;
+    if (!isGuest && papers.length > 0) {
+      void loadActiveExam();
+    }
+  }, [detail, isGuest, papers.length, loadActiveExam]);
+
+  useEffect(() => {
+    if (!detail) return;
+    if (activeTab === "wrong") {
+      if (isGuest) {
+        void loadProblems();
+      } else {
+        void loadWrongAnswers();
+      }
+    } else if (activeTab === "history") {
+      void loadExamHistory();
+    }
+  }, [detail, activeTab, isGuest, loadProblems, loadWrongAnswers, loadExamHistory]);
 
   // 切换 Tab 时自动退出章节批量管理态并清空已选
   useEffect(() => {
@@ -902,7 +925,8 @@ export default function ProblemSetDetailPage() {
           q: filters.q.trim() || undefined,
           limit: pagination.limit,
           offset: pagination.offset,
-        }, { signal: pagination.signal });
+          signal: pagination.signal,
+        });
         return {
           total: res.total,
           items: res.items,
@@ -1075,7 +1099,7 @@ export default function ProblemSetDetailPage() {
             setComposerOpen(false);
             setEditingSetPaper(null);
             void loadDetail();
-            void loadProblems();
+            setCoreReloadSignal((n) => n + 1);
           }}
         />
       </div>
@@ -1097,8 +1121,13 @@ export default function ProblemSetDetailPage() {
               setPracticeItems(null);
               setGuestWrongVersion((v) => v + 1);
               setCoreReloadSignal((n) => n + 1);
-              void loadProblems();
-              void loadWrongAnswers();
+              if (activeTab === "wrong") {
+                if (isGuest) {
+                  void loadProblems();
+                } else {
+                  void loadWrongAnswers();
+                }
+              }
             }}
             onReconfigure={() => {
               setPracticeItems(null);
