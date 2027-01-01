@@ -226,11 +226,13 @@ describe("Wave 1.3 Frontend Bug Fix Regressions", () => {
     const baseReport: ExamReport = {
       id: "rep-1",
       course_id: "c-1",
+      kind: "exam",
       status: "completed",
       paper_title: "Paper One",
       total_points: 100,
       earned_points: 80,
       created_at: "2026-12-01T00:00:00Z",
+      expires_at: null,
       completed_at: "2026-12-01T00:30:00Z",
       time_limit_minutes: 60,
       elapsed_seconds: 1800,

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import {
   ChevronLeft,
   ChevronRight,
@@ -35,10 +36,20 @@ import type {
 } from "@/lib/api";
 import { ExamShieldBanner } from "./exam-shield-banner";
 import { ProblemBatchDock } from "./problem-batch-dock";
-import { ProblemDetailDrawer } from "./problem-detail-drawer";
-import { ProblemTransferDialog } from "./problem-transfer-dialog";
-import { SolutionAuditDialog } from "./solution-audit-dialog";
 import type { ProblemBankAdapter, ProblemBankFilterState } from "./types";
+
+const ProblemDetailDrawer = dynamic(
+  () => import("./problem-detail-drawer").then((m) => m.ProblemDetailDrawer),
+  { ssr: false },
+);
+const ProblemTransferDialog = dynamic(
+  () => import("./problem-transfer-dialog").then((m) => m.ProblemTransferDialog),
+  { ssr: false },
+);
+const SolutionAuditDialog = dynamic(
+  () => import("./solution-audit-dialog").then((m) => m.SolutionAuditDialog),
+  { ssr: false },
+);
 
 const DEFAULT_FILTERS: ProblemBankFilterState = {
   q: "",
@@ -1321,83 +1332,90 @@ export function ProblemBankCore({
         }
       />
 
-      {/* 唯一详情 / 编辑 / 新建抽屉（z-50） */}
-      <ProblemDetailDrawer
-        mode={adapter.mode}
-        open={drawerCreateMode || Boolean(drawerProblemId)}
-        problemId={drawerProblemId}
-        createMode={drawerCreateMode}
-        bankItem={activeItem}
-        courseId={adapter.courseId}
-        problemSetId={adapter.problemSetId}
-        courseChapters={adapter.courseChapters}
-        setChapters={adapter.setChapters}
-        sourceLabels={adapter.sourceLabels}
-        readOnly={!adapter.canEdit}
-        isGuest={adapter.isGuest}
-        hasPrev={activeIndex > 0}
-        hasNext={activeIndex >= 0 && activeIndex + 1 < items.length}
-        onPrev={() => {
-          if (activeIndex > 0) setDrawerProblemId(items[activeIndex - 1].id);
-        }}
-        onNext={() => {
-          if (activeIndex >= 0 && activeIndex + 1 < items.length) {
-            setDrawerProblemId(items[activeIndex + 1].id);
+      {/* 唯一详情 / 编辑 / 新建抽屉（z-50，按需挂载） */}
+      {(drawerCreateMode || Boolean(drawerProblemId)) && (
+        <ProblemDetailDrawer
+          mode={adapter.mode}
+          open={drawerCreateMode || Boolean(drawerProblemId)}
+          problemId={drawerProblemId}
+          createMode={drawerCreateMode}
+          bankItem={activeItem}
+          courseId={adapter.courseId}
+          problemSetId={adapter.problemSetId}
+          courseChapters={adapter.courseChapters}
+          setChapters={adapter.setChapters}
+          sourceLabels={adapter.sourceLabels}
+          readOnly={!adapter.canEdit}
+          isGuest={adapter.isGuest}
+          hasPrev={activeIndex > 0}
+          hasNext={activeIndex >= 0 && activeIndex + 1 < items.length}
+          onPrev={() => {
+            if (activeIndex > 0) setDrawerProblemId(items[activeIndex - 1].id);
+          }}
+          onNext={() => {
+            if (activeIndex >= 0 && activeIndex + 1 < items.length) {
+              setDrawerProblemId(items[activeIndex + 1].id);
+            }
+          }}
+          onForked={onForked}
+          onAuditSingleProblem={
+            adapter.canEdit &&
+            adapter.aiActionsEnabled &&
+            adapter.auditSolutions &&
+            adapter.applySolutionFixes
+              ? (pid) => setAuditTargetIds([pid])
+              : undefined
           }
-        }}
-        onForked={onForked}
-        onAuditSingleProblem={
-          adapter.canEdit &&
-          adapter.aiActionsEnabled &&
-          adapter.auditSolutions &&
-          adapter.applySolutionFixes
-            ? (pid) => setAuditTargetIds([pid])
-            : undefined
-        }
-        refreshNonce={drawerRefreshNonce}
-        disableEscapeClose={auditTargetIds !== null}
-        onClose={() => {
-          setDrawerProblemId(null);
-          setDrawerCreateMode(false);
-        }}
-        onUpdated={() => {
-          void fetchList();
-          adapterRef.current.onMutated?.();
-        }}
-      />
-
-      {/* AI 答案与解析核验修复弹窗（批量与单题共用） */}
-      {adapter.auditSolutions && adapter.applySolutionFixes && (
-        <SolutionAuditDialog
-          open={auditTargetIds !== null && auditTargetIds.length > 0}
-          problemIds={auditTargetIds ?? []}
-          onClose={() => setAuditTargetIds(null)}
-          auditSolutions={adapter.auditSolutions}
-          applySolutionFixes={adapter.applySolutionFixes}
-          onApplied={(updatedIds) => {
+          refreshNonce={drawerRefreshNonce}
+          disableEscapeClose={auditTargetIds !== null}
+          onClose={() => {
+            setDrawerProblemId(null);
+            setDrawerCreateMode(false);
+          }}
+          onUpdated={() => {
             void fetchList();
             adapterRef.current.onMutated?.();
-            if (drawerProblemId && updatedIds.includes(drawerProblemId)) {
-              setDrawerRefreshNonce((n) => n + 1);
-            }
           }}
         />
       )}
 
-      {/* R8 跨集复制 / 安全移动弹窗 */}
-      <ProblemTransferDialog
-        open={transferState.open}
-        mode={transferState.mode}
-        problemIds={selectedArray}
-        excludeSetId={adapter.mode === "problem_set" ? adapter.problemSetId : undefined}
-        sourceCourseId={adapter.mode === "course" ? adapter.courseId : undefined}
-        onClose={() => setTransferState((prev) => ({ ...prev, open: false }))}
-        onCompleted={() => {
-          setSelectedIds(new Set());
-          void fetchList();
-          adapterRef.current.onMutated?.();
-        }}
-      />
+      {/* AI 答案与解析核验修复弹窗（批量与单题共用，按需挂载） */}
+      {adapter.auditSolutions &&
+        adapter.applySolutionFixes &&
+        auditTargetIds !== null &&
+        auditTargetIds.length > 0 && (
+          <SolutionAuditDialog
+            open
+            problemIds={auditTargetIds}
+            onClose={() => setAuditTargetIds(null)}
+            auditSolutions={adapter.auditSolutions}
+            applySolutionFixes={adapter.applySolutionFixes}
+            onApplied={(updatedIds) => {
+              void fetchList();
+              adapterRef.current.onMutated?.();
+              if (drawerProblemId && updatedIds.includes(drawerProblemId)) {
+                setDrawerRefreshNonce((n) => n + 1);
+              }
+            }}
+          />
+        )}
+
+      {/* R8 跨集复制 / 安全移动弹窗（按需挂载） */}
+      {transferState.open && (
+        <ProblemTransferDialog
+          open={transferState.open}
+          mode={transferState.mode}
+          problemIds={selectedArray}
+          excludeSetId={adapter.mode === "problem_set" ? adapter.problemSetId : undefined}
+          sourceCourseId={adapter.mode === "course" ? adapter.courseId : undefined}
+          onClose={() => setTransferState((prev) => ({ ...prev, open: false }))}
+          onCompleted={() => {
+            setSelectedIds(new Set());
+            void fetchList();
+            adapterRef.current.onMutated?.();
+          }}
+        />
+      )}
     </div>
   );
 }

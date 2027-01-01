@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useAuthRole } from "@/hooks/use-auth-role";
 import { useT } from "@/lib/i18n-context";
@@ -14,14 +15,27 @@ import {
   type MemoryStats,
 } from "@/lib/api";
 import { MetricCard } from "./metric-card";
-import { StudyTimeChart } from "./study-time-chart";
-import { QuizActivityChart } from "./quiz-activity-chart";
-import { GapDistributionChart } from "./gap-distribution-chart";
-import { ErrorBreakdownChart } from "./error-breakdown-chart";
 import { DiagnosedPatterns } from "./diagnosed-patterns";
 import { MemoryHealthSection } from "./memory-health-section";
 import { MemoryTimelineSection } from "./memory-timeline-section";
 import { CourseSummaries } from "./course-summaries";
+
+const StudyTimeChart = dynamic(
+  () => import("./study-time-chart").then((m) => m.StudyTimeChart),
+  { ssr: false },
+);
+const QuizActivityChart = dynamic(
+  () => import("./quiz-activity-chart").then((m) => m.QuizActivityChart),
+  { ssr: false },
+);
+const GapDistributionChart = dynamic(
+  () => import("./gap-distribution-chart").then((m) => m.GapDistributionChart),
+  { ssr: false },
+);
+const ErrorBreakdownChart = dynamic(
+  () => import("./error-breakdown-chart").then((m) => m.ErrorBreakdownChart),
+  { ssr: false },
+);
 
 export default function AnalyticsPage() {
   const t = useT();

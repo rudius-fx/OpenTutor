@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowDown,
@@ -112,22 +113,66 @@ import {
   OPEN_IMPORT_JOB_EVENT,
   type OpenImportJobEventDetail,
 } from "@/components/shell/task-center-drawer";
-import { UnifiedImportDialog } from "@/components/import-center/unified-import-dialog";
-import {
-  PaperComposerWorkbench,
-  downloadMarkdownFile,
-} from "@/components/exam-workbench";
-import { BankPracticeRunner } from "@/app/course/[id]/bank/_components/bank-practice-runner";
-import { ExamSession } from "@/app/course/[id]/exam/_components/exam-session";
-import { ExamReportView } from "@/app/course/[id]/exam/_components/exam-report";
-import { SetFormModal } from "../_components/set-form-modal";
-import {
-  ProblemBankCore,
-  SectionDeleteDialog,
-  UpstreamSyncDialog,
-  type ProblemBankAdapter,
-  type ProblemBankFilterState,
-} from "@/components/problem-bank";
+import { downloadMarkdownFile } from "@/components/exam-workbench/types";
+import { ProblemBankCore } from "@/components/problem-bank/problem-bank-core";
+import type {
+  ProblemBankAdapter,
+  ProblemBankFilterState,
+} from "@/components/problem-bank/types";
+
+const UnifiedImportDialog = dynamic(
+  () =>
+    import("@/components/import-center/unified-import-dialog").then(
+      (m) => m.UnifiedImportDialog,
+    ),
+  { ssr: false },
+);
+const PaperComposerWorkbench = dynamic(
+  () =>
+    import("@/components/exam-workbench/paper-composer-workbench").then(
+      (m) => m.PaperComposerWorkbench,
+    ),
+  { ssr: false },
+);
+const BankPracticeRunner = dynamic(
+  () =>
+    import("@/app/course/[id]/bank/_components/bank-practice-runner").then(
+      (m) => m.BankPracticeRunner,
+    ),
+  { ssr: false },
+);
+const ExamSession = dynamic(
+  () =>
+    import("@/app/course/[id]/exam/_components/exam-session").then(
+      (m) => m.ExamSession,
+    ),
+  { ssr: false },
+);
+const ExamReportView = dynamic(
+  () =>
+    import("@/app/course/[id]/exam/_components/exam-report").then(
+      (m) => m.ExamReportView,
+    ),
+  { ssr: false },
+);
+const SetFormModal = dynamic(
+  () => import("../_components/set-form-modal").then((m) => m.SetFormModal),
+  { ssr: false },
+);
+const SectionDeleteDialog = dynamic(
+  () =>
+    import("@/components/problem-bank/section-delete-dialog").then(
+      (m) => m.SectionDeleteDialog,
+    ),
+  { ssr: false },
+);
+const UpstreamSyncDialog = dynamic(
+  () =>
+    import("@/components/problem-bank/upstream-sync-dialog").then(
+      (m) => m.UpstreamSyncDialog,
+    ),
+  { ssr: false },
+);
 
 type DetailTab = "problems" | "papers" | "wrong" | "history";
 
@@ -2291,7 +2336,7 @@ export default function ProblemSetDetailPage() {
         />
       )}
 
-      {detail && (
+      {detail && deletingSection && (
         <SectionDeleteDialog
           setId={detail.id}
           section={deletingSection}
@@ -2310,7 +2355,7 @@ export default function ProblemSetDetailPage() {
         <SetDetailSearchParamsSync onSync={handleSearchParamsSync} />
       </Suspense>
 
-      {detail && detail.can_edit && (
+      {detail && detail.can_edit && (importOpen || paperImportOpen) && (
         <UnifiedImportDialog
           open={importOpen || paperImportOpen}
           courseId={null}
@@ -2335,7 +2380,7 @@ export default function ProblemSetDetailPage() {
         />
       )}
 
-      {detail && detail.can_edit && detail.forked_from_id && (
+      {detail && detail.can_edit && detail.forked_from_id && upstreamSyncOpen && (
         <UpstreamSyncDialog
           open={upstreamSyncOpen}
           problemSetId={detail.id}

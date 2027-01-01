@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useCallback, useMemo } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
@@ -20,9 +21,8 @@ import { toast } from "sonner";
 import { WorkspaceHeader } from "@/components/shell/workspace-header";
 import {
   downloadMarkdownFile,
-  PaperComposerWorkbench,
   type WorkbenchChapterOption,
-} from "@/components/exam-workbench";
+} from "@/components/exam-workbench/types";
 import { Button } from "@/components/ui/button";
 import { useAuthRole } from "@/hooks/use-auth-role";
 import { useT, useTF } from "@/lib/i18n-context";
@@ -53,10 +53,24 @@ import {
   type SourceLabelItem,
 } from "@/lib/api";
 import { ExamBuilder } from "./_components/exam-builder";
-import { ExamSession } from "./_components/exam-session";
-import { ExamReportView } from "./_components/exam-report";
 import { TemplateManager } from "./_components/template-manager";
 import { PaperLibrary } from "./_components/paper-library";
+
+const PaperComposerWorkbench = dynamic(
+  () =>
+    import("@/components/exam-workbench/paper-composer-workbench").then(
+      (m) => m.PaperComposerWorkbench,
+    ),
+  { ssr: false },
+);
+const ExamSession = dynamic(
+  () => import("./_components/exam-session").then((m) => m.ExamSession),
+  { ssr: false },
+);
+const ExamReportView = dynamic(
+  () => import("./_components/exam-report").then((m) => m.ExamReportView),
+  { ssr: false },
+);
 
 type ExamTab = "papers" | "templates" | "free" | "history";
 

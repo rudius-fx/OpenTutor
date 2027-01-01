@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import {
@@ -37,10 +38,8 @@ import {
   type ShieldedPaperSummary,
   type SourceLabelItem,
 } from "@/lib/api";
-import {
-  ProblemBankCore,
-  type ProblemBankAdapter,
-} from "@/components/problem-bank";
+import { ProblemBankCore } from "@/components/problem-bank/problem-bank-core";
+import type { ProblemBankAdapter } from "@/components/problem-bank/types";
 import { SourceLabelCombobox } from "@/components/shared/source-label-combobox";
 import {
   OPEN_IMPORT_JOB_EVENT,
@@ -53,11 +52,29 @@ import {
   overlayGuestBankItems,
   setGuestPaperShieldOverride,
 } from "@/lib/guest-local-store";
-import { BankPracticeRunner } from "./_components/bank-practice-runner";
-import { ConceptPullDialog } from "./_components/concept-pull-dialog";
-import { MountedSetsDrawer } from "./_components/mounted-sets-drawer";
-import { SectionMappingModal } from "./_components/section-mapping-modal";
-import { UnifiedImportDialog } from "@/components/import-center/unified-import-dialog";
+const BankPracticeRunner = dynamic(
+  () => import("./_components/bank-practice-runner").then((m) => m.BankPracticeRunner),
+  { ssr: false },
+);
+const ConceptPullDialog = dynamic(
+  () => import("./_components/concept-pull-dialog").then((m) => m.ConceptPullDialog),
+  { ssr: false },
+);
+const MountedSetsDrawer = dynamic(
+  () => import("./_components/mounted-sets-drawer").then((m) => m.MountedSetsDrawer),
+  { ssr: false },
+);
+const SectionMappingModal = dynamic(
+  () => import("./_components/section-mapping-modal").then((m) => m.SectionMappingModal),
+  { ssr: false },
+);
+const UnifiedImportDialog = dynamic(
+  () =>
+    import("@/components/import-center/unified-import-dialog").then(
+      (m) => m.UnifiedImportDialog,
+    ),
+  { ssr: false },
+);
 
 const UNASSIGNED_CHAPTER_SENTINEL = "__unassigned__";
 
@@ -594,20 +611,22 @@ function QuestionBankWorkspace({
 
       {canEditCourse && (
         <>
-          <MountedSetsDrawer
-            open={mountedDrawerOpen}
-            courseId={courseId}
-            mountedSets={mountedSets}
-            onClose={() => setMountedDrawerOpen(false)}
-            onRefresh={async () => {
-              await fetchContentTree(courseId);
-              refreshAll();
-            }}
-            onOpenSectionMapping={(mounted) => {
-              setMountedDrawerOpen(false);
-              setMappingSet(mounted);
-            }}
-          />
+          {mountedDrawerOpen && (
+            <MountedSetsDrawer
+              open={mountedDrawerOpen}
+              courseId={courseId}
+              mountedSets={mountedSets}
+              onClose={() => setMountedDrawerOpen(false)}
+              onRefresh={async () => {
+                await fetchContentTree(courseId);
+                refreshAll();
+              }}
+              onOpenSectionMapping={(mounted) => {
+                setMountedDrawerOpen(false);
+                setMappingSet(mounted);
+              }}
+            />
+          )}
           {mappingSet && (
             <SectionMappingModal
               open={Boolean(mappingSet)}
@@ -623,38 +642,42 @@ function QuestionBankWorkspace({
               }}
             />
           )}
-          <ConceptPullDialog
-            open={pullOpen}
-            courseId={courseId}
-            concepts={concepts}
-            difficultyStructure={summary?.difficulty_structure ?? { "1": 5, "2": 3, "3": 2 }}
-            onClose={() => setPullOpen(false)}
-            onStructureSaved={(next) =>
-              setSummary((prev) => (prev ? { ...prev, difficulty_structure: next } : prev))
-            }
-            onPulled={refreshAll}
-          />
+          {pullOpen && (
+            <ConceptPullDialog
+              open={pullOpen}
+              courseId={courseId}
+              concepts={concepts}
+              difficultyStructure={summary?.difficulty_structure ?? { "1": 5, "2": 3, "3": 2 }}
+              onClose={() => setPullOpen(false)}
+              onStructureSaved={(next) =>
+                setSummary((prev) => (prev ? { ...prev, difficulty_structure: next } : prev))
+              }
+              onPulled={refreshAll}
+            />
+          )}
           <Suspense fallback={null}>
             <ImportJobParamSync onDetectJobId={handleDetectImportJob} />
           </Suspense>
-          <UnifiedImportDialog
-            open={unifiedImportOpen}
-            courseId={courseId}
-            defaultContentNodeId={activeChapterForImport}
-            initialJobId={unifiedImportJobId}
-            aiActionsEnabled={aiActionsEnabled}
-            onOpenChange={(next) => {
-              setUnifiedImportOpen(next);
-              if (!next) {
-                setUnifiedImportJobId(null);
-                clearImportJobQueryParam();
-              }
-            }}
-            onApplied={async () => {
-              await fetchContentTree(courseId);
-              refreshAll();
-            }}
-          />
+          {unifiedImportOpen && (
+            <UnifiedImportDialog
+              open={unifiedImportOpen}
+              courseId={courseId}
+              defaultContentNodeId={activeChapterForImport}
+              initialJobId={unifiedImportJobId}
+              aiActionsEnabled={aiActionsEnabled}
+              onOpenChange={(next) => {
+                setUnifiedImportOpen(next);
+                if (!next) {
+                  setUnifiedImportJobId(null);
+                  clearImportJobQueryParam();
+                }
+              }}
+              onApplied={async () => {
+                await fetchContentTree(courseId);
+                refreshAll();
+              }}
+            />
+          )}
         </>
       )}
     </div>
