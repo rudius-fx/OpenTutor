@@ -210,12 +210,14 @@ async def post_process(ctx: AgentContext, db_factory) -> None:
         pp_results.append({"success": False, "name": "parallel_phase", "error": str(exc)})
 
     try:
-        async with db_factory() as db:
-            async def auto_consolidate():
+        async def auto_consolidate():
+            async with db_factory() as db:
                 from services.agent.memory_agent import maybe_auto_consolidate
                 await maybe_auto_consolidate(db, ctx.user_id, ctx.course_id)
+                await db.commit()
 
-            async def behavior_signals():
+        async def behavior_signals():
+            async with db_factory() as db:
                 from services.preference.extractor import collect_behavior_signals
                 from services.preference.confidence import process_signal_to_preference
                 from models.preference import PreferenceSignal
@@ -237,14 +239,13 @@ async def post_process(ctx: AgentContext, db_factory) -> None:
                     )
                 if signals:
                     logger.info("Behavior signals inferred: %d signals", len(signals))
+                await db.commit()
 
-            for coro_fn, name, retries in [
-                (auto_consolidate, "auto_consolidation", 1),
-                (behavior_signals, "behavior_inference", 1),
-            ]:
-                pp_results.append(await _retry_async(coro_fn, name, max_retries=retries))
-
-            await db.commit()
+        for coro_fn, name, retries in [
+            (auto_consolidate, "auto_consolidation", 1),
+            (behavior_signals, "behavior_inference", 1),
+        ]:
+            pp_results.append(await _retry_async(coro_fn, name, max_retries=retries))
     except (SQLAlchemyError, ConnectionError, TimeoutError, ValueError, RuntimeError, OSError) as exc:
         logger.warning("Phase 2 post-processing failed: %s", exc, exc_info=True)
         pp_results.append({"success": False, "name": "sequential_phase", "error": str(exc)})

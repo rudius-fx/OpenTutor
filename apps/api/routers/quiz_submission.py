@@ -796,9 +796,13 @@ async def submit_answer(
             OSError,
             ValueError,
         ):
+            if isinstance(db, AsyncSession):
+                await db.rollback()
             logger.warning("Auto explanation generation failed (best-effort) for problem %s", problem.id)
             warnings.append("explanation_generation_failed")
         except Exception:
+            if isinstance(db, AsyncSession):
+                await db.rollback()
             logger.exception("Unexpected error during auto explanation generation for problem %s", problem.id)
             warnings.append("explanation_generation_failed")
 

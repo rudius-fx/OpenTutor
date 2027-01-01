@@ -96,6 +96,23 @@ def _attach_utc_to_naive_datetimes(target, context):
                 object.__setattr__(target, attr.key, val.replace(tzinfo=_tz.utc))
 
 
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def safe_nested_transaction(db: AsyncSession):
+    """在真实 AsyncSession 且外层事务已开启时提供 SAVEPOINT 隔离；对 AsyncMock 等测试桩平滑直通。
+
+    注意：调用方在 SQLite/aiosqlite 下须先完成主写操作并 `await db.flush()` 以确保外层事务已启动，
+    避免空外层事务下 `RELEASE SAVEPOINT` 提前持久化脏数据。
+    """
+    if isinstance(db, AsyncSession) and db.in_transaction():
+        async with db.begin_nested():
+            yield
+    else:
+        yield
+
+
 async def get_db() -> AsyncSession:
     async with async_session() as session:
         yield session

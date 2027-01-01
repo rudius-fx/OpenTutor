@@ -89,49 +89,97 @@ async def apply_problem_attempt_effects(
         )
         db.add(wa)
 
+    from database import safe_nested_transaction
+
+    # 仅在存在主写操作时先 flush 确保 SQLite 外层事务已激活，再对 best-effort 副作用启用 SAVEPOINT
+    has_primary_write = isinstance(db, AsyncSession) and bool(db.new or db.dirty or db.deleted)
+    if has_primary_write:
+        await db.flush()
+
     try:
         from services.practice.problem_repo import resolve_effective_content_node_id
         from services.progress.tracker import apply_problem_fsrs_review, update_quiz_result
 
-        if resolved_course_id is not None:
-            effective_node_id = await resolve_effective_content_node_id(
-                db, resolved_course_id, problem
-            )
-            await update_quiz_result(
-                db,
-                user_id,
-                resolved_course_id,
-                effective_node_id,
-                is_correct=is_correct,
-                error_category=error_category,
-                problem_id=problem.id,
-                problem_set_id=resolved_set_id,
-            )
+        if has_primary_write:
+            async with safe_nested_transaction(db):
+                if resolved_course_id is not None:
+                    effective_node_id = await resolve_effective_content_node_id(
+                        db, resolved_course_id, problem
+                    )
+                    await update_quiz_result(
+                        db,
+                        user_id,
+                        resolved_course_id,
+                        effective_node_id,
+                        is_correct=is_correct,
+                        error_category=error_category,
+                        problem_id=problem.id,
+                        problem_set_id=resolved_set_id,
+                    )
+                else:
+                    # P6: 工坊独立刷题静默写入题目级 FSRS（course_id=NULL），不触碰课程级 LearningProgress
+                    await apply_problem_fsrs_review(
+                        db,
+                        user_id,
+                        None,
+                        problem.id,
+                        is_correct=is_correct,
+                        problem_set_id=resolved_set_id,
+                    )
         else:
-            # P6: 工坊独立刷题静默写入题目级 FSRS（course_id=NULL），不触碰课程级 LearningProgress
-            await apply_problem_fsrs_review(
-                db,
-                user_id,
-                None,
-                problem.id,
-                is_correct=is_correct,
-                problem_set_id=resolved_set_id,
-            )
+            if resolved_course_id is not None:
+                effective_node_id = await resolve_effective_content_node_id(
+                    db, resolved_course_id, problem
+                )
+                await update_quiz_result(
+                    db,
+                    user_id,
+                    resolved_course_id,
+                    effective_node_id,
+                    is_correct=is_correct,
+                    error_category=error_category,
+                    problem_id=problem.id,
+                    problem_set_id=resolved_set_id,
+                )
+            else:
+                await apply_problem_fsrs_review(
+                    db,
+                    user_id,
+                    None,
+                    problem.id,
+                    is_correct=is_correct,
+                    problem_set_id=resolved_set_id,
+                )
     except (SQLAlchemyError, ValueError, TypeError):
+        if not has_primary_write and isinstance(db, AsyncSession):
+            await db.rollback()
         logger.exception("Progress update failed (best-effort) for problem %s", problem.id)
         warnings.append("progress_update_failed")
 
     if resolved_course_id is not None and kp_list:
         try:
-            await record_problem_concept_evidence(
-                db,
-                user_id=user_id,
-                problem=problem,
-                is_correct=is_correct,
-                evidence_mode=concept_evidence_mode,
-                course_id=resolved_course_id,
-            )
+            if has_primary_write:
+                async with safe_nested_transaction(db):
+                    await record_problem_concept_evidence(
+                        db,
+                        user_id=user_id,
+                        problem=problem,
+                        is_correct=is_correct,
+                        evidence_mode=concept_evidence_mode,
+                        course_id=resolved_course_id,
+                    )
+            else:
+                await record_problem_concept_evidence(
+                    db,
+                    user_id=user_id,
+                    problem=problem,
+                    is_correct=is_correct,
+                    evidence_mode=concept_evidence_mode,
+                    course_id=resolved_course_id,
+                )
         except (SQLAlchemyError, ValueError, KeyError, TypeError):
+            if not has_primary_write and isinstance(db, AsyncSession):
+                await db.rollback()
             logger.exception("Concept mastery update failed for problem %s", problem.id)
             warnings.append("concept_mastery_update_failed")
 
@@ -139,17 +187,32 @@ async def apply_problem_attempt_effects(
         try:
             from services.analytics.events import emit_quiz_answered
 
-            await emit_quiz_answered(
-                db,
-                user_id=user_id,
-                course_id=resolved_course_id,
-                quiz_id=str(problem.id),
-                score=1.0 if is_correct else 0.0,
-                correct=is_correct,
-                agent_name=agent_name,
-                answers={"user_answer": user_answer, "error_category": error_category},
-            )
+            if has_primary_write:
+                async with safe_nested_transaction(db):
+                    await emit_quiz_answered(
+                        db,
+                        user_id=user_id,
+                        course_id=resolved_course_id,
+                        quiz_id=str(problem.id),
+                        score=1.0 if is_correct else 0.0,
+                        correct=is_correct,
+                        agent_name=agent_name,
+                        answers={"user_answer": user_answer, "error_category": error_category},
+                    )
+            else:
+                await emit_quiz_answered(
+                    db,
+                    user_id=user_id,
+                    course_id=resolved_course_id,
+                    quiz_id=str(problem.id),
+                    score=1.0 if is_correct else 0.0,
+                    correct=is_correct,
+                    agent_name=agent_name,
+                    answers={"user_answer": user_answer, "error_category": error_category},
+                )
         except (SQLAlchemyError, ValueError, TypeError):
+            if not has_primary_write and isinstance(db, AsyncSession):
+                await db.rollback()
             logger.exception("Learning event emission failed (best-effort) for problem %s", problem.id)
             warnings.append("analytics_event_failed")
 

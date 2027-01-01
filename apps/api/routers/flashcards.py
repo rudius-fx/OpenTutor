@@ -194,20 +194,38 @@ async def review_flashcard_endpoint(
             effective_course_id = parsed_cid
         updated_card = review_flashcard(body.card, body.rating)
 
+    from database import safe_nested_transaction
+
+    has_primary_write = body.batch_id is not None and isinstance(db, AsyncSession)
+    if has_primary_write:
+        await db.flush()
+
     # Emit standardized learning event for analytics + plugin hooks
     try:
         from services.analytics.events import emit_flashcard_reviewed
 
         card_id = effective_card_meta.get("id") or effective_card_meta.get("front", "unknown")[:40]
         if effective_course_id is not None:
-            await emit_flashcard_reviewed(
-                db,
-                user_id=user.id,
-                course_id=effective_course_id,
-                card_id=str(card_id),
-                rating=body.rating,
-            )
+            if has_primary_write:
+                async with safe_nested_transaction(db):
+                    await emit_flashcard_reviewed(
+                        db,
+                        user_id=user.id,
+                        course_id=effective_course_id,
+                        card_id=str(card_id),
+                        rating=body.rating,
+                    )
+            else:
+                await emit_flashcard_reviewed(
+                    db,
+                    user_id=user.id,
+                    course_id=effective_course_id,
+                    card_id=str(card_id),
+                    rating=body.rating,
+                )
     except (SQLAlchemyError, ValueError, TypeError):
+        if not has_primary_write and isinstance(db, AsyncSession):
+            await db.rollback()
         logger.exception("Flashcard learning event emission failed (best-effort)")
 
     # Sync flashcard review to LOOM concept mastery (bridges flashcard <-> knowledge graph)
@@ -219,20 +237,36 @@ async def review_flashcard_endpoint(
             from services.loom_mastery import update_concept_mastery
 
             is_correct = body.rating >= 3  # Good or Easy = correct recall
-            for concept in concept_names[:5]:  # Cap to avoid excessive DB ops
-                await update_concept_mastery(
-                    db,
-                    user.id,
-                    str(concept),
-                    effective_course_id,
-                    correct=is_correct,
-                    question_type="free_response",
-                    advance_schedule=False,
-                    evidence_mode="flashcard",
-                )
+            if has_primary_write:
+                async with safe_nested_transaction(db):
+                    for concept in concept_names[:5]:  # Cap to avoid excessive DB ops
+                        await update_concept_mastery(
+                            db,
+                            user.id,
+                            str(concept),
+                            effective_course_id,
+                            correct=is_correct,
+                            question_type="free_response",
+                            advance_schedule=False,
+                            evidence_mode="flashcard",
+                        )
+            else:
+                for concept in concept_names[:5]:
+                    await update_concept_mastery(
+                        db,
+                        user.id,
+                        str(concept),
+                        effective_course_id,
+                        correct=is_correct,
+                        question_type="free_response",
+                        advance_schedule=False,
+                        evidence_mode="flashcard",
+                    )
         except ImportError:
             logger.warning("Flashcard -> LOOM mastery sync failed: services.loom_mastery not found")
         except (SQLAlchemyError, ValueError, KeyError):
+            if not has_primary_write and isinstance(db, AsyncSession):
+                await db.rollback()
             logger.debug("Flashcard -> LOOM mastery sync failed (best-effort)")
 
     # Single commit covers FSRS persistence, analytics event, and mastery sync

@@ -195,33 +195,40 @@ async def retry_wrong_answer(
             .values(mastered=True, last_reviewed_at=now)
         )
 
+    # 先 flush 主写操作确保 SQLite 外层事务已激活，再用 SAVEPOINT 保护 best-effort 副作用
+    from database import safe_nested_transaction
+
+    if isinstance(db, AsyncSession):
+        await db.flush()
+
     # Best-effort 回写题目级 problem_srs（独立题集错题 wa.course_id is None 绝不触碰课程级 LearningProgress）
     resolved_set_id = problem.problem_set_id or wa.problem_set_id
     try:
         from services.practice.problem_repo import resolve_effective_content_node_id
         from services.progress.tracker import apply_problem_fsrs_review, update_quiz_result
 
-        if wa.course_id is not None:
-            effective_node_id = await resolve_effective_content_node_id(db, wa.course_id, problem)
-            await update_quiz_result(
-                db,
-                user.id,
-                wa.course_id,
-                effective_node_id,
-                is_correct=is_correct,
-                problem_id=problem.id,
-                problem_set_id=resolved_set_id,
-            )
-        else:
-            await apply_problem_fsrs_review(
-                db,
-                user.id,
-                None,
-                problem.id,
-                is_correct=is_correct,
-                now=now,
-                problem_set_id=resolved_set_id,
-            )
+        async with safe_nested_transaction(db):
+            if wa.course_id is not None:
+                effective_node_id = await resolve_effective_content_node_id(db, wa.course_id, problem)
+                await update_quiz_result(
+                    db,
+                    user.id,
+                    wa.course_id,
+                    effective_node_id,
+                    is_correct=is_correct,
+                    problem_id=problem.id,
+                    problem_set_id=resolved_set_id,
+                )
+            else:
+                await apply_problem_fsrs_review(
+                    db,
+                    user.id,
+                    None,
+                    problem.id,
+                    is_correct=is_correct,
+                    now=now,
+                    problem_set_id=resolved_set_id,
+                )
     except (SQLAlchemyError, ValueError, TypeError):
         logger.exception("Wrong-answer retry progress/SRS update failed (best-effort)")
         warnings.append("progress_update_failed")
@@ -231,15 +238,16 @@ async def retry_wrong_answer(
         try:
             from services.loom_mastery import record_problem_concept_evidence
 
-            await record_problem_concept_evidence(
-                db,
-                user_id=user.id,
-                problem=problem,
-                is_correct=is_correct,
-                evidence_mode="repeat",
-                course_id=wa.course_id,
-                now=now,
-            )
+            async with safe_nested_transaction(db):
+                await record_problem_concept_evidence(
+                    db,
+                    user_id=user.id,
+                    problem=problem,
+                    is_correct=is_correct,
+                    evidence_mode="repeat",
+                    course_id=wa.course_id,
+                    now=now,
+                )
         except (SQLAlchemyError, ValueError, KeyError, TypeError):
             logger.exception("Wrong-answer retry concept mastery update failed (best-effort)")
             warnings.append("concept_mastery_update_failed")
@@ -406,13 +414,26 @@ async def diagnose_from_pair(
             "interpretation": "Existing diagnosis reused.",
         }
 
-    diag_result = await db.execute(
-        select(PracticeProblem).where(
-            PracticeProblem.parent_problem_id == wa.problem_id,
-            PracticeProblem.is_diagnostic == True,
+    diag_rows = (
+        await db.execute(
+            select(PracticeProblem)
+            .where(
+                PracticeProblem.parent_problem_id == wa.problem_id,
+                PracticeProblem.is_diagnostic == True,  # noqa: E712
+            )
+            .order_by(PracticeProblem.created_at.desc())
         )
+    ).scalars().all()
+    wa_id_str = str(wa.id)
+    diag_problem = next(
+        (
+            p
+            for p in diag_rows
+            if isinstance(p.problem_metadata, dict)
+            and str(p.problem_metadata.get("wrong_answer_id") or "") == wa_id_str
+        ),
+        diag_rows[0] if diag_rows else None,
     )
-    diag_problem = diag_result.scalar_one_or_none()
     if not diag_problem:
         raise NotFoundError("Diagnostic pair")
 
