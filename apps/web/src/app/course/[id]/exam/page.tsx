@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -92,6 +92,8 @@ export default function CourseExamPage() {
   const { isGuest, roleReady = true } = useAuthRole();
   const t = useT();
   const tf = useTF();
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const [tab, setTab] = useState<ExamTab>("papers");
   const [course, setCourse] = useState<Course | null>(null);
@@ -186,77 +188,51 @@ export default function CourseExamPage() {
     }
   };
 
-  const refreshAll = useCallback(
-    async (cid: string) => {
-      try {
-        const [courses, act, hist, tpls, pprs, cRes, lRes, mountedRes, treeRes] =
-          await Promise.all([
-            listCourseOverview(),
-            getActiveExam(cid),
-            listExamHistory(cid, 20),
-            listExamTemplates(cid).catch(() => [] as ExamTemplate[]),
-            listExamPapers(cid).catch(() => [] as ExamPaperSummary[]),
-            listCourseConcepts(cid).catch(() => ({ concepts: [] as CourseConceptItem[] })),
-            listSourceLabels(cid).catch(() => ({ course_id: cid, labels: [] as SourceLabelItem[] })),
-            listCourseProblemSets(cid).catch(() => [] as MountedProblemSetItem[]),
-            getContentTree(cid).catch(() => [] as ContentNode[]),
-          ]);
-        setCourse(courses.find((item) => item.id === cid) ?? null);
-        setActiveExam(act);
-        setHistory(hist);
-        setTemplates(tpls);
-        setPapers(pprs);
-        setConcepts(cRes.concepts ?? []);
-        setSourceLabels(lRes.labels ?? []);
-        setMountedSets(mountedRes ?? []);
-        setChapters(flattenContentTree(treeRes ?? []));
-        setError(null);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : t("exam.loadFailed"));
-      } finally {
+  const loadAll = useCallback(async (cid: string, isActive?: () => boolean) => {
+    try {
+      const [courses, act, hist, tpls, pprs, cRes, lRes, mountedRes, treeRes] =
+        await Promise.all([
+          listCourseOverview(),
+          getActiveExam(cid),
+          listExamHistory(cid, 20),
+          listExamTemplates(cid).catch(() => [] as ExamTemplate[]),
+          listExamPapers(cid).catch(() => [] as ExamPaperSummary[]),
+          listCourseConcepts(cid).catch(() => ({ concepts: [] as CourseConceptItem[] })),
+          listSourceLabels(cid).catch(() => ({ course_id: cid, labels: [] as SourceLabelItem[] })),
+          listCourseProblemSets(cid).catch(() => [] as MountedProblemSetItem[]),
+          getContentTree(cid).catch(() => [] as ContentNode[]),
+        ]);
+      if (isActive && !isActive()) return;
+      setCourse(courses.find((item) => item.id === cid) ?? null);
+      setActiveExam(act);
+      setHistory(hist);
+      setTemplates(tpls);
+      setPapers(pprs);
+      setConcepts(cRes.concepts ?? []);
+      setSourceLabels(lRes.labels ?? []);
+      setMountedSets(mountedRes ?? []);
+      setChapters(flattenContentTree(treeRes ?? []));
+      setError(null);
+    } catch (err) {
+      if (isActive && !isActive()) return;
+      setError(err instanceof Error ? err.message : tRef.current("exam.loadFailed"));
+    } finally {
+      if (!isActive || isActive()) {
         setResolvedCourseId(cid);
       }
-    },
-    [t],
-  );
+    }
+  }, []);
+
+  const refreshAll = useCallback((cid: string) => loadAll(cid), [loadAll]);
 
   useEffect(() => {
     if (!courseId || !roleReady || isGuest) return;
     let active = true;
-    void Promise.all([
-      listCourseOverview(),
-      getActiveExam(courseId),
-      listExamHistory(courseId, 20),
-      listExamTemplates(courseId).catch(() => [] as ExamTemplate[]),
-      listExamPapers(courseId).catch(() => [] as ExamPaperSummary[]),
-      listCourseConcepts(courseId).catch(() => ({ concepts: [] as CourseConceptItem[] })),
-      listSourceLabels(courseId).catch(() => ({ course_id: courseId, labels: [] as SourceLabelItem[] })),
-      listCourseProblemSets(courseId).catch(() => [] as MountedProblemSetItem[]),
-      getContentTree(courseId).catch(() => [] as ContentNode[]),
-    ])
-      .then(([courses, act, hist, tpls, pprs, cRes, lRes, mountedRes, treeRes]) => {
-        if (!active) return;
-        setCourse(courses.find((item) => item.id === courseId) ?? null);
-        setActiveExam(act);
-        setHistory(hist);
-        setTemplates(tpls);
-        setPapers(pprs);
-        setConcepts(cRes.concepts ?? []);
-        setSourceLabels(lRes.labels ?? []);
-        setMountedSets(mountedRes ?? []);
-        setChapters(flattenContentTree(treeRes ?? []));
-        setError(null);
-        setResolvedCourseId(courseId);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : t("exam.loadFailed"));
-        setResolvedCourseId(courseId);
-      });
+    void loadAll(courseId, () => active);
     return () => {
       active = false;
     };
-  }, [courseId, isGuest, roleReady, t]);
+  }, [courseId, isGuest, roleReady, loadAll]);
 
   if (!roleReady || isGuest) {
     return null;

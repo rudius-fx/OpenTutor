@@ -24,6 +24,8 @@ function isAuthBlockedError(err: unknown): boolean {
 
 export function TaskCenterButton({ variant = "icon" }: TaskCenterButtonProps) {
   const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   const { isGuest, roleReady = true } = useAuthRole();
   const canPoll = roleReady && !isGuest;
 
@@ -46,12 +48,12 @@ export function TaskCenterButton({ variant = "icon" }: TaskCenterButtonProps) {
           const prev = prevStatusRef.current.get(item.id);
           if (prev && isTaskActive(prev) && !isTaskActive(item.status)) {
             if (item.status === "completed") {
-              toast.success(item.summary || `${item.title} ${t("taskCenter.statusCompleted")}`);
+              toast.success(item.summary || `${item.title} ${tRef.current("taskCenter.statusCompleted")}`);
             } else if (item.status === "failed") {
-              toast.error(item.error_message || item.summary || `${item.title} ${t("taskCenter.statusFailed")}`);
+              toast.error(item.error_message || item.summary || `${item.title} ${tRef.current("taskCenter.statusFailed")}`);
             }
           } else if (prev && prev !== "pending_approval" && item.status === "pending_approval") {
-            toast.info(item.summary || `${item.title} ${t("taskCenter.statusPendingApproval")}`);
+            toast.info(item.summary || `${item.title} ${tRef.current("taskCenter.statusPendingApproval")}`);
           }
         }
       }
@@ -69,7 +71,7 @@ export function TaskCenterButton({ variant = "icon" }: TaskCenterButtonProps) {
     } finally {
       setLoading(false);
     }
-  }, [authBlocked, canPoll, t]);
+  }, [authBlocked, canPoll]);
 
   // 初次加载与外部任务触发事件监听
   useEffect(() => {

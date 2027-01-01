@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -69,6 +69,8 @@ export default function ProblemSetsWorkshopPage() {
   const pathname = usePathname();
   const t = useT();
   const tf = useTF();
+  const tRef = useRef(t);
+  tRef.current = t;
   const { isAdmin, isGuest, roleReady, exitGuestMode } = useAuthRole();
   const courses = useCourseStore((s) => s.courses);
   const fetchCourses = useCourseStore((s) => s.fetchCourses);
@@ -163,11 +165,11 @@ export default function ProblemSetsWorkshopPage() {
       setItems(res.items);
       setTotal(res.total);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("workshop.actionFailed"));
+      setError(err instanceof Error ? err.message : tRef.current("workshop.actionFailed"));
     } finally {
       setLoading(false);
     }
-  }, [debouncedQuery, effectiveScope, featuredOnly, modeFilter, pageIndex, roleReady, sortBy, t]);
+  }, [debouncedQuery, effectiveScope, featuredOnly, modeFilter, pageIndex, roleReady, sortBy]);
 
   useEffect(() => {
     void loadSets();

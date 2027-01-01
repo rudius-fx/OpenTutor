@@ -141,6 +141,8 @@ export function ProblemDetailDrawer({
 }: ProblemDetailDrawerProps) {
   const t = useT();
   const tf = useTF();
+  const tRef = useRef(t);
+  tRef.current = t;
   const openDrawer = useUiOverlayStore((s) => s.openDrawer);
   const closeDrawer = useUiOverlayStore((s) => s.closeDrawer);
 
@@ -272,7 +274,7 @@ export function ProblemDetailDrawer({
       })
       .catch((err) => {
         if (!cancelled) {
-          toast.error(err instanceof Error ? err.message : t("bank.loadFailed"));
+          toast.error(err instanceof Error ? err.message : tRef.current("bank.loadFailed"));
         }
       })
       .finally(() => {
@@ -281,7 +283,7 @@ export function ProblemDetailDrawer({
     return () => {
       cancelled = true;
     };
-  }, [open, createMode, problemId, refreshNonce, bankItem?.content_node_id, bankItem?.section_id, t]);
+  }, [open, createMode, problemId, refreshNonce, bankItem?.content_node_id, bankItem?.section_id]);
 
   const flatChapters = useMemo(() => flattenChapters(courseChapters), [courseChapters]);
   const chapterOptions = useMemo(
