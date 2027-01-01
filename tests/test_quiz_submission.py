@@ -60,7 +60,7 @@ async def course(db, user):
 
 
 async def _make_problem(db, course, *, correct_answer="Paris", knowledge_points=None,
-                        question_type="short_answer"):
+                        question_type="fill_blank"):
     p = PracticeProblem(
         id=uuid.uuid4(),
         course_id=course.id,

@@ -26,7 +26,8 @@ def test_invalid_numeric_reference_is_rejected(reference):
 
 
 def test_numeric_metadata_is_not_accepted_for_subjective_questions():
-    result = validate_question_payload(payload(question_type="free_response"), title="Arithmetic")
+    # free_response 已并入 short_answer（支持数值解答）；coding 等非数值题型仍必须拒绝 answer_type="number"
+    result = validate_question_payload(payload(question_type="coding"), title="Arithmetic")
     assert not result.is_valid
     assert any("answer_type" in error for error in result.errors)
 

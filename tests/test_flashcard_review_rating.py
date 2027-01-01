@@ -147,13 +147,20 @@ async def test_due_flashcards_returns_batch_id_and_card_index_and_persists_revie
         )
         assert review_res.status_code == 200
 
+    from models.user_flashcard_srs import UserFlashcardSRS
+
     async with session_factory() as db:
-        saved = (
-            await db.execute(select(GeneratedAsset).where(GeneratedAsset.batch_id == batch_uuid))
-        ).scalar_one()
-        cards = saved.content["cards"]
-        assert "fsrs" not in cards[0]
-        assert cards[1]["fsrs"]["reps"] == 1
-        assert cards[1]["fsrs"]["due"] is not None
+        srs_rows = (
+            await db.execute(
+                select(UserFlashcardSRS).where(
+                    UserFlashcardSRS.user_id == user_id,
+                    UserFlashcardSRS.batch_id == batch_uuid,
+                )
+            )
+        ).scalars().all()
+        srs_by_idx = {row.card_index: row for row in srs_rows}
+        assert 0 not in srs_by_idx
+        assert srs_by_idx[1].fsrs_reps == 1
+        assert srs_by_idx[1].due_at is not None
 
     await engine.dispose()

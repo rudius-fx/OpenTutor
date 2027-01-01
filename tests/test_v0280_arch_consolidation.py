@@ -134,7 +134,7 @@ async def test_progress_knowledge_and_export_calendar_enforce_course_ownership(a
 async def test_apply_problem_attempt_effects_orders_evidence_check_before_add(api, monkeypatch):
     call_order: list[str] = []
 
-    async def _spy_classify(db, *, user_id, problem):
+    async def _spy_classify(db, *, user_id, problem, course_id=None):
         # 此时 PracticeResult 尚未加入 session.new，防止 autoflush 污染
         pending_pr = [obj for obj in db.new if isinstance(obj, PracticeResult)]
         assert pending_pr == [], "PracticeResult must not be added to session before classify_problem_evidence_mode"

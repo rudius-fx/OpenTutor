@@ -133,27 +133,27 @@ class _LegacyNoTempClient:
 
 
 def test_calculation_type_registration_and_importer_mapping():
+    # calculation / calc 已合并注册为 short_answer 别名，仍保留全链路导入映射与自动/自评判分能力
     spec = get_question_type_spec("calc")
-    assert spec.canonical == "calculation"
-    assert spec.requires_llm_grading is True
+    assert spec.canonical == "short_answer"
     assert spec.supports_auto_grading is True
-    assert "calculation" in ALLOWED_EXAM_QUESTION_TYPES
-    assert "calculation" in VALID_QUESTION_TYPES
+    assert "short_answer" in ALLOWED_EXAM_QUESTION_TYPES
+    assert "short_answer" in VALID_QUESTION_TYPES
 
-    assert _QUESTION_TYPE_ALIASES["calculation"] == "calculation"
-    assert _QUESTION_TYPE_ALIASES["calc"] == "calculation"
-    assert _QUESTION_TYPE_ALIASES["计算"] == "calculation"
-    assert _QUESTION_TYPE_ALIASES["计算题"] == "calculation"
+    assert _QUESTION_TYPE_ALIASES["calculation"] == "short_answer"
+    assert _QUESTION_TYPE_ALIASES["calc"] == "short_answer"
+    assert _QUESTION_TYPE_ALIASES["计算"] == "short_answer"
+    assert _QUESTION_TYPE_ALIASES["计算题"] == "short_answer"
 
     prob = _fake_problem("calculation", correct_answer="12.5")
     assert is_auto_gradable_problem(prob, allow_llm=True) is True
-    # 访客零 LLM 模式必须禁用 calculation
-    assert is_auto_gradable_problem(prob, allow_llm=False) is False
+    assert is_auto_gradable_problem(prob, allow_llm=False) is True
 
 
 @pytest.mark.asyncio
 async def test_calculation_numeric_fast_path_skips_llm():
     prob = _fake_problem("calculation", question="计算 2.5 * 4", correct_answer="10")
+    prob.problem_metadata = {"answer_type": "number"}
     out_hit = await grade_problem_answer(prob, "10.00", allow_llm=False)
     assert out_hit.is_correct is True
     assert out_hit.result_score == 1.0
@@ -247,18 +247,18 @@ async def test_structured_grader_legacy_json_and_unavailable_fallback(monkeypatc
     assert verdict["judge_mode"] == "semantic_llm"
     assert verdict["judge_points"] is None
 
-    # 当 LLM 不可用时，通过统一判分器优雅降级并附带 semantic_grading_unavailable 警告
+    # 当 LLM 不可用时，解答题通过统一判分器优雅降级至 manual 自评并附带 structured_grading_unavailable 警告
     unavailable_client = _RecordingLLMClient(LLMUnavailableError("offline"))
     monkeypatch.setattr(
-        "services.diagnosis.text_grader.get_llm_client",
+        "services.diagnosis.structured_grader.get_llm_client",
         lambda: unavailable_client,
     )
     prob = _fake_problem("short_answer", question="什么是栈？", correct_answer="后进先出")
     fallback = await grade_problem_answer(prob, "一种数据结构", allow_llm=True)
     assert fallback.is_correct is False
     assert fallback.result_score == 0.0
-    assert fallback.judge_mode == "deterministic"
-    assert "semantic_grading_unavailable" in fallback.warnings
+    assert fallback.judge_mode == "manual"
+    assert "structured_grading_unavailable" in fallback.warnings
 
 
 @pytest.mark.asyncio
