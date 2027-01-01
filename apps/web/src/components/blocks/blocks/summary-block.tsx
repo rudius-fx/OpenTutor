@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "@/lib/i18n-context";
 import { getCourseProgress, getReviewSession } from "@/lib/api";
 import { SkeletonCard } from "@/components/ui/skeleton";
@@ -12,9 +12,16 @@ interface DigestItem {
   sub?: string;
 }
 
+type RawDigestData = {
+  progress: Awaited<ReturnType<typeof getCourseProgress>>;
+  reviewSession: Awaited<ReturnType<typeof getReviewSession>> | null;
+};
+
 export default function SummaryBlock({ courseId }: BlockComponentProps) {
   const t = useT();
-  const [items, setItems] = useState<DigestItem[]>([]);
+  const tRef = useRef(t);
+  tRef.current = t;
+  const [rawData, setRawData] = useState<RawDigestData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -26,52 +33,57 @@ export default function SummaryBlock({ courseId }: BlockComponentProps) {
         getCourseProgress(courseId),
         getReviewSession(courseId, 5).catch(() => null),
       ]);
-
-      const built: DigestItem[] = [];
-
-      built.push({
-        label: t("summary.mastery"),
-        value:
-          progress.average_mastery != null
-            ? `${Math.round(progress.average_mastery * 100)}%`
-            : "—",
-        sub: progress.completion_percent != null
-          ? t("summary.completion").replace("{n}", String(Math.round(progress.completion_percent)))
-          : undefined,
-      });
-
-      built.push({
-        label: t("summary.mastered"),
-        value: progress.mastered ?? 0,
-        sub: t("summary.masteredOf").replace("{total}", String(progress.total_nodes ?? 0)),
-      });
-
-      if (reviewSession != null) {
-        built.push({
-          label: t("summary.reviewDue"),
-          value: reviewSession.count,
-          sub: reviewSession.count === 0 ? t("summary.reviewClear") : t("summary.reviewNeeded"),
-        });
-      }
-
-      if (progress.total_study_minutes != null) {
-        const hours = Math.floor(progress.total_study_minutes / 60);
-        const mins = progress.total_study_minutes % 60;
-        built.push({
-          label: t("summary.studyTime"),
-          value: hours > 0
-            ? t("summary.studyTimeHM").replace("{h}", String(hours)).replace("{m}", String(mins))
-            : t("summary.studyTimeM").replace("{m}", String(mins)),
-        });
-      }
-
-      setItems(built);
+      setRawData({ progress, reviewSession });
     } catch {
-      setError(t("summary.loadFailed"));
+      setError(tRef.current("summary.loadFailed"));
     } finally {
       setLoading(false);
     }
-  }, [courseId, t]);
+  }, [courseId]);
+
+  const items = useMemo<DigestItem[]>(() => {
+    if (!rawData) return [];
+    const { progress, reviewSession } = rawData;
+    const built: DigestItem[] = [];
+
+    built.push({
+      label: t("summary.mastery"),
+      value:
+        progress.average_mastery != null
+          ? `${Math.round(progress.average_mastery * 100)}%`
+          : "—",
+      sub: progress.completion_percent != null
+        ? t("summary.completion").replace("{n}", String(Math.round(progress.completion_percent)))
+        : undefined,
+    });
+
+    built.push({
+      label: t("summary.mastered"),
+      value: progress.mastered ?? 0,
+      sub: t("summary.masteredOf").replace("{total}", String(progress.total_nodes ?? 0)),
+    });
+
+    if (reviewSession != null) {
+      built.push({
+        label: t("summary.reviewDue"),
+        value: reviewSession.count,
+        sub: reviewSession.count === 0 ? t("summary.reviewClear") : t("summary.reviewNeeded"),
+      });
+    }
+
+    if (progress.total_study_minutes != null) {
+      const hours = Math.floor(progress.total_study_minutes / 60);
+      const mins = progress.total_study_minutes % 60;
+      built.push({
+        label: t("summary.studyTime"),
+        value: hours > 0
+          ? t("summary.studyTimeHM").replace("{h}", String(hours)).replace("{m}", String(mins))
+          : t("summary.studyTimeM").replace("{m}", String(mins)),
+      });
+    }
+
+    return built;
+  }, [rawData, t]);
 
   useEffect(() => {
     void fetchDigest();

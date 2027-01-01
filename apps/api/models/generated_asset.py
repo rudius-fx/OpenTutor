@@ -17,6 +17,9 @@ class GeneratedAsset(Base):
     __tablename__ = "generated_assets"
     __table_args__ = (
         Index("ix_generated_assets_user_course_type", "user_id", "course_id", "asset_type"),
+        Index("ix_generated_assets_course_type_archived", "course_id", "asset_type", "is_archived"),
+        Index("ix_generated_assets_user_type_updated", "user_id", "asset_type", "updated_at"),
+        Index("ix_generated_assets_batch_id", "batch_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(CompatUUID, primary_key=True, default=uuid.uuid4)

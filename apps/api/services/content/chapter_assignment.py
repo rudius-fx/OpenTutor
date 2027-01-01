@@ -26,6 +26,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import resolve_import_llm_concurrency
+from libs.concept_anchors import (
+    EN_STOPWORDS as _EN_STOPWORDS,
+    ZH_CONCEPT_SUFFIX_RE as _ZH_CONCEPT_SUFFIX_RE,
+    compact_concept_text as _compact_text,
+    extract_code_anchors_from_text,
+    extract_concepts_from_text,
+    normalize_concept_text as _normalize_text,
+)
 from libs.exceptions import ValidationError
 from libs.text_utils import parse_llm_json
 from models.content import CourseContentTree, INFO_CATEGORIES
@@ -48,24 +56,6 @@ _LLM_ASSIGN_TIMEOUT_SECONDS = 45.0
 _LLM_MIN_CONFIDENCE = 0.7
 _OFFLINE_MIN_SCORE = 4.0
 
-_EN_STOPWORDS = frozenset(
-    {
-        "the", "and", "for", "that", "with", "this", "from", "are", "was", "were",
-        "what", "which", "when", "where", "who", "why", "how", "does", "not", "all",
-        "any", "can", "will", "into", "about", "following", "statement", "statements",
-        "correct", "incorrect", "true", "false", "select", "choose", "given", "find",
-        "calculate", "compute", "explain", "describe", "question", "option", "answer",
-    }
-)
-
-_ZH_SPLIT_PATTERN = re.compile(
-    r"(?:下列|以下|关于|说法|正确的是|错误的是|不正确的是|哪一项|哪个|哪些|请问|选项|"
-    r"已知|若有定义|有定义|已定义为|执行语句|程序段|的值为|的结果为|输出结果|"
-    r"设|若|则|求|计算|证明|判断|简述|试述|分析|说明|比较|属于|不是|的是|中|"
-    r"有什么关系|有什么区别|是什么意思|是什么|为什么|怎么|如何|和|与|及|"
-    r"只有在|作为结束标志|才结束循环|存储时|进阶|基础概念|"
-    r"[，。！？；：、（）()【】\[\]《》“”\"'`\s\d\+\-\*/=<>%]+)"
-)
 _TITLE_PREFIX_RE = re.compile(
     r"^(?:第\s*[0-9一二三四五六七八九十百]+[章节讲课节部分篇]\s*[:：、.\-\s]*|"
     r"(?:chapter|section|unit|lesson|part)\s*\d+\s*[:：.\-\s]*|"
@@ -77,18 +67,6 @@ _GENERIC_TITLES = frozenset(
         "概览", "概述", "引言", "简介", "导论", "前言", "目录", "总结", "小结", "复习", "练习", "习题", "作业",
         "overview", "introduction", "intro", "summary", "review", "notes", "chapter", "section", "unit", "untitled",
     }
-)
-_QUOTED_TERM_PATTERN = re.compile(r"[《「『\"`']([^《》「」『』\"`'\n]{2,32})[》」』\"`']")
-_EN_TERM_PATTERN = re.compile(r"\b[A-Za-z][A-Za-z0-9_+#\-]{2,30}\b")
-_ZH_TERM_PATTERN = re.compile(r"[\u4e00-\u9fff]{2,12}")
-_CODE_ANCHOR_RE = re.compile(
-    r"'(?:\\[0ntr'\"\\])'|\\0|\b(?:malloc|free|scanf|printf|fopen|fclose|fputc|fgets|strlen|strcmp|strcpy|strcat|strstr|strchr|sizeof|struct|enum)\b"
-)
-_ZH_CONCEPT_SUFFIX_RE = re.compile(
-    r"(?:结束符|终止符|结束标志|存储|概念|规则|原理|用法|操作|机制|特性|区别|条件|定义|语法)$"
-)
-_PLACEHOLDER_CONCEPTS = frozenset(
-    {"", "n/a", "na", "none", "null", "unknown", "general concept", "concept", "topic"}
 )
 
 _LLM_ASSIGN_PROMPT = """You are a curriculum organizer assigning each practice problem or flashcard to the single MOST SPECIFIC course knowledge chapter that genuinely teaches its core concept(s).
@@ -134,14 +112,6 @@ class AssignableItem:
     knowledge_points: Sequence[str] = ()
 
 
-def _normalize_text(text: str) -> str:
-    return re.sub(r"\s+", " ", (text or "").lower()).strip()
-
-
-def _compact_text(text: str) -> str:
-    return re.sub(r"[\s_\-]+", "", (text or "").lower())
-
-
 def _is_valid_knowledge_node(node: CourseContentTree) -> bool:
     return (node.content_category or "") not in INFO_CATEGORIES and bool(
         (node.title or "").strip() or (node.content or "").strip()
@@ -149,46 +119,11 @@ def _is_valid_knowledge_node(node: CourseContentTree) -> bool:
 
 
 def _extract_item_concepts(item: AssignableItem) -> tuple[list[str], bool]:
-    explicit: list[str] = []
-    seen: set[str] = set()
-
-    def _add(raw: Any, target: list[str]) -> None:
-        cleaned = re.sub(r"\s+", " ", str(raw or "")).strip()
-        key = cleaned.lower()
-        if len(cleaned) < 2 or key in _PLACEHOLDER_CONCEPTS or key in seen:
-            return
-        seen.add(key)
-        target.append(cleaned)
-
-    for kp in item.knowledge_points or ():
-        _add(kp, explicit)
-    if explicit:
-        return explicit[:8], True
-
-    inferred: list[str] = []
-    blob = item.text or ""
-    for match in _QUOTED_TERM_PATTERN.findall(blob):
-        _add(match, inferred)
-    for match in _EN_TERM_PATTERN.findall(blob):
-        if match.lower() not in _EN_STOPWORDS:
-            _add(match, inferred)
-    for seg in _ZH_SPLIT_PATTERN.split(blob):
-        for zh_match in _ZH_TERM_PATTERN.findall(seg):
-            if 2 <= len(zh_match) <= 10:
-                _add(zh_match, inferred)
-    return inferred[:6], False
+    return extract_concepts_from_text(item.knowledge_points or (), item.text or "")
 
 
 def _extract_code_anchors(item: AssignableItem) -> list[str]:
-    blob = f"{item.text or ''}\n{item.answer or ''}"
-    anchors: list[str] = []
-    seen: set[str] = set()
-    for match in _CODE_ANCHOR_RE.findall(blob):
-        low = match.lower()
-        if low not in seen:
-            seen.add(low)
-            anchors.append(low)
-    return anchors
+    return extract_code_anchors_from_text(item.text or "", item.answer)
 
 
 def pick_most_specific_node(

@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from libs.exceptions import NotFoundError, PermissionDeniedError, ValidationError
 from models.course import Course
-from models.problem_set import CourseProblemSet, ProblemSet
+from models.problem_set import CourseProblemSet, ProblemSet, ProblemSetSection
 from models.user import User
 from services.auth.guest import is_guest_user
 from services.auth.roles import is_admin_user
@@ -213,3 +213,24 @@ async def ensure_course_default_problem_set_id(
         return None
     ps = await ensure_course_default_problem_set(db, course)
     return ps.id
+
+
+async def get_paper_section_or_404(
+    db: AsyncSession,
+    *,
+    problem_set_id: uuid.UUID,
+    section_id: uuid.UUID,
+) -> ProblemSetSection:
+    """加载题目集下的指定试卷分节（section_type='paper'），不存在则抛 404。"""
+    sec = (
+        await db.execute(
+            select(ProblemSetSection).where(
+                ProblemSetSection.id == section_id,
+                ProblemSetSection.problem_set_id == problem_set_id,
+                ProblemSetSection.section_type == "paper",
+            )
+        )
+    ).scalar_one_or_none()
+    if sec is None:
+        raise NotFoundError("ProblemSetSection", section_id)
+    return sec

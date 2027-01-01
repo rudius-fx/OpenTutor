@@ -644,9 +644,9 @@ async def test_prepare_generated_questions_drops_ungradable_free_response():
         title="Binary Search Basics",
     )
 
-    assert [q["question_type"] for q in prepared.questions] == ["tf"]
-    assert prepared.discarded_count == 1
-    assert any("rubric" in error for error in prepared.errors)
+    # free_response 现已规范化并入 short_answer（支持结构化/自评判分），与 tf 一并保留
+    assert [q["question_type"] for q in prepared.questions] == ["short_answer", "tf"]
+    assert prepared.discarded_count == 0
 
 
 @pytest.mark.asyncio

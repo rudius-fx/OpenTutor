@@ -1,5 +1,4 @@
-export type TranslateFn = (key: string) => string;
-export type TranslateFormatFn = (key: string, vars?: Record<string, string | number | null | undefined>) => string;
+export type { TranslateFn, TranslateFormatFn } from "@/lib/i18n-context";
 
 export function formatDateLabel(raw: string | null, fallback: string): string {
   if (!raw) return fallback;

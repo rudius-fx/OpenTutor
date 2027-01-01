@@ -135,7 +135,7 @@ async def test_sqlite_20261222_05_pure_create_table(tmp_path):
     eng = sa.create_engine(f"sqlite:///{db_file}")
     with eng.connect() as conn:
         rev = conn.execute(text("SELECT revision FROM opentutor_schema_version")).scalar_one()
-        assert rev == REVISION == "sqlite_20261222_05"
+        assert rev == REVISION
         missing, rebuild, indexes = schema_changes(conn)
         assert missing == []
         assert rebuild == []

@@ -41,6 +41,7 @@ const nextConfig: NextConfig = {
   // 提升至 10 分钟与 Nginx proxy_read_timeout 保持一致。
   experimental: {
     proxyTimeout: 600_000,
+    optimizePackageImports: ["lucide-react", "radix-ui", "recharts"],
   },
   async headers() {
     return [

@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { Eye, FolderSync, ListChecks, Pencil, RefreshCw, Sparkles, Trash2, Upload } from "lucide-react";
 import { useT } from "@/lib/i18n-context";
 import { getQuestionTypeConfig, normalizeQuestionType } from "@/lib/question-types";
@@ -20,11 +21,24 @@ import { parseChoiceAnswer } from "./quiz-options";
 import { QuestionInputRenderer } from "./question-input-renderer";
 import { LocalCodingToolbar } from "./local-coding-toolbar";
 import { QuizResult } from "./quiz-result";
-import { QuizEditDialog } from "./quiz-edit-dialog";
-import { QuizManageDialog } from "./quiz-manage-dialog";
-import { UnifiedImportDialog } from "@/components/import-center/unified-import-dialog";
 import { QuizCoverageBanner } from "./quiz-coverage-banner";
 import { useQuizSession } from "./use-quiz-session";
+
+const QuizEditDialog = dynamic(
+  () => import("./quiz-edit-dialog").then((m) => m.QuizEditDialog),
+  { ssr: false },
+);
+const QuizManageDialog = dynamic(
+  () => import("./quiz-manage-dialog").then((m) => m.QuizManageDialog),
+  { ssr: false },
+);
+const UnifiedImportDialog = dynamic(
+  () =>
+    import("@/components/import-center/unified-import-dialog").then(
+      (m) => m.UnifiedImportDialog,
+    ),
+  { ssr: false },
+);
 
 interface QuizViewProps {
   courseId: string;
@@ -674,30 +688,36 @@ export function QuizView({
         </Button>
       </div>
 
-      <QuizEditDialog
-        open={session.editOpen}
-        detail={session.editDetail}
-        loading={session.editLoading}
-        onOpenChange={session.setEditOpen}
-        onSaved={session.handleProblemSaved}
-      />
+      {session.editOpen && (
+        <QuizEditDialog
+          open={session.editOpen}
+          detail={session.editDetail}
+          loading={session.editLoading}
+          onOpenChange={session.setEditOpen}
+          onSaved={session.handleProblemSaved}
+        />
+      )}
 
-      <QuizManageDialog
-        open={session.manageOpen}
-        problems={session.problems}
-        onOpenChange={session.setManageOpen}
-        onBatchArchived={session.applyRemovedIds}
-      />
+      {session.manageOpen && (
+        <QuizManageDialog
+          open={session.manageOpen}
+          problems={session.problems}
+          onOpenChange={session.setManageOpen}
+          onBatchArchived={session.applyRemovedIds}
+        />
+      )}
 
-      <UnifiedImportDialog
-        open={session.importOpen}
-        courseId={courseId}
-        defaultTargetMode="course_default"
-        defaultContentNodeId={contentNodeId}
-        aiActionsEnabled={aiActionsEnabled}
-        onOpenChange={session.setImportOpen}
-        onApplied={session.handleImported}
-      />
+      {session.importOpen && (
+        <UnifiedImportDialog
+          open={session.importOpen}
+          courseId={courseId}
+          defaultTargetMode="course_default"
+          defaultContentNodeId={contentNodeId}
+          aiActionsEnabled={aiActionsEnabled}
+          onOpenChange={session.setImportOpen}
+          onApplied={session.handleImported}
+        />
+      )}
 
       <Dialog open={session.deleteConfirmId !== null} onOpenChange={(open) => !open && session.setDeleteConfirmId(null)}>
         <DialogContent data-testid="quiz-delete-dialog">

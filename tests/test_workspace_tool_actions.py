@@ -79,8 +79,12 @@ async def test_update_workspace_focus_topic_emits_focus_and_refresh():
 
 @pytest.mark.asyncio
 async def test_update_workspace_set_layout_emits_resize_and_reorder_actions():
-    ctx = SimpleNamespace(actions=[], course_id=uuid.uuid4())
+    owner_id = uuid.uuid4()
+    ctx = SimpleNamespace(actions=[], course_id=uuid.uuid4(), user_id=owner_id)
+    owner_res = AsyncMock()
+    owner_res.scalar_one_or_none = lambda: owner_id
     db = AsyncMock()
+    db.execute = AsyncMock(return_value=owner_res)
 
     result = await update_workspace.run(
         {"commands": [{"command": "set_layout", "chat_height": 0.2, "tree_collapsed": True, "tree_width": 360}]},

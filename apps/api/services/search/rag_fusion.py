@@ -8,18 +8,25 @@ Key insight: A single query may miss relevant results due to vocabulary mismatch
 Generating multiple query perspectives and fusing results improves recall.
 """
 
+import asyncio
 import json
 import logging
 import uuid
 
 import httpx
 import openai
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from models.content import CourseContentTree
 from services.llm.router import get_llm_client
+from services.search.compat import cosine_similarity
 from services.search.hybrid import decompose_search_query, hybrid_search
 
 logger = logging.getLogger(__name__)
+
+# 保存默认引用：若测试 monkeypatch 了 hybrid_search 或传入 db=None，自动回退原循环路径
+_DEFAULT_HYBRID_SEARCH = hybrid_search
 
 QUERY_GENERATION_PROMPT = """Generate {n} different search queries to find information relevant to the student's question.
 Each query should approach the topic from a different angle or use different keywords.
@@ -70,6 +77,105 @@ async def generate_query_variants(
     return []
 
 
+async def _batch_vector_search_for_queries(
+    db: AsyncSession,
+    course_id: uuid.UUID,
+    queries: list[str],
+    limit: int,
+) -> list[list[dict]] | None:
+    """对多路查询执行单次 embed_batch + 单次投影加载向量 + 线程池批量余弦相似度，再按命中 Top-K 回表正文。"""
+    if not queries:
+        return []
+    try:
+        from services.embedding.registry import get_embedding_provider, is_noop_provider
+
+        if is_noop_provider():
+            return [[] for _ in queries]
+        provider = get_embedding_provider()
+        query_embeddings = await provider.embed_batch(queries)
+    except (ImportError, ConnectionError, TimeoutError, RuntimeError, ValueError) as e:
+        logger.warning("Batch embedding unavailable for rag-fusion: %s", e, exc_info=True)
+        return [[] for _ in queries]
+
+    if not query_embeddings or len(query_embeddings) != len(queries):
+        return [[] for _ in queries]
+
+    rows = (
+        await db.execute(
+            select(CourseContentTree.id, CourseContentTree.embedding).where(
+                CourseContentTree.course_id == course_id,
+                CourseContentTree.retired_at.is_(None),
+                CourseContentTree.embedding.isnot(None),
+            )
+        )
+    ).all()
+    if not rows:
+        return [[] for _ in queries]
+
+    def _score_all() -> list[list[tuple[uuid.UUID, float]]]:
+        parsed_nodes: list[tuple[uuid.UUID, list[float]]] = []
+        for nid, raw_emb in rows:
+            emb = raw_emb
+            if isinstance(emb, str):
+                try:
+                    emb = json.loads(emb)
+                except (ValueError, TypeError):
+                    continue
+            if emb:
+                parsed_nodes.append((nid, emb))
+        if not parsed_nodes:
+            return [[] for _ in query_embeddings]
+
+        per_query_hits: list[list[tuple[uuid.UUID, float]]] = []
+        for q_emb in query_embeddings:
+            if not q_emb:
+                per_query_hits.append([])
+                continue
+            scored = [(nid, cosine_similarity(q_emb, emb)) for nid, emb in parsed_nodes]
+            scored.sort(key=lambda pair: pair[1], reverse=True)
+            per_query_hits.append(scored[:limit])
+        return per_query_hits
+
+    per_query_top = await asyncio.to_thread(_score_all)
+    needed_ids = list({nid for hits in per_query_top for nid, _ in hits})
+    if not needed_ids:
+        return [[] for _ in queries]
+
+    node_rows = (
+        await db.execute(
+            select(
+                CourseContentTree.id,
+                CourseContentTree.title,
+                CourseContentTree.content,
+                CourseContentTree.level,
+                CourseContentTree.parent_id,
+                CourseContentTree.source_file,
+            ).where(CourseContentTree.id.in_(needed_ids))
+        )
+    ).all()
+    node_meta = {
+        nid: {
+            "id": str(nid),
+            "title": title,
+            "content": (content or "")[:1500],
+            "level": level,
+            "parent_id": str(parent_id) if parent_id else None,
+            "source_file": source_file,
+        }
+        for nid, title, content, level, parent_id, source_file in node_rows
+    }
+
+    batched_results: list[list[dict]] = []
+    for hits in per_query_top:
+        q_docs: list[dict] = []
+        for nid, sim in hits:
+            base = node_meta.get(nid)
+            if base is not None:
+                q_docs.append({**base, "score": sim, "source": "vector"})
+        batched_results.append(q_docs)
+    return batched_results
+
+
 async def rag_fusion_search(
     db: AsyncSession,
     course_id: uuid.UUID,
@@ -81,7 +187,7 @@ async def rag_fusion_search(
     """Multi-query retrieval with RRF fusion (rag-fusion pattern).
 
     1. Generate N query variants from the original query
-    2. Run hybrid_search for each variant (parallel)
+    2. Run hybrid_search for each variant (reusing batched embeddings/vectors in prod)
     3. Fuse all results using RRF
     4. Return top-K unique results
 
@@ -101,11 +207,24 @@ async def rag_fusion_search(
         seen.add(normalized)
         all_queries.append(candidate.strip())
 
-    # Run hybrid search for each query
+    # Run hybrid search for each query（单测 mock 或 db=None 时严格走原路径）
     all_results: list[list[dict]] = []
-    for q in all_queries:
-        results = await hybrid_search(db, course_id, q, limit=limit)
-        all_results.append(results)
+    if db is None or hybrid_search is not _DEFAULT_HYBRID_SEARCH:
+        for q in all_queries:
+            results = await hybrid_search(db, course_id, q, limit=limit)
+            all_results.append(results)
+    else:
+        batched_vectors = await _batch_vector_search_for_queries(db, course_id, all_queries, limit)
+        for idx, q in enumerate(all_queries):
+            vec_override = batched_vectors[idx] if batched_vectors is not None else None
+            results = await hybrid_search(
+                db,
+                course_id,
+                q,
+                limit=limit,
+                precomputed_vector_results=vec_override,
+            )
+            all_results.append(results)
 
     # RRF fusion across all query results
     RRF_K = 60

@@ -80,6 +80,8 @@ export function useQuizSession({
   difficultyHint,
 }: UseQuizSessionOptions) {
   const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   const refreshKey = useWorkspaceStore((s) => s.sectionRefreshKey["practice"]);
   const scopeKey = contentNodeId
     ? `${courseId}_${contentNodeId}_${includeDescendants ? "tree" : "self"}`
@@ -270,7 +272,7 @@ export function useQuizSession({
       if (reqId !== requestIdRef.current) return;
       setProblems([]);
       setCurrentIdx(0);
-      setLoadError((error as Error).message || t("quiz.loadFailed"));
+      setLoadError((error as Error).message || tRef.current("quiz.loadFailed"));
     } finally {
       if (reqId === requestIdRef.current) {
         setLoading(false);
@@ -286,7 +288,6 @@ export function useQuizSession({
     unassignedOnly,
     hasActiveFilter,
     refreshRounds,
-    t,
   ]);
 
   useEffect(() => {

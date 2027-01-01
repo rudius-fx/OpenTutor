@@ -69,18 +69,6 @@ COMPACTION_SUMMARY_PROMPT = (
     "## Key Facts\n- [Important factual details to remember]\n"
 )
 
-INCREMENTAL_COMPACTION_PROMPT = (
-    "You have an existing conversation summary and new messages since that summary. "
-    "Update the summary by integrating new information into the existing sections. "
-    "Do NOT repeat information already captured. Only add genuinely new items or update existing ones.\n\n"
-    "Output exactly this format (keep each section to 1-5 items, total under 300 words):\n\n"
-    "## Goals\n- [Updated goals]\n\n"
-    "## Progress\n- [Updated progress]\n\n"
-    "## Decisions\n- [Updated decisions]\n\n"
-    "## Next Steps\n- [Updated next steps]\n\n"
-    "## Key Facts\n- [Updated key facts]\n"
-)
-
 
 def _estimate_tokens(text: str) -> int:
     """Rough token estimate (ASCII ÷4, CJK ÷2)."""
@@ -181,44 +169,6 @@ def emergency_trim(messages: list[dict], budget_tokens: int) -> list[dict]:
         logger.info("Emergency trim: dropped %d oldest messages", trimmed_count)
 
     return kept + recent
-
-
-async def incremental_compact(
-    messages: list[dict],
-    existing_summary: str,
-    llm_client: Any | None = None,
-) -> str | None:
-    """Incrementally update an existing structured summary with new messages.
-
-    Returns the updated summary string, or None if LLM call fails.
-    """
-    if not llm_client or not messages:
-        return None
-
-    new_conversation = "\n".join(
-        f"{m.get('role', 'unknown')}: {m.get('content', '')}"
-        for m in messages
-        if m.get("content")
-    )
-
-    if not new_conversation.strip():
-        return existing_summary
-
-    user_input = (
-        f"## Existing Summary\n{existing_summary}\n\n"
-        f"## New Messages\n{new_conversation}"
-    )
-
-    try:
-        updated_summary, _ = await llm_client.extract(
-            system_prompt=INCREMENTAL_COMPACTION_PROMPT,
-            user_message=user_input,
-        )
-        logger.info("Incremental compaction: updated summary (%d chars)", len(updated_summary))
-        return updated_summary
-    except (ConnectionError, TimeoutError, ValueError, RuntimeError) as e:
-        logger.exception("Incremental compaction failed: %s", e)
-        return None
 
 
 MEMORY_FLUSH_PROMPT = (

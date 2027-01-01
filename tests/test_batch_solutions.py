@@ -264,14 +264,32 @@ async def test_import_15_missing_explanations_uses_two_batches(batch_env, monkey
     stub = _StubLLMClient(_handler)
     monkeypatch.setattr("services.practice.explanation_service.get_llm_client", lambda: stub)
 
+    distinct_topics = [
+        "局部变量在离开作用域后栈帧会被回收，不能返回其地址",
+        "sizeof 运算符在编译阶段求值，不会执行操作数中的副作用表达式",
+        "const 修饰的只读变量不能作为左值直接重新赋值",
+        "指针加一移动的字节数取决于所指向类型的字节大小",
+        "字符数组以空字符作为字符串结束标志而非保存长度前缀",
+        "结构体成员在内存中按自然对齐规则排布，可能产生填充字节",
+        "联合体所有成员共享同一段起始内存空间",
+        "递归函数必须包含明确的终止条件以防止调用栈溢出",
+        "静态局部变量仅在首次执行初始化一次并保留至程序结束",
+        "位运算符左移一位在无溢出前提下等价于乘以二",
+        "动态分配的堆内存需要显式释放以避免长期运行产生泄漏",
+        "函数参数采用值传递时形参修改不会影响实参原值",
+        "二维数组在内存中按行主序连续排布存储",
+        "预处理宏在编译前执行纯文本替换而不做类型检查",
+        "枚举常量默认从零开始依次递增编号",
+    ]
     items = [
         {
             "question_type": "tf",
-            "question": f"关于 C 语言基础概念的第 {i} 条判断题陈述。",
+            "question": f"{topic}。",
             "correct_answer": "True",
         }
-        for i in range(1, 16)
+        for topic in distinct_topics
     ]
+    total_items = len(items)
     resp = await client.post(
         "/api/quiz/import",
         json={"course_id": str(course.id), "items": items, "dry_run": False, "check_coverage": False},
@@ -279,8 +297,8 @@ async def test_import_15_missing_explanations_uses_two_batches(batch_env, monkey
     assert resp.status_code == 200
     data = resp.json()
     assert len(stub.calls) == 2
-    assert data["created_count"] == 15
-    assert data["solutions_completed"] == {"answers": 0, "explanations": 15}
+    assert data["created_count"] == total_items
+    assert data["solutions_completed"] == {"answers": 0, "explanations": total_items}
 
 
 @pytest.mark.asyncio

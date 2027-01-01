@@ -428,6 +428,7 @@ async def test_p4_post_exam_reset_smooth_spread_and_clear_sprint_only(api_client
             fsrs_reps=2,
             fsrs_state="review",
             next_review_at=now_utc - timedelta(hours=1),
+            review_suspended=True,
         ),
     ]
     db_session.add_all(srs_list)

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import {
@@ -12,7 +13,11 @@ import {
 import { useT } from "@/lib/i18n-context";
 import { createRequestSequencer } from "@/lib/latest-request";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
-import { TodaySessionRunner } from "./today-session-runner";
+
+const TodaySessionRunner = dynamic(
+  () => import("./today-session-runner").then((m) => m.TodaySessionRunner),
+  { ssr: false },
+);
 
 /** How many items to show before the "show all" toggle in single-course mode. */
 const PREVIEW_COUNT = 6;

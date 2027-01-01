@@ -245,11 +245,9 @@ def _parse_json_array(raw: str) -> list[dict]:
     """容错解析 LLM 输出的 JSON 数组。"""
     if not raw:
         return []
-    start = raw.find("[")
-    end = raw.rfind("]") + 1
-    if start < 0 or end <= start:
-        return []
-    parsed = json.loads(raw[start:end])
+    from libs.text_utils import parse_llm_json
+
+    parsed = parse_llm_json(raw, default=[])
     return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
 
 

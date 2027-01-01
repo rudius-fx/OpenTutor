@@ -39,7 +39,8 @@ vi.mock("@/hooks/use-auth-role", () => ({
 }));
 
 vi.mock("@/store/course", () => ({
-  useCourseStore: () => mockStoreState,
+  useCourseStore: (selector?: (s: typeof mockStoreState) => unknown) =>
+    selector ? selector(mockStoreState) : mockStoreState,
 }));
 
 vi.mock("@/lib/api", () => ({

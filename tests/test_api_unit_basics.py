@@ -375,6 +375,7 @@ async def test_progress_knowledge_graph_raises_unavailable_error_on_builder_fail
 
     # LOOM must be enabled for this endpoint to be reachable
     monkeypatch.setattr(progress_knowledge_router.settings, "enable_experimental_loom", True)
+    monkeypatch.setattr(progress_knowledge_router, "get_course_for_read_or_404", AsyncMock())
 
     monkeypatch.setattr(
         progress_knowledge_router,
@@ -683,7 +684,7 @@ async def test_resolve_chat_session_updates_existing_scene():
 
 
 @pytest.mark.asyncio
-async def test_derive_question_reuses_existing_diagnostic_pair():
+async def test_derive_question_reuses_existing_diagnostic_pair(monkeypatch):
     user = SimpleNamespace(id=uuid.uuid4())
     wrong_answer_id = uuid.uuid4()
     problem_id = uuid.uuid4()
@@ -720,6 +721,11 @@ async def test_derive_question_reuses_existing_diagnostic_pair():
         created_at=None,
     )
 
+    monkeypatch.setattr(
+        "services.practice.problem_repo.get_problem_with_scope_for_read_or_404",
+        AsyncMock(return_value=(problem, SimpleNamespace(id=course_id, user_id=user.id), None)),
+    )
+
     first_result = MagicMock()
     first_result.one_or_none.return_value = (wa, problem)
     second_result = MagicMock()
@@ -736,12 +742,17 @@ async def test_derive_question_reuses_existing_diagnostic_pair():
 
 
 @pytest.mark.asyncio
-async def test_diagnose_from_pair_reuses_existing_diagnosis():
+async def test_diagnose_from_pair_reuses_existing_diagnosis(monkeypatch):
     user = SimpleNamespace(id=uuid.uuid4())
     wa = SimpleNamespace(
         id=uuid.uuid4(),
+        problem_id=uuid.uuid4(),
         diagnosis="trap_vulnerability",
         mastered=True,
+    )
+    monkeypatch.setattr(
+        "services.practice.problem_repo.get_problem_with_scope_for_read_or_404",
+        AsyncMock(return_value=(SimpleNamespace(id=wa.problem_id), None, None)),
     )
     result = MagicMock()
     result.scalar_one_or_none.return_value = wa

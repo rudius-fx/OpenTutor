@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useT, useTF } from "@/lib/i18n-context";
 import {
   listAgentTasks,
@@ -120,36 +120,74 @@ function GuidedSessionButton({ task, courseId, t }: { task: AgentTask; courseId:
 export function ActivityView({ courseId }: ActivityViewProps) {
   const t = useT();
   const tf = useTF();
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const [tasks, setTasks] = useState<AgentTask[]>([]);
   const [goals, setGoals] = useState<StudyGoal[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [acting, setActing] = useState<Set<string>>(new Set());
-
-  const fetchData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [tasksResult, goalsResult] = await Promise.all([
-        listAgentTasks(courseId),
-        listStudyGoals(courseId),
-      ]);
-      setTasks(tasksResult);
-      setGoals(goalsResult);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t("activity.loadFailed"));
-    } finally {
-      setLoading(false);
-    }
-  }, [courseId, t]);
+  const mountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
 
   useEffect(() => {
-    fetchData();
-    // Poll every 15 seconds for task status updates
-    const interval = setInterval(fetchData, 15_000);
-    return () => clearInterval(interval);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const fetchData = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      const silent = Boolean(opts?.silent);
+      const seq = ++requestSeqRef.current;
+      if (!silent) {
+        setInitialLoading(true);
+        setError(null);
+      }
+      try {
+        const [tasksResult, goalsResult] = await Promise.all([
+          listAgentTasks(courseId),
+          listStudyGoals(courseId),
+        ]);
+        if (!mountedRef.current || seq !== requestSeqRef.current) return;
+        setTasks(tasksResult);
+        setGoals(goalsResult);
+        setError(null);
+      } catch (e) {
+        if (!mountedRef.current || seq !== requestSeqRef.current) return;
+        if (!silent) {
+          setError(e instanceof Error ? e.message : tRef.current("activity.loadFailed"));
+        }
+      } finally {
+        if (mountedRef.current && seq === requestSeqRef.current) {
+          setInitialLoading(false);
+        }
+      }
+    },
+    [courseId],
+  );
+
+  // 初始加载（切课时重置首屏加载态）
+  useEffect(() => {
+    void fetchData({ silent: false });
   }, [fetchData]);
+
+  // 存在活跃任务时每 15s 静默刷新；无活跃任务时降至 60s，绝不卸载现有列表
+  const hasActiveTasks = tasks.some(
+    (tk) =>
+      tk.status === "running" ||
+      tk.status === "queued" ||
+      tk.status === "pending_approval",
+  );
+  useEffect(() => {
+    const intervalMs = hasActiveTasks ? 15_000 : 60_000;
+    const interval = setInterval(() => {
+      void fetchData({ silent: true });
+    }, intervalMs);
+    return () => clearInterval(interval);
+  }, [fetchData, hasActiveTasks]);
 
   const act = async (taskId: string, fn: (id: string) => Promise<AgentTask>) => {
     setActing((s) => new Set(s).add(taskId));
@@ -162,7 +200,7 @@ export function ActivityView({ courseId }: ActivityViewProps) {
     }
   };
 
-  if (loading) return (
+  if (initialLoading) return (
     <div className="flex-1 flex items-center justify-center p-8">
       <p className="text-xs text-muted-foreground animate-pulse">{t("activity.loading")}</p>
     </div>
@@ -170,7 +208,7 @@ export function ActivityView({ courseId }: ActivityViewProps) {
   if (error) return (
     <div className="flex-1 flex flex-col items-center justify-center p-8 gap-2">
       <p className="text-xs text-destructive">{error}</p>
-      <Button variant="outline" size="sm" onClick={fetchData}>{t("activity.retry")}</Button>
+      <Button variant="outline" size="sm" onClick={() => void fetchData({ silent: false })}>{t("activity.retry")}</Button>
     </div>
   );
   if (tasks.length === 0 && goals.length === 0) return (

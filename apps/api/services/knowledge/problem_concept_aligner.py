@@ -125,23 +125,12 @@ def format_known_concepts_prompt_hint(concept_names: list[str]) -> str:
 
 
 def _parse_json_array(raw: str) -> list[dict[str, Any]]:
-    text = (raw or "").strip()
-    if not text:
+    if not raw:
         return []
-    fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", text)
-    if fenced:
-        text = fenced.group(1).strip()
-    start = text.find("[")
-    end = text.rfind("]")
-    if start >= 0 and end > start:
-        text = text[start : end + 1]
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        return []
-    if not isinstance(parsed, list):
-        return []
-    return [item for item in parsed if isinstance(item, dict)]
+    from libs.text_utils import parse_llm_json
+
+    parsed = parse_llm_json(raw, default=[])
+    return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
 
 
 async def align_course_problems_to_concepts(
@@ -239,11 +228,10 @@ async def align_course_problems_to_concepts(
 
     if to_align:
         client = get_llm_client()
-        problem_by_id_str = {str(p.id): p for p in to_align}
-
+        # 阶段 1：无写锁完成全部批次 LLM 概念对齐推断
+        all_mapped: dict[str, list[str]] = {}
         for offset in range(0, len(to_align), max(1, batch_size)):
             batch = to_align[offset : offset + max(1, batch_size)]
-            # 汇总本批优先候选概念（各题所在章节概念置顶 + 全课概念兜底）
             prioritized_candidates: list[str] = []
             seen_cands: set[str] = set()
             for p in batch:
@@ -276,7 +264,6 @@ async def align_course_problems_to_concepts(
             raw_resp, _ = await client.chat(_ALIGN_SYSTEM_PROMPT, user_msg)
             parsed = _parse_json_array(raw_resp)
 
-            mapped_by_pid: dict[str, list[str]] = {}
             for entry in parsed:
                 pid_str = str(entry.get("problem_id") or "").strip()
                 raw_concepts = entry.get("concepts")
@@ -293,35 +280,43 @@ async def align_course_problems_to_concepts(
                     if len(valid_exact) >= 3:
                         break
                 if valid_exact:
-                    mapped_by_pid[pid_str] = valid_exact
+                    all_mapped[pid_str] = valid_exact
 
-            for p in batch:
-                pid_str = str(p.id)
-                new_concepts = mapped_by_pid.get(pid_str)
-                if not new_concepts:
-                    unmatched_count += 1
-                    continue
+        # 阶段 2：单次短事务批量落库 PracticeProblem 与关联 WrongAnswer（彻底消除 N+1 与持锁等 LLM）
+        updated_concepts_by_pid: dict[uuid.UUID, list[str]] = {}
+        for p in to_align:
+            pid_str = str(p.id)
+            new_concepts = all_mapped.get(pid_str)
+            if not new_concepts:
+                unmatched_count += 1
+                continue
 
-                old_kps = list(p.knowledge_points or []) if isinstance(p.knowledge_points, list) else []
-                p.knowledge_points = list(new_concepts)
-                aligned_count += 1
-                changes.append(
-                    {
-                        "problem_id": pid_str,
-                        "old_knowledge_points": old_kps,
-                        "new_knowledge_points": list(new_concepts),
-                    }
-                )
+            old_kps = list(p.knowledge_points or []) if isinstance(p.knowledge_points, list) else []
+            p.knowledge_points = list(new_concepts)
+            aligned_count += 1
+            updated_concepts_by_pid[p.id] = list(new_concepts)
+            changes.append(
+                {
+                    "problem_id": pid_str,
+                    "old_knowledge_points": old_kps,
+                    "new_knowledge_points": list(new_concepts),
+                }
+            )
 
-                # 同步该题关联的 WrongAnswer.knowledge_points 快照
+        if updated_concepts_by_pid:
+            updated_pids = list(updated_concepts_by_pid.keys())
+            for chunk_start in range(0, len(updated_pids), 500):
+                pid_chunk = updated_pids[chunk_start : chunk_start + 500]
                 wa_rows = (
                     await db.execute(
-                        select(WrongAnswer).where(WrongAnswer.problem_id == p.id)
+                        select(WrongAnswer).where(WrongAnswer.problem_id.in_(pid_chunk))
                     )
                 ).scalars().all()
                 for wa in wa_rows:
-                    wa.knowledge_points = list(new_concepts)
-                    wrong_answers_updated += 1
+                    new_kps = updated_concepts_by_pid.get(wa.problem_id)
+                    if new_kps is not None:
+                        wa.knowledge_points = list(new_kps)
+                        wrong_answers_updated += 1
 
         await db.flush()
 

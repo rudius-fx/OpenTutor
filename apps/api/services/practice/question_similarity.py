@@ -41,7 +41,8 @@ import difflib
 import json
 import re
 import unicodedata
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from typing import Any
 
 # Empirically chosen, see module docstring. 0.97 = midpoint of the measured
@@ -260,6 +261,7 @@ class DedupeCandidate:
     answer_resolved_from_options: bool = False
     option_values: frozenset[str] = frozenset()
     option_items: tuple[tuple[str, str], ...] = ()
+    char_counts: Counter[str] = field(default_factory=Counter, compare=False, hash=False, repr=False)
 
     @classmethod
     def build(
@@ -304,9 +306,10 @@ class DedupeCandidate:
                 resolved_answer = (norm,)
                 resolved_answer_raw = (raw,)
 
+        norm_q = normalize_similarity_text(question)
         return cls(
             question_type=qtype,
-            question=normalize_similarity_text(question),
+            question=norm_q,
             options=options_signature(options),
             answer=normalize_similarity_text(correct_answer),
             resolved_answer=resolved_answer,
@@ -314,7 +317,27 @@ class DedupeCandidate:
             answer_resolved_from_options=answer_resolved_from_options,
             option_values=option_values,
             option_items=option_items,
+            char_counts=Counter(norm_q) if norm_q else Counter(),
         )
+
+
+def _char_counts_of(candidate: DedupeCandidate) -> Counter[str]:
+    if candidate.char_counts:
+        return candidate.char_counts
+    return Counter(candidate.question) if candidate.question else Counter()
+
+
+def _counter_overlap(ca: Counter[str], cb: Counter[str]) -> int:
+    """计算两字符串字符频次交集和（100% 等价于 SequenceMatcher.quick_ratio 分子上界）。"""
+    if len(ca) > len(cb):
+        ca, cb = cb, ca
+    total = 0
+    cb_get = cb.get
+    for ch, cnt_a in ca.items():
+        cnt_b = cb_get(ch)
+        if cnt_b:
+            total += cnt_a if cnt_a < cnt_b else cnt_b
+    return total
 
 
 def _single_ascii_token_conflict(raw_a: str, norm_a: str, raw_b: str, norm_b: str) -> bool:
@@ -567,17 +590,25 @@ def is_probable_duplicate(
         return False
     if not item.question or not other.question:
         return False
+
+    l1 = len(item.question)
+    l2 = len(other.question)
+    shorter = l1 if l1 < l2 else l2
+    longer = l2 if l1 < l2 else l1
+    if longer and shorter / longer < LENGTH_RATIO_FLOOR:
+        return False
+    total_len = l1 + l2
+    # 100% 数学无损长度上界：2 * min(l1, l2) / (l1 + l2) >= ratio
+    if 2 * shorter + 1e-12 < threshold * total_len:
+        return False
+    # 100% 数学无损字符频次交集上界（等价于 SequenceMatcher.quick_ratio）
+    if 2 * _counter_overlap(_char_counts_of(item), _char_counts_of(other)) + 1e-12 < threshold * total_len:
+        return False
+
     if not are_objective_answers_compatible(item, other):
         return False
 
-    shorter, longer = sorted((len(item.question), len(other.question)))
-    if longer and shorter / longer < LENGTH_RATIO_FLOOR:
-        return False
-
     question_matcher = difflib.SequenceMatcher(None, item.question, other.question)
-    # quick_ratio() is a cheap upper bound on ratio(); reject early.
-    if question_matcher.quick_ratio() < threshold:
-        return False
     if question_matcher.ratio() < threshold:
         return False
 
@@ -587,6 +618,83 @@ def is_probable_duplicate(
     return answer_matcher.ratio() >= answer_threshold
 
 
+class SimilarityIndex:
+    """100% 数学无损分桶索引：按题型/选项哈希分桶，配合长度与频次交集上界避免 O(N²) 扫描与切片拷贝。"""
+
+    def __init__(self, initial: list[DedupeCandidate] | None = None) -> None:
+        self._size = 0
+        self._by_type_opts: dict[tuple[str, str], list[tuple[int, DedupeCandidate]]] = {}
+        self._by_type: dict[str, list[tuple[int, DedupeCandidate]]] = {}
+        if initial:
+            for cand in initial:
+                self.add(cand)
+
+    def __len__(self) -> int:
+        return self._size
+
+    def add(self, cand: DedupeCandidate) -> int:
+        idx = self._size
+        self._size += 1
+        self._by_type_opts.setdefault((cand.question_type, cand.options), []).append((idx, cand))
+        self._by_type.setdefault(cand.question_type, []).append((idx, cand))
+        return idx
+
+    def find_similar(
+        self,
+        item: DedupeCandidate,
+        *,
+        threshold: float = SIMILARITY_THRESHOLD,
+        max_index: int | None = None,
+    ) -> int | None:
+        if not item.question or not item.answer:
+            return None
+        bucket = self._by_type_opts.get((item.question_type, item.options))
+        if not bucket:
+            return None
+        for idx, other in bucket:
+            if max_index is not None and idx >= max_index:
+                break
+            if is_probable_duplicate(item, other, threshold=threshold):
+                return idx
+        return None
+
+    def top_candidates(
+        self,
+        item: DedupeCandidate,
+        *,
+        limit: int = LLM_ADJUDICATION_TOP_K,
+        floor: float = LLM_ADJUDICATION_FLOOR,
+        max_index: int | None = None,
+    ) -> list[tuple[int, float]]:
+        if not item.question:
+            return []
+        bucket = self._by_type.get(item.question_type)
+        if not bucket:
+            return []
+        l1 = len(item.question)
+        ca = _char_counts_of(item)
+        scored: list[tuple[int, float]] = []
+        for idx, other in bucket:
+            if max_index is not None and idx >= max_index:
+                break
+            if not other.question:
+                continue
+            l2 = len(other.question)
+            min_l = l1 if l1 < l2 else l2
+            total_l = l1 + l2
+            if 2 * min_l + 1e-12 < floor * total_l:
+                continue
+            if 2 * _counter_overlap(ca, _char_counts_of(other)) + 1e-12 < floor * total_l:
+                continue
+            if not are_objective_answers_compatible(item, other):
+                continue
+            ratio = difflib.SequenceMatcher(None, item.question, other.question).ratio()
+            if ratio >= floor:
+                scored.append((idx, ratio))
+        scored.sort(key=lambda pair: (-pair[1], pair[0]))
+        return scored[:limit]
+
+
 def find_similar_index(
     item: DedupeCandidate,
     pool: list[DedupeCandidate],
@@ -594,7 +702,13 @@ def find_similar_index(
     threshold: float = SIMILARITY_THRESHOLD,
 ) -> int | None:
     """Return the index of the first probable duplicate in ``pool``."""
+    if not item.question or not item.answer or not pool:
+        return None
+    qtype = item.question_type
+    opts = item.options
     for index, other in enumerate(pool):
+        if other.question_type != qtype or other.options != opts:
+            continue
         if is_probable_duplicate(item, other, threshold=threshold):
             return index
     return None
@@ -613,18 +727,25 @@ def top_similar_candidates(
     entries with compatible objective answers/options whose normalised question
     similarity is at least ``floor``, best first, at most ``limit`` of them.
     """
+    if not item.question or not pool:
+        return []
+    qtype = item.question_type
+    l1 = len(item.question)
+    ca = _char_counts_of(item)
     scored: list[tuple[int, float]] = []
     for index, other in enumerate(pool):
-        if other.question_type != item.question_type:
+        if other.question_type != qtype or not other.question:
             continue
-        if not item.question or not other.question:
+        l2 = len(other.question)
+        min_l = l1 if l1 < l2 else l2
+        total_l = l1 + l2
+        if 2 * min_l + 1e-12 < floor * total_l:
+            continue
+        if 2 * _counter_overlap(ca, _char_counts_of(other)) + 1e-12 < floor * total_l:
             continue
         if not are_objective_answers_compatible(item, other):
             continue
-        matcher = difflib.SequenceMatcher(None, item.question, other.question)
-        if matcher.quick_ratio() < floor:
-            continue
-        ratio = matcher.ratio()
+        ratio = difflib.SequenceMatcher(None, item.question, other.question).ratio()
         if ratio >= floor:
             scored.append((index, ratio))
     scored.sort(key=lambda pair: (-pair[1], pair[0]))

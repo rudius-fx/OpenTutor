@@ -26,11 +26,19 @@ async def _validate_public_url(url: str) -> None:
     """Reject non-HTTP and non-public destinations, including DNS results."""
     from libs.url_validation import validate_url, validate_url_dns
 
-    validate_url(url)
-    await validate_url_dns(url)
+    try:
+        validate_url(url)
+        await validate_url_dns(url)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
 
 
-async def _guard_browser_request(route, request) -> None:
+async def validate_public_url(url: str) -> None:
+    """公开入口：校验公网 HTTP/HTTPS 目标及 DNS 结果（兼容测试 monkeypatch _validate_public_url）。"""
+    await _validate_public_url(url)
+
+
+async def guard_browser_request(route, request) -> None:
     """Abort browser network requests that could reach a local service."""
     if urlparse(request.url).scheme in _SAFE_IN_PAGE_SCHEMES:
         await route.continue_()
@@ -42,6 +50,10 @@ async def _guard_browser_request(route, request) -> None:
         await route.abort("blockedbyclient")
         return
     await route.continue_()
+
+
+# 向后兼容别名（供既有单测调用）
+_guard_browser_request = guard_browser_request
 
 
 def _guard_scrapling_request(route, request) -> None:

@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
+import weakref
 
 import sqlalchemy as sa
 from alembic.config import Config
@@ -72,6 +74,11 @@ def summarize_migration_state(
     )
 
 
+_SQLITE_MIGRATION_CACHE: weakref.WeakKeyDictionary[
+    Any, tuple[tuple[int, str | None, str], MigrationState]
+] = weakref.WeakKeyDictionary()
+
+
 def inspect_database_migrations(connection) -> MigrationState:
     if connection.dialect.name == "sqlite":
         from services.sqlite_migrations import (
@@ -80,10 +87,24 @@ def inspect_database_migrations(connection) -> MigrationState:
             schema_changes,
         )
 
-        missing, rebuild, indexes = schema_changes(connection)
+        # 按 engine 实例隔离缓存，签名 (PRAGMA schema_version, current_revision, REVISION) 任一变化即刻失效
+        schema_ver = int(
+            connection.exec_driver_sql("PRAGMA schema_version").scalar() or 0
+        )
         revision = current_revision(connection)
+        sig = (schema_ver, revision, REVISION)
+        engine = getattr(connection, "engine", None)
+        if engine is not None:
+            try:
+                cached = _SQLITE_MIGRATION_CACHE.get(engine)
+                if cached is not None and cached[0] == sig:
+                    return cached[1]
+            except TypeError:
+                engine = None
+
+        missing, rebuild, indexes = schema_changes(connection)
         ready = not (missing or rebuild or indexes) and revision == REVISION
-        return MigrationState(
+        state = MigrationState(
             migration_status=(
                 "ready"
                 if ready
@@ -97,6 +118,12 @@ def inspect_database_migrations(connection) -> MigrationState:
             current_revisions=[revision] if revision else [],
             expected_revisions=[REVISION],
         )
+        if engine is not None:
+            try:
+                _SQLITE_MIGRATION_CACHE[engine] = (sig, state)
+            except TypeError:
+                pass
+        return state
     tables = sa.inspect(connection).get_table_names()
     heads = (
         [

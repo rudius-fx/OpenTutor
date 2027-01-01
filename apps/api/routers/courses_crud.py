@@ -394,9 +394,16 @@ async def update_layout(
 @router.get("/{course_id}/content-tree", response_model=list[ContentNodeResponse], summary="Get course content tree", description="Return the hierarchical content tree for a course.")
 async def get_content_tree(course_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """Get the full content tree for a course (top-level nodes with children)."""
+    from sqlalchemy.orm import defer
+
     await get_course_for_read_or_404(db, course_id, user=user)
     result = await db.execute(
         select(CourseContentTree)
+        .options(
+            defer(CourseContentTree.embedding),
+            defer(CourseContentTree.blocks_json),
+            defer(CourseContentTree.search_vector),
+        )
         .where(
             CourseContentTree.course_id == course_id,
             CourseContentTree.retired_at.is_(None),

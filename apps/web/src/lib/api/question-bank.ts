@@ -187,7 +187,9 @@ export async function listQuestionBank(
     sortBy?: "question_type" | "priority" | "difficulty" | "accuracy" | "created_at";
     limit?: number;
     offset?: number;
+    signal?: AbortSignal;
   },
+  options?: { signal?: AbortSignal },
 ): Promise<QuestionBankListResponse> {
   const search = new URLSearchParams();
   if (params?.problemSetId) search.set("problem_set_id", params.problemSetId);
@@ -233,7 +235,11 @@ export async function listQuestionBank(
   if (params?.limit != null) search.set("limit", String(params.limit));
   if (params?.offset != null) search.set("offset", String(params.offset));
   const qs = search.toString();
-  return request(`/question-bank/${courseId}${qs ? `?${qs}` : ""}`);
+  const signal = params?.signal ?? options?.signal;
+  return request(
+    `/question-bank/${courseId}${qs ? `?${qs}` : ""}`,
+    signal ? { signal } : undefined,
+  );
 }
 
 export interface BatchUpdateBankProblemsPayload {

@@ -73,6 +73,26 @@ async def submit_agent_task(
 ):
     if body.course_id:
         await get_course_or_404(db, body.course_id, user_id=user.id)
+    if body.goal_id:
+        from models.study_goal import StudyGoal
+
+        goal_res = await db.execute(
+            select(StudyGoal.id).where(
+                StudyGoal.id == body.goal_id,
+                StudyGoal.user_id == user.id,
+            )
+        )
+        if goal_res.scalar_one_or_none() is None:
+            raise NotFoundError("StudyGoal", body.goal_id)
+    if isinstance(body.input_json, dict) and body.input_json.get("course_id") is not None:
+        raw_input_cid = body.input_json.get("course_id")
+        try:
+            input_cid = raw_input_cid if isinstance(raw_input_cid, uuid.UUID) else uuid.UUID(str(raw_input_cid))
+        except (ValueError, TypeError) as exc:
+            raise ValidationError("Invalid course_id in input_json") from exc
+        if body.course_id is not None and input_cid != body.course_id:
+            raise ValidationError("input_json.course_id must match top-level course_id")
+        await get_course_or_404(db, input_cid, user_id=user.id)
     task = await submit_task(
         user_id=user.id,
         db=db,

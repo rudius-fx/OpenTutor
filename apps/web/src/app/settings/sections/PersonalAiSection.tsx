@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -25,6 +25,8 @@ const PERSONAL_PROVIDERS = [
 export function PersonalAiSection() {
   const t = useT();
   const tf = useTF();
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const [config, setConfig] = useState<PersonalAiConfig | null>(null);
   const [loading, setLoading] = useState(true);
@@ -57,11 +59,11 @@ export function PersonalAiSection() {
       const data = await getPersonalAiConfig();
       applyConfig(data);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("personalAi.loadFailed"));
+      toast.error(err instanceof Error ? err.message : tRef.current("personalAi.loadFailed"));
     } finally {
       setLoading(false);
     }
-  }, [applyConfig, t]);
+  }, [applyConfig]);
 
   useEffect(() => {
     void loadConfig();

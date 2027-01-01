@@ -153,6 +153,8 @@ export function UnifiedImportDialog({
   onApplied,
 }: UnifiedImportDialogProps) {
   const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   const { isAdmin = false } = useAuthRole();
 
   const initialTargetMode: UnifiedImportTargetMode =
@@ -482,7 +484,7 @@ export function UnifiedImportDialog({
           return;
         }
         if (snap.status === "failed") {
-          setError(snap.error || t("importCenter.analysisFailed"));
+          setError(snap.error || tRef.current("importCenter.analysisFailed"));
           return;
         }
         if (snap.status === "applied" || snap.status === "cancelled") {
@@ -492,7 +494,7 @@ export function UnifiedImportDialog({
       } catch (err) {
         if (stopped) return;
         if (err instanceof DOMException && err.name === "AbortError") return;
-        setError((err as Error).message || t("importCenter.analysisFailed"));
+        setError((err as Error).message || tRef.current("importCenter.analysisFailed"));
       }
     };
 
@@ -502,7 +504,7 @@ export function UnifiedImportDialog({
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
       ctrl?.abort();
     };
-  }, [open, activeJobId, pollEpoch, t]);
+  }, [open, activeJobId, pollEpoch]);
 
   const handleFilesSelected = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);

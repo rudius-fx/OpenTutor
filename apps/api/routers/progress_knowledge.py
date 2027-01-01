@@ -332,6 +332,7 @@ async def submit_review_rating(
         outcome = await record_concept_review_rating(
             db,
             user_id=user.id,
+            course_id=course_id,
             concept_id=body.concept_id,
             rating=body.rating,
         )
@@ -373,7 +374,7 @@ async def get_loom_graph(
 @router.get("/courses/{course_id}/velocity", summary="Get learning velocity", description="Return learning velocity statistics for a course over a time window.")
 async def get_learning_velocity(
     course_id: uuid.UUID,
-    window_days: int = 7,
+    window_days: int = Query(default=7, ge=1, le=365),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):

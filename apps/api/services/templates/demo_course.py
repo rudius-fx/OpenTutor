@@ -197,25 +197,35 @@ _FLASHCARDS = [
 ]
 
 
-async def seed_demo_course(db: AsyncSession) -> bool:
-    """Seed the demo course if it does not already exist.
+async def seed_demo_course(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID | None = None,
+) -> bool:
+    """Seed the demo course for the given user (or local bootstrap user) if it does not already exist.
 
     Returns True if the course was created, False if it already existed.
     """
-    # Check if demo course already exists
-    result = await db.execute(
-        select(Course).where(Course.name == DEMO_COURSE_NAME)
-    )
-    if result.scalar_one_or_none():
-        return False
-
-    # Ensure a local user exists (single-user mode)
-    result = await db.execute(select(User).limit(1))
-    user = result.scalar_one_or_none()
-    if not user:
-        user = User(name="Local User")
-        db.add(user)
-        await db.flush()
+    if user_id is not None:
+        target_uid = user_id
+        existing_stmt = select(Course.id).where(
+            Course.user_id == target_uid,
+            Course.name == DEMO_COURSE_NAME,
+        )
+        if (await db.execute(existing_stmt)).scalars().first() is not None:
+            return False
+    else:
+        existing_stmt = select(Course.id).where(Course.name == DEMO_COURSE_NAME)
+        if (await db.execute(existing_stmt)).scalars().first() is not None:
+            return False
+        # Ensure a local user exists (single-user bootstrap mode)
+        result = await db.execute(select(User).limit(1))
+        user = result.scalar_one_or_none()
+        if not user:
+            user = User(name="Local User")
+            db.add(user)
+            await db.flush()
+        target_uid = user.id
 
     # Create the course
     course = Course(
@@ -224,7 +234,7 @@ async def seed_demo_course(db: AsyncSession) -> bool:
             "A quick-start demo course to experience OpenTutor's core features. "
             "Try chatting with the AI tutor, reviewing flashcards, and taking quizzes!"
         ),
-        user_id=user.id,
+        user_id=target_uid,
         active_scene="study_session",
         metadata_={"is_demo": True, "source": "builtin"},
     )
@@ -272,7 +282,7 @@ async def seed_demo_course(db: AsyncSession) -> bool:
     # Seed flashcards as a GeneratedAsset batch
     flashcard_batch_id = uuid.uuid4()
     flashcard_asset = GeneratedAsset(
-        user_id=user.id,
+        user_id=target_uid,
         course_id=course.id,
         # Must be "flashcards" (plural): every reader — routers/flashcards.py,
         # the anki exporter, the flashcard agent tool — filters on that exact

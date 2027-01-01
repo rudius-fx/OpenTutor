@@ -6,13 +6,15 @@ Stage 3 (retrieve) — hybrid BM25 + vector search with RRF fusion.
 Extracted from pipeline.py to keep each file focused on a single concern.
 """
 
+import asyncio
 import json
 import logging
 import math
 import uuid
 from datetime import datetime, timezone
+from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.memory import ConversationMemory
@@ -28,6 +30,54 @@ _cosine_similarity = cosine_similarity
 
 # Single decay constant: 90 days half-life for all memory types
 DECAY_HALF_LIFE_DAYS = 90
+_CONSOLIDATE_WINDOW_LIMIT = 500
+
+
+def _compute_memory_merges(
+    mem_snapshots: list[tuple[uuid.UUID, str, str, float, Any]],
+) -> list[tuple[uuid.UUID, uuid.UUID]]:
+    """纯 CPU 计算记忆词重合预筛与余弦相似度去重配对，供 asyncio.to_thread 调用。"""
+    word_sets = [set((summary or "").lower().split()) for _, _, summary, _, _ in mem_snapshots]
+    candidates: list[tuple[int, int, float]] = []
+    removed: set[uuid.UUID] = set()
+    n = len(mem_snapshots)
+
+    for i in range(n):
+        mid_a, mtype_a, _, _, _ = mem_snapshots[i]
+        if mid_a in removed or len(word_sets[i]) < 3:
+            continue
+        words_a = word_sets[i]
+        for j in range(i + 1, n):
+            mid_b, mtype_b, _, _, _ = mem_snapshots[j]
+            if mid_b in removed or mtype_a != mtype_b or len(word_sets[j]) < 3:
+                continue
+            words_b = word_sets[j]
+            min_len = len(words_a) if len(words_a) < len(words_b) else len(words_b)
+            overlap = len(words_a & words_b) / min_len
+            if overlap >= 0.5:
+                candidates.append((i, j, overlap))
+
+    merged_id_pairs: list[tuple[uuid.UUID, uuid.UUID]] = []
+    for i, j, word_overlap in candidates:
+        mid_a, _, _, imp_a, emb_a = mem_snapshots[i]
+        mid_b, _, _, imp_b, emb_b = mem_snapshots[j]
+        if mid_a in removed or mid_b in removed:
+            continue
+        is_duplicate = False
+        if emb_a and emb_b:
+            similarity = _cosine_similarity(emb_a, emb_b)
+            if similarity >= 0.85:
+                is_duplicate = True
+        elif word_overlap >= 0.7:
+            is_duplicate = True
+        if is_duplicate:
+            if imp_b >= imp_a:
+                keeper_id, loser_id = mid_b, mid_a
+            else:
+                keeper_id, loser_id = mid_a, mid_b
+            merged_id_pairs.append((keeper_id, loser_id))
+            removed.add(loser_id)
+    return merged_id_pairs
 
 
 async def consolidate_memories(
@@ -38,8 +88,8 @@ async def consolidate_memories(
     """Stage 2: Consolidate memories — deduplicate and decay.
 
     Simplified:
-    - Word overlap pre-filter (threshold 0.5) for candidate pairs
-    - Embedding cosine similarity confirmation (threshold 0.85)
+    - Bounded window (up to 500 newest active memories per pass)
+    - Word overlap pre-filter (threshold 0.5) + cosine similarity (0.85) offloaded via to_thread
     - Single importance decay rate (90 days half-life for all types)
     """
     query = select(ConversationMemory).where(
@@ -48,7 +98,7 @@ async def consolidate_memories(
     )
     if course_id:
         query = query.where(ConversationMemory.course_id == course_id)
-    query = query.order_by(ConversationMemory.created_at.desc())
+    query = query.order_by(ConversationMemory.created_at.desc()).limit(_CONSOLIDATE_WINDOW_LIMIT)
 
     result = await db.execute(query)
     memories = list(result.scalars().all())
@@ -56,56 +106,21 @@ async def consolidate_memories(
     if len(memories) < 2:
         return {"deduped": 0, "decayed": 0}
 
-    # Phase 1: Word overlap pre-filter (threshold 0.5)
-    candidates: list[tuple] = []
-    removed = set()
-    for i, mem_a in enumerate(memories):
-        if mem_a.id in removed:
-            continue
-        words_a = set(mem_a.summary.lower().split())
-        if len(words_a) < 3:
-            continue
-        for j in range(i + 1, len(memories)):
-            mem_b = memories[j]
-            if mem_b.id in removed:
-                continue
-            # Only dedup within same type
-            if mem_a.memory_type != mem_b.memory_type:
-                continue
-            words_b = set(mem_b.summary.lower().split())
-            if len(words_b) < 3:
-                continue
-            overlap = len(words_a & words_b) / min(len(words_a), len(words_b))
-            if overlap >= 0.5:
-                candidates.append((mem_a, mem_b, overlap))
-
-    # Phase 2: Embedding cosine similarity confirmation (threshold 0.85)
-    merged_pairs: list[tuple] = []
-    for mem_a, mem_b, word_overlap in candidates:
-        if mem_a.id in removed or mem_b.id in removed:
-            continue
-        is_duplicate = False
-        if mem_a.embedding and mem_b.embedding:
-            similarity = _cosine_similarity(mem_a.embedding, mem_b.embedding)
-            if similarity >= 0.85:
-                is_duplicate = True
-        elif word_overlap >= 0.7:
-            is_duplicate = True
-
-        if is_duplicate:
-            # Keep the more important one
-            if mem_b.importance >= mem_a.importance:
-                keeper, loser = mem_b, mem_a
-            else:
-                keeper, loser = mem_a, mem_b
-            merged_pairs.append((keeper, loser))
-            removed.add(loser.id)
+    mem_by_id = {m.id: m for m in memories}
+    snapshots = [
+        (m.id, m.memory_type, m.summary, float(m.importance or 0.0), m.embedding)
+        for m in memories
+    ]
+    merged_id_pairs = await asyncio.to_thread(_compute_memory_merges, snapshots)
+    removed: set[uuid.UUID] = {loser_id for _, loser_id in merged_id_pairs}
 
     # Apply merges: boost keeper importance and accumulate access counts
-    for keeper, loser in merged_pairs:
+    for keeper_id, loser_id in merged_id_pairs:
+        keeper = mem_by_id[keeper_id]
+        loser = mem_by_id[loser_id]
         keeper.importance = min(1.0, keeper.importance + loser.importance * 0.3)
         keeper.access_count = (keeper.access_count or 0) + (loser.access_count or 0)
-        meta = keeper.metadata_json or {}
+        meta = dict(keeper.metadata_json or {})
         meta["merge_count"] = meta.get("merge_count", 1) + 1
         meta["last_merged_at"] = datetime.now(timezone.utc).isoformat()
         keeper.metadata_json = meta
@@ -186,15 +201,7 @@ async def retrieve_memories(
         doc["hybrid_score"] = score
         results.append(doc)
 
-    # Update access counts for retrieved memories
-    for doc in results:
-        await db.execute(
-            text("UPDATE conversation_memories SET access_count = access_count + 1 WHERE id = :id"),
-            {"id": doc["id"]},
-        )
-    if results:
-        await db.flush()
-
+    # 检索路径保持纯只读，不再在未 commit 的只读会话中执行 UPDATE access_count 抢占 SQLite 写锁
     return results
 
 

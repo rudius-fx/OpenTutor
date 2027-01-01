@@ -2128,7 +2128,7 @@ async def deduplicate_candidate_problems(
         DedupeCandidate,
         LLM_ADJUDICATION_FLOOR,
         LLM_ADJUDICATION_TOP_K,
-        find_similar_index,
+        SimilarityIndex,
         is_exact_stem_duplicate_compatible,
         top_similar_candidates,
     )
@@ -2147,86 +2147,124 @@ async def deduplicate_candidate_problems(
         if ek:
             existing_indices_by_key.setdefault(ek, []).append(e_idx)
 
-    # Step 1：确定性精确键（含客观题选项/答案兼容复核） + 高相似度预筛（空题干防护 + 题型/选项非破坏性视图归一）
-    survivors: list[dict[str, Any]] = []
-    survivor_views: list[dict[str, Any]] = []
-    survivor_cands: list[Any] = []
-    survivor_orig_indices: list[int] = []
-    aliases_by_sidx: dict[int, list[tuple[int, dict[str, Any]]]] = {}
-    seen_survivors_by_key: dict[str, list[int]] = {}
-    skipped_duplicates = 0
+    # Step 1 & Step 2 纯 CPU 预筛整块卸载至线程，避免阻塞异步事件循环；使用 SimilarityIndex 消除列表切片拷贝
+    def _prescreen_cpu():
+        existing_index = SimilarityIndex(existing_similarity_candidates)
+        survivor_index = SimilarityIndex()
+        _survivors: list[dict[str, Any]] = []
+        _survivor_views: list[dict[str, Any]] = []
+        _survivor_cands: list[Any] = []
+        _survivor_orig_indices: list[int] = []
+        _aliases_by_sidx: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+        _seen_survivors_by_key: dict[str, list[int]] = {}
+        _skipped = 0
 
-    for orig_idx, raw_entry in enumerate(items):
-        entry = dict(raw_entry)
-        q_text = str(entry.get("question") or "").strip()
-        dedupe_key = _build_safe_dedupe_key(q_text) if q_text else ""
-        norm_opts = normalize_question_options(entry.get("options"))
-        raw_ans = entry.get("correct_answer")
-        ans_str = str(raw_ans).strip() if raw_ans is not None and str(raw_ans).strip() else None
-        norm_qtype = _canonical_question_type(
-            entry.get("question_type"),
-            options=norm_opts,
-            answer=ans_str,
-            question=q_text,
-        )
-        candidate = DedupeCandidate.build(
-            question_type=norm_qtype,
-            question=q_text,
-            options=norm_opts,
-            correct_answer=ans_str,
-        )
+        for orig_idx, raw_entry in enumerate(items):
+            entry = dict(raw_entry)
+            q_text = str(entry.get("question") or "").strip()
+            dedupe_key = _build_safe_dedupe_key(q_text) if q_text else ""
+            norm_opts = normalize_question_options(entry.get("options"))
+            raw_ans = entry.get("correct_answer")
+            ans_str = str(raw_ans).strip() if raw_ans is not None and str(raw_ans).strip() else None
+            norm_qtype = _canonical_question_type(
+                entry.get("question_type"),
+                options=norm_opts,
+                answer=ans_str,
+                question=q_text,
+            )
+            candidate = DedupeCandidate.build(
+                question_type=norm_qtype,
+                question=q_text,
+                options=norm_opts,
+                correct_answer=ans_str,
+            )
 
-        if dedupe_key:
-            if dedupe_key in existing_keys:
-                matched_existing_indices = existing_indices_by_key.get(dedupe_key)
-                if not matched_existing_indices or any(
-                    is_exact_stem_duplicate_compatible(candidate, existing_similarity_candidates[e_idx])
-                    for e_idx in matched_existing_indices
-                ):
-                    skipped_duplicates += 1
-                    continue
-            prior_same_key = seen_survivors_by_key.get(dedupe_key)
-            if prior_same_key:
-                matched_sidx = next(
-                    (
-                        prev_sidx
-                        for prev_sidx in prior_same_key
-                        if is_exact_stem_duplicate_compatible(candidate, survivor_cands[prev_sidx])
-                    ),
-                    None,
+            if dedupe_key:
+                if dedupe_key in existing_keys:
+                    matched_existing_indices = existing_indices_by_key.get(dedupe_key)
+                    if not matched_existing_indices or any(
+                        is_exact_stem_duplicate_compatible(candidate, existing_similarity_candidates[e_idx])
+                        for e_idx in matched_existing_indices
+                    ):
+                        _skipped += 1
+                        continue
+                prior_same_key = _seen_survivors_by_key.get(dedupe_key)
+                if prior_same_key:
+                    matched_sidx = next(
+                        (
+                            prev_sidx
+                            for prev_sidx in prior_same_key
+                            if is_exact_stem_duplicate_compatible(candidate, _survivor_cands[prev_sidx])
+                        ),
+                        None,
+                    )
+                    if matched_sidx is not None:
+                        _skipped += 1
+                        _aliases_by_sidx.setdefault(matched_sidx, []).append((orig_idx, entry))
+                        continue
+
+            if existing_index.find_similar(candidate) is not None:
+                _skipped += 1
+                continue
+            similar_survivor = survivor_index.find_similar(candidate)
+            if similar_survivor is not None:
+                _skipped += 1
+                _aliases_by_sidx.setdefault(similar_survivor, []).append((orig_idx, entry))
+                continue
+
+            s_idx = len(_survivors)
+            _survivors.append(entry)
+            _survivor_views.append(
+                {
+                    "question_type": norm_qtype,
+                    "question": q_text,
+                    "options": norm_opts,
+                    "correct_answer": ans_str,
+                }
+            )
+            _survivor_cands.append(candidate)
+            survivor_index.add(candidate)
+            _survivor_orig_indices.append(orig_idx)
+            if dedupe_key:
+                _seen_survivors_by_key.setdefault(dedupe_key, []).append(s_idx)
+
+        _near_by_sidx: dict[int, list[tuple[int, float]]] = {}
+        if not skip_llm_dedupe and _survivors:
+            combined_index = SimilarityIndex(existing_similarity_candidates)
+            base_n = len(existing_similarity_candidates)
+            for s_idx, cand in enumerate(_survivor_cands):
+                near = combined_index.top_candidates(
+                    cand,
+                    limit=LLM_ADJUDICATION_TOP_K,
+                    floor=LLM_ADJUDICATION_FLOOR,
+                    max_index=base_n + s_idx,
                 )
-                if matched_sidx is not None:
-                    skipped_duplicates += 1
-                    aliases_by_sidx.setdefault(matched_sidx, []).append((orig_idx, entry))
-                    continue
+                if near:
+                    _near_by_sidx[s_idx] = near
+                combined_index.add(cand)
 
-        if find_similar_index(candidate, existing_similarity_candidates) is not None:
-            skipped_duplicates += 1
-            continue
-        similar_survivor = find_similar_index(candidate, survivor_cands)
-        if similar_survivor is not None:
-            skipped_duplicates += 1
-            aliases_by_sidx.setdefault(similar_survivor, []).append((orig_idx, entry))
-            continue
-
-        s_idx = len(survivors)
-        survivors.append(entry)
-        survivor_views.append(
-            {
-                "question_type": norm_qtype,
-                "question": q_text,
-                "options": norm_opts,
-                "correct_answer": ans_str,
-            }
+        return (
+            _survivors,
+            _survivor_views,
+            _survivor_cands,
+            _survivor_orig_indices,
+            _aliases_by_sidx,
+            _skipped,
+            _near_by_sidx,
         )
-        survivor_cands.append(candidate)
-        survivor_orig_indices.append(orig_idx)
-        if dedupe_key:
-            seen_survivors_by_key.setdefault(dedupe_key, []).append(s_idx)
+
+    (
+        survivors,
+        survivor_views,
+        survivor_cands,
+        survivor_orig_indices,
+        aliases_by_sidx,
+        skipped_duplicates,
+        near_by_sidx,
+    ) = await asyncio.to_thread(_prescreen_cpu)
 
     # Step 2：并发灰区预判（严格追踪每次裁决 ok 状态，任何超时/异常/坏 JSON 均置 all_llm_calls_ok=False）
     n_existing = len(existing_similarity_candidates)
-    near_by_sidx: dict[int, list[tuple[int, float]]] = {}
     pass2_picked: dict[int, int | None] = {}
     dedupe_sem = (
         llm_semaphore
@@ -2273,17 +2311,6 @@ async def deduplicate_candidate_problems(
             return None, False
 
     if not skip_llm_dedupe and survivors:
-        for s_idx, cand in enumerate(survivor_cands):
-            static_pool = existing_similarity_candidates + survivor_cands[:s_idx]
-            near = top_similar_candidates(
-                cand,
-                static_pool,
-                limit=LLM_ADJUDICATION_TOP_K,
-                floor=LLM_ADJUDICATION_FLOOR,
-            )
-            if near:
-                near_by_sidx[s_idx] = near
-
         if near_by_sidx:
             if use_default_adjudicator:
                 try:
@@ -2954,7 +2981,7 @@ async def import_practice_problems(
             DedupeCandidate,
             LLM_ADJUDICATION_FLOOR,
             LLM_ADJUDICATION_TOP_K,
-            find_similar_index,
+            SimilarityIndex,
             is_exact_stem_duplicate_compatible,
             top_similar_candidates,
         )
@@ -2966,103 +2993,136 @@ async def import_practice_problems(
             if ek:
                 existing_indices_by_key.setdefault(ek, []).append(e_idx)
 
-        # Step 1：确定性精确键（含客观题选项/答案兼容复核） + 高相似度预筛，建立保序占位 slot_records
-        survivors: list[NormalizedImportItem] = []
-        survivor_cands: list[Any] = []
-        seen_survivors_by_key: dict[str, list[int]] = {}
-        slot_records: list[tuple[str, Any]] = []
+        # Step 1 & Step 2 预筛卸载至线程，使用 SimilarityIndex 避免 O(N^2) 切片拷贝
+        def _prescreen_import_cpu():
+            existing_index = SimilarityIndex(existing_similarity_candidates)
+            survivor_index = SimilarityIndex()
+            _survivors: list[NormalizedImportItem] = []
+            _survivor_cands: list[Any] = []
+            _seen_survivors_by_key: dict[str, list[int]] = {}
+            _slot_records: list[tuple[str, Any]] = []
+            _failures: list[ImportParseFailure] = []
+            _skipped = 0
 
-        for idx, raw_item in enumerate(raw_items, start=1):
-            if not isinstance(raw_item, dict):
-                failures.append(ImportParseFailure(index=idx, reason="Entry must be a JSON object."))
-                continue
-            if not raw_item.get("source_priority"):
-                raw_item = {**raw_item, "source_priority": default_import_priority}
-            norm, failure = _normalize_single_item(
-                raw_item,
-                index=idx,
-                default_node_id=effective_default_node_id,
-                allow_missing_answer=allow_missing_answer,
-            )
-            if failure is not None or norm is None:
-                failures.append(failure or ImportParseFailure(index=idx, reason="Invalid question entry."))
-                continue
-            if (
-                valid_node_ids is not None
-                and norm.content_node_id is not None
-                and norm.content_node_id not in valid_node_ids
-            ):
-                failures.append(
-                    ImportParseFailure(
-                        index=idx,
-                        reason="Item content_node_id does not belong to this course.",
-                        snippet=norm.question[:80],
+            for idx, raw_item in enumerate(raw_items, start=1):
+                if not isinstance(raw_item, dict):
+                    _failures.append(ImportParseFailure(index=idx, reason="Entry must be a JSON object."))
+                    continue
+                if not raw_item.get("source_priority"):
+                    raw_item = {**raw_item, "source_priority": default_import_priority}
+                norm, failure = _normalize_single_item(
+                    raw_item,
+                    index=idx,
+                    default_node_id=effective_default_node_id,
+                    allow_missing_answer=allow_missing_answer,
+                )
+                if failure is not None or norm is None:
+                    _failures.append(failure or ImportParseFailure(index=idx, reason="Invalid question entry."))
+                    continue
+                if (
+                    valid_node_ids is not None
+                    and norm.content_node_id is not None
+                    and norm.content_node_id not in valid_node_ids
+                ):
+                    _failures.append(
+                        ImportParseFailure(
+                            index=idx,
+                            reason="Item content_node_id does not belong to this course.",
+                            snippet=norm.question[:80],
+                        )
                     )
-                )
-                continue
-
-            candidate = DedupeCandidate.build(
-                question_type=norm.question_type,
-                question=norm.question,
-                options=norm.options,
-                correct_answer=norm.correct_answer,
-            )
-
-            if norm.dedupe_key in existing_keys:
-                matched_existing_indices = existing_indices_by_key.get(norm.dedupe_key)
-                if not matched_existing_indices:
-                    skipped_duplicates += 1
-                    if norm.dedupe_key in existing_by_key:
-                        slot_records.append(("existing", existing_by_key[norm.dedupe_key]))
-                    continue
-                matched_e_idx = next(
-                    (
-                        e_idx
-                        for e_idx in matched_existing_indices
-                        if is_exact_stem_duplicate_compatible(candidate, existing_similarity_candidates[e_idx])
-                    ),
-                    None,
-                )
-                if matched_e_idx is not None:
-                    skipped_duplicates += 1
-                    slot_records.append(("existing", existing_similarity_ids[matched_e_idx]))
                     continue
 
-            prior_same_key = seen_survivors_by_key.get(norm.dedupe_key)
-            if prior_same_key:
-                matched_sidx = next(
-                    (
-                        prev_sidx
-                        for prev_sidx in prior_same_key
-                        if is_exact_stem_duplicate_compatible(candidate, survivor_cands[prev_sidx])
-                    ),
-                    None,
+                candidate = DedupeCandidate.build(
+                    question_type=norm.question_type,
+                    question=norm.question,
+                    options=norm.options,
+                    correct_answer=norm.correct_answer,
                 )
-                if matched_sidx is not None:
-                    skipped_duplicates += 1
-                    slot_records.append(("alias_survivor", matched_sidx))
+
+                if norm.dedupe_key in existing_keys:
+                    matched_existing_indices = existing_indices_by_key.get(norm.dedupe_key)
+                    if not matched_existing_indices:
+                        _skipped += 1
+                        if norm.dedupe_key in existing_by_key:
+                            _slot_records.append(("existing", existing_by_key[norm.dedupe_key]))
+                        continue
+                    matched_e_idx = next(
+                        (
+                            e_idx
+                            for e_idx in matched_existing_indices
+                            if is_exact_stem_duplicate_compatible(candidate, existing_similarity_candidates[e_idx])
+                        ),
+                        None,
+                    )
+                    if matched_e_idx is not None:
+                        _skipped += 1
+                        _slot_records.append(("existing", existing_similarity_ids[matched_e_idx]))
+                        continue
+
+                prior_same_key = _seen_survivors_by_key.get(norm.dedupe_key)
+                if prior_same_key:
+                    matched_sidx = next(
+                        (
+                            prev_sidx
+                            for prev_sidx in prior_same_key
+                            if is_exact_stem_duplicate_compatible(candidate, _survivor_cands[prev_sidx])
+                        ),
+                        None,
+                    )
+                    if matched_sidx is not None:
+                        _skipped += 1
+                        _slot_records.append(("alias_survivor", matched_sidx))
+                        continue
+
+                similar_existing = existing_index.find_similar(candidate)
+                if similar_existing is not None:
+                    _skipped += 1
+                    _slot_records.append(("existing", existing_similarity_ids[similar_existing]))
+                    continue
+                similar_survivor = survivor_index.find_similar(candidate)
+                if similar_survivor is not None:
+                    _skipped += 1
+                    _slot_records.append(("alias_survivor", similar_survivor))
                     continue
 
-            similar_existing = find_similar_index(candidate, existing_similarity_candidates)
-            if similar_existing is not None:
-                skipped_duplicates += 1
-                slot_records.append(("existing", existing_similarity_ids[similar_existing]))
-                continue
-            similar_survivor = find_similar_index(candidate, survivor_cands)
-            if similar_survivor is not None:
-                skipped_duplicates += 1
-                slot_records.append(("alias_survivor", similar_survivor))
-                continue
+                s_idx = len(_survivors)
+                _survivors.append(norm)
+                _survivor_cands.append(candidate)
+                survivor_index.add(candidate)
+                _seen_survivors_by_key.setdefault(norm.dedupe_key, []).append(s_idx)
+                _slot_records.append(("survivor", s_idx))
 
-            s_idx = len(survivors)
-            survivors.append(norm)
-            survivor_cands.append(candidate)
-            seen_survivors_by_key.setdefault(norm.dedupe_key, []).append(s_idx)
-            slot_records.append(("survivor", s_idx))
+            _near_by_sidx: dict[int, list[tuple[int, float]]] = {}
+            if not skip_llm_dedupe and _survivors:
+                combined_index = SimilarityIndex(existing_similarity_candidates)
+                base_n = len(existing_similarity_candidates)
+                for s_idx, cand in enumerate(_survivor_cands):
+                    near = combined_index.top_candidates(
+                        cand,
+                        limit=LLM_ADJUDICATION_TOP_K,
+                        floor=LLM_ADJUDICATION_FLOOR,
+                        max_index=base_n + s_idx,
+                    )
+                    if near:
+                        _near_by_sidx[s_idx] = near
+                    combined_index.add(cand)
+
+            return _survivors, _survivor_cands, _slot_records, _failures, _skipped, _near_by_sidx
+
+        (
+            survivors,
+            survivor_cands,
+            slot_records,
+            step1_failures,
+            step1_skipped,
+            near_by_sidx,
+        ) = await asyncio.to_thread(_prescreen_import_cpu)
+        failures.extend(step1_failures)
+        skipped_duplicates += step1_skipped
 
         # Step 2：并发灰区预判（基于静态候选池 existing + survivor_cands[:s_idx]）
         n_existing = len(existing_similarity_candidates)
-        near_by_sidx: dict[int, list[tuple[int, float]]] = {}
         pass2_picked: dict[int, int | None] = {}
         dedupe_sem = (
             llm_semaphore
@@ -3073,17 +3133,6 @@ async def import_practice_problems(
         can_llm_adjudicate = False
 
         if not skip_llm_dedupe and survivors:
-            for s_idx, cand in enumerate(survivor_cands):
-                static_pool = existing_similarity_candidates + survivor_cands[:s_idx]
-                near = top_similar_candidates(
-                    cand,
-                    static_pool,
-                    limit=LLM_ADJUDICATION_TOP_K,
-                    floor=LLM_ADJUDICATION_FLOOR,
-                )
-                if near:
-                    near_by_sidx[s_idx] = near
-
             if near_by_sidx:
                 if _llm_adjudicate_duplicate is _DEFAULT_LLM_ADJUDICATE_DUPLICATE:
                     try:

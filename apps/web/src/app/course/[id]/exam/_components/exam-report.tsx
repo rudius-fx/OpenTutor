@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowLeft, CheckCircle2, ChevronDown, ChevronUp, Clock, Save, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
@@ -74,6 +74,14 @@ export function ExamReportView({
   const [scoreDrafts, setScoreDrafts] = useState<Record<string, string>>({});
   const [savingPid, setSavingPid] = useState<string | null>(null);
   const [scoreError, setScoreError] = useState<string | null>(null);
+
+  // 切换查看不同历史成绩单时同步重置内部状态，防止残留上一份报告数据
+  useEffect(() => {
+    setCurrentReport(report);
+    setExpandedIds({});
+    setScoreDrafts({});
+    setScoreError(null);
+  }, [report.id, report]);
 
   const toggleExpand = (pid: string) => {
     setExpandedIds((prev) => ({ ...prev, [pid]: !prev[pid] }));

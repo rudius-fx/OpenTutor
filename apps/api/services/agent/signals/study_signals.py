@@ -85,18 +85,19 @@ async def _collect_deadlines(
     from models.course import Course
 
     now = datetime.now(timezone.utc)
-    query = select(Assignment).where(
-        Assignment.status == "active",
-        Assignment.due_date.isnot(None),
-        Assignment.due_date <= now + timedelta(days=7),
-        Assignment.due_date >= now - timedelta(hours=1),
+    query = (
+        select(Assignment)
+        .join(Course, Course.id == Assignment.course_id)
+        .where(
+            Course.user_id == user_id,
+            Assignment.status == "active",
+            Assignment.due_date.isnot(None),
+            Assignment.due_date <= now + timedelta(days=7),
+            Assignment.due_date >= now - timedelta(hours=1),
+        )
     )
     if course_id:
         query = query.where(Assignment.course_id == course_id)
-    else:
-        # Scope to courses owned by this user
-        user_courses = select(Course.id).where(Course.user_id == user_id)
-        query = query.where(Assignment.course_id.in_(user_courses))
     query = query.order_by(Assignment.due_date.asc()).limit(5)
     result = await db.execute(query)
     assignments = result.scalars().all()

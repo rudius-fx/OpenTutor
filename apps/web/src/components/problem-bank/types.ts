@@ -64,7 +64,7 @@ export interface ProblemBankAdapter {
   /** 列表加载（服务端真分页） */
   loadProblems: (
     filters: ProblemBankFilterState,
-    pagination: { limit: number; offset: number },
+    pagination: { limit: number; offset: number; signal?: AbortSignal },
   ) => Promise<ProblemBankListResult>;
   /** 构建原地刷题题单 */
   buildPracticeSet: (opts: {

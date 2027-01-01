@@ -206,10 +206,20 @@ async def test_due_cards_round_trip_fsrs_state(factory):
         assert reviewed.status_code == 200
         assert reviewed.json()["card"]["fsrs"]["reps"] == 1
 
+    from models.user_flashcard_srs import UserFlashcardSRS
+
     async with factory() as db:
-        stored = await db.get(GeneratedAsset, asset_row_id)
-        assert stored.content["cards"][0].get("fsrs") in (None, {})
-        assert stored.content["cards"][1]["fsrs"]["reps"] == 1
+        srs_rows = (
+            await db.execute(
+                select(UserFlashcardSRS).where(
+                    UserFlashcardSRS.user_id == user_id,
+                    UserFlashcardSRS.batch_id == batch_id,
+                )
+            )
+        ).scalars().all()
+        srs_by_idx = {row.card_index: row for row in srs_rows}
+        assert 0 not in srs_by_idx
+        assert srs_by_idx[1].fsrs_reps == 1
 
     async with _client(factory, user_id=user_id) as client:
         fallback = await client.post(
@@ -224,9 +234,17 @@ async def test_due_cards_round_trip_fsrs_state(factory):
     assert fallback.status_code == 200
 
     async with factory() as db:
-        stored = await db.get(GeneratedAsset, asset_row_id)
-        assert stored.content["cards"][0]["fsrs"]["reps"] == 1
-        assert stored.content["cards"][1]["fsrs"]["reps"] == 1
+        srs_rows = (
+            await db.execute(
+                select(UserFlashcardSRS).where(
+                    UserFlashcardSRS.user_id == user_id,
+                    UserFlashcardSRS.batch_id == batch_id,
+                )
+            )
+        ).scalars().all()
+        srs_by_idx = {row.card_index: row for row in srs_rows}
+        assert srs_by_idx[0].fsrs_reps == 1
+        assert srs_by_idx[1].fsrs_reps == 1
 
 
 # ── 9. comprehension probes and cross-course labels use real columns ──
