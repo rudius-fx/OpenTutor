@@ -141,15 +141,21 @@ async def _collect_guided_session_readiness(
     # Determine urgency based on what's available
     urgency = 45.0  # Base urgency (below weak_area at 55, above inactivity at 40)
 
-    # Boost if there are deadlines
-    deadline_count = await db.execute(
-        select(func.count(Assignment.id)).where(
+    # Boost if there are deadlines (strictly scoped to courses owned by user_id)
+    deadline_q = (
+        select(func.count(Assignment.id))
+        .join(Course, Course.id == Assignment.course_id)
+        .where(
+            Course.user_id == user_id,
             Assignment.status == "active",
             Assignment.due_date.isnot(None),
             Assignment.due_date <= now + timedelta(days=7),
             Assignment.due_date >= now,
         )
     )
+    if course_id:
+        deadline_q = deadline_q.where(Assignment.course_id == course_id)
+    deadline_count = await db.execute(deadline_q)
     if (deadline_count.scalar() or 0) > 0:
         urgency = 55.0
 

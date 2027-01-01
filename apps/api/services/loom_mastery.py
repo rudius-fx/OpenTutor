@@ -874,9 +874,12 @@ async def record_concept_review_rating(
     user_id: uuid.UUID,
     concept_id: uuid.UUID,
     rating: str,
+    course_id: uuid.UUID | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """供 LECTOR 手动评分路由委托的统一单写者入口（again/hard/good/easy）。"""
+    from libs.exceptions import NotFoundError
+
     rating_map = {"again": 1, "hard": 2, "good": 3, "easy": 4}
     if rating not in rating_map:
         raise ValidationError(
@@ -885,9 +888,12 @@ async def record_concept_review_rating(
     fsrs_rating = rating_map[rating]
     now_dt = as_utc(now) if now is not None else datetime.now(timezone.utc)
 
-    node = (
-        await db.execute(select(KnowledgeNode).where(KnowledgeNode.id == concept_id))
-    ).scalars().first()
+    node_stmt = select(KnowledgeNode).where(KnowledgeNode.id == concept_id)
+    if course_id is not None:
+        node_stmt = node_stmt.where(KnowledgeNode.course_id == course_id)
+    node = (await db.execute(node_stmt)).scalars().first()
+    if node is None:
+        raise NotFoundError("Concept", concept_id)
     mastery = await _get_or_create_mastery(
         db,
         user_id=user_id,

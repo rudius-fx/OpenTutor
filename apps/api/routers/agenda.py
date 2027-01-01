@@ -9,12 +9,14 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
+from libs.exceptions import NotFoundError
 from models.agenda_run import AgendaRun
 from models.agent_task import AgentTask
 from models.study_goal import StudyGoal
 from models.user import User
 from services.agent.agenda import resolve_next_action, run_agenda_tick
 from services.auth.dependency import get_current_user
+from services.course_access import get_course_or_404
 from utils.serializers import serialize_model
 
 router = APIRouter()
@@ -90,6 +92,8 @@ async def trigger_tick(
     db: AsyncSession = Depends(get_db),
 ):
     """Manually trigger one agenda tick for the current user."""
+    if body.course_id is not None:
+        await get_course_or_404(db, body.course_id, user_id=user.id)
     run = await run_agenda_tick(
         user_id=user.id,
         course_id=body.course_id,
@@ -113,6 +117,17 @@ async def log_decision(
     db: AsyncSession = Depends(get_db),
 ):
     """Append a user decision entry to agenda history for timeline visibility."""
+    if body.course_id is not None:
+        await get_course_or_404(db, body.course_id, user_id=user.id)
+    if body.goal_id is not None:
+        goal_res = await db.execute(
+            select(StudyGoal.id).where(
+                StudyGoal.id == body.goal_id,
+                StudyGoal.user_id == user.id,
+            )
+        )
+        if goal_res.scalar_one_or_none() is None:
+            raise NotFoundError("StudyGoal", body.goal_id)
     decision_json: dict = {
         "action": body.action,
         "reason": body.reason,
@@ -166,6 +181,7 @@ async def get_course_agenda(
     db: AsyncSession = Depends(get_db),
 ):
     """Return the current agenda state for a course: goal, next action, tasks, latest run."""
+    await get_course_or_404(db, course_id, user_id=user.id)
 
     # Active goal
     goal_result = await db.execute(
