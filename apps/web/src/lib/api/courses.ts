@@ -107,8 +107,15 @@ export async function getCourse(courseId: string): Promise<Course> {
   return request(`/courses/${courseId}`);
 }
 
+let inFlightHealthPromise: Promise<HealthStatus> | null = null;
+
 export async function getHealthStatus(): Promise<HealthStatus> {
-  return request("/health");
+  if (!inFlightHealthPromise) {
+    inFlightHealthPromise = request<HealthStatus>("/health").finally(() => {
+      inFlightHealthPromise = null;
+    });
+  }
+  return inFlightHealthPromise;
 }
 
 export async function createCourse(

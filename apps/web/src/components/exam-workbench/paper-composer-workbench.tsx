@@ -44,7 +44,7 @@ function makeDefaultSections(defaultSectionTitle: string): WorkbenchSectionDraft
   return [
     {
       id: "sec-1",
-      title: `一、${defaultSectionTitle}`,
+      title: defaultSectionTitle,
       question_type: "mc",
       points_per_question: 2,
       target_count: null,

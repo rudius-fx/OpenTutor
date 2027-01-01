@@ -63,7 +63,9 @@ function MisconceptionCard({ item, rank }: { item: MisconceptionItem; rank: numb
           <span className="text-xs text-muted-foreground font-mono w-5 shrink-0">
             #{rank}
           </span>
-          <span className="text-sm font-medium truncate">{item.concept}</span>
+          <span className="text-sm font-medium truncate">
+            {item.concept === "Unknown" ? t("common.uncategorized") : item.concept}
+          </span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <PriorityBar score={item.priority_score} />

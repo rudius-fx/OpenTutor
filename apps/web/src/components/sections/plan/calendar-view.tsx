@@ -1,9 +1,10 @@
 "use client";
 
-import { useLocale, useT } from "@/lib/i18n-context";
+import { useLocale, useT, useTF } from "@/lib/i18n-context";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { listStudyGoals, type StudyGoal } from "@/lib/api";
+import { getDaysLeft } from "./_components/plan-helpers";
 
 interface CalendarViewProps {
   courseId: string;
@@ -30,6 +31,7 @@ const DAY_LABELS_ZH = ["日", "一", "二", "三", "四", "五", "六"];
 
 export function CalendarView({ courseId }: CalendarViewProps) {
   const t = useT();
+  const tf = useTF();
   const { locale } = useLocale();
   const MONTH_NAMES = locale === "zh" ? MONTH_NAMES_ZH : MONTH_NAMES_EN;
   const DAY_LABELS = locale === "zh" ? DAY_LABELS_ZH : DAY_LABELS_EN;
@@ -142,9 +144,7 @@ export function CalendarView({ courseId }: CalendarViewProps) {
                   {cell.day}
                 </span>
                 {cell.goals.map((g) => {
-                  const daysLeft = Math.ceil(
-                    (new Date(g.target_date!).getTime() - today.getTime()) / 86_400_000,
-                  );
+                  const daysLeft = getDaysLeft(g.target_date) ?? 0;
                   const urgencyClass =
                     daysLeft < 0 ? "bg-destructive/20 text-destructive"
                     : daysLeft <= 3 ? "bg-warning-muted text-warning"
@@ -166,26 +166,30 @@ export function CalendarView({ courseId }: CalendarViewProps) {
       </div>
 
       {/* Upcoming list below calendar */}
-      {goals.filter((g) => g.target_date).length > 0 && (
+      {goals.filter((g) => g.status === "active" && g.target_date).length > 0 && (
         <div className="mt-4 border-t border-border/60 pt-3 space-y-1.5">
           <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">{t("analytics.upcoming")}</h4>
           {goals
-            .filter((g) => g.target_date)
+            .filter((g) => g.status === "active" && g.target_date)
             .sort((a, b) => new Date(a.target_date!).getTime() - new Date(b.target_date!).getTime())
             .slice(0, 5)
             .map((g) => {
-              const daysLeft = Math.ceil(
-                (new Date(g.target_date!).getTime() - today.getTime()) / 86_400_000,
-              );
+              const daysLeft = getDaysLeft(g.target_date) ?? 0;
               return (
                 <div key={g.id} className="flex items-center gap-2 text-xs">
-                  <span className={`tabular-nums shrink-0 w-12 text-right ${
+                  <span className={`tabular-nums shrink-0 min-w-[3.5rem] text-right ${
                     daysLeft < 0 ? "text-destructive font-semibold" : daysLeft <= 3 ? "text-warning font-medium" : "text-muted-foreground"
                   }`}>
-                    {daysLeft < 0 ? "Overdue" : daysLeft === 0 ? "Today" : `${daysLeft}d`}
+                    {daysLeft < 0
+                      ? t("plan.deadline.overdue")
+                      : daysLeft === 0
+                        ? t("plan.deadline.today")
+                        : tf("plan.deadline.daysLeft", { days: daysLeft })}
                   </span>
                   <span className="truncate text-foreground">{g.title}</span>
-                  <span className="text-muted-foreground shrink-0">{g.status}</span>
+                  <span className="text-muted-foreground shrink-0">
+                    {g.status === "completed" ? t("plan.goals.statusCompleted") : t("plan.goals.statusActive")}
+                  </span>
                 </div>
               );
             })}

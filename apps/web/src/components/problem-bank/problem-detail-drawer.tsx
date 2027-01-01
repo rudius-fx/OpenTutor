@@ -271,6 +271,17 @@ export function ProblemDetailDrawer({
     [setChapters],
   );
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !confirmDeleteOpen && !forkConfirmOpen) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, confirmDeleteOpen, forkConfirmOpen, onClose]);
+
   if (!open) return null;
 
   const supportsOptions =
@@ -471,8 +482,17 @@ export function ProblemDetailDrawer({
         onClick={onClose}
       >
         <aside
+          role="dialog"
+          aria-modal="true"
+          aria-label={
+            createMode
+              ? t("problemBank.drawer.createTitle")
+              : isEditing
+                ? t("bank.detail.editTitle")
+                : t("bank.detail.title")
+          }
           data-testid="problem-detail-drawer"
-          className="w-full max-w-xl bg-background border-l border-border h-full flex flex-col shadow-2xl"
+          className="w-full max-w-[min(100vw,36rem)] bg-background border-l border-border h-full flex flex-col shadow-2xl"
           onClick={(e) => e.stopPropagation()}
         >
           {/* 顶栏 */}

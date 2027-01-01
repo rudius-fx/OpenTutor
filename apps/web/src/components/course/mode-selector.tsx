@@ -100,11 +100,11 @@ export function ModeSelector({ onModeChange }: ModeSelectorProps) {
   const CurrentIcon = currentMode ? MODE_ICONS[currentMode] : GraduationCap;
 
   return (
-    <div className="relative flex items-center gap-1" ref={ref}>
+    <div className="relative flex shrink-0 items-center gap-1" ref={ref}>
       <button
         type="button"
         onClick={() => { setOpen((v) => !v); setConfirming(null); }}
-        className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs hover:bg-muted/50 transition-colors"
+        className="flex items-center gap-1 whitespace-nowrap rounded-full px-2 sm:px-2.5 py-1 text-xs hover:bg-muted/50 transition-colors"
         title={t("mode.title")}
         aria-label={t("mode.title")}
         aria-expanded={open ? "true" : "false"}

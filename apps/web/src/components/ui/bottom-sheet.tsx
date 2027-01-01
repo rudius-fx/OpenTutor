@@ -2,7 +2,9 @@
 
 import * as React from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useT } from "@/lib/i18n-context";
 
 interface BottomSheetProps {
   open: boolean;
@@ -17,6 +19,7 @@ interface BottomSheetProps {
  * Supports swipe-down to dismiss via pointer events.
  */
 export function BottomSheet({ open, onOpenChange, title, children }: BottomSheetProps) {
+  const t = useT();
   const contentRef = React.useRef<HTMLDivElement>(null);
   const dragState = React.useRef<{ startY: number; currentY: number } | null>(null);
 
@@ -81,11 +84,24 @@ export function BottomSheet({ open, onOpenChange, title, children }: BottomSheet
             <div className="h-1.5 w-10 rounded-full bg-muted-foreground/30" />
           </div>
 
-          {title && (
-            <DialogPrimitive.Title className="px-4 pb-2 pt-1 text-sm font-semibold md:pt-4">
-              {title}
-            </DialogPrimitive.Title>
-          )}
+          <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-1 md:pt-4">
+            {title ? (
+              <DialogPrimitive.Title className="text-sm font-semibold truncate">
+                {title}
+              </DialogPrimitive.Title>
+            ) : (
+              <DialogPrimitive.Title className="sr-only">
+                {t("common.dialog")}
+              </DialogPrimitive.Title>
+            )}
+            <DialogPrimitive.Close
+              type="button"
+              aria-label={t("common.close")}
+              className="ml-auto shrink-0 rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+            >
+              <X className="size-4" />
+            </DialogPrimitive.Close>
+          </div>
 
           <div className="overflow-y-auto px-4 pb-4 md:pt-2">
             {children}

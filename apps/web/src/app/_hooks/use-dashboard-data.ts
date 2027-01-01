@@ -237,7 +237,8 @@ export function useDashboardData(options: UseDashboardDataOptions = {}) {
     let cancelled = false;
     const fetchDensity = async () => {
       const conceptFreq = new Map<string, { count: number; display: string }>();
-      for (const course of courses) {
+      // 最多抽样最近 8 门课程构建跨课知识关联，避免课程数较多时触发大量串行图谱请求
+      for (const course of courses.slice(0, 8)) {
         if (cancelled) return;
         try {
           const graph = await getKnowledgeGraph(course.id);

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "@/lib/i18n-context";
-import { getCourseProgress, getReviewSession } from "@/lib/api";
+import { getCourseProgress, getFeatureFlags, getReviewSession } from "@/lib/api";
 import { SkeletonCard } from "@/components/ui/skeleton";
 import type { BlockComponentProps } from "@/lib/block-system/registry";
 
@@ -31,7 +31,9 @@ export default function SummaryBlock({ courseId }: BlockComponentProps) {
     try {
       const [progress, reviewSession] = await Promise.all([
         getCourseProgress(courseId),
-        getReviewSession(courseId, 5).catch(() => null),
+        getFeatureFlags()
+          .then((flags) => (flags?.lector ? getReviewSession(courseId, 5) : null))
+          .catch(() => null),
       ]);
       setRawData({ progress, reviewSession });
     } catch {

@@ -88,7 +88,7 @@ describe("ChatInput", () => {
 
   it("renders placeholder text when empty", () => {
     render(<ChatInput courseId="test-course" />);
-    const textarea = screen.getByPlaceholderText("Ask anything...");
+    const textarea = screen.getByPlaceholderText("chat.placeholder");
     expect(textarea).toBeInTheDocument();
   });
 

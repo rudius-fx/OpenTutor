@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { ChevronDown, ChevronRight, Search, X } from "lucide-react";
 import { useLocale } from "@/lib/i18n-context";
 import { RuntimeAlert } from "@/components/shared/runtime-alert";
 import { useDashboardData } from "./_hooks/use-dashboard-data";
@@ -26,6 +26,8 @@ import { TodayQueueSection } from "@/components/sections/today-queue-section";
 export default function DashboardPage() {
   const { locale } = useLocale();
   const [showAnalytics, setShowAnalytics] = useState(false);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [quickSearchQuery, setQuickSearchQuery] = useState("");
   const {
     router, t, tf, isAdmin, isGuest, roleReady, exitGuestMode, courses, loading, error, health,
     featuredSets, featuredSetsLoading,
@@ -42,6 +44,28 @@ export default function DashboardPage() {
       router.replace("/sets");
     }
   }, [isGuest, roleReady, router]);
+
+  useEffect(() => {
+    if (!roleReady || isGuest) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setQuickSearchOpen((v) => !v);
+      } else if (e.key === "Escape") {
+        setQuickSearchOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isGuest, roleReady]);
+
+  const filteredQuickCourses = useMemo(() => {
+    const q = quickSearchQuery.trim().toLowerCase();
+    if (!q) return courses.slice(0, 12);
+    return courses
+      .filter((c) => c.name.toLowerCase().includes(q) || (c.description ?? "").toLowerCase().includes(q))
+      .slice(0, 12);
+  }, [courses, quickSearchQuery]);
 
   if (!roleReady || isGuest) {
     return (
@@ -63,7 +87,7 @@ export default function DashboardPage() {
     totalActiveGoals + totalPendingApprovals + totalRunningTasks > 0;
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen max-w-full overflow-x-hidden bg-background">
       <div className="flex min-h-screen flex-col md:flex-row">
         <DashboardSidebar
           health={health}
@@ -210,6 +234,64 @@ export default function DashboardPage() {
           </div>
         </main>
       </div>
+
+      {quickSearchOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 p-4 pt-20 backdrop-blur-xs"
+          onClick={() => setQuickSearchOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("a11y.search")}
+            className="w-full max-w-lg rounded-2xl border border-border bg-card shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 border-b border-border/60 px-4 py-3">
+              <Search className="size-4 text-muted-foreground shrink-0" />
+              <input
+                autoFocus
+                type="search"
+                value={quickSearchQuery}
+                onChange={(e) => setQuickSearchQuery(e.target.value)}
+                placeholder={t("dashboard.quickSearchPlaceholder")}
+                className="flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+              />
+              <button
+                type="button"
+                onClick={() => setQuickSearchOpen(false)}
+                aria-label={t("common.close")}
+                className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            <div className="max-h-72 overflow-y-auto p-2 space-y-1">
+              {filteredQuickCourses.length === 0 ? (
+                <p className="py-6 text-center text-xs text-muted-foreground">
+                  {t("dashboard.quickSearchEmpty")}
+                </p>
+              ) : (
+                filteredQuickCourses.map((course) => (
+                  <button
+                    key={course.id}
+                    type="button"
+                    onClick={() => {
+                      setQuickSearchOpen(false);
+                      setQuickSearchQuery("");
+                      navigate(`/course/${course.id}`);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-muted/60 transition-colors"
+                  >
+                    <span className="truncate font-medium text-foreground">{course.name}</span>
+                    <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

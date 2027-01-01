@@ -832,9 +832,14 @@ export function ProblemBankCore({
                           : "bg-muted text-muted-foreground hover:text-foreground"
                       }`}
                     >
-                      {tf("problemBank.statusBar.unclassified", {
-                        count: adapter.statusSummary.unclassifiedCount,
-                      })}
+                      {tf(
+                        adapter.mode === "course"
+                          ? "problemBank.statusBar.unclassifiedConcept"
+                          : "problemBank.statusBar.unclassified",
+                        {
+                          count: adapter.statusSummary.unclassifiedCount,
+                        },
+                      )}
                     </button>
                   )}
                   {typeof adapter.statusSummary.missingSolutionCount === "number" && (

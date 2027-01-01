@@ -111,7 +111,7 @@ export function ContentUploadStep({
         <div className="w-px h-4 bg-border" />
         <span className="font-semibold text-sm text-foreground">{t("new.createTitle")}</span>
         <div className="flex-1" />
-        <StepIndicator currentStep="upload" t={t} />
+        <StepIndicator currentStep="upload" simplified t={t} />
       </div>
 
       {/* Project Name */}

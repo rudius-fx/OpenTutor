@@ -1,3 +1,4 @@
+import { getLocale } from "@/lib/i18n";
 import { apiFetch } from "./fetch";
 import { request, type JsonObject } from "./client";
 
@@ -422,13 +423,15 @@ export async function* streamChat(
   }
 }
 
-export async function getChatGreeting(courseId: string): Promise<{
+export async function getChatGreeting(courseId: string, lang?: string): Promise<{
   greeting: string;
   course_name: string;
   suggested_actions?: Array<{ action: string; value: string; extra?: string }>;
   degraded?: string[];
 }> {
-  return request(`/chat/greeting/${courseId}`);
+  const effectiveLang = (lang || getLocale() || "zh").trim();
+  const qs = effectiveLang ? `?lang=${encodeURIComponent(effectiveLang)}` : "";
+  return request(`/chat/greeting/${courseId}${qs}`);
 }
 
 export async function listChatSessions(courseId: string): Promise<ChatSessionSummary[]> {

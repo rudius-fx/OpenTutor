@@ -27,11 +27,20 @@ export interface GuestSettings {
   enabled: boolean;
 }
 
+const inFlightCurrentUser = new Map<string, Promise<CurrentUserInfo>>();
+
 export async function getCurrentUser(options?: {
   recoverAuth?: boolean;
   silent?: boolean;
 }): Promise<CurrentUserInfo> {
-  return request("/auth/me", options);
+  const key = `${options?.recoverAuth ?? ""}:${options?.silent ?? ""}`;
+  const existing = inFlightCurrentUser.get(key);
+  if (existing) return existing;
+  const promise = request<CurrentUserInfo>("/auth/me", options).finally(() => {
+    inFlightCurrentUser.delete(key);
+  });
+  inFlightCurrentUser.set(key, promise);
+  return promise;
 }
 
 export async function changePassword(
