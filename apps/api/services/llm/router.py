@@ -738,17 +738,29 @@ def reset_global_registry() -> None:
         _registry = None
     if old is None:
         return
-    try:
-        old.stop_health_monitor()
-    except Exception:
-        pass
+    probe_task = getattr(old, "_probe_task", None)
+    if probe_task is not None and isinstance(probe_task, asyncio.Task) and not probe_task.done():
+        try:
+            probe_task.cancel()
+        except Exception:
+            pass
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
     if not loop.is_closed():
+        async def _cleanup_old_registry() -> None:
+            try:
+                await old.stop_health_monitor()
+            except Exception:
+                pass
+            try:
+                await old.aclose()
+            except Exception:
+                pass
+
         try:
-            task = loop.create_task(old.aclose())
+            task = loop.create_task(_cleanup_old_registry())
             task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
         except RuntimeError:
             pass
