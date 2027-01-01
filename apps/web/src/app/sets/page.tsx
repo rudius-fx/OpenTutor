@@ -229,7 +229,7 @@ export default function ProblemSetsWorkshopPage() {
   };
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen max-w-full overflow-x-hidden bg-background">
       <div className="flex min-h-screen flex-col md:flex-row">
         <DashboardSidebar
           health={health}
@@ -241,7 +241,7 @@ export default function ProblemSetsWorkshopPage() {
           onNavigate={(path) => router.push(path)}
         />
 
-        <main className="flex-1 overflow-y-auto scrollbar-thin">
+        <main className="flex-1 min-w-0 overflow-y-auto scrollbar-thin">
           <div className="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6 md:px-10 md:py-8">
             {isGuest && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">

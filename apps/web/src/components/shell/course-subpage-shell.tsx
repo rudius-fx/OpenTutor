@@ -55,7 +55,7 @@ function CourseSubpageNotFound() {
 
 export function CourseSubpageShell({
   fallbackTitle,
-  mainClassName = "flex-1 max-w-5xl mx-auto w-full px-4 py-6",
+  mainClassName = "flex-1 max-w-5xl mx-auto w-full min-w-0 px-4 pt-6 pb-24",
   logTag = "CourseSubpage",
   children,
 }: CourseSubpageShellProps) {
@@ -160,12 +160,12 @@ export function CourseSubpageShell({
   }
 
   return (
-    <div className="min-h-screen bg-background flex flex-col">
+    <div className="min-h-screen max-w-full overflow-x-hidden bg-background flex flex-col">
       <WorkspaceHeader courseName={course?.name || fallbackTitle} courseId={courseId} />
       {isNotFound ? (
         <CourseSubpageNotFound />
       ) : (
-        <main className={mainClassName}>
+        <main className={`${mainClassName} pb-24`}>
           {children({ courseId, course, aiActionsEnabled, isGuest, isOwner, canEditCourse, isAdmin })}
         </main>
       )}

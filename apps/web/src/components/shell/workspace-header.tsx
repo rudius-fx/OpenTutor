@@ -102,9 +102,9 @@ export function WorkspaceHeader({
     <header
       role="banner"
       aria-label={t("a11y.workspaceHeader")}
-      className="flex h-12 shrink-0 items-center gap-2 border-b border-border/60 px-4 glass"
+      className="flex h-12 w-full max-w-full shrink-0 items-center gap-1.5 sm:gap-2 border-b border-border/60 px-2.5 sm:px-4 bg-background/95 backdrop-blur-md overflow-x-auto scrollbar-none"
     >
-      <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink">
         <Button
           variant="ghost"
           size="icon-xs"
@@ -152,11 +152,11 @@ export function WorkspaceHeader({
         )}
       </div>
 
-      <div className="ml-auto flex items-center gap-1">
+      <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
         {/* Cognitive state badge */}
         {!isGuest && cognitiveState && (
           <span
-            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+            className={`hidden sm:inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
               cognitiveState.level === "high"
                 ? "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400"
                 : cognitiveState.level === "medium"

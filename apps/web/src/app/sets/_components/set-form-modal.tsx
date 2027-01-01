@@ -69,8 +69,18 @@ export function SetFormModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-lg rounded-2xl border border-border bg-card p-6 shadow-xl">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+      onClick={onClose}
+      onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={mode === "create" ? t("workshop.createTitle") : t("workshop.editTitle")}
+        className="w-full max-w-lg rounded-2xl border border-border bg-card p-6 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between gap-2 pb-4 border-b border-border/60">
           <h2 className="text-base font-semibold text-foreground">
             {mode === "create" ? t("workshop.createTitle") : t("workshop.editTitle")}
@@ -78,7 +88,7 @@ export function SetFormModal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close"
+            aria-label={t("common.close")}
             className="rounded-lg p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
           >
             <X className="size-4" />

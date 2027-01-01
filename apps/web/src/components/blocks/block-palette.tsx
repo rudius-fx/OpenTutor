@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { Plus, Lock } from "lucide-react";
-import { USER_ADDABLE_BLOCKS, BLOCK_REGISTRY, blockLabel } from "@/lib/block-system/registry";
+import { USER_ADDABLE_BLOCKS, BLOCK_REGISTRY, blockLabel, blockDescription } from "@/lib/block-system/registry";
 import { useWorkspaceStore } from "@/store/workspace";
 import { useCourseStore } from "@/store/course";
 import { isBlockUnlocked, getUnlockContext } from "@/lib/block-system/feature-unlock";
@@ -29,6 +29,15 @@ export function BlockPalette() {
     [unlockCtx, mode],
   );
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
   return (
     <div className="relative flex justify-center">
       <button
@@ -49,7 +58,7 @@ export function BlockPalette() {
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
 
           {/* Palette dropdown */}
-          <div role="menu" aria-label="Add block" className="absolute bottom-full mb-2 z-50 w-72 max-h-80 overflow-auto rounded-2xl bg-popover p-2 animate-slide-up" style={{ boxShadow: "var(--shadow-elevated)" }}>
+          <div role="menu" aria-label={t("block.addBlock")} className="absolute bottom-full mb-2 z-50 w-72 max-h-80 overflow-auto rounded-2xl bg-popover p-2 animate-slide-up" style={{ boxShadow: "var(--shadow-elevated)" }}>
             {USER_ADDABLE_BLOCKS.map((type) => {
               const entry = BLOCK_REGISTRY[type];
               if (!entry) return null;
@@ -75,7 +84,7 @@ export function BlockPalette() {
                   <div className="flex flex-col min-w-0 flex-1">
                     <span className="text-sm font-medium text-foreground">{blockLabel(entry, locale)}</span>
                     <span className="text-xs text-muted-foreground truncate">
-                      {unlocked ? entry.description : unlockHint}
+                      {unlocked ? blockDescription(entry, locale) : unlockHint}
                     </span>
                   </div>
                   {!unlocked && <Lock className="size-3.5 text-muted-foreground shrink-0" />}

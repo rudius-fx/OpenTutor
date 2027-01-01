@@ -104,7 +104,7 @@ export default function SettingsPage() {
 
   return (
     <div className="min-h-screen bg-background">
-      <header className="border-b border-border/60 px-6 py-3 flex flex-wrap items-center gap-3 glass sticky top-0 z-10">
+      <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur-md px-4 sm:px-6 py-3 flex flex-wrap items-center gap-3">
         <button
           type="button"
           onClick={() => router.push("/")}

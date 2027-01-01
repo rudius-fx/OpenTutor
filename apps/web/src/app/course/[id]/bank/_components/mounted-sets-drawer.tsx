@@ -98,6 +98,15 @@ export function MountedSetsDrawer({
     return () => clearTimeout(timer);
   }, [open, tab, loadBrowse]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const mountedSetIds = new Set(localMounted.map((m) => m.problem_set_id));

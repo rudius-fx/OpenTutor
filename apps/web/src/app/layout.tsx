@@ -54,9 +54,9 @@ export default function RootLayout({
           <LocaleProvider>
             <ConnectionStatus />
             <TooltipProvider>
-              <main id="main-content">
+              <div id="main-content">
                 {children}
-              </main>
+              </div>
             </TooltipProvider>
             <Toaster />
           </LocaleProvider>
