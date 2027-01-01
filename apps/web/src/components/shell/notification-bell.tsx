@@ -101,17 +101,25 @@ export function NotificationBell() {
   }, [open]);
 
   const handleMarkRead = async (id: string) => {
-    await markNotificationRead(id);
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, read: true } : n)),
-    );
-    setUnreadCount((c) => Math.max(0, c - 1));
+    try {
+      await markNotificationRead(id);
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, read: true } : n)),
+      );
+      setUnreadCount((c) => Math.max(0, c - 1));
+    } catch {
+      // Non-critical UI state update
+    }
   };
 
   const handleMarkAllRead = async () => {
-    await markAllNotificationsRead();
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-    setUnreadCount(0);
+    try {
+      await markAllNotificationsRead();
+      setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+      setUnreadCount(0);
+    } catch {
+      // Non-critical UI state update
+    }
   };
 
   return (
@@ -157,14 +165,22 @@ export function NotificationBell() {
               </div>
             ) : (
               notifications.map((n) => (
-                <button
-                  type="button"
+                <div
                   key={n.id}
-                  className={`w-full text-left px-3 py-2.5 border-b border-border/60 last:border-0 hover:bg-muted/50 transition-colors ${
+                  role="button"
+                  tabIndex={0}
+                  className={`w-full text-left px-3 py-2.5 border-b border-border/60 last:border-0 hover:bg-muted/50 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     !n.read ? "bg-primary/5" : ""
                   }`}
                   onClick={() => {
                     if (!n.read) void handleMarkRead(n.id);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      if (!n.read) void handleMarkRead(n.id);
+                    }
                   }}
                 >
                   <div className="flex items-start gap-2">
@@ -215,7 +231,7 @@ export function NotificationBell() {
                       )}
                     </div>
                   </div>
-                </button>
+                </div>
               ))
             )}
           </div>

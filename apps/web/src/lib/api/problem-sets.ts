@@ -445,6 +445,7 @@ export async function listProblemSetProblems(
     limit?: number;
     offset?: number;
   },
+  options?: { signal?: AbortSignal },
 ): Promise<ProblemSetProblemsResponse> {
   const qs = new URLSearchParams();
   if (params?.section_id) qs.set("section_id", params.section_id);
@@ -472,7 +473,10 @@ export async function listProblemSetProblems(
   if (params?.limit != null) qs.set("limit", String(params.limit));
   if (params?.offset != null) qs.set("offset", String(params.offset));
   const query = qs.toString();
-  return request(`/problem-sets/${setId}/problems${query ? `?${query}` : ""}`);
+  return request(
+    `/problem-sets/${setId}/problems${query ? `?${query}` : ""}`,
+    options?.signal ? { signal: options.signal } : undefined,
+  );
 }
 
 export interface SetProblemBatchResult {

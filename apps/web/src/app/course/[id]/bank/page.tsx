@@ -280,7 +280,7 @@ function QuestionBankWorkspace({
           sortBy: filters.sortBy === "order_index" ? "question_type" : filters.sortBy,
           limit: pagination.limit,
           offset: pagination.offset,
-        });
+        }, { signal: pagination.signal });
         const nextItems = isGuest ? overlayGuestBankItems(courseId, res.items) : res.items;
         return {
           total: res.total,

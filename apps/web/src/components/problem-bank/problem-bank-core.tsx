@@ -25,6 +25,7 @@ import {
   filterAndOrderGuestPracticeItems,
   overlayGuestBankItems,
 } from "@/lib/guest-local-store";
+import { createRequestSequencer } from "@/lib/latest-request";
 import { getQuestionTypeLabel, PRACTICE_QUESTION_TYPE_ORDER } from "@/lib/question-types";
 import type {
   BankPracticeOrder,
@@ -106,7 +107,7 @@ export function ProblemBankCore({
     sortBy: adapter.mode === "course" ? "question_type" : "order_index",
     ...(externalFilterPatch ?? {}),
   }));
-  const [debouncedQ, setDebouncedQ] = useState(filters.q);
+  const [searchInput, setSearchInput] = useState(filters.q);
   const [showSecondaryFilters, setShowSecondaryFilters] = useState(false);
 
   const [pageSize, setPageSize] = useState<number>(50);
@@ -118,6 +119,8 @@ export function ProblemBankCore({
   const [shieldedPapers, setShieldedPapers] = useState<ShieldedPaperSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState(false);
+  const [listSequencer] = useState(createRequestSequencer);
+  const listAbortRef = useRef<AbortController | null>(null);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [selectingAllFiltered, setSelectingAllFiltered] = useState(false);
@@ -138,17 +141,28 @@ export function ProblemBankCore({
   useEffect(() => {
     if (!externalFilterPatch) return;
     setFilters((prev) => ({ ...prev, ...externalFilterPatch }));
+    if (externalFilterPatch.q !== undefined) {
+      setSearchInput(externalFilterPatch.q);
+    }
     setPageIndex(0);
   }, [externalFilterPatch]);
 
-  // 搜索词防抖
+  // 搜索词独立防抖：输入过程仅更新 searchInput，250ms 后才写回 filters.q 触发请求
   useEffect(() => {
+    if (searchInput === filters.q) return;
     const timer = window.setTimeout(() => {
-      setDebouncedQ(filters.q);
+      setFilters((prev) => (prev.q === searchInput ? prev : { ...prev, q: searchInput }));
       setPageIndex(0);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [filters.q]);
+  }, [searchInput, filters.q]);
+
+  // 组件卸载时中止在途列表请求
+  useEffect(() => {
+    return () => {
+      listAbortRef.current?.abort();
+    };
+  }, []);
 
   // 外部信号打开新建抽屉
   useEffect(() => {
@@ -166,12 +180,14 @@ export function ProblemBankCore({
     }
   }, [focusedProblemId]);
 
-  const effectiveFilters = useMemo(
-    () => ({ ...filters, q: debouncedQ }),
-    [filters, debouncedQ],
-  );
+  const effectiveFilters = filters;
 
   const fetchList = useCallback(async () => {
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    const ticket = listSequencer.begin();
+
     setLoading(true);
     try {
       const curAdapter = adapterRef.current;
@@ -187,7 +203,9 @@ export function ProblemBankCore({
           const res = await curAdapter.loadProblems(serverFilters, {
             limit: pageSize,
             offset: pageIndex * pageSize,
+            signal: controller.signal,
           });
+          if (controller.signal.aborted || !listSequencer.isLatest(ticket)) return;
           setItems(overlayGuestBankItems(curAdapter.scopeKey, res.items));
           setTotal(res.total);
           setExamProtectedHiddenCount(res.examProtectedHiddenCount);
@@ -200,10 +218,13 @@ export function ProblemBankCore({
           let hiddenCount = 0;
           let shielded: ShieldedPaperSummary[] = [];
           for (let offset = 0; offset < cap; offset += chunk) {
+            if (controller.signal.aborted || !listSequencer.isLatest(ticket)) return;
             const res = await curAdapter.loadProblems(serverFilters, {
               limit: chunk,
               offset,
+              signal: controller.signal,
             });
+            if (controller.signal.aborted || !listSequencer.isLatest(ticket)) return;
             if (offset === 0) {
               hiddenCount = res.examProtectedHiddenCount;
               shielded = res.shieldedPapers;
@@ -212,6 +233,7 @@ export function ProblemBankCore({
             collected.push(...res.items);
             if (collected.length >= res.total || res.items.length < chunk) break;
           }
+          if (controller.signal.aborted || !listSequencer.isLatest(ticket)) return;
           const local = filterAndOrderGuestPracticeItems(curAdapter.scopeKey, collected, {
             attemptStatus: effectiveFilters.attemptStatus,
             accuracyThreshold: 0.6,
@@ -230,17 +252,28 @@ export function ProblemBankCore({
       const res = await curAdapter.loadProblems(effectiveFilters, {
         limit: pageSize,
         offset: pageIndex * pageSize,
+        signal: controller.signal,
       });
+      if (controller.signal.aborted || !listSequencer.isLatest(ticket)) return;
       setItems(res.items);
       setTotal(res.total);
       setExamProtectedHiddenCount(res.examProtectedHiddenCount);
       setShieldedPapers(res.shieldedPapers);
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        !listSequencer.isLatest(ticket) ||
+        (err instanceof DOMException && err.name === "AbortError")
+      ) {
+        return;
+      }
       toast.error(err instanceof Error ? err.message : tRef.current("bank.loadFailed"));
     } finally {
-      setLoading(false);
+      if (listSequencer.isLatest(ticket)) {
+        setLoading(false);
+      }
     }
-  }, [effectiveFilters, pageSize, pageIndex]);
+  }, [effectiveFilters, listSequencer, pageSize, pageIndex]);
 
   useEffect(() => {
     void fetchList();
@@ -248,13 +281,17 @@ export function ProblemBankCore({
 
   const patchFilters = useCallback((patch: Partial<ProblemBankFilterState>) => {
     setFilters((prev) => ({ ...prev, ...patch }));
+    if (patch.q !== undefined) {
+      setSearchInput(patch.q);
+    }
     setPageIndex(0);
   }, []);
 
   const hasActiveFilter = useMemo(
     () =>
       Boolean(
-        filters.q.trim() ||
+        searchInput.trim() ||
+          filters.q.trim() ||
           filters.questionType !== "all" ||
           filters.difficulty !== "all" ||
           filters.sourcePriority !== "all" ||
@@ -268,7 +305,7 @@ export function ProblemBankCore({
           filters.sectionId ||
           filters.unassignedSectionOnly,
       ),
-    [filters],
+    [filters, searchInput],
   );
 
   const isTrulyEmpty =
@@ -878,8 +915,8 @@ export function ProblemBankCore({
               <Search className="size-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                value={filters.q}
-                onChange={(e) => setFilters((prev) => ({ ...prev, q: e.target.value }))}
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
                 placeholder={t("bank.searchPlaceholder")}
                 className="w-full h-8 rounded-lg border border-border bg-background pl-8 pr-3 text-xs text-foreground"
               />
@@ -1007,12 +1044,14 @@ export function ProblemBankCore({
                   size="sm"
                   variant="ghost"
                   className="h-7 px-2 text-xs ml-auto"
-                  onClick={() =>
+                  onClick={() => {
+                    setSearchInput("");
                     setFilters({
                       ...DEFAULT_FILTERS,
                       sortBy: adapter.mode === "course" ? "question_type" : "order_index",
-                    })
-                  }
+                    });
+                    setPageIndex(0);
+                  }}
                 >
                   <Filter className="size-3 mr-1" />
                   {t("problemBank.resetFilters")}
@@ -1125,13 +1164,21 @@ export function ProblemBankCore({
                             </Button>
                           </div>
                         ) : (
-                          <button
-                            type="button"
+                          <div
+                            role="button"
+                            tabIndex={0}
                             onClick={() => {
                               setDrawerCreateMode(false);
                               setDrawerProblemId(item.id);
                             }}
-                            className="w-full text-left space-y-1.5 group"
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                setDrawerCreateMode(false);
+                                setDrawerProblemId(item.id);
+                              }
+                            }}
+                            className="w-full text-left space-y-1.5 group cursor-pointer rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                           >
                             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                               <span className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground">
@@ -1176,7 +1223,7 @@ export function ProblemBankCore({
                             <div className="text-sm text-foreground line-clamp-3 leading-relaxed group-hover:text-brand transition-colors">
                               <MarkdownRenderer content={item.question} compact />
                             </div>
-                          </button>
+                          </div>
                         )}
                       </div>
                     </div>

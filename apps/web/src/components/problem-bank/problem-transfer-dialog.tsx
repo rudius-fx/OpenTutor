@@ -61,6 +61,7 @@ export function ProblemTransferDialog({
     if (!open) return;
     setAffectedPapers(null);
     setErrorMsg(null);
+    setNewSetTitle("");
     setMountToCourse(Boolean(sourceCourseId));
     setLoading(true);
     void listProblemSets({ scope: "mine", limit: 100 })

@@ -257,6 +257,11 @@ export default function ProblemSetDetailPage() {
   const [newPaperDuration, setNewPaperDuration] = useState("90");
   const [newPaperYear, setNewPaperYear] = useState("");
   const [togglingToday, setTogglingToday] = useState(false);
+  const [deletingSet, setDeletingSet] = useState(false);
+  const [creatingSection, setCreatingSection] = useState(false);
+  const [moderatingSet, setModeratingSet] = useState(false);
+  const [markingWrongId, setMarkingWrongId] = useState<string | null>(null);
+  const [retryingWrong, setRetryingWrong] = useState(false);
 
   // v0.46.0 真题集双栏可视化组卷、整卷导入与套卷导出
   const [composerOpen, setComposerOpen] = useState(false);
@@ -660,28 +665,37 @@ export default function ProblemSetDetailPage() {
   };
 
   const handleUpdateSet = async (payload: ProblemSetUpdatePayload) => {
-    if (!detail) return;
-    const updated = await updateProblemSet(detail.id, payload);
-    setDetail(updated);
-    toast.success(t("workshop.savedToast"));
+    if (!detail || moderatingSet) return;
+    setModeratingSet(true);
+    try {
+      const updated = await updateProblemSet(detail.id, payload);
+      setDetail(updated);
+      toast.success(t("workshop.savedToast"));
+    } finally {
+      setModeratingSet(false);
+    }
   };
 
   const handleDeleteSet = async () => {
-    if (!detail) return;
+    if (!detail || deletingSet) return;
     if (typeof window !== "undefined" && !window.confirm(t("workshop.confirmDeleteSet"))) {
       return;
     }
+    setDeletingSet(true);
     try {
       await deleteProblemSet(detail.id);
       toast.success(t("workshop.deletedToast"));
       router.push("/sets");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("workshop.actionFailed"));
+    } finally {
+      setDeletingSet(false);
     }
   };
 
   const handleCreateSection = async (sectionType: "chapter" | "paper") => {
-    if (!detail || !newSectionTitle.trim()) return;
+    if (!detail || !newSectionTitle.trim() || creatingSection) return;
+    setCreatingSection(true);
     try {
       await createProblemSetSection(detail.id, {
         title: newSectionTitle.trim(),
@@ -702,6 +716,8 @@ export default function ProblemSetDetailPage() {
       await loadDetail();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("workshop.actionFailed"));
+    } finally {
+      setCreatingSection(false);
     }
   };
 
@@ -739,17 +755,21 @@ export default function ProblemSetDetailPage() {
   };
 
   const handleMarkWrongMastered = async (waId: string) => {
+    if (markingWrongId) return;
+    setMarkingWrongId(waId);
     try {
       await markWrongAnswerMastered(waId, true);
       toast.success(t("workshop.wrongMasteredToast"));
       await loadWrongAnswers();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("workshop.actionFailed"));
+    } finally {
+      setMarkingWrongId(null);
     }
   };
 
   const handleRetryAllWrong = async () => {
-    if (!detail) return;
+    if (!detail || retryingWrong) return;
     if (isGuest) {
       if (guestWrongProblems.length > 0) {
         setPracticeItems(guestWrongProblems);
@@ -761,6 +781,7 @@ export default function ProblemSetDetailPage() {
       toast.info(t("workshop.practiceEmpty"));
       return;
     }
+    setRetryingWrong(true);
     try {
       const res = await buildProblemSetPracticeSet(detail.id, {
         problem_ids: wrongPids,
@@ -775,6 +796,8 @@ export default function ProblemSetDetailPage() {
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t("workshop.actionFailed"));
+    } finally {
+      setRetryingWrong(false);
     }
   };
 
@@ -834,7 +857,7 @@ export default function ProblemSetDetailPage() {
           q: filters.q.trim() || undefined,
           limit: pagination.limit,
           offset: pagination.offset,
-        });
+        }, { signal: pagination.signal });
         return {
           total: res.total,
           items: res.items,
@@ -1297,6 +1320,7 @@ export default function ProblemSetDetailPage() {
                             type="button"
                             size="sm"
                             variant="ghost"
+                            disabled={deletingSet}
                             onClick={() => void handleDeleteSet()}
                             className="rounded-full text-destructive hover:text-destructive"
                           >
@@ -1312,6 +1336,7 @@ export default function ProblemSetDetailPage() {
                               type="button"
                               size="sm"
                               variant="outline"
+                              disabled={moderatingSet}
                               onClick={() => void handleUpdateSet({ visibility: "guest_public" })}
                             >
                               {t("workshop.moderateGuestPublic")}
@@ -1321,6 +1346,7 @@ export default function ProblemSetDetailPage() {
                             type="button"
                             size="sm"
                             variant="outline"
+                            disabled={moderatingSet}
                             onClick={() => void handleUpdateSet({ is_featured: !detail.is_featured })}
                           >
                             {detail.is_featured
@@ -1331,6 +1357,7 @@ export default function ProblemSetDetailPage() {
                             type="button"
                             size="sm"
                             variant="destructive"
+                            disabled={moderatingSet}
                             onClick={() => void handleUpdateSet({ visibility: "private" })}
                           >
                             {t("workshop.moderateUnpublish")}
@@ -1730,7 +1757,7 @@ export default function ProblemSetDetailPage() {
                                   type="button"
                                   size="sm"
                                   variant="outline"
-                                  disabled={!newSectionTitle.trim()}
+                                  disabled={!newSectionTitle.trim() || creatingSection}
                                   onClick={() => void handleCreateSection("chapter")}
                                   className="h-7 px-2 text-xs shrink-0"
                                 >
@@ -1873,7 +1900,7 @@ export default function ProblemSetDetailPage() {
                             type="button"
                             size="sm"
                             variant="outline"
-                            disabled={!newSectionTitle.trim()}
+                            disabled={!newSectionTitle.trim() || creatingSection}
                             onClick={() => void handleCreateSection("paper")}
                           >
                             <Plus className="size-3.5 mr-1" />
@@ -2123,6 +2150,7 @@ export default function ProblemSetDetailPage() {
                         <Button
                           type="button"
                           size="sm"
+                          disabled={retryingWrong}
                           onClick={handleRetryAllWrong}
                           className="rounded-full gap-1.5"
                         >
@@ -2172,6 +2200,7 @@ export default function ProblemSetDetailPage() {
                                 type="button"
                                 size="sm"
                                 variant="outline"
+                                disabled={markingWrongId === wa.id}
                                 onClick={() => void handleMarkWrongMastered(wa.id)}
                                 className="shrink-0 gap-1"
                               >

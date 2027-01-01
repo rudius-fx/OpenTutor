@@ -70,6 +70,8 @@ export function GraphView({
   onSelectNodeId,
 }: GraphViewProps) {
   const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [rawNodes, setRawNodes] = useState<KnowledgeGraphNode[]>([]);
   const [rawEdges, setRawEdges] = useState<KnowledgeGraphEdge[]>([]);
   const [selected, setSelected] = useState<SimNode | null>(null);
@@ -116,7 +118,7 @@ export function GraphView({
           setRawEdges([]);
           setErrorState({
             key: requestKey,
-            message: err instanceof Error ? err.message : t("graph.loadFailed"),
+            message: err instanceof Error ? err.message : tRef.current("graph.loadFailed"),
           });
           setResolvedKey(requestKey);
         }
@@ -124,7 +126,7 @@ export function GraphView({
     return () => {
       cancelled = true;
     };
-  }, [courseId, requestKey, t]);
+  }, [courseId, requestKey]);
 
   // 过滤 + 预计算稳定力导向布局
   const { nodes, edges, bounds, hubIds } = useMemo(() => {
@@ -211,15 +213,13 @@ export function GraphView({
     setManualTransform(null);
   }, []);
 
-  const handleWheel = useCallback(
-    (e: React.WheelEvent<SVGSVGElement>) => {
+  // 在原生 SVG 元素上注册 { passive: false } 的 wheel 监听，避免 React 被动事件下 preventDefault 失效
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg || loading || error || nodes.length === 0) return;
+    const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-      const svg = svgRef.current;
-      if (!svg) {
-        zoomBy(factor);
-        return;
-      }
       const rect = svg.getBoundingClientRect();
       const px = ((e.clientX - rect.left) / Math.max(rect.width, 1)) * WIDTH;
       const py = ((e.clientY - rect.top) / Math.max(rect.height, 1)) * HEIGHT;
@@ -232,9 +232,12 @@ export function GraphView({
           y: py - (py - prev.y) * ratio,
         };
       });
-    },
-    [zoomBy, updateTransform],
-  );
+    };
+    svg.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      svg.removeEventListener("wheel", onWheel);
+    };
+  }, [error, loading, nodes.length, updateTransform]);
 
   const handlePointerDown = useCallback((e: React.PointerEvent<SVGSVGElement>) => {
     // 仅拖拽空白画布（忽略点击节点圆球）
@@ -382,7 +385,6 @@ export function GraphView({
         className="w-full h-full min-h-0 bg-background cursor-grab active:cursor-grabbing"
         role="img"
         aria-label={t("a11y.knowledgeGraph")}
-        onWheel={handleWheel}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

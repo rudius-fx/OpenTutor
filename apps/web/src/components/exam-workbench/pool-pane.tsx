@@ -5,6 +5,7 @@ import { Check, Plus, RefreshCw, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MarkdownRenderer } from "@/components/shared/markdown-renderer";
 import { useT, useTF } from "@/lib/i18n-context";
+import { createRequestSequencer } from "@/lib/latest-request";
 import { getQuestionTypeLabel } from "@/lib/question-types";
 import {
   listProblemSetProblems,
@@ -108,6 +109,14 @@ export function PoolPane({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [batchChecked, setBatchChecked] = useState<Set<string>>(() => new Set());
+  const [poolSequencer] = useState(createRequestSequencer);
+  const poolAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      poolAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedQ(searchInput.trim()), 300);
@@ -132,6 +141,11 @@ export function PoolPane({
       if (mode === "course" && !courseId) return;
       if (mode === "problem_set" && !problemSet?.id) return;
 
+      poolAbortRef.current?.abort();
+      const controller = new AbortController();
+      poolAbortRef.current = controller;
+      const ticket = poolSequencer.begin();
+
       if (append) {
         setLoadingMore(true);
       } else {
@@ -140,48 +154,67 @@ export function PoolPane({
       setError(null);
       try {
         if (mode === "course" && courseId) {
-          const res = await listQuestionBank(courseId, {
-            problemSetId: selectedSetId || undefined,
-            sectionId: selectedSectionId || undefined,
-            contentNodeId: selectedChapterId || undefined,
-            concept: selectedConcept || undefined,
-            questionType: questionType === "all" ? undefined : questionType,
-            difficultyLayer: difficultyLayer === "all" ? undefined : Number(difficultyLayer),
-            sourcePriority: sourcePriority === "all" ? undefined : sourcePriority,
-            sourceLabel: selectedSourceLabel || undefined,
-            attemptStatus,
-            examEligibleOnly: true,
-            includeExamProtected: true,
-            q: debouncedQ || undefined,
-            limit: PAGE_SIZE,
-            offset: nextOffset,
-          });
+          const res = await listQuestionBank(
+            courseId,
+            {
+              problemSetId: selectedSetId || undefined,
+              sectionId: selectedSectionId || undefined,
+              contentNodeId: selectedChapterId || undefined,
+              concept: selectedConcept || undefined,
+              questionType: questionType === "all" ? undefined : questionType,
+              difficultyLayer: difficultyLayer === "all" ? undefined : Number(difficultyLayer),
+              sourcePriority: sourcePriority === "all" ? undefined : sourcePriority,
+              sourceLabel: selectedSourceLabel || undefined,
+              attemptStatus,
+              examEligibleOnly: true,
+              includeExamProtected: true,
+              q: debouncedQ || undefined,
+              limit: PAGE_SIZE,
+              offset: nextOffset,
+            },
+            { signal: controller.signal },
+          );
+          if (controller.signal.aborted || !poolSequencer.isLatest(ticket)) return;
           setTotal(res.total);
           setOffset(nextOffset);
           setItems((prev) => (append ? [...prev, ...res.items] : res.items));
         } else if (mode === "problem_set" && problemSet?.id) {
-          const res = await listProblemSetProblems(problemSet.id, {
-            section_id: selectedSectionId || undefined,
-            question_type: questionType === "all" ? undefined : questionType,
-            difficulty_layer: difficultyLayer === "all" ? undefined : Number(difficultyLayer),
-            knowledge_point: selectedConcept || undefined,
-            source_priority: sourcePriority === "all" ? undefined : sourcePriority,
-            exam_eligible_only: true,
-            include_exam_protected: true,
-            status: mapStatusForProblemSet(attemptStatus),
-            q: debouncedQ || undefined,
-            limit: PAGE_SIZE,
-            offset: nextOffset,
-          });
+          const res = await listProblemSetProblems(
+            problemSet.id,
+            {
+              section_id: selectedSectionId || undefined,
+              question_type: questionType === "all" ? undefined : questionType,
+              difficulty_layer: difficultyLayer === "all" ? undefined : Number(difficultyLayer),
+              knowledge_point: selectedConcept || undefined,
+              source_priority: sourcePriority === "all" ? undefined : sourcePriority,
+              exam_eligible_only: true,
+              include_exam_protected: true,
+              status: mapStatusForProblemSet(attemptStatus),
+              q: debouncedQ || undefined,
+              limit: PAGE_SIZE,
+              offset: nextOffset,
+            },
+            { signal: controller.signal },
+          );
+          if (controller.signal.aborted || !poolSequencer.isLatest(ticket)) return;
           setTotal(res.total);
           setOffset(nextOffset);
           setItems((prev) => (append ? [...prev, ...res.items] : res.items));
         }
       } catch (err) {
+        if (
+          controller.signal.aborted ||
+          !poolSequencer.isLatest(ticket) ||
+          (err instanceof DOMException && err.name === "AbortError")
+        ) {
+          return;
+        }
         setError(err instanceof Error ? err.message : tRef.current("exam.workbench.poolLoadFailed"));
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        if (poolSequencer.isLatest(ticket)) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [
@@ -190,6 +223,7 @@ export function PoolPane({
       debouncedQ,
       difficultyLayer,
       mode,
+      poolSequencer,
       problemSet?.id,
       questionType,
       selectedChapterId,
