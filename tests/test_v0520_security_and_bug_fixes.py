@@ -901,3 +901,104 @@ async def test_exam_submit_beyond_grace_abandons_and_guest_timed_out_uses_expire
             assert guest_rep["timed_out"] is True
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_exam_default_difficulty_is_l2_and_goal_delete_and_zh_greeting(tmp_path):
+    """回归：模考 NULL 难度默认归 L2、目标支持归属校验删除、中文欢迎语反映真实待复习错题。"""
+    from models.course import Course
+    from models.generated_asset import GeneratedAsset
+    from models.ingestion import WrongAnswer
+    from models.practice import PracticeProblem
+    from models.study_goal import StudyGoal
+    from models.user import User
+    from routers.chat import get_greeting
+    from routers.goals import delete_goal
+    from services.practice.exam_service import grade_guest_exam_from_paper
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    try:
+        async with factory() as db:
+            uid = uuid.uuid4()
+            other_uid = uuid.uuid4()
+            cid = uuid.uuid4()
+            pid = uuid.uuid4()
+            now = datetime.now(timezone.utc)
+            user = User(id=uid, name="QA Owner")
+            other = User(id=other_uid, name="Other User")
+            course = Course(id=cid, user_id=uid, name="Python 基础")
+            prob = PracticeProblem(
+                id=pid,
+                course_id=cid,
+                question_type="mc",
+                question="1+1=?",
+                options={"A": "2", "B": "3"},
+                correct_answer="A",
+                difficulty_layer=None,  # NULL 默认按 L2 统计（与题库一致）
+                order_index=0,
+            )
+            paper = GeneratedAsset(
+                id=uuid.uuid4(),
+                user_id=uid,
+                course_id=cid,
+                asset_type="exam_paper",
+                title="Default L2 Paper",
+                content={
+                    "duration_minutes": 10,
+                    "sections": [
+                        {
+                            "id": "sec-1",
+                            "title": "Choice",
+                            "question_type": "mc",
+                            "points_per_question": 2,
+                            "problem_ids": [str(pid)],
+                        }
+                    ],
+                },
+            )
+            wa = WrongAnswer(
+                id=uuid.uuid4(),
+                user_id=uid,
+                course_id=cid,
+                problem_id=pid,
+                user_answer="B",
+                correct_answer="A",
+                mastered=False,
+            )
+            goal = StudyGoal(
+                id=uuid.uuid4(),
+                user_id=uid,
+                course_id=cid,
+                title="完成第一章",
+                objective="掌握基础语法",
+                status="active",
+            )
+            db.add_all([user, other, course, prob, paper, wa, goal])
+            await db.commit()
+
+            # 1. 模考报告 NULL 难度归类为 L2（key="2"）而非 L1
+            rep = await grade_guest_exam_from_paper(
+                db,
+                paper=paper,
+                answers=[{"problem_id": pid, "user_answer": "A"}],
+                started_at=now - timedelta(minutes=1),
+                duration_minutes=10,
+            )
+            assert [b["key"] for b in rep["by_difficulty"]] == ["2"]
+
+            # 2. 中文欢迎语按 lang=zh 返回中文，并如实反映未掌握错题，不误报「暂无待复习」
+            greet = await get_greeting(course_id=cid, lang="zh", db=db, user=user)
+            assert "欢迎回到 **Python 基础**" in greet["greeting"]
+            assert "待复习" in greet["greeting"]
+            assert "caught up" not in greet["greeting"]
+
+            # 3. 删除目标严格校验 user_id：跨用户 404，本人删除成功
+            with pytest.raises(NotFoundError):
+                await delete_goal(goal.id, user=other, db=db)
+            await delete_goal(goal.id, user=user, db=db)
+            assert await db.get(StudyGoal, goal.id) is None
+    finally:
+        await engine.dispose()
