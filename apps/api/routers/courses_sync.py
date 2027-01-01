@@ -153,42 +153,21 @@ async def sync_course(
             asyncio.create_task(_background_embed(course_id, job.id, user_id=user.id))
         )
 
-    # 7. Handle Canvas file discovery for background ingestion
+    # 7. Handle Canvas file discovery for background ingestion (reuse unified pipeline with LLM context & embedding completion)
     canvas_file_urls = getattr(job, "_canvas_file_urls", [])
     files_discovered = len(canvas_file_urls)
     if canvas_file_urls and is_canvas and session_name and not is_test_request:
         from services.scraper.canvas_detector import detect_canvas_url
+        from routers.upload_processing import start_background_canvas_pipeline
+
         canvas_info = detect_canvas_url(source_url)
-        from services.ingestion.pipeline import (
-            ingest_canvas_files, link_pdfs_to_canvas_topics,
-            auto_summarize_titles, auto_prepare,
+        start_background_canvas_pipeline(
+            user_id=user.id,
+            course_id=course_id,
+            canvas_file_urls=canvas_file_urls,
+            scrape_session_name=session_name,
+            canvas_domain=canvas_info.domain,
         )
-
-        async def _background_canvas_sync():
-            await ingest_canvas_files(
-                db_factory=async_session,
-                user_id=user.id,
-                course_id=course_id,
-                file_urls=canvas_file_urls,
-                session_name=session_name,
-                canvas_domain=canvas_info.domain,
-            )
-            await link_pdfs_to_canvas_topics(
-                db_factory=async_session,
-                course_id=course_id,
-                file_urls=canvas_file_urls,
-            )
-            await auto_summarize_titles(
-                db_factory=async_session,
-                course_id=course_id,
-            )
-            await auto_prepare(
-                db_factory=async_session,
-                course_id=course_id,
-                user_id=user.id,
-            )
-
-        track_background_task(asyncio.create_task(_background_canvas_sync()))
 
     # Update ScrapeSource if it exists
     if scrape_source:
